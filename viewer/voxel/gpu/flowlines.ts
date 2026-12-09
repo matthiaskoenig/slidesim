@@ -4,7 +4,7 @@
 // draws. The arrows (arrows.ts) share the shader and the drawing.
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
 import { ATLAS_WGSL, type Atlas, type PageTable } from './atlas'
-import { ISO_DEPTH } from './iso-pass'
+import { ISO_DEPTH, ISO_SAMPLES } from './iso-pass'
 import flowCode from './shaders/flowlines.wgsl?raw'
 
 /** The velocity's three page tables: x, y and z, of one store (one grid, the same levels). */
@@ -85,7 +85,7 @@ export function flowModule(device: GPUDevice): GPUShaderModule {
 
 /**
  * Draws the segments of a buffer of flowlines.wgsl (two vertices per segment, the speed in w):
- * without depth, or with depth among the iso-surfaces.
+ * without depth, or with depth among the iso-surfaces (in the iso view's multisampled pass).
  */
 export class SegmentDrawer {
   readonly #device: GPUDevice
@@ -118,7 +118,10 @@ export class SegmentDrawer {
         fragment: { module, entryPoint: 'fs', targets: [{ format }] },
         primitive: { topology: 'line-list' },
         ...(depth
-          ? { depthStencil: { format: ISO_DEPTH, depthWriteEnabled: true, depthCompare: 'less' } }
+          ? {
+              depthStencil: { format: ISO_DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+              multisample: { count: ISO_SAMPLES },
+            }
           : {}),
       })
     this.#pipeline = make(false)

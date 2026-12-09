@@ -147,21 +147,61 @@ build makes.
 A store opens from a URL (`?store=`, several comma separated; the server must answer byte ranges,
 as the chunks of a sharded store are read as ranges of its shards) or from a local folder
 (**Open folder**, Chrome and Edge), so that a store of many gigabytes opens without a server.
-`node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges. A host may gzip its files, as GitHub Pages does: the viewer reads a shard's index by a
-suffix range (`bytes=-n`), never by the length a `HEAD` reports, which is the gzipped one there.
+`node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges. A host
+may gzip its files, as GitHub Pages does: the viewer reads a shard's index by a suffix range
+(`bytes=-n`), never by the length a `HEAD` reports, which is the gzipped one there. A suffix range
+is no simple header of CORS, so a server of another origin than the viewer's page must answer the
+browser's preflight (`OPTIONS`) allowing `Range`, as `scripts/serve.ts` does.
 
 Panels show one image each, a field or a property, as a **volume** (ray marched, the camera turned
 by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, typed in the panel's
 field; by default three inside its range) or as a **slice** (one plane along x, y or z, panned by a
 drag and zoomed by the wheel). The panels share the time, the camera and the slice positions (um);
-a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis. The time
-slider and **Play** step through the output times.
+a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis.
+
+The time slider steps through the output times. **Play** plays them at a speed of 0.5, 1, 2, 5 or
+10 output times a second (the menu beside it; 1 by default), and the loop toggle (off by default)
+starts again at the first time after the last; without it playback stops at the last time, and
+**Play** there starts at the first. Both are kept in the URL. Playing loads the next times ahead
+(a second's worth, up to eight) at the level the speed allows: the finest at which a time's bricks
+arrive within a step at the rate the store has delivered so far, at most two levels coarser than
+at rest, and coarser still where the GPU's atlas (`?budget=`) has no room for the next time
+beside the time shown and the properties drawn (the flow's, the pressure lines'); the panels draw
+that level, with half the volume's samples, while playing and refine when paused. The clock steps
+only once every brick of the next time has arrived at that level (and the vessels' lumen values),
+so no frame goes blank or falls back to a coarser level; where the store cannot keep the speed
+even so, playback slows to what it delivers and says so in a note over the panels' corner (the
+rate of its last steps), and where the atlas holds the next times only in part it steps with what
+fits and says so too. It holds while the time slider is dragged and while the page is hidden, and
+goes on from there on its beat. The bricks are fetched and decoded on the CPU, which is what
+limits the speed; the GPU only draws, and the integrated one of the timing gates below plays both
+reference runs at every speed. A view whose URL names no time, and the first store opened into an
+empty viewer, open at the time the first panel's image shows the most (its largest value, from
+the ranges the store records): a dose's first time shows nothing but the vessels.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
-value under it and the level it is drawn from. A volume panel draws the vessel trees as lines,
-coloured by the lumen concentration of its field. Below the panels a plot shows the time courses
+value under it and the level it is drawn from. A volume or iso panel draws the vessel trees as
+tubes of their radii (or as lines, or not: the panel's menu), coloured by the lumen concentration
+of its field or by tree. Below the panels a plot shows the time courses
 of `totals/` (the excreted amount at the biliary root first where the store has it).
+
+A store says how it came about
+([The record of a run](methods/voxel/store.md#the-record-of-a-run)). **About this run** opens its
+record in sections: the inputs (the study, the scene, the vessel set and the cell model, each with
+its size and SHA-256; each one the store keeps under `inputs/` downloads), the voxels and their
+levels, the composition (the tissue's, the blood's and the bile's volumes, each vessel tree's
+pieces, terminals, roots and lumen), the run (when, how long, the command line, threads,
+processes, the device and the precision asked for and used), its runtimes (the wall time of each
+phase and field, the memory at its peak), the engine (version, commit, build), the machine and the
+settings, the study as the run loaded it (`study.resolved.json`, also downloadable); with several
+stores, a menu picks one. The `i` beside a panel's image opens the image's description
+([The description of an image](methods/voxel/store.md#the-description-of-an-image)): its name,
+units and kind, what it shows, and its derivation: the method, the level it is made at, its inputs
+and its parameters with their values, units and sources, each source once, numbered, a DOI a link.
+The legend's units are the description's. A store written before the engine recorded its runs
+says "Not recorded" in both places; a section of the record not of its contract's shape (a damaged
+store) says so alone, and a download that fails says why beside its link.
 
 The layers over a panel, from the panel's menu and boxes:
 
@@ -187,7 +227,9 @@ draws at once, then finer levels down to about one voxel per screen pixel, neare
 decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the shaders draw each
 pixel from the finest brick resident, a coarser one standing in until it arrives. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
-camera moves, the volume draws two levels coarser. The view state is kept in the URL (`?v=`).
+camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
+frame after it (or, where no brick shows, once nothing more is loading), their pipelines
+compiled while the stores open. The view state is kept in the URL (`?v=`).
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
@@ -203,6 +245,16 @@ new times: the bricks are fetched and decoded on the CPU, which other processes 
 | Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
 | Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
 | Iso values changed (best of 3) | 200 ms | 32 ms  | 82 ms  |
+| Playback at 2/s, worst step    | 50 ms  | 0.2 ms | 0.2 ms |
+
+Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
+the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
+difference above, and no step drawn before every brick of its time has arrived at the playback's
+level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
+slowing (the brick rate about 200 a second). At 10/s the frame of a step comes about 23 ms after the one
+before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame over
+25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames between
+steps in 4 s (none measured).
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above

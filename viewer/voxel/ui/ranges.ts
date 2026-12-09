@@ -10,7 +10,24 @@ export interface RangeChoice {
   log: boolean
 }
 
+/** The default ranges worked out, per store and image: the frames ask for them many times. */
+const ranges = new WeakMap<VoxelMeta, Map<string, RangeChoice & { level: number }>>()
+
 export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { level: number } {
+  let known = ranges.get(meta)
+  if (!known) {
+    known = new Map()
+    ranges.set(meta, known)
+  }
+  let range = known.get(name)
+  if (!range) {
+    range = rangeOf(meta, name)
+    known.set(name, range)
+  }
+  return { ...range, range: [...range.range] }
+}
+
+function rangeOf(meta: VoxelMeta, name: string): RangeChoice & { level: number } {
   const image = imageOf(meta, name)
   if (!image) return { range: [0, 1], log: false, level: 0 }
   const full = image.levels.find((l) => l.ranges.every((r) => r !== null)) ?? image.levels.at(-1)
@@ -36,6 +53,27 @@ export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { lev
     return { range: [Math.max(positive, hi * 1e-6), hi], log: true, level: full.level }
   }
   return { range: [lo, hi === lo ? lo + 1 : hi], log: false, level: full.level }
+}
+
+/**
+ * The output time a fresh view of image `name` opens at: where it shows the most, the time of its
+ * largest value (the earliest of equal ones), from the same per-level ranges as its default range
+ * (no voxel read). A dose's agent is zero everywhere at the first time, where only the vessels
+ * would show. A property, or an image without ranges, opens at the first time.
+ */
+export function defaultTime(meta: VoxelMeta, name: string): number {
+  const image = imageOf(meta, name)
+  if (!image || image.kind === 'property') return 0
+  const full = image.levels.find((l) => l.ranges.every((r) => r !== null)) ?? image.levels.at(-1)
+  let best = 0
+  let most = -Infinity
+  full?.ranges.forEach((r, t) => {
+    if (r && r[1] > most) {
+      most = r[1]
+      best = t
+    }
+  })
+  return best
 }
 
 /** A number in a few significant digits, without trailing zeros (`5e-7`, `0.8`). */

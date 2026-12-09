@@ -4,15 +4,21 @@
 // OME-Zarr 0.5 multiscale images (axes t, z, y, x and z, y, x; float32, NaN fill, zstd, each
 // level's attribute `range`: per output time for a field, `null` where the level is not written),
 // `vessels/` (start, end, radius, tree and per field the lumen concentration over time) and
-// `totals/` (`time` and the time courses, named in the group's attribute `names`).
+// `totals/` (`time` and the time courses, named in the group's attribute `names`); where the
+// caller gives them, the record of the run (the root's `slidesim.provenance`), each image's
+// description (its group's `slidesim`) and the stored inputs (plain files under `inputs/`).
+// `exampleProvenance`, `GED_INFO` and `MRI_INFO` are those of a run of the engine (the
+// hepatobiliary trees study at 1000 um), abridged.
 //
 // The chunks are unsharded (zarrita writes no sharding); the engine's stores shard theirs, which
 // zarrita reads the same way chunk by chunk. The values are the caller's (`value`), so a test knows
 // what it should read; a chunk the caller skips (`chunk`) is absent, a level a field does not write
 // at a time (`written`) has no chunks there and the range `null`.
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import FileSystemStore from '@zarrita/storage/fs'
 import * as zarr from 'zarrita'
+import type { ImageInfo, Provenance } from '../voxel/store/meta'
 
 export type Vec3 = [number, number, number]
 
@@ -26,6 +32,8 @@ export interface FieldFixture {
   /** Whether `level` is written at `t` (default: all). */
   written?: (level: number, t: number) => boolean
   units?: string
+  /** The description of the image (its group's attribute `slidesim`). */
+  info?: ImageInfo
 }
 
 export interface PropertyFixture {
@@ -33,6 +41,7 @@ export interface PropertyFixture {
   levels: number
   value: (level: number, x: number, y: number, z: number) => number
   units?: string
+  info?: ImageInfo
 }
 
 export interface VesselsFixture {
@@ -58,6 +67,10 @@ export interface VoxelFixture {
   /** The contract in the root's attributes (default `result/3`). */
   contract?: string
   mriLevel?: number | null
+  /** The record of the run (the root's `slidesim.provenance`). */
+  provenance?: Provenance
+  /** The stored inputs: their content by their path in the store (`inputs/<name>`). */
+  inputs?: Record<string, string>
 }
 
 /** The voxels of `level` along each axis: level 0 the grid, each next halving, rounding up. */
@@ -142,9 +155,14 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
         fields: fixture.fields.map((f) => f.name),
         properties: (fixture.properties ?? []).map((p) => p.name),
         mri_level: fixture.mriLevel ?? null,
+        ...(fixture.provenance ? { provenance: fixture.provenance } : {}),
       },
     },
   })
+  for (const [path, content] of Object.entries(fixture.inputs ?? {})) {
+    await mkdir(dirname(join(dir, path)), { recursive: true })
+    await writeFile(join(dir, path), content)
+  }
   await zarr.create(store.resolve('fields'))
   for (const field of fixture.fields) {
     const group = store.resolve(`fields/${field.name}`)
@@ -156,6 +174,7 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
             { name: field.name, axes: axes(true), datasets: datasets(fixture, field.levels, true) },
           ],
         },
+        ...(field.info ? { slidesim: field.info } : {}),
       },
     })
     for (let level = 0; level < field.levels; level++) {
@@ -207,6 +226,7 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
             },
           ],
         },
+        ...(property.info ? { slidesim: property.info } : {}),
       },
     })
     for (let level = 0; level < property.levels; level++) {
@@ -312,4 +332,211 @@ async function writeTotals(
       Float64Array.from(totals.series[name] ?? []),
     )
   }
+}
+
+/** The citation of gadoxetate's r1 in rat blood and bile (crates/voxel/src/provenance/images.rs). */
+const ZIEMIAN_2021 = {
+  citation:
+    'Ziemian S, Green C, Sourbron S, Jost G, Schütz G, Hines C (2021). Ex vivo gadoxetate ' +
+    'relaxivities in rat liver tissue and blood at five magnetic field strengths from 1.41 to ' +
+    '7 T. NMR Biomed 34(1):e4401, Table 2',
+  doi: '10.1002/nbm.4401',
+}
+
+const THE_STUDY = { citation: 'the study', doi: null }
+
+/** The default of the study contract `what` is (crates/voxel/src/provenance/images.rs). */
+function contractDefault(what: string): { citation: string; doi: null } {
+  return { citation: `the default of slidesim's study contract: ${what}`, doi: null }
+}
+
+/**
+ * The record of a run of the engine on the grid `grid` (its `voxels`; the rest as a run of the
+ * hepatobiliary trees study at 1000 um on the CPU recorded it).
+ */
+export function exampleProvenance(grid: VoxelFixture['grid']): Provenance {
+  const { minUm, voxelUm, dims } = grid
+  return {
+    simulation: {
+      study: {
+        name: 'voxel.study.json',
+        sha256: 'd361c8f80f676f89c1f330052c8a10793f7e2cf92468c68baef812719b103e78',
+        bytes: 1938,
+        stored: 'inputs/voxel.study.json',
+      },
+      scene: {
+        name: 'voxel.scene.json',
+        sha256: '7079806e65ed5813534e556be4f7a379ddbc45be99794170f0a2356ce4476aa4',
+        bytes: 315,
+        stored: 'inputs/voxel.scene.json',
+      },
+      vessels: {
+        name: 'Rectangle_quad_10',
+        sha256: '53784371515527e79970a83e129612ae8e065cce2c66e41787fc46d3d05975de',
+        bytes: 60042,
+        stored: null,
+      },
+      cell_model: {
+        name: 'gdeobdtpa_liver_bile.xml',
+        sha256: '21abc2a125b748f99249f781b4e293e15559d764f80e075704d481a76e7ff31a',
+        bytes: 43616,
+        stored: 'inputs/gdeobdtpa_liver_bile.xml',
+      },
+    },
+    engine: {
+      version: '0.1.0',
+      commit: 'ede008a9dea0d6637c2647cf19f252d2aae97761',
+      dirty: false,
+      profile: 'release',
+      rustc: 'rustc 1.100.0 (0ef1bc386 2026-11-09)',
+      cuda: true,
+    },
+    voxels: {
+      min_um: minUm,
+      voxel_um: voxelUm,
+      dims,
+      levels: [dims, levelDims(dims, 1)],
+      voxels: dims[0] * dims[1] * dims[2],
+    },
+    composition: {
+      tissue_voxels: 192910,
+      tissue_um3: 187788890625000,
+      blood_um3: 28168333593750,
+      bile_um3: 938944453125,
+      lumen_um3: {
+        A: 2243603598373.537,
+        B: 12948503291.040197,
+        P: 4971606507007.403,
+        V: 5692349779417.879,
+      },
+      pieces: { A: 332, B: 394, P: 391, V: 396 },
+      terminals: { A: 11, B: 11, P: 11, V: 11 },
+      roots: { A: 1, B: 1, P: 1, V: 1 },
+      bead_voxels: 0,
+      secreting_voxels: 192910,
+    },
+    settings: {
+      version: 'study/1',
+      scene: 'voxel.scene.json',
+      fields: [{ id: 'ged', diffusion: 300, porosity: 0.15, initial: 0 }],
+      time: { end: 600, dt: 0.25 },
+    },
+    run: {
+      started_utc: '2026-12-09T13:57:32Z',
+      ended_utc: '2026-12-09T13:58:06Z',
+      command: ['slidesim', 'run', 'voxel.study.json', '--out', 'voxel', '--device', 'cpu'],
+      threads: 4,
+      ranks: 1,
+      device_requested: 'cpu',
+      device_used: 'cpu',
+      precision_requested: 'single',
+      precision_used: 'double',
+    },
+    runtimes: {
+      phases: {
+        bile: 0.043084131,
+        cells: 1.849600395,
+        observation: 0.997171013,
+        output: 3.746025016,
+        perfusion: 0.048039778,
+        setup: 0.053057418,
+        total: 34.662140391,
+        transport: 27.902938984,
+      },
+      fields: [
+        { field: 'ged', plan_s: 0.043992455, steps_s: 14.54796216, output_s: 1.200101588 },
+        { field: 'ged_bile', plan_s: 0.039734283, steps_s: 13.271250086, output_s: 1.139159279 },
+      ],
+      host_peak_bytes: 164425728,
+      device_peak_bytes: [],
+    },
+    infrastructure: {
+      host: 'mk-op1',
+      os: 'Ubuntu 24.04.5 LTS',
+      kernel: '7.0.0-44-generic',
+      cpu: '12th Gen Intel(R) Core(TM) i7-12700',
+      cores: 20,
+      memory_bytes: 67093458944,
+      devices: [],
+    },
+  }
+}
+
+/** The description of the field `ged`, gadoxetate in the blood. */
+export const GED_INFO: ImageInfo = {
+  long_name: 'ged in the blood',
+  units: 'mM',
+  kind: 'field',
+  description:
+    "The concentration of ged in the blood of the tissue's sinusoids of each voxel (the image) " +
+    "and in the lumen of the vessel pieces of A, P and V (vessels/ged), carried by the blood's " +
+    'perfusion and diffusing in the tissue.',
+  derivation: {
+    method:
+      "Finite volumes over the voxels of tissue and the vessel pieces of A, P and V: the advection by the steady flows of the blood's Darcy solve, first-order upwind and implicit at the end of each step, the diffusion explicit at its start (docs/methods/voxel/transport.md).",
+    inputs: [
+      {
+        name: 'pressure',
+        compartment: 'blood',
+        role: 'the flows of the phase, from its Darcy solve',
+      },
+      { name: 'A_root', compartment: 'blood', role: 'the concentration held at the inflow' },
+    ],
+    parameters: [
+      { name: 'diffusion coefficient', value: 300, units: 'um^2/s', source: THE_STUDY },
+      { name: 'porosity', value: 0.15, units: '', source: THE_STUDY },
+      { name: 'time step', value: 0.25, units: 's', source: THE_STUDY },
+      { name: 'concentration at A_root', value: 0.5, units: 'mM', source: THE_STUDY },
+    ],
+    level: null,
+  },
+}
+
+/** The description of the image `mri`, at level 1. */
+export const MRI_INFO: ImageInfo = {
+  long_name: 'MRI signal',
+  units: '',
+  kind: 'observation',
+  description:
+    "The MRI signal of a spoiled gradient echo of each voxel, relative to the proton density M0, from the tissue's relaxation and the concentrations of the contrast agents in the compartments of the voxel: ged in the blood and the cells; ged_bile in the bile. Level 1 is the MRI volume, each of its voxels the mean signal of the 2 x 2 x 2 voxels of the grid it holds.",
+  derivation: {
+    method:
+      'S = M0 sin(a) (1 - E1) / (1 - cos(a) E1) exp(-TE R2*) with E1 = exp(-TR R1), of the rates R1 = 1/T1 + sum r1 v C and R2* = 1/T2* + sum r2* v C over each agent and compartment of the voxel (docs/methods/voxel/observation.md).',
+    inputs: [
+      { name: 'ged', compartment: 'blood', role: 'agent concentration' },
+      { name: 'cells.ged', compartment: 'cells', role: 'agent concentration' },
+      { name: 'ged_bile', compartment: 'bile', role: 'agent concentration' },
+    ],
+    parameters: [
+      {
+        name: 'TR',
+        value: 0.1,
+        units: 's',
+        source: contractDefault("the repetition time of the gadoxetate model's protocol"),
+      },
+      {
+        name: 'T1',
+        value: 0.55,
+        units: 's',
+        source: contractDefault(
+          'the T1 of the liver tissue without agent of the gadoxetate model, a property of the tissue',
+        ),
+      },
+      { name: 'field strength', value: 3, units: 'T', source: THE_STUDY },
+      { name: 'r1 of ged in blood', value: 6.4, units: '1/(mM s)', source: ZIEMIAN_2021 },
+      {
+        name: 'r1 of ged in cells',
+        value: 14.6,
+        units: '1/(mM s)',
+        source: {
+          citation:
+            'the parameter r1_ged (relaxivity of ged) of the cell model gdeobdtpa_liver_bile',
+          doi: null,
+        },
+      },
+      { name: 'r1 of ged_bile in bile', value: 5.6, units: '1/(mM s)', source: ZIEMIAN_2021 },
+      { name: 'r2* of ged in blood', value: 0, units: '1/(mM s)', source: null },
+    ],
+    level: 1,
+  },
 }

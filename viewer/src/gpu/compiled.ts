@@ -6,6 +6,10 @@
 // are, would build them all again. They are immutable, so one serves every renderer; they live as
 // long as their device (device.ts keeps it while a renderer holds it).
 //
+// A pipeline may also be made ahead (`renderPipelineAsync`, compiled off the frame's path): once
+// made it is the one `renderPipeline` gives for its descriptor, and `madeRenderPipeline` tells
+// whether it is there yet.
+//
 // A descriptor names the objects it is made of (a pipeline its modules and layout, a pipeline
 // layout its bind group layouts): those must come from here too, so that equal descriptors are
 // equal keys. Another object in a descriptor is an error, as it would make a new key, and a new
@@ -91,6 +95,44 @@ export function renderPipeline(
   descriptor: GPURenderPipelineDescriptor,
 ): GPURenderPipeline {
   return once(device, 'render pipeline', descriptor, () => device.createRenderPipeline(descriptor))
+}
+
+/** The pipelines being made ahead on each device, by the key of their descriptor. */
+const making = new WeakMap<GPUDevice, Map<string, Promise<GPURenderPipeline>>>()
+
+/**
+ * The render pipeline of `descriptor` on `device`, made ahead (`createRenderPipelineAsync`): once
+ * made, the one `renderPipeline` gives for the descriptor (where that made one meanwhile, its own).
+ */
+export function renderPipelineAsync(
+  device: GPUDevice,
+  descriptor: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  const key = keyOf('render pipeline', descriptor)
+  const there = made.get(device)?.get(key) as GPURenderPipeline | undefined
+  if (there) return Promise.resolve(there)
+  let pending = making.get(device)
+  if (!pending) {
+    pending = new Map()
+    making.set(device, pending)
+  }
+  const waiting = pending.get(key)
+  if (waiting) return waiting
+  const started = device.createRenderPipelineAsync(descriptor).then((pipeline) => {
+    pending.delete(key)
+    return once(device, 'render pipeline', descriptor, () => pipeline)
+  })
+  pending.set(key, started)
+  return started
+}
+
+/** The render pipeline of `descriptor` on `device` where it is made already; else undefined. */
+export function madeRenderPipeline(
+  device: GPUDevice,
+  descriptor: GPURenderPipelineDescriptor,
+): GPURenderPipeline | undefined {
+  return made.get(device)?.get(keyOf('render pipeline', descriptor)) as
+    GPURenderPipeline | undefined
 }
 
 /** The compute pipeline of `descriptor` (its module and layout from here) on `device`. */

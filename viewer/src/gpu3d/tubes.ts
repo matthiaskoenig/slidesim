@@ -1,5 +1,6 @@
 // The vessel trees in the 3D view: a lit tube along each segment of a result's trees
-// (`Vessels`), coloured by its tree, cut by the mesh's box and the clip plane
+// (`Vessels`), coloured by its tree (or by colours of its own along it, `VesselState.bands`: the
+// voxel viewer's lumen concentrations), cut by the mesh's box and the clip plane
 // (shaders/tube.wgsl). `tubeSet` makes the tubes on the CPU, once per result: the segments which
 // reach into the box (the trees reach beyond it), each a round cone from its own radius at its
 // start to that of the widest segment of its tree which continues from its end (tapered where
@@ -21,7 +22,14 @@
 //
 // A pick reads the depth of the tube under a pixel and its id, `PICKED.vessel` plus the index of
 // its segment in the result's trees.
-import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
+import {
+  bindGroupLayout,
+  madeRenderPipeline,
+  pipelineLayout,
+  renderPipeline,
+  renderPipelineAsync,
+  shaderModule,
+} from '../gpu/compiled'
 import { PREMULTIPLIED, sameBytes } from '../gpu/mesh-pass'
 import { HEADLIGHT, TAG_COLOURS, tagColour } from '../gpu/style'
 import type { Box3 } from '../slice/plane'
@@ -87,6 +95,19 @@ export interface VesselHit {
   radius: number
 }
 
+/**
+ * Colours along the segments of a result's trees (`VesselState.bands`): segment k's bands are
+ * those from `first[k]` to `first[k + 1]` (none: the colour of its tree), band j in `colour[j]`
+ * (RGBA8 sRGB, red the low byte) from `at[j]` along the segment (0 its start, 1 its end; rising)
+ * to the next band's `at`, the first's from the segment's start.
+ */
+export interface Bands {
+  /** `[n + 1]`. */
+  first: Uint32Array
+  at: Float32Array
+  colour: Uint32Array
+}
+
 /** The tubes of the segments of a result's trees which reach into the mesh's box (or all). */
 export interface TubeSet {
   /** `[count, 8]` um: the start and its radius, the end and its radius (`ax ay az ra bx ..`). */
@@ -102,24 +123,85 @@ export interface TubeSet {
   omitted: string[]
 }
 
+/** A segment's tube: its ends and their radii, and the box it reaches into, um. */
+interface Tube {
+  a: [number, number, number]
+  b: [number, number, number]
+  ra: number
+  rb: number
+  from: [number, number, number]
+  to: [number, number, number]
+}
+
 /**
- * The tubes of `vessels` within `box` (none: all of them): the segments whose tube reaches into
- * it (a segment whose numbers are not finite, or whose radius is not above 0, is none), each from
- * its radius at its start to that of the widest segment of its tree which starts where it ends
- * (its own where none does). The trees past the first `MAX_TREES` are left out.
+ * The tubes of `vessels`' segments, one at a time: the widest radius of a segment starting at each
+ * node of each tree, from which `tubeOf` makes each segment's tube.
  */
-export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
-  const { start, end, radius, tree, trees } = vessels
-  const n = radius.length
+function tubesOf(vessels: Vessels): (k: number, box?: Box3) => Tube | undefined {
+  const { start, end, radius, tree } = vessels
   const key = (points: Float64Array, k: number) =>
     [tree[k], points[3 * k], points[3 * k + 1], points[3 * k + 2]].map(String).join(',')
-  /** The widest radius of a segment starting at each node of each tree. */
   const widest = new Map<string, number>()
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < radius.length; k++) {
     const r = radius[k] ?? 0
     const at = key(start, k)
     if (r > (widest.get(at) ?? 0)) widest.set(at, r)
   }
+  return (k, box) => {
+    if ((tree[k] ?? 0) >= MAX_TREES) return undefined
+    const ra = radius[k] ?? NaN
+    const rb = widest.get(key(end, k)) ?? ra
+    const a: [number, number, number] = [
+      start[3 * k] ?? NaN,
+      start[3 * k + 1] ?? NaN,
+      start[3 * k + 2] ?? NaN,
+    ]
+    const b: [number, number, number] = [
+      end[3 * k] ?? NaN,
+      end[3 * k + 1] ?? NaN,
+      end[3 * k + 2] ?? NaN,
+    ]
+    if (![...a, ...b, ra].every(Number.isFinite) || !(ra > 0)) return undefined
+    const reach = Math.max(ra, rb)
+    const from = [0, 1, 2].map((axis) => Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach) as [
+      number,
+      number,
+      number,
+    ]
+    const to = [0, 1, 2].map((axis) => Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach) as [
+      number,
+      number,
+      number,
+    ]
+    if (
+      box &&
+      [0, 1, 2].some((x) => (to[x] ?? 0) < box.min[x as 0] || (from[x] ?? 0) > box.max[x as 0])
+    ) {
+      return undefined
+    }
+    return { a, b, ra, rb, from, to }
+  }
+}
+
+/** The segments of `vessels` `tubeSet` makes a tube of within `box`, counted. */
+export function tubesWithin(vessels: Vessels, box: Box3): number {
+  const tubeOf = tubesOf(vessels)
+  let n = 0
+  for (let k = 0; k < vessels.radius.length; k++) if (tubeOf(k, box)) n++
+  return n
+}
+
+/**
+ * The tubes of `vessels` within `box` (none: all of them): the segments whose tube reaches into
+ * it (a segment whose numbers are not finite, or whose radius is not above 0, is none), each from
+ * its radius at its start to that of the widest segment of its tree which starts where it ends
+ * (its own where none does), its reach the wider of the two. The trees past the first
+ * `MAX_TREES` are left out.
+ */
+export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
+  const { radius, tree, trees } = vessels
+  const n = radius.length
+  const tubeOf = tubesOf(vessels)
   const geometry = new Float64Array(8 * n)
   const trees_ = new Uint32Array(n)
   const segment = new Uint32Array(n)
@@ -127,29 +209,14 @@ export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
   const hi = [-Infinity, -Infinity, -Infinity]
   let count = 0
   for (let k = 0; k < n; k++) {
-    if ((tree[k] ?? 0) >= MAX_TREES) continue
-    const ra = radius[k] ?? NaN
-    const rb = widest.get(key(end, k)) ?? ra
-    const a = [start[3 * k] ?? NaN, start[3 * k + 1] ?? NaN, start[3 * k + 2] ?? NaN]
-    const b = [end[3 * k] ?? NaN, end[3 * k + 1] ?? NaN, end[3 * k + 2] ?? NaN]
-    if (![...a, ...b, ra].every(Number.isFinite) || !(ra > 0)) continue
-    const reach = Math.max(ra, rb)
-    const from = [0, 1, 2].map((axis) => Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach)
-    const to = [0, 1, 2].map((axis) => Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach)
-    if (
-      box &&
-      [0, 1, 2].some((x) => (to[x] ?? 0) < box.min[x as 0] || (from[x] ?? 0) > box.max[x as 0])
-    ) {
-      continue
-    }
+    const tube = tubeOf(k, box)
+    if (!tube) continue
+    const { a, b, ra, rb, from, to } = tube
     for (let x = 0; x < 3; x++) {
       lo[x] = Math.min(lo[x] ?? 0, from[x] ?? 0)
       hi[x] = Math.max(hi[x] ?? 0, to[x] ?? 0)
     }
-    geometry.set(
-      [a[0] ?? 0, a[1] ?? 0, a[2] ?? 0, ra, b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, rb],
-      8 * count,
-    )
+    geometry.set([a[0], a[1], a[2], ra, b[0], b[1], b[2], rb], 8 * count)
     trees_[count] = tree[k] ?? 0
     segment[count] = k
     count++
@@ -174,6 +241,11 @@ export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
  */
 export class VesselState {
   vessels: Vessels | undefined
+  /**
+   * The colours along the segments of the result's trees; none: each by its tree. New bands for
+   * new colours: the tubes are uploaded again.
+   */
+  bands: Bands | undefined
   /** The names of the trees shown; none: all. */
   shown: string[] | undefined
   opacity = 1
@@ -279,6 +351,8 @@ export function seenVessel(
 
 /** The bytes of a tube on the device (tube.wgsl `Tube`). */
 const TUBE_BYTES = 48
+/** The bytes of a band of colour on the device (tube.wgsl `Band`). */
+const BAND_BYTES = 8
 /** The bytes of the uniforms of tube.wgsl. */
 const UNIFORM_BYTES = 224
 /** The bytes between the uniforms of the draws of a frame (the alignment of an offset). */
@@ -321,19 +395,16 @@ export interface TubeFrame {
 export class TubePass {
   private readonly layout: GPUBindGroupLayout
   private readonly pickLayout: GPUBindGroupLayout
-  /**
-   * The pipelines, made with the first tubes (a 3D view without vessel trees compiles none): the
-   * tubes; the see-through ones' layer over the frame; picks; their depth alone.
-   */
-  private made: Pipelines | undefined
   /** The uniforms of a frame's draws: all of the tubes, and the caps on the clip plane only. */
   private readonly uniforms: GPUBuffer
   private readonly colours: GPUBuffer
   private readonly pickUniforms: GPUBuffer
   private readonly pickGroup: GPUBindGroup
-  private tubes: { buffer: GPUBuffer; count: number; group: GPUBindGroup } | undefined
-  /** The set and centre of the tubes uploaded last (`setTubes`). */
-  private uploaded: { set: TubeSet | undefined; centre: number[] } | undefined
+  private tubes:
+    { buffer: GPUBuffer; bands: GPUBuffer; count: number; group: GPUBindGroup } | undefined
+  /** The set, bands and centre of the tubes uploaded last (`setTubes`). */
+  private uploaded:
+    { set: TubeSet | undefined; bands: Bands | undefined; centre: number[] } | undefined
   /** The opacity of the see-through ones' layer. */
   private readonly layerOpacity: GPUBuffer
   /**
@@ -357,6 +428,8 @@ export class TubePass {
 
   private readonly format: GPUTextureFormat
   private readonly sampleCount: number
+  /** The pipelines this pass has drawn with, by name. */
+  private readonly made = new Map<TubePipeline, GPURenderPipeline>()
 
   /** `boxes`: every tube drawn in its box, no quad (the tests: the quads cover the same). */
   constructor(
@@ -366,28 +439,9 @@ export class TubePass {
     private readonly boxes = false,
   ) {
     // tube.wgsl's `fs` places its rays at the 4 samples of WebGPU's standard pattern
-    if (sampleCount !== 4)
+    if (sampleCount !== TUBE_SAMPLES)
       throw new Error(`the tubes are drawn with 4 samples, not ${String(sampleCount)}`)
-    const vertex = GPUShaderStage.VERTEX
-    const fragment = GPUShaderStage.FRAGMENT
-    this.layout = bindGroupLayout(device, {
-      label: 'tubes',
-      entries: [
-        {
-          binding: 0,
-          visibility: vertex | fragment,
-          buffer: { type: 'uniform', hasDynamicOffset: true },
-        },
-        { binding: 1, visibility: vertex | fragment, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: fragment, buffer: { type: 'uniform' } },
-      ],
-    })
-    this.pickLayout = bindGroupLayout(device, {
-      label: 'tube pick',
-      entries: [
-        { binding: 0, visibility: vertex, buffer: { type: 'uniform', hasDynamicOffset: true } },
-      ],
-    })
+    ;({ tubes: this.layout, pick: this.pickLayout } = tubeLayouts(device))
     this.format = format
     this.sampleCount = sampleCount
     const uniforms = (label: string, size: number) =>
@@ -404,14 +458,27 @@ export class TubePass {
   }
 
   /**
-   * The tubes of `set`, relative to the mesh's `centre`; none: nothing is drawn. The same set
-   * about the same centre as the tubes there: they stay.
+   * The tubes of `set`, relative to the mesh's `centre`, coloured along by `bands`
+   * (`VesselState.bands`); none: nothing is drawn. The same set and bands about the same centre
+   * as the tubes there: they stay.
    */
-  private setTubes(set: TubeSet | undefined, centre: readonly number[]): void {
+  private setTubes(
+    set: TubeSet | undefined,
+    bands: Bands | undefined,
+    centre: readonly number[],
+  ): void {
     const now = this.uploaded
-    if (now && now.set === set && now.centre.every((c, k) => c === centre[k])) return
-    this.uploaded = { set, centre: [...centre] }
+    if (
+      now &&
+      now.set === set &&
+      now.bands === bands &&
+      now.centre.every((c, k) => c === centre[k])
+    ) {
+      return
+    }
+    this.uploaded = { set, bands, centre: [...centre] }
     this.tubes?.buffer.destroy()
+    this.tubes?.bands.destroy()
     this.tubes = undefined
     this.solids.version++
     if (!set || set.count === 0) return
@@ -430,8 +497,13 @@ export class TubePass {
       f[o + 5] = (g[5] ?? 0) - cy
       f[o + 6] = (g[6] ?? 0) - cz
       f[o + 7] = g[7] ?? 0
+      const segment = set.segment[k] ?? 0
       u[o + 8] = set.tree[k] ?? 0
-      u[o + 9] = set.segment[k] ?? 0
+      u[o + 9] = segment
+      // its bands: the first, and how many
+      const first = bands?.first[segment] ?? 0
+      u[o + 10] = first
+      u[o + 11] = (bands?.first[segment + 1] ?? first) - first
     }
     const buffer = this.device.createBuffer({
       label: 'tubes',
@@ -439,6 +511,21 @@ export class TubePass {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.device.queue.writeBuffer(buffer, 0, data)
+    // the bands: where each is, and its colour; one where there are none (a binding is not empty)
+    const m = Math.max(bands?.at.length ?? 0, 1)
+    const banded = new ArrayBuffer(BAND_BYTES * m)
+    const at = new Float32Array(banded)
+    const colour = new Uint32Array(banded)
+    for (let j = 0; j < (bands?.at.length ?? 0); j++) {
+      at[2 * j] = bands?.at[j] ?? 0
+      colour[2 * j + 1] = bands?.colour[j] ?? 0
+    }
+    const bandBuffer = this.device.createBuffer({
+      label: 'tube bands',
+      size: banded.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+    this.device.queue.writeBuffer(bandBuffer, 0, banded)
     const group = this.device.createBindGroup({
       label: 'tubes',
       layout: this.layout,
@@ -446,14 +533,15 @@ export class TubePass {
         { binding: 0, resource: { buffer: this.uniforms, size: UNIFORM_BYTES } },
         { binding: 1, resource: { buffer } },
         { binding: 2, resource: { buffer: this.colours } },
+        { binding: 3, resource: { buffer: bandBuffer } },
       ],
     })
-    this.tubes = { buffer, count: set.count, group }
+    this.tubes = { buffer, bands: bandBuffer, count: set.count, group }
   }
 
   /** The tubes of `state` on the device, relative to the mesh's `centre` (none: no tubes). */
   upload(state: VesselState, centre: readonly number[] | undefined): void {
-    this.setTubes(centre && state.tubes, centre ?? [0, 0, 0])
+    this.setTubes(centre && state.tubes, state.bands, centre ?? [0, 0, 0])
     this.setColours(state.colours())
   }
 
@@ -560,7 +648,7 @@ export class TubePass {
         depthStoreOp: 'store',
       },
     })
-    pass.setPipeline(this.pipelines().opaque)
+    pass.setPipeline(this.pipeline('opaque'))
     pass.setBindGroup(0, tubes.group, [DRAW.layer * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
     pass.end()
@@ -578,12 +666,12 @@ export class TubePass {
     if (!tubes || !this.shown) return
     if (!caps && this.opacity < 1) {
       if (!this.layered || !this.layer) return
-      pass.setPipeline(this.pipelines().composite)
+      pass.setPipeline(this.pipeline('composite'))
       pass.setBindGroup(0, this.layer.group)
       pass.draw(3)
       return
     }
-    pass.setPipeline(caps ? this.pipelines().caps : this.pipelines().opaque)
+    pass.setPipeline(this.pipeline(caps ? 'caps' : 'opaque'))
     pass.setBindGroup(0, tubes.group, [(caps ? DRAW.caps : DRAW.tubes) * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
   }
@@ -597,7 +685,7 @@ export class TubePass {
   encodeDepth(pass: GPURenderPassEncoder): void {
     const tubes = this.tubes
     if (!tubes || !this.shown || this.opacity < 1) return
-    pass.setPipeline(this.pipelines().depth)
+    pass.setPipeline(this.pipeline('depth'))
     pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
     pass.draw(BOX_VERTICES, tubes.count)
   }
@@ -632,7 +720,7 @@ export class TubePass {
     })
     const tubes = this.tubes
     if (tubes && this.shown) {
-      pass.setPipeline(this.pipelines().solids)
+      pass.setPipeline(this.pipeline('solids'))
       pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
       pass.draw(BOX_VERTICES, tubes.count)
     }
@@ -662,7 +750,7 @@ export class TubePass {
       data.set([((x + 0.5) / width) * 2 - 1, 1 - ((y + 0.5) / height) * 2, width, height], o)
     })
     this.device.queue.writeBuffer(this.pickUniforms, 0, data)
-    pass.setPipeline(this.pipelines().pick)
+    pass.setPipeline(this.pipeline('pick'))
     pass.setBindGroup(0, tubes.group, [DRAW.all * UNIFORM_STRIDE])
     pixels.forEach((_, k) => {
       pass.setViewport(k, row, 1, 1, 0, 1)
@@ -674,6 +762,7 @@ export class TubePass {
 
   destroy(): void {
     this.tubes?.buffer.destroy()
+    this.tubes?.bands.destroy()
     this.tubes = undefined
     this.uploaded = undefined
     this.dropLayer()
@@ -705,7 +794,7 @@ export class TubePass {
     const depth = make('tube layer depth', DEPTH_FORMAT)
     const group = this.device.createBindGroup({
       label: 'tube layer',
-      layout: this.pipelines().composite.getBindGroupLayout(0),
+      layout: this.pipeline('composite').getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: colour.createView() },
         { binding: 1, resource: depth.createView() },
@@ -724,97 +813,152 @@ export class TubePass {
     this.layered = false
   }
 
-  /** The pipelines, made the first time they are wanted. */
-  private pipelines(): Pipelines {
-    if (this.made) return this.made
-    const module = shaderModule(this.device, { label: 'tubes', code: shader })
-    const layout = (pick: boolean) =>
-      pipelineLayout(this.device, {
-        bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
-      })
-    const pipeline = (
-      label: string,
-      fragment: GPUFragmentState,
-      depthStencil: Omit<GPUDepthStencilState, 'format'>,
-      samples: number,
-      pick = false,
-    ) =>
-      renderPipeline(this.device, {
-        label,
-        layout: layout(pick),
-        vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
-        fragment,
-        // the far faces of the boxes (an eye inside one still sees its tube), the quads as those
-        primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
-        depthStencil: { format: DEPTH_FORMAT, ...depthStencil },
-        multisample: { count: samples },
-      })
-    const write = { depthWriteEnabled: true, depthCompare: 'less' } as const
-    const opaque = pipeline(
-      'tubes',
-      { module, entryPoint: 'fs', targets: [{ format: this.format, blend: PREMULTIPLIED }] },
-      write,
-      this.sampleCount,
-    )
-    const layer = shaderModule(this.device, { label: 'tube layer', code: layerShader })
-    const composite = renderPipeline(this.device, {
-      label: 'tube layer',
-      layout: 'auto',
-      vertex: { module: layer, entryPoint: 'vs' },
-      fragment: {
-        module: layer,
-        entryPoint: 'fs',
-        targets: [{ format: this.format, blend: PREMULTIPLIED }],
-      },
-      depthStencil: { format: DEPTH_FORMAT, ...write },
-      multisample: { count: this.sampleCount },
-    })
-    const pick = pipeline(
-      'tubes pick',
-      { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
-      write,
-      1,
-      true,
-    )
-    const solids = pipeline(
-      'tubes solids',
-      { module, entryPoint: 'fs_depth', targets: [] },
-      write,
-      1,
-    )
-    // the caps over the cut face's lines, which leave the depth under them as they please:
-    // nothing kept is in front of the plane, and a cap is drawn where its depth is not yet
-    const caps = pipeline(
-      'tube caps',
-      { module, entryPoint: 'fs', targets: [{ format: this.format, blend: PREMULTIPLIED }] },
-      { depthWriteEnabled: true, depthCompare: 'not-equal' },
-      this.sampleCount,
-    )
-    // the depth of the opaque tubes in a pass of the frame's colour, which it leaves as it is
-    const depth = pipeline(
-      'tubes depth',
-      {
-        module,
-        entryPoint: 'fs_depth_covered',
-        targets: [{ format: this.format, writeMask: 0 }],
-      },
-      write,
-      this.sampleCount,
-    )
-    this.made = { opaque, caps, composite, pick, solids, depth }
-    return this.made
+  /**
+   * The pipeline `name`, made the first time it is wanted (a 3D view without vessel trees
+   * compiles none, one drawing them opaque only `opaque`), or ahead (`warmTubes`).
+   */
+  private pipeline(name: TubePipeline): GPURenderPipeline {
+    let made = this.made.get(name)
+    if (!made) {
+      made = renderPipeline(this.device, tubeDescriptor(this.device, this.format, name))
+      this.made.set(name, made)
+    }
+    return made
   }
 }
 
 /** A box which cuts nothing of the trees, relative to the mesh's centre (um). */
 const EVERYWHERE: Box3 = { min: [-1e30, -1e30, -1e30], max: [1e30, 1e30, 1e30] }
 
-/** The pipelines of `TubePass`. */
-interface Pipelines {
-  caps: GPURenderPipeline
-  opaque: GPURenderPipeline
-  composite: GPURenderPipeline
-  pick: GPURenderPipeline
-  solids: GPURenderPipeline
-  depth: GPURenderPipeline
+/**
+ * The pipelines of `TubePass`: the tubes (`opaque`), their caps on a clip plane, the see-through
+ * ones' layer over the frame (`composite`), picks, their depth alone (`solids`) and their depth in
+ * a pass of the frame's colour (`depth`).
+ */
+export type TubePipeline = 'opaque' | 'caps' | 'composite' | 'pick' | 'solids' | 'depth'
+
+/** The bind group layouts of the tubes and of their picks on `device`. */
+function tubeLayouts(device: GPUDevice): { tubes: GPUBindGroupLayout; pick: GPUBindGroupLayout } {
+  const vertex = GPUShaderStage.VERTEX
+  const fragment = GPUShaderStage.FRAGMENT
+  return {
+    tubes: bindGroupLayout(device, {
+      label: 'tubes',
+      entries: [
+        {
+          binding: 0,
+          visibility: vertex | fragment,
+          buffer: { type: 'uniform', hasDynamicOffset: true },
+        },
+        { binding: 1, visibility: vertex | fragment, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: fragment, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: fragment, buffer: { type: 'read-only-storage' } },
+      ],
+    }),
+    pick: bindGroupLayout(device, {
+      label: 'tube pick',
+      entries: [
+        { binding: 0, visibility: vertex, buffer: { type: 'uniform', hasDynamicOffset: true } },
+      ],
+    }),
+  }
+}
+
+/** The descriptor of `TubePass`'s pipeline `name` on `device`, into targets of `format`. */
+function tubeDescriptor(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  name: TubePipeline,
+): GPURenderPipelineDescriptor {
+  const layouts = tubeLayouts(device)
+  const write = { depthWriteEnabled: true, depthCompare: 'less' } as const
+  const blended = [{ format, blend: PREMULTIPLIED }]
+  if (name === 'composite') {
+    const layer = shaderModule(device, { label: 'tube layer', code: layerShader })
+    return {
+      label: 'tube layer',
+      layout: 'auto',
+      vertex: { module: layer, entryPoint: 'vs' },
+      fragment: { module: layer, entryPoint: 'fs', targets: blended },
+      depthStencil: { format: DEPTH_FORMAT, ...write },
+      multisample: { count: TUBE_SAMPLES },
+    }
+  }
+  const module = shaderModule(device, { label: 'tubes', code: shader })
+  const pick = name === 'pick'
+  const [label, fragment, depthStencil, samples]: [
+    string,
+    GPUFragmentState,
+    Omit<GPUDepthStencilState, 'format'>,
+    number,
+  ] =
+    name === 'opaque'
+      ? ['tubes', { module, entryPoint: 'fs', targets: blended }, write, TUBE_SAMPLES]
+      : name === 'pick'
+        ? [
+            'tubes pick',
+            { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
+            write,
+            1,
+          ]
+        : name === 'solids'
+          ? ['tubes solids', { module, entryPoint: 'fs_depth', targets: [] }, write, 1]
+          : name === 'caps'
+            ? // the caps over the cut face's lines, which leave the depth under them as they
+              // please: nothing kept is in front of the plane, and a cap is drawn where its depth
+              // is not yet
+              [
+                'tube caps',
+                { module, entryPoint: 'fs', targets: blended },
+                { depthWriteEnabled: true, depthCompare: 'not-equal' },
+                TUBE_SAMPLES,
+              ]
+            : // the depth of the opaque tubes in a pass of the frame's colour, which it leaves as
+              // it is
+              [
+                'tubes depth',
+                { module, entryPoint: 'fs_depth_covered', targets: [{ format, writeMask: 0 }] },
+                write,
+                TUBE_SAMPLES,
+              ]
+  return {
+    label,
+    layout: pipelineLayout(device, {
+      bindGroupLayouts: pick ? [layouts.tubes, layouts.pick] : [layouts.tubes],
+    }),
+    vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
+    fragment,
+    // the far faces of the boxes (an eye inside one still sees its tube), the quads as those
+    primitive: { topology: 'triangle-list', cullMode: 'front', frontFace: 'ccw' },
+    depthStencil: { format: DEPTH_FORMAT, ...depthStencil },
+    multisample: { count: samples },
+  }
+}
+
+/** The samples the tubes are drawn with (tube.wgsl's `fs` places its rays at the 4 of them). */
+const TUBE_SAMPLES = 4
+
+/**
+ * Compiles `TubePass`'s pipelines `names` into targets of `format` ahead, off the frame's path
+ * (`createRenderPipelineAsync`): the passes take them once made.
+ */
+export async function warmTubes(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  names: readonly TubePipeline[],
+): Promise<void> {
+  await Promise.all(
+    names.map((name) => renderPipelineAsync(device, tubeDescriptor(device, format, name))),
+  )
+}
+
+/** Whether `TubePass`'s pipelines `names` into targets of `format` are made. */
+export function tubesWarm(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  names: readonly TubePipeline[],
+): boolean {
+  return names.every(
+    (name) => madeRenderPipeline(device, tubeDescriptor(device, format, name)) !== undefined,
+  )
 }

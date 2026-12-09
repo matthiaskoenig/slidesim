@@ -84,11 +84,11 @@ const SUPERSCRIPTS: Record<string, string> = { '2': '\u00b2', '3': '\u00b3', '-1
 
 /**
  * The units as shown: `um` is µm, a power a superscript and a product a middle dot (`um/s`
- * µm/s, `mM*um^3` mM·µm³).
+ * µm/s, `mM*um^3` mM·µm³; written with a space, `mM um^3`, mM µm³).
  */
 export function displayUnits(units: string): string {
   return units
-    .replace(/(^|[*/])um\b/g, '$1µm')
+    .replace(/(^|[*/ (])um\b/g, '$1µm')
     .replace(/\^(-1|2|3)\b/g, (_, power: string) => SUPERSCRIPTS[power] ?? `^${power}`)
     .replace(/\*/g, '\u00b7')
 }

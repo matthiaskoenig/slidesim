@@ -2,8 +2,10 @@ import { describe, expect, test } from 'vitest'
 import {
   bindGroupLayout,
   computePipeline,
+  madeRenderPipeline,
   pipelineLayout,
   renderPipeline,
+  renderPipelineAsync,
   shaderModule,
 } from '../src/gpu/compiled'
 
@@ -21,6 +23,7 @@ function fakeDevice(): { device: GPUDevice; made: () => number } {
     createBindGroupLayout: make,
     createPipelineLayout: make,
     createRenderPipeline: make,
+    createRenderPipelineAsync: (descriptor: unknown) => Promise.resolve(make(descriptor)),
     createComputePipeline: make,
   } as unknown as GPUDevice
   return { device, made: () => made }
@@ -94,5 +97,27 @@ describe('the pipelines of the renderers', () => {
     expect(() =>
       computePipeline(device, { layout: 'auto', compute: { module: own, entryPoint: 'main' } }),
     ).toThrow(/not made by compiled\.ts/)
+  })
+
+  test('a_pipeline_made_ahead_is_the_one_asked_for_after', async () => {
+    const { device, made } = fakeDevice()
+    const module = shaderModule(device, { label: 'mesh', code: 'code' })
+    const layout = pipelineLayout(device, {
+      bindGroupLayouts: [bindGroupLayout(device, { label: 'mesh', entries })],
+    })
+    const descriptor: GPURenderPipelineDescriptor = {
+      label: 'mesh',
+      layout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: 'bgra8unorm' }] },
+    }
+    const ahead = renderPipelineAsync(device, descriptor)
+    // asked for twice while it compiles: one compile
+    expect(renderPipelineAsync(device, descriptor)).toBe(ahead)
+    expect(madeRenderPipeline(device, descriptor)).toBeUndefined()
+    const pipeline = await ahead
+    expect(madeRenderPipeline(device, descriptor)).toBe(pipeline)
+    expect(renderPipeline(device, descriptor)).toBe(pipeline)
+    expect(made()).toBe(4)
   })
 })

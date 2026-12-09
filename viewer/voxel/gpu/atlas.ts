@@ -2,6 +2,7 @@
 // level and time, and per (store, image, time) a page table telling the shaders which slot holds
 // which brick (shaders/atlas.wgsl). A brick evicted to make room clears its entry, so the shaders
 // fall back to a coarser level; nothing in the atlas grows with the stores.
+import { bindGroupLayout } from '../../src/gpu/compiled'
 import { BRICK } from '../store/meta'
 import { SlotAllocator, slotLayout } from './slots'
 import atlasCode from './shaders/atlas.wgsl?raw'
@@ -257,7 +258,7 @@ export class Atlas {
 
   /** The bind group layout of group 1 every atlas-sampling pass uses. */
   static layout(device: GPUDevice, visibility: number): GPUBindGroupLayout {
-    return device.createBindGroupLayout({
+    return bindGroupLayout(device, {
       label: 'voxel atlas',
       entries: [
         {

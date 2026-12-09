@@ -2,7 +2,14 @@
 // ray from the near to the far plane (the inverse view-projection), clipped to the grid and the clip
 // box, sampled at the step of the finest level drawn. Composite: front to back, each sample's
 // opacity `opacity * t` per level-0 voxel of path; maximum intensity: the largest value. NaN
-// (no data) adds nothing.
+// (no data) adds nothing. The last step of a ray, cut short by where it ends, is sampled in its
+// middle and adds its opacity for its length: a ray's opacity grows smoothly with its length, with
+// no bands where its count of steps changes. With a depth (`depthMode`: the multisampled depth of
+// the vessels' tubes, drawn before it into the multisampled target this is drawn into) a sample's
+// ray ends at what the sample shows of them (the whole ray where none): no sample of what they
+// hide. Drawn twice, over the samples of the nearest solid of its pixel (`fs`) and over the others
+// (`fs_others`: an outline's, a tube's beside one nearer or beside none; their ray ends at the
+// farthest of them), so that an outline has no halo: each sample has the volume before its own.
 
 struct Volume {
   invViewProj: mat4x4f,
@@ -18,11 +25,14 @@ struct Volume {
   viewport: vec2f,
   mode: u32,
   valueMode: u32,
-  pad: vec2u,
+  // 1: the rays end at `depth`, of the target's size
+  depthMode: u32,
+  pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> volume: Volume;
 @group(0) @binding(1) var colormap: texture_2d<f32>;
+@group(0) @binding(2) var depth: texture_depth_multisampled_2d;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -55,8 +65,65 @@ fn unproject(ndc: vec3f) -> vec3f {
   return h.xyz / h.w;
 }
 
-@fragment
-fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+// What a ray has gathered: composited front to back (premultiplied colour and alpha), or the
+// largest value and its level (maximum intensity).
+struct Gathered {
+  colour: vec3f,
+  alpha: f32,
+  best: f32,
+  level: f32,
+  found: bool,
+}
+
+// Gathers into `g` the ray from `near` along `dir` from `a` to `b`, in steps of the volume's step
+// from `a` (the last cut short at `b`).
+fn gather(near: vec3f, dir: vec3f, a: f32, b: f32, g: ptr<function, Gathered>) {
+  let step = volume.step;
+  let n = min(u32(max(ceil((b - a) / step - 1e-4), 0.0)), 4096u);
+  let perVoxel = step / volume.voxelUm;
+  for (var i = 0u; i < n; i++) {
+    if ((*g).alpha > 0.995) {
+      return;
+    }
+    let first = a + f32(i) * step;
+    let last = min(first + step, b);
+    let s = sampleVoxel(near + dir * (0.5 * (first + last)));
+    if (isNan(s.x)) {
+      continue;
+    }
+    if (volume.mode == 1u) {
+      if (!(*g).found || s.x > (*g).best) {
+        (*g).best = s.x;
+        (*g).level = s.y;
+        (*g).found = true;
+      }
+      continue;
+    }
+    let t = normalized(s.x);
+    let alpha = 1.0 - pow(max(1.0 - volume.opacity * t, 0.0), perVoxel * (last - first) / step);
+    (*g).colour += (1.0 - (*g).alpha) * alpha * colourOf(t);
+    (*g).alpha += (1.0 - (*g).alpha) * alpha;
+  }
+}
+
+// The colour (premultiplied) a ray's gathering shows.
+fn shown(g: Gathered) -> vec4f {
+  if (volume.mode == 1u) {
+    if (!g.found) {
+      return vec4f(0.0);
+    }
+    return vec4f(colourOf(normalized(g.best)), 1.0);
+  }
+  return vec4f(g.colour, g.alpha);
+}
+
+struct Drawn {
+  @location(0) colour: vec4f,
+  @builtin(sample_mask) mask: u32,
+}
+
+// The ray of pixel `frag` over its samples of the nearest solid (`others` false) or over the rest.
+fn ray(frag: vec4f, others: bool) -> Drawn {
   let ndc = vec2f(frag.x / volume.viewport.x * 2.0 - 1.0, 1.0 - frag.y / volume.viewport.y * 2.0);
   let near = unproject(vec3f(ndc, 0.0));
   let far = unproject(vec3f(ndc, 1.0));
@@ -74,44 +141,67 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   if (tmax <= tmin) {
     discard;
   }
-  let step = volume.step;
-  let n = min(u32(ceil((tmax - tmin) / step - 1e-4)), 4096u);
-  let perVoxel = step / volume.voxelUm;
-  var colour = vec3f(0.0);
-  var alpha = 0.0;
-  var best = -3.4e38;
-  var bestLevel = -1.0;
-  var found = false;
-  for (var i = 0u; i < n; i++) {
-    let p = near + dir * (tmin + (f32(i) + 0.5) * step);
-    let s = sampleVoxel(p);
-    if (isNan(s.x)) {
-      continue;
+  var mask = 0xffffffffu;
+  var end = tmax;
+  if (volume.depthMode == 1u) {
+    // where each sample's ray ends: the solid it shows, else the ray's end
+    let samples = min(textureNumSamples(depth), 32u);
+    var nearest = tmax;
+    for (var k = 0u; k < samples; k++) {
+      nearest = min(nearest, endOf(frag, ndc, near, dir, k, tmin, tmax));
     }
-    if (volume.mode == 1u) {
-      if (!found || s.x > best) {
-        best = s.x;
-        bestLevel = s.y;
-        found = true;
+    // the samples of the nearest (to a part in 1e5 of the ray), and the others' farthest
+    let tolerance = 1e-5 * (tmax - tmin) + 1e-6;
+    var nearestMask = 0u;
+    var farthest = nearest;
+    for (var k = 0u; k < samples; k++) {
+      let e = endOf(frag, ndc, near, dir, k, tmin, tmax);
+      if (e <= nearest + tolerance) {
+        nearestMask |= 1u << k;
+      } else {
+        farthest = max(farthest, e);
       }
-      continue;
     }
-    let t = normalized(s.x);
-    let a = 1.0 - pow(max(1.0 - volume.opacity * t, 0.0), perVoxel);
-    colour += (1.0 - alpha) * a * colourOf(t);
-    alpha += (1.0 - alpha) * a;
-    if (alpha > 0.995) {
-      break;
+    let all = select((1u << samples) - 1u, 0xffffffffu, samples >= 32u);
+    if (others) {
+      mask = all & ~nearestMask;
+      end = farthest;
+    } else {
+      mask = nearestMask;
+      end = nearest;
+    }
+    if (mask == 0u) {
+      discard;
     }
   }
+  var g = Gathered(vec3f(0.0), 0.0, -3.4e38, -1.0, false);
+  gather(near, dir, tmin, end, &g);
   if (volume.mode == 1u) {
-    if (!found) {
+    if (!g.found) {
       discard;
     }
     if (volume.valueMode == 1u) {
-      return vec4f(best, bestLevel, 0.0, 1.0);
+      return Drawn(vec4f(g.best, g.level, 0.0, 1.0), mask);
     }
-    return vec4f(colourOf(normalized(best)), 1.0);
   }
-  return vec4f(colour, alpha);
+  return Drawn(shown(g), mask);
+}
+
+// Where the ray of sample `k` of pixel `frag` ends: at the solid it shows, else at `tmax`.
+fn endOf(frag: vec4f, ndc: vec2f, near: vec3f, dir: vec3f, k: u32, tmin: f32, tmax: f32) -> f32 {
+  let d = textureLoad(depth, vec2i(frag.xy), k);
+  if (d >= 1.0) {
+    return tmax;
+  }
+  return clamp(dot(unproject(vec3f(ndc, d)) - near, dir), tmin, tmax);
+}
+
+@fragment
+fn fs(@builtin(position) frag: vec4f) -> Drawn {
+  return ray(frag, false);
+}
+
+@fragment
+fn fs_others(@builtin(position) frag: vec4f) -> Drawn {
+  return ray(frag, true);
 }

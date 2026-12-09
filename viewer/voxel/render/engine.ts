@@ -22,11 +22,14 @@ import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } fro
 import { Atlas, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
-import { ISO_DEPTH, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
+import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
 import { multiply, orthoForView, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
-import { VesselPass } from '../gpu/vessel-pass'
-import { VolumePass } from '../gpu/volume-pass'
+import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
+import { VesselTubes } from '../gpu/vessel-tubes'
+import { Kept } from './kept'
+import { warmTubes } from '../../src/gpu3d/tubes'
+import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
 import { imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import { openVoxelStore, type VoxelStore } from '../store/open'
 
@@ -50,8 +53,62 @@ export interface PanelView {
   iso?: { levels: number[] }
   /** The flow of the store's velocity: lines from seeds on the slice plane, arrows on a slice. */
   flow?: { lines: boolean; arrows: boolean; range: [number, number] }
-  /** The cutaway: the box kept of the volume and the iso-surfaces, um. */
+  /** The cutaway: the box kept of the volume, the iso-surfaces and the tubes, um. */
   clip?: { min: Vec3; max: Vec3 }
+  /**
+   * The vessels of a volume or iso view (none: not drawn): as tubes of their radii or as lines,
+   * coloured by their lumen concentration of the image (where the store has it) or by tree.
+   */
+  vessels?: { style: 'tubes' | 'lines'; colour: 'lumen' | 'tree' }
+  /**
+   * Playback's levels: the view draws this many levels coarser than at rest (none: 0, no coarser
+   * than the image's coarsest), and wants no finer bricks.
+   */
+  coarser?: number
+}
+
+/** A read: its promise, and once it has ended its data (none where it failed). */
+interface Read<T> {
+  promise: Promise<T>
+  ended: boolean
+  data?: { value: T }
+}
+
+/** `promise` as a read whose end is known at once once it has ended. */
+function read<T>(promise: Promise<T>): Read<T> {
+  const r: Read<T> = { promise, ended: false }
+  promise.then(
+    (value) => {
+      r.ended = true
+      r.data = { value }
+    },
+    () => {
+      r.ended = true
+    },
+  )
+  return r
+}
+
+/** The bricks a frame wants, in the order they load (`VoxelEngine.#order`). */
+interface Wants {
+  /** As many as the atlas holds, their ids and their tables' keys. */
+  fit: BrickKey[]
+  fitIds: Set<string>
+  tableKeys: string[]
+  /** The ids of those past what the atlas holds. */
+  cut: Set<string>
+  /** The tables the panels draw now. */
+  now: Set<string>
+}
+
+/** How playback loads (`VoxelEngine.playback`). */
+export interface PlaybackPlan {
+  /** The levels coarser than at rest the panels draw while playing. */
+  coarser: number
+  /** The output times loaded ahead of the one shown. */
+  ahead: number
+  /** The atlas has room for the next time at that level (else it is shown in part). */
+  fits: boolean
 }
 
 /** The velocity's properties, x, y and z. */
@@ -62,6 +119,8 @@ export interface EngineStats {
   frameMs: number[]
   /** The times of the last bricks from their request to their arrival, ms. */
   brickMs: number[]
+  /** The bricks a second the loading delivers at most (measured while it is busy). */
+  brickRate: number | undefined
   /** When the first frame with a brick resident drew, ms after the engine was made. */
   firstPicture: number | undefined
   /** The bytes of the atlas on the GPU. */
@@ -72,8 +131,10 @@ export interface EngineStats {
   loading: number
   /** Frames drawn. */
   frames: number
-  /** Vessel pieces drawn in the last frame. */
+  /** Vessel pieces drawn in the last frame (of the panel which drew the most), as tubes or lines. */
   vessels: number
+  /** The tubes they were drawn as (a tube per run of pieces along a straight vessel). */
+  tubes: number
   failed: number
   /** Why the last brick failed. */
   lastFailure: string
@@ -94,10 +155,18 @@ interface PanelGpu {
   canvas: HTMLCanvasElement
   slice: SlicePass
   volume: VolumePass
+  /** The vessels as lines (and how many of them reach into the grid), and as tubes (made at the
+   * panel's first tubes, kept as its views change). */
   vessels: VesselPass
+  linesWithin: number
+  tubes?: VesselTubes
+  /** What the vessels were last set of (their key), and the key being read. */
   vesselsKey: string
-  /** The vessels' colours being read (their key). */
   vesselsPending: string
+  /** Something of this panel alone changed (its vessels): it draws again. */
+  stale: boolean
+  /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
+  drawn: { pieces: number; tubes: number }
   last: string
   /** The finest level the panel draws now (its note). */
   level: number
@@ -115,8 +184,11 @@ interface PanelGpu {
   isoShown: boolean
   /** Why the iso-surfaces are not whole, where they are not. */
   isoNote: string
-  /** The depth of the iso view, the canvas's size. */
-  depth?: GPUTexture
+  /**
+   * The multisampled colour and depth of the iso view, and of the volume view's tubes, the
+   * canvas's size (`ISO_SAMPLES` samples, resolved into the canvas).
+   */
+  targets?: { colour: GPUTexture; depth: GPUTexture }
   /** The flow lines and the arrows, made at the panel's first flow. */
   flowLines?: FlowLines
   arrows?: Arrows
@@ -135,15 +207,52 @@ const ARROW_PX = 28
 /** The most bricks of the level an iso view builds its surfaces at. */
 const ISO_BRICKS = 160
 
-/** The lumen values of the vessels kept (store, field and time each). */
-const VESSEL_VALUES_KEPT = 16
+/** The lumen values of the vessels kept (store, field and time each): playback's times ahead too. */
+const VESSEL_VALUES_KEPT = 40
 /** The frames a page table not wanted is kept (about 2 s at 60 frames a second). */
 const TABLE_FRAMES_KEPT = 120
 
 /** How long after the camera's last change it counts as moving, ms. */
 const MOVING_MS = 250
-/** The levels a moving volume draws coarser than at rest. */
-const MOVING_LEVELS = 2
+/** The views' wanted bricks kept (`VoxelEngine.#wanted`): the views of a frame and of its times ahead. */
+const WANTED_KEPT = 256
+
+/** The frames after the first drawn by which the tubes are drawn, whatever arrived (1 s at 60 Hz). */
+const TUBES_AFTER_FRAMES = 60
+
+/** The tubes' pipelines the voxel viewer draws with: opaque tubes only (no caps, picks, layer). */
+const TUBE_PIPELINES = ['opaque'] as const
+
+/** The levels a moving volume draws coarser than at rest; playback draws at most as many. */
+export const MOVING_LEVELS = 2
+
+/**
+ * Playback's margins on the measured brick rate: a time's bricks at the speed take at most this
+ * much of it (a finer level than the one playing only within the stricter one, so that the level
+ * does not flip at the margin).
+ */
+const PLAY_RATE_SHARE = 0.8
+const PLAY_FINER_SHARE = 0.6
+
+/**
+ * The bricks `keys` of a view of `image` drawn at level `finest`, played `coarser` levels coarser:
+ * each image's from `coarser` levels above `finest` on (at most its coarsest), and the level the
+ * view draws.
+ */
+function coarsened(
+  keys: BrickKey[],
+  finest: number,
+  image: string,
+  coarser: number,
+): { keys: BrickKey[]; finest: number } {
+  const floor = finest + coarser
+  const coarsest = new Map<string, number>()
+  for (const k of keys) coarsest.set(k.image, Math.max(coarsest.get(k.image) ?? 0, k.level))
+  return {
+    keys: keys.filter((k) => k.level >= Math.min(floor, coarsest.get(k.image) ?? floor)),
+    finest: Math.min(floor, coarsest.get(image) ?? floor),
+  }
+}
 
 /** The grid's box, um. */
 export function gridBox(meta: VoxelMeta): Box3 {
@@ -168,9 +277,9 @@ export class VoxelEngine {
   /** The ids of the bricks arrived but not yet uploaded: not requested again meanwhile. */
   readonly #arrivedIds = new Set<string>()
   readonly #panels = new Map<number, PanelGpu>()
-  readonly #vessels = new Map<number, Promise<Vessels | undefined>>()
+  readonly #vessels = new Map<number, Read<Vessels | undefined>>()
   /** The lumen values of the vessels per store, field and time: the last few, as promises. */
-  readonly #vesselValues = new Map<string, Promise<Float32Array | undefined>>()
+  readonly #vesselValues = new Kept<Read<Float32Array | undefined>>(VESSEL_VALUES_KEPT)
   readonly #format: GPUTextureFormat
   #frames = 0
   readonly #frameMs: number[] = []
@@ -185,6 +294,33 @@ export class VoxelEngine {
   #lastFailure = ''
   #deviceLost: string | undefined
   #iso: { level: number; ms: number; key: string } | undefined
+  /**
+   * The bricks each view wants, by the view and its canvas's size (`#wanted`: a view's do not
+   * change while it does), the last few; and the order of the last frame's (`#order`), by its
+   * views'.
+   */
+  readonly #wantedOf = new Map<string, { keys: BrickKey[]; finest: number; key: string }>()
+  #wants: (Wants & { key: string }) | undefined
+  /** The requests the scheduler runs at once. */
+  readonly #maxInFlight: number
+  /** The bricks the last frame wanted but left out, past what the atlas holds. */
+  #cutIds = new Set<string>()
+  /**
+   * The tubes may be drawn: once the first picture is drawn without them (their runs are worked
+   * out on the CPU after it), or no picture of bricks comes, or a while after the first frame.
+   */
+  #tubesOpen = false
+  /** The frame that drew first. */
+  #firstDrawn: number | undefined
+
+  #openTubes(): void {
+    if (this.#tubesOpen) return
+    this.#tubesOpen = true
+    this.#dirty = true
+  }
+
+  /** The pipelines of the tubes and of the volume over them are made (`#warm`). */
+  #tubesWarm = false
   #flow: { level: number; ms: number; key: string; vertices: number } | undefined
 
   private constructor(device: GPUDevice, atlas: Atlas) {
@@ -195,6 +331,7 @@ export class VoxelEngine {
     })
     this.#format = navigator.gpu.getPreferredCanvasFormat()
     this.#pool = new DecodePool()
+    this.#maxInFlight = 2 * this.#pool.size + 2
     this.#scheduler = new BrickScheduler({
       load: (k, signal) => {
         const start = performance.now()
@@ -204,12 +341,12 @@ export class VoxelEngine {
           return data
         })
       },
-      maxInFlight: 2 * this.#pool.size + 2,
-      resident: (id) => this.#resident(id),
+      maxInFlight: this.#maxInFlight,
+      resident: (id, k) => this.#resident(id, k),
       onBrick: (k, data) => {
+        // drawn once uploaded, where a panel shows it
         this.#arrived.push({ k, data })
         this.#arrivedIds.add(brickId(k))
-        this.#dirty = true
       },
       onFailed: (_k, error) => {
         this.#failed++
@@ -220,7 +357,28 @@ export class VoxelEngine {
 
   static async create(budgetBytes: number): Promise<VoxelEngine> {
     const device = await shareDevice()
-    return new VoxelEngine(device, await Atlas.create(device, budgetBytes))
+    const engine = new VoxelEngine(device, await Atlas.create(device, budgetBytes))
+    engine.#warm()
+    return engine
+  }
+
+  /**
+   * Compiles the pipelines of the tubes and of the volume over them ahead, while the stores open:
+   * off the first picture's path. The panels draw without tubes until they are made.
+   */
+  #warm(): void {
+    Promise.all([
+      warmTubes(this.device, this.#format, TUBE_PIPELINES),
+      VolumePass.warm(this.device, this.#format),
+    ]).then(
+      () => {
+        this.#tubesWarm = true
+        this.#dirty = true
+      },
+      (error: unknown) => {
+        this.#lastFailure = `the tubes' pipelines: ${String(error)}`
+      },
+    )
   }
 
   async addStore(source: string | FileSystemDirectoryHandle): Promise<number> {
@@ -236,16 +394,22 @@ export class VoxelEngine {
 
   stats(): EngineStats {
     let vessels = 0
-    for (const p of this.#panels.values()) vessels = Math.max(vessels, p.vessels.count)
+    let tubes = 0
+    for (const p of this.#panels.values()) {
+      vessels = Math.max(vessels, p.drawn.pieces)
+      tubes = Math.max(tubes, p.drawn.tubes)
+    }
     return {
       frameMs: [...this.#frameMs],
       brickMs: [...this.#brickMs],
+      brickRate: this.#scheduler.rate,
       firstPicture: this.#firstPicture,
       atlasBytes: this.atlas.bytes,
       resident: this.atlas.used,
       loading: this.#scheduler.loading + this.#arrived.length,
       frames: this.#frames,
       vessels,
+      tubes,
       failed: this.#failed,
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
@@ -310,6 +474,9 @@ export class VoxelEngine {
       vessels: new VesselPass(this.device, this.#format),
       vesselsKey: '',
       vesselsPending: '',
+      stale: false,
+      linesWithin: 0,
+      drawn: { pieces: 0, tubes: 0 },
       last: '',
       level: 0,
       cameraKey: '',
@@ -329,8 +496,9 @@ export class VoxelEngine {
     p.slice.destroy()
     p.volume.destroy()
     p.vessels.destroy()
+    p.tubes?.destroy()
     p.iso?.destroy()
-    p.depth?.destroy()
+    this.#dropTargets(p)
     p.flowLines?.destroy()
     p.arrows?.destroy()
     this.#panels.delete(id)
@@ -368,18 +536,34 @@ export class VoxelEngine {
     return table
   }
 
-  #resident(id: string): boolean {
+  #resident(id: string, k: BrickKey): boolean {
     if (this.#arrivedIds.has(id)) return true
-    // `brickId`: store/image/level/time/x,y,z; the tables are keyed store/image/time
-    const [store, image, level, time, xyz] = id.split('/')
-    const table = this.#tables.get(`${store ?? ''}/${image ?? ''}/${time ?? ''}`)
-    if (!table) return false
-    const brick = (xyz ?? '').split(',').map(Number) as [number, number, number]
-    return this.atlas.has(table, Number(level), brick)
+    const table = this.#tables.get(this.#tableKey(k.store, k.image, k.time))
+    return table !== undefined && this.atlas.has(table, k.level, [k.x, k.y, k.z])
   }
 
   /** The bricks panel `view` wants (`width` x `height` px), and the level it draws. */
-  #wanted(view: PanelView, width: number, height: number): { keys: BrickKey[]; finest: number } {
+  #wanted(
+    view: PanelView,
+    width: number,
+    height: number,
+  ): { keys: BrickKey[]; finest: number; key: string } {
+    const key = JSON.stringify([view, width, height])
+    let found = this.#wantedOf.get(key)
+    if (!found) {
+      found = { ...this.#wantedNow(view, width, height), key }
+      // a store not open yet wants nothing yet
+      if (this.stores[view.store]) this.#wantedOf.set(key, found)
+      if (this.#wantedOf.size > WANTED_KEPT) {
+        const oldest = this.#wantedOf.keys().next().value
+        if (oldest !== undefined) this.#wantedOf.delete(oldest)
+      }
+    }
+    return found
+  }
+
+  /** `#wanted`, made. */
+  #wantedNow(view: PanelView, width: number, height: number): { keys: BrickKey[]; finest: number } {
     const store = this.stores[view.store]
     if (!store) return { keys: [], finest: 0 }
     const meta = store.meta
@@ -447,6 +631,7 @@ export class VoxelEngine {
       if (!Number.isFinite(finest)) finest = 0
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
+    if (view.coarser) ({ keys, finest } = coarsened(keys, finest, view.image, view.coarser))
     if (view.flow && (view.flow.lines || view.flow.arrows)) {
       for (const name of VELOCITY_IMAGES) {
         if (!imageOf(meta, name)) continue
@@ -609,69 +794,303 @@ export class VoxelEngine {
     }
     const box = gridBox(store.meta)
     const aspect = width / Math.max(1, height)
-    const orbit = view.orbit ?? defaultOrbit(box, aspect)
+    const orbit = this.#orbitOf(store.meta, view, width, height)
     return multiply(projMatrix(orbit, aspect, box), viewMatrix(orbit))
   }
 
-  /** One frame of the panels `views` (by id): wants, uploads, draws. */
-  frame(views: Map<number, PanelView>, prefetch: Map<number, PanelView>): void {
-    this.#frames++
-    const frameStart = performance.now()
-    let drew = false
-    let anyMoving = false
-    const wanted: BrickKey[] = []
-    const levels = new Map<number, number>()
+  /** The camera of a 3D view of `view` on a canvas of `width` x `height`. */
+  #orbitOf(meta: VoxelMeta, view: PanelView, width: number, height: number): Orbit {
+    return view.orbit ?? defaultOrbit(gridBox(meta), width / Math.max(1, height))
+  }
+
+  /**
+   * Where the point `p` (um) lies in panel `id`'s canvas drawn with `view`, CSS px from its top
+   * left; none behind the eye.
+   */
+  screenOf(id: number, view: PanelView, p: Vec3): [number, number] | undefined {
+    const canvas = this.#panels.get(id)?.canvas
+    const m = canvas && this.viewProj(view, canvas.width, canvas.height)
+    if (!canvas || !m) return undefined
+    const clip = [0, 1, 2, 3].map(
+      (r) =>
+        (m[r] ?? 0) * p[0] + (m[4 + r] ?? 0) * p[1] + (m[8 + r] ?? 0) * p[2] + (m[12 + r] ?? 0),
+    )
+    const w = clip[3] ?? 0
+    if (w <= 0) return undefined
+    return [
+      (((clip[0] ?? 0) / w + 1) / 2) * canvas.clientWidth,
+      ((1 - (clip[1] ?? 0) / w) / 2) * canvas.clientHeight,
+    ]
+  }
+
+  /**
+   * Whether every brick panels `views` (by id) want has arrived on the GPU (or is absent from the
+   * store, or failed, or was left out of the last frame's wants as more than the atlas holds:
+   * nothing to wait for), and the vessels' lumen values they are coloured by: a time playback can
+   * step to. A panel not attached yet has nothing drawn: not ready.
+   */
+  ready(views: Map<number, PanelView>): boolean {
+    for (const [id, view] of views) {
+      const p = this.#panels.get(id)
+      if (!p) return false
+      for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+        const brick = brickId(k)
+        if (this.#awaited(k, brick) === 'missing') return false
+      }
+      const lumen = view.vessels?.colour === 'lumen' && view.view !== 'slice'
+      const meta = this.stores[view.store]?.meta
+      const field = meta !== undefined && imageOf(meta, view.image)?.kind === 'field'
+      if (
+        lumen &&
+        field &&
+        !(this.#vesselValues.get(this.#lumenKey(view), this.#frames)?.ended ?? false)
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /** The bricks panels `views` (by id) want that the last frame left out (the atlas is full). */
+  cut(views: Map<number, PanelView>): number {
+    let n = 0
     for (const [id, view] of views) {
       const p = this.#panels.get(id)
       if (!p) continue
-      const { keys, finest } = this.#wanted(view, p.canvas.width, p.canvas.height)
-      levels.set(id, finest)
-      wanted.push(...keys)
+      for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+        if (this.#awaited(k, brickId(k)) === 'cut') n++
+      }
     }
-    // the next time's coarse bricks after everything shown now
-    for (const [id, view] of prefetch) {
+    return n
+  }
+
+  /** Brick `k` (`id`): on the GPU, nothing to wait for, left out by the last frame, or missing. */
+  #awaited(k: BrickKey, id: string): 'there' | 'cut' | 'missing' {
+    if (this.#scheduler.absent.has(id) || this.#scheduler.failed.has(id)) return 'there'
+    const table = this.#tables.get(this.#tableKey(k.store, k.image, k.time))
+    if (table && this.atlas.has(table, k.level, [k.x, k.y, k.z])) return 'there'
+    return this.#cutIds.has(id) ? 'cut' : 'missing'
+  }
+
+  /**
+   * How playing the panels at `speed` output times a second loads, `shown` their views of the time
+   * shown (as drawn) and `times` their views at rest of the next times, nearest first:
+   *
+   * - the levels coarser than at rest the next times are loaded at: the least of 0 to
+   *   `MOVING_LEVELS` at which the measured rate delivers the bricks of the costliest of those
+   *   times (of the images over time: a property's are read once) within a step, by a margin
+   *   (finer than `current`, the level playing, only by a stricter one); before the rate is
+   *   measured, 0 where a time's bricks are fewer than the requests run at once, else
+   *   `MOVING_LEVELS`;
+   * - coarser still where the atlas, after what it holds before the next time (the time shown, the
+   *   panels' properties, the flow's and the lines'), has no room for one time of them (`fits`:
+   *   not even at the coarsest);
+   * - the times loaded ahead, `ahead` as far as that room holds them.
+   */
+  playback(
+    shown: Map<number, PanelView>,
+    times: Map<number, PanelView>[],
+    speed: number,
+    current: number,
+    ahead: number,
+  ): PlaybackPlan {
+    /** Every brick ranked before the next time's: the time shown's, and every property's. */
+    const before = new Set<string>()
+    for (const [id, view] of shown) {
       const p = this.#panels.get(id)
       if (!p) continue
-      wanted.push(...this.#wanted(view, p.canvas.width, p.canvas.height).keys.slice(0, 64))
+      for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys)
+        before.add(brickId(k))
     }
-    const unique = new Map(wanted.map((k) => [brickId(k), k]))
-    // every panel's coarsest bricks before any panel's finer ones (a stable sort keeps each
-    // level's order: the panels in turn, nearest first), then the next time's
-    const shown = [...unique.values()]
-    const order = new Map(shown.map((k, i) => [k, i]))
-    // the bricks of the tables shown now (a property's at time 0 whatever the time) first
+    /** Per time, its panels' bricks of the images over time at rest and the level each draws. */
+    const atRest = times.map((views) =>
+      [...views].flatMap(([id, view]) => {
+        const p = this.#panels.get(id)
+        const meta = this.stores[view.store]?.meta
+        if (!p || !meta) return []
+        const { keys, finest } = this.#wanted(view, p.canvas.width, p.canvas.height)
+        const fields: BrickKey[] = []
+        for (const k of keys) {
+          if (imageOf(meta, k.image)?.kind === 'field') fields.push(k)
+          else before.add(brickId(k))
+        }
+        return [{ keys: fields, finest, image: view.image }]
+      }),
+    )
+    const room = Math.floor(0.9 * this.atlas.slots) - before.size
+    /** The bricks of the costliest time at `coarser` levels coarser than at rest. */
+    const perTime = (coarser: number): number =>
+      Math.max(
+        0,
+        ...atRest.map((panels) => {
+          const ids = new Set<string>()
+          for (const { keys, finest, image } of panels) {
+            for (const k of coarsened(keys, finest, image, coarser).keys) ids.add(brickId(k))
+          }
+          return ids.size
+        }),
+      )
+    const rate = this.#scheduler.rate
+    let coarser = MOVING_LEVELS
+    if (rate === undefined) {
+      if (perTime(0) < this.#maxInFlight) coarser = 0
+    } else {
+      for (let d = 0; d < MOVING_LEVELS; d++) {
+        const share = d < current ? PLAY_FINER_SHARE : PLAY_RATE_SHARE
+        if (perTime(d) * speed <= share * rate) {
+          coarser = d
+          break
+        }
+      }
+    }
+    let n = perTime(coarser)
+    while (n > room && coarser < MAX_LEVELS) {
+      // a level past every image's coarsest holds no fewer
+      const fewer = perTime(coarser + 1)
+      if (fewer >= n) break
+      coarser++
+      n = fewer
+    }
+    return {
+      coarser,
+      ahead: Math.max(1, Math.min(ahead, Math.floor(room / Math.max(1, n)))),
+      fits: n <= room,
+    }
+  }
+
+  /**
+   * The bricks panels `views` and the times `ahead` want, in the order they are loaded: those of
+   * the times shown now first (a property's of a panel too: at time 0 whatever the time), then
+   * the other properties' (the flow's: read once), then those of each time ahead in turn; within
+   * each, every panel's coarsest bricks before any panel's finer ones (a stable sort keeps each
+   * level's order: the panels in turn, nearest first). Never more than the atlas holds (with room
+   * to turn over): the finest and the later times' bricks past it wait (`cut`), coarser levels
+   * standing in for them.
+   */
+  #order(views: Map<number, PanelView>, ahead: Map<number, PanelView>[]): Wants {
+    const wanted: BrickKey[] = []
+    /** The tables the panels draw now: their own, their lines', the flow's. */
     const now = new Set<string>()
-    for (const v of views.values()) {
-      const meta = this.stores[v.store]?.meta
-      const t = meta && imageOf(meta, v.image)?.kind === 'property' ? 0 : v.time
-      now.add(this.#tableKey(v.store, v.image, t))
+    for (const [id, view] of views) {
+      const p = this.#panels.get(id)
+      if (!p) continue
+      for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+        wanted.push(k)
+        now.add(this.#tableKey(k.store, k.image, k.time))
+      }
     }
-    const rank = (k: BrickKey) => (now.has(this.#tableKey(k.store, k.image, k.time)) ? 0 : 1)
+    for (const vs of ahead) {
+      for (const [id, view] of vs) {
+        const p = this.#panels.get(id)
+        if (p) wanted.push(...this.#wanted(view, p.canvas.width, p.canvas.height).keys)
+      }
+    }
+    const shown = [...new Map(wanted.map((k) => [brickId(k), k])).values()]
+    const order = new Map(shown.map((k, i) => [k, i]))
+    const timeRanks = new Map<string, number>()
+    const propertyTables = new Set<string>()
+    const ranked = (vs: Map<number, PanelView>, rank: number) => {
+      for (const v of vs.values()) {
+        const at = `${String(v.store)}/${String(v.time)}`
+        timeRanks.set(at, Math.min(timeRanks.get(at) ?? rank, rank))
+        const meta = this.stores[v.store]?.meta
+        if (meta && imageOf(meta, v.image)?.kind === 'property')
+          propertyTables.add(this.#tableKey(v.store, v.image, 0))
+      }
+    }
+    ranked(views, 0)
+    ahead.forEach((next, j) => {
+      ranked(next, j + 2)
+    })
+    const ranks = new Map<BrickKey, number>()
+    for (const k of shown) {
+      const meta = this.stores[k.store]?.meta
+      const property = meta && imageOf(meta, k.image)?.kind === 'property'
+      ranks.set(
+        k,
+        property
+          ? propertyTables.has(this.#tableKey(k.store, k.image, 0))
+            ? 0
+            : 1
+          : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
+      )
+    }
     shown.sort((a, b) => {
-      const pa = rank(a)
-      const pb = rank(b)
+      const pa = ranks.get(a) ?? 0
+      const pb = ranks.get(b) ?? 0
       if (pa !== pb) return pa - pb
       if (a.level !== b.level) return b.level - a.level
       return (order.get(a) ?? 0) - (order.get(b) ?? 0)
     })
-    // never more than the atlas holds (with room to turn over): the finest and the next time's
-    // bricks past it wait; coarser levels stand in for them
     const fit = shown.slice(0, Math.max(1, Math.floor(0.9 * this.atlas.slots)))
-    this.#scheduler.want(fit)
+    return {
+      fit,
+      fitIds: new Set(fit.map(brickId)),
+      tableKeys: fit.map((k) => this.#tableKey(k.store, k.image, k.time)),
+      cut: new Set(shown.slice(fit.length).map(brickId)),
+      now,
+    }
+  }
+
+  /**
+   * One frame of the panels `views` (by id): wants, uploads, draws. `ahead`: the views of the
+   * times to load next (by id, nearest first), wanted after everything shown now; `playing`: the
+   * uploads take a moving camera's budget, so that the steps' frames stay smooth.
+   */
+  frame(
+    views: Map<number, PanelView>,
+    ahead: Map<number, PanelView>[] = [],
+    { playing = false }: { playing?: boolean } = {},
+  ): void {
+    this.#frames++
+    const frameStart = performance.now()
+    // the tubes at the latest a while after the first frame drawn, whatever it showed
+    if (this.#firstDrawn !== undefined && this.#frames - this.#firstDrawn >= TUBES_AFTER_FRAMES) {
+      this.#openTubes()
+    }
+    let drew = false
+    let anyMoving = false
+    const levels = new Map<number, number>()
+    const keyParts: string[] = [String(this.atlas.slots), String(ahead.length)]
+    for (const [id, view] of views) {
+      const p = this.#panels.get(id)
+      if (!p) continue
+      const { finest, key } = this.#wanted(view, p.canvas.width, p.canvas.height)
+      levels.set(id, finest)
+      keyParts.push(key)
+    }
+    for (const next of ahead) {
+      keyParts.push('|')
+      for (const [id, view] of next) {
+        const p = this.#panels.get(id)
+        if (!p) continue
+        keyParts.push(this.#wanted(view, p.canvas.width, p.canvas.height).key)
+        // the vessels' lumen values of the times ahead too, read meanwhile
+        if (view.vessels?.colour === 'lumen' && view.view !== 'slice') this.#lumenOf(view)
+      }
+    }
+    // the bricks wanted and their order are made again only where a view changed (a step, the
+    // camera, a panel), not every frame
+    const key = keyParts.join('\n')
+    if (this.#wants?.key !== key) {
+      this.#wants = { key, ...this.#order(views, ahead) }
+      this.#scheduler.want(this.#wants.fit)
+      this.#cutIds = this.#wants.cut
+    }
+    const { fit, fitIds, tableKeys, now } = this.#wants
     // the bricks wanted now are drawn now: they keep their slots, also against this frame's
     // uploads; their tables are in use
-    const fitIds = new Set<string>()
-    for (const k of fit) {
-      fitIds.add(brickId(k))
-      const key = this.#tableKey(k.store, k.image, k.time)
-      this.#tableFrame.set(key, this.#frames)
-      const table = this.#tables.get(key)
+    fit.forEach((k, i) => {
+      const tableKey = tableKeys[i] ?? ''
+      this.#tableFrame.set(tableKey, this.#frames)
+      const table = this.#tables.get(tableKey)
       if (table) this.atlas.touch(table, k.level, [k.x, k.y, k.z], this.#frames)
-    }
-    // uploads within about 6 ms while a camera moves (the frame stays smooth), 14 ms at rest; an
+    })
+    // uploads within about 6 ms while a camera moves or playback plays (the frame stays smooth),
+    // 14 ms at rest; an
     // arrival no longer wanted is dropped
     const start = performance.now()
-    const uploadMs = this.#moving ? 6 : 14
+    const uploadMs = this.#moving || playing ? 6 : 14
     while (this.#arrived.length > 0 && performance.now() - start < uploadMs) {
       const next = this.#arrived.shift()
       if (!next) break
@@ -692,7 +1111,8 @@ export class VoxelEngine {
         this.#arrivedIds.add(brickId(next.k))
         break
       }
-      this.#dirty = true
+      // the panels draw again for a brick of what they show, not for one of a time ahead
+      if (now.has(table.key)) this.#dirty = true
     }
     // the tables of the views mark themselves used too (their bricks may all be absent)
     for (const v of views.values()) {
@@ -722,22 +1142,31 @@ export class VoxelEngine {
       }
       const moving = now < p.movingUntil
       if (moving) anyMoving = true
-      const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving])
-      if (!this.#dirty && key === p.last) continue
+      const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving, playing])
+      if (!this.#dirty && !p.stale && key === p.last) continue
+      p.stale = false
       p.last = key
-      this.#draw(p, view, finest, moving)
+      this.#draw(p, view, finest, moving, playing)
       drew = true
     }
-    this.#dirty = this.#arrived.length > 0 || this.#scheduler.loading > 0 || anyMoving
+    this.#dirty = anyMoving
     this.#moving = anyMoving
     if (drew) {
       const resident = this.atlas.used > 0
+      this.#firstDrawn ??= this.#frames
       this.device.queue.onSubmittedWorkDone().then(
         () => {
           const now = performance.now()
           this.#frameMs.push(now - frameStart)
           if (this.#frameMs.length > 600) this.#frameMs.shift()
-          if (resident && this.#firstPicture === undefined) this.#firstPicture = now - this.#made
+          if (resident && this.#firstPicture === undefined) {
+            this.#firstPicture = now - this.#made
+          }
+          // the tubes, left out of the first picture; and where none comes (every brick of the
+          // time shown absent, a store of vessels only) once nothing more is loading
+          if (resident || (this.#scheduler.loading === 0 && this.#arrived.length === 0)) {
+            this.#openTubes()
+          }
         },
         (error: unknown) => {
           this.#lastFailure = `a frame: ${String(error)}`
@@ -746,8 +1175,13 @@ export class VoxelEngine {
     }
   }
 
-  #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean): void {
+  /**
+   * Draws panel `p`'s `view` at `finest`; `moving` (its camera): two levels coarser and half the
+   * samples; `playing`: half the samples (a frame a step stays within a frame's time).
+   */
+  #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean, playing: boolean): void {
     this.#release(p, view)
+    p.drawn = { pieces: 0, tubes: 0 }
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     if (view.view === 'iso') {
@@ -755,11 +1189,54 @@ export class VoxelEngine {
       return
     }
     const encoder = this.device.createCommandEncoder({ label: 'voxel frame' })
+    const canvas = p.context.getCurrentTexture().createView()
+    const volumeFrame = (t: PageTable, m: Float32Array): VolumeFrame => ({
+      table: t,
+      viewProj: m,
+      viewport: [p.canvas.width, p.canvas.height],
+      // moving: coarser levels and a longer step; at rest the finest the view wants
+      finest: moving ? Math.min(t.levels.length - 1, finest + MOVING_LEVELS) : finest,
+      range: view.range,
+      log: view.log,
+      colormap: view.colormap,
+      opacity: view.opacity,
+      mode: 'composite',
+      moving: moving || playing,
+      ...(view.clip ? { clip: view.clip } : {}),
+    })
+    // the volume's tubes first, multisampled; the volume over them in their target, each sample's
+    // ray ending at what it shows of them; resolved into the canvas
+    const tubes =
+      view.view === 'volume' && table && viewProj ? this.#tubesFor(p, view, viewProj) : undefined
+    // a slice, or a volume without tubes, draws nothing multisampled
+    if (!tubes) this.#dropTargets(p)
+    if (tubes && table && viewProj) {
+      const first = this.#beginMultisampled(encoder, p, undefined, true)
+      tubes.encode(first)
+      first.end()
+      p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      const targets = p.targets
+      if (targets) {
+        const over = encoder.beginRenderPass({
+          label: 'voxel volume over the tubes',
+          colorAttachments: [
+            {
+              view: targets.colour.createView(),
+              resolveTarget: canvas,
+              loadOp: 'load',
+              storeOp: 'discard',
+            },
+          ],
+        })
+        p.volume.draw(over, { ...volumeFrame(table, viewProj), depth: targets.depth })
+        over.end()
+      }
+    }
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
-          view: p.context.getCurrentTexture().createView(),
-          loadOp: 'clear',
+          view: canvas,
+          loadOp: tubes ? 'load' : 'clear',
           storeOp: 'store',
           clearValue: [0, 0, 0, 0],
         },
@@ -791,22 +1268,13 @@ export class VoxelEngine {
         }
         this.#drawFlow(p, view, pass, viewProj, false)
       } else {
-        this.#vesselsFor(p, view)
-        p.vessels.draw(pass, viewProj)
-        p.volume.draw(pass, {
-          table,
-          viewProj,
-          viewport: [p.canvas.width, p.canvas.height],
-          // moving: coarser levels and a longer step; at rest the finest the view wants
-          finest: moving ? Math.min(table.levels.length - 1, finest + MOVING_LEVELS) : finest,
-          range: view.range,
-          log: view.log,
-          colormap: view.colormap,
-          opacity: view.opacity,
-          mode: 'composite',
-          moving,
-          ...(view.clip ? { clip: view.clip } : {}),
-        })
+        if (!tubes) {
+          if (this.#linesFor(p, view)) {
+            p.vessels.draw(pass, viewProj, this.#keptBox(view))
+            p.drawn.pieces = p.linesWithin
+          }
+          p.volume.draw(pass, volumeFrame(table, viewProj))
+        }
         this.#drawFlow(p, view, pass, viewProj, false)
       }
     }
@@ -814,13 +1282,76 @@ export class VoxelEngine {
     this.device.queue.submit([encoder.finish()])
   }
 
+  /**
+   * Begins a pass of panel `p`'s multisampled targets (`ISO_SAMPLES` samples, made again at a new
+   * size), cleared, resolved into `canvas` (none: its colour kept for a later pass); `keepDepth`:
+   * its depth kept for a later pass (the volume's rays end at it).
+   */
+  #beginMultisampled(
+    encoder: GPUCommandEncoder,
+    p: PanelGpu,
+    canvas: GPUTextureView | undefined,
+    keepDepth = false,
+  ): GPURenderPassEncoder {
+    const { width, height } = p.canvas
+    if (p.targets?.colour.width !== width || p.targets.colour.height !== height) {
+      this.#dropTargets(p)
+      const target = (label: string, format: GPUTextureFormat, usage: number) =>
+        this.device.createTexture({
+          label,
+          size: [width, height],
+          format,
+          sampleCount: ISO_SAMPLES,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | usage,
+        })
+      p.targets = {
+        colour: target('voxel multisampled colour', this.#format, 0),
+        depth: target('voxel multisampled depth', ISO_DEPTH, GPUTextureUsage.TEXTURE_BINDING),
+      }
+    }
+    return encoder.beginRenderPass({
+      label: 'voxel multisampled',
+      colorAttachments: [
+        {
+          view: p.targets.colour.createView(),
+          ...(canvas ? { resolveTarget: canvas } : {}),
+          loadOp: 'clear',
+          storeOp: canvas ? 'discard' : 'store',
+          clearValue: [0, 0, 0, 0],
+        },
+      ],
+      depthStencilAttachment: {
+        view: p.targets.depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: keepDepth ? 'store' : 'discard',
+      },
+    })
+  }
+
+  /** Frees panel `p`'s multisampled targets. */
+  #dropTargets(p: PanelGpu): void {
+    p.targets?.colour.destroy()
+    p.targets?.depth.destroy()
+    delete p.targets
+  }
+
   /** Gives back the GPU memory of the passes panel `p` no longer draws with `view`. */
   #release(p: PanelGpu, view: PanelView): void {
-    if (view.view !== 'iso' && (p.iso || p.depth)) {
-      p.iso?.destroy()
-      p.depth?.destroy()
+    const tubes = view.view !== 'slice' && view.vessels?.style === 'tubes'
+    const lines = view.view !== 'slice' && view.vessels?.style === 'lines'
+    // the tubes' buffers given back, the pass kept (its pipelines are the device's anyway)
+    if (!tubes && p.tubes && p.tubes.count > 0) {
+      p.tubes.clear()
+      p.vesselsKey = ''
+    }
+    if (!lines && p.vessels.count > 0) {
+      p.vessels.set(undefined, undefined)
+      p.vesselsKey = ''
+    }
+    if (view.view !== 'iso' && p.iso) {
+      p.iso.destroy()
       delete p.iso
-      delete p.depth
       delete p.isoTable
       delete p.isoLevel
       p.isoKey = ''
@@ -844,7 +1375,8 @@ export class VoxelEngine {
     let bytes = 0
     for (const p of this.#panels.values()) {
       if (p.iso) bytes += p.iso.capacity * 16
-      if (p.depth) bytes += p.depth.width * p.depth.height * 4
+      // 4 bytes of colour and 4 of depth per sample
+      if (p.targets) bytes += p.targets.colour.width * p.targets.colour.height * ISO_SAMPLES * 8
       bytes += (p.flowLines?.bytes ?? 0) + (p.arrows?.bytes ?? 0)
     }
     return bytes
@@ -863,7 +1395,8 @@ export class VoxelEngine {
   /**
    * The iso view of panel `p`: its surfaces built at the finest level from `finest` up whose bricks
    * have all arrived (a coarser one stands in meanwhile; one level, so no seams), again where the
-   * image, the time, that level or the values change; then drawn with the vessels, depth tested.
+   * image, the time, that level or the values change; then drawn with the vessels and the flow
+   * among them, depth tested, multisampled (as the tubes are).
    */
   #drawIso(
     p: PanelGpu,
@@ -873,16 +1406,6 @@ export class VoxelEngine {
     viewProj: Float32Array | undefined,
   ): void {
     const store = this.stores[view.store]
-    const { width, height } = p.canvas
-    if (p.depth?.width !== width || p.depth.height !== height) {
-      p.depth?.destroy()
-      p.depth = this.device.createTexture({
-        label: 'voxel iso depth',
-        size: [width, height],
-        format: ISO_DEPTH,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
-      })
-    }
     p.iso ??= new IsoPass(this.device, this.atlas, this.#format)
     const iso = p.iso
     const values = view.iso?.levels ?? []
@@ -924,37 +1447,31 @@ export class VoxelEngine {
       }
     }
     const encoder = this.device.createCommandEncoder({ label: 'voxel iso frame' })
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: p.context.getCurrentTexture().createView(),
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: [0, 0, 0, 0],
-        },
-      ],
-      depthStencilAttachment: {
-        view: p.depth.createView(),
-        depthClearValue: 1,
-        depthLoadOp: 'clear',
-        depthStoreOp: 'discard',
-      },
-    })
+    const pass = this.#beginMultisampled(encoder, p, p.context.getCurrentTexture().createView())
     // the surfaces of the table shown now only: an older time's or image's are not drawn while
     // the new ones load (nor ever for a time the image is not written at)
     p.isoShown = viewProj !== undefined && store !== undefined && p.isoTable === table?.key
-    if (viewProj && store && p.isoShown) {
-      const orbit = view.orbit ?? defaultOrbit(gridBox(store.meta), width / Math.max(1, height))
-      iso.draw(pass, {
-        viewProj,
-        eye: eye(orbit),
-        range: view.range,
-        log: view.log,
-        colormap: view.colormap,
-        ...(view.clip ? { clip: view.clip } : {}),
-      })
-      this.#vesselsFor(p, view)
-      p.vessels.draw(pass, viewProj, true)
+    if (viewProj && store) {
+      if (p.isoShown) {
+        const { width, height } = p.canvas
+        iso.draw(pass, {
+          viewProj,
+          eye: eye(this.#orbitOf(store.meta, view, width, height)),
+          range: view.range,
+          log: view.log,
+          colormap: view.colormap,
+          ...(view.clip ? { clip: view.clip } : {}),
+        })
+      }
+      const tubes = this.#tubesFor(p, view, viewProj)
+      if (tubes) {
+        tubes.encode(pass)
+        p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      }
+      if (this.#linesFor(p, view)) {
+        p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
+        p.drawn.pieces = p.linesWithin
+      }
       this.#drawFlow(p, view, pass, viewProj, true)
     }
     pass.end()
@@ -962,56 +1479,127 @@ export class VoxelEngine {
   }
 
   /**
-   * The panel's vessels, read once per store, coloured by the field's lumen values at its time:
-   * one read per store, field and time (the last few kept), started once whatever the frames
-   * that ask meanwhile; a read that fails is reported and the vessels keep their tree colours.
+   * Panel `p`'s tubes for a frame of `view` (`viewProj`), prepared, where it draws its vessels as
+   * tubes and has some within the grid; else none.
+   */
+  #tubesFor(p: PanelGpu, view: PanelView, viewProj: Float32Array): VesselTubes | undefined {
+    const store = this.stores[view.store]
+    if (view.vessels?.style !== 'tubes' || !store) return undefined
+    // none until their pipelines are made (a frame never waits for a compile), nor made before
+    // the first picture (the volume alone, at once; the tubes, their runs worked out on the CPU,
+    // after it)
+    if (!this.#tubesWarm || !this.#tubesOpen) return undefined
+    this.#vesselsFor(p, view)
+    const tubes = p.tubes
+    if (!tubes || tubes.count === 0) return undefined
+    const { width, height } = p.canvas
+    tubes.prepare({
+      viewProj,
+      orbit: this.#orbitOf(store.meta, view, width, height),
+      viewport: [width, height],
+      ...(view.clip ? { clip: view.clip } : {}),
+    })
+    return tubes
+  }
+
+  /** What a 3D view of `view` keeps of the grid (um): its box, cut by the cutaway's. */
+  #keptBox(view: PanelView): Box3 {
+    const store = this.stores[view.store]
+    const grid: Box3 = store ? gridBox(store.meta) : { min: [0, 0, 0], max: [0, 0, 0] }
+    const clip = view.clip ?? grid
+    return {
+      min: [0, 1, 2].map((a) => Math.max(grid.min[a as 0], clip.min[a as 0])) as Vec3,
+      max: [0, 1, 2].map((a) => Math.min(grid.max[a as 0], clip.max[a as 0])) as Vec3,
+    }
+  }
+
+  /** Whether panel `p` draws its vessels as lines with `view` (and has some). */
+  #linesFor(p: PanelGpu, view: PanelView): boolean {
+    if (view.vessels?.style !== 'lines') return false
+    this.#vesselsFor(p, view)
+    return p.vessels.count > 0
+  }
+
+  /**
+   * Panel `p`'s vessels as `view` draws them (tubes or lines), read once per store, coloured by
+   * the field's lumen values at its time or by tree: one read of the values per store, field and
+   * time (the last few kept), started once whatever the frames that ask meanwhile; a read that
+   * fails is reported, and the vessels keep what they were.
    */
   #vesselsFor(p: PanelGpu, view: PanelView): void {
+    const drawn = view.vessels
+    const store = this.stores[view.store]
+    if (!drawn || !store) return
+    const lumen = drawn.colour === 'lumen'
     const key = JSON.stringify([
       view.store,
-      view.image,
-      view.time,
-      view.range,
-      view.log,
-      view.colormap,
+      drawn,
+      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
     ])
     if (p.vesselsKey === key || p.vesselsPending === key) return
-    const store = this.stores[view.store]
-    if (!store) return
-    p.vesselsPending = key
     let vessels = this.#vessels.get(view.store)
     if (!vessels) {
-      vessels = store.vessels()
+      vessels = read(store.vessels())
       this.#vessels.set(view.store, vessels)
     }
-    const valuesKey = `${String(view.store)}/${view.image}/${String(view.time)}`
-    let values = this.#vesselValues.get(valuesKey)
-    if (!values) {
-      // the lumen concentrations are stored per field over time, none for a property
-      const field = imageOf(store.meta, view.image)?.kind === 'field'
-      values = field ? store.vesselValues(view.image, view.time) : Promise.resolve(undefined)
-      this.#vesselValues.set(valuesKey, values)
-      while (this.#vesselValues.size > VESSEL_VALUES_KEPT) {
-        const oldest = this.#vesselValues.keys().next().value
-        if (oldest === undefined) break
-        this.#vesselValues.delete(oldest)
+    const values = lumen ? this.#lumenOf(view) : read(Promise.resolve(undefined))
+    const grid = gridBox(store.meta)
+    const apply = (v: Vessels | undefined, lumenValues: Float32Array | undefined) => {
+      p.vesselsPending = ''
+      p.vesselsKey = key
+      const colours = v && pieceColours(v, lumenValues, view.range, view.log, view.colormap)
+      if (drawn.style === 'tubes') {
+        p.tubes ??= new VesselTubes(this.device, this.#format)
+        p.tubes.set(v, grid, colours)
+      } else {
+        p.vessels.set(v, colours)
+        p.linesWithin = v ? piecesWithin(v, grid) : 0
       }
     }
-    Promise.all([vessels, values]).then(
-      ([v, lumen]) => {
+    // read already (playback reads the values of the times ahead): set in the frame that draws
+    // them, so a step is drawn once, its tubes in its colours
+    if (vessels.data && values.data) {
+      apply(vessels.data.value, values.data.value)
+      return
+    }
+    p.vesselsPending = key
+    const valuesKey = this.#lumenKey(view)
+    Promise.all([vessels.promise, values.promise]).then(
+      ([v, lumenValues]) => {
         if (p.vesselsPending !== key) return
-        p.vesselsPending = ''
-        p.vesselsKey = key
-        p.vessels.set(v, lumen, view.range, view.log, view.colormap)
-        this.#dirty = true
+        apply(v, lumenValues)
+        // that panel only draws again
+        p.stale = true
       },
       (error: unknown) => {
         if (p.vesselsPending === key) p.vesselsPending = ''
         p.vesselsKey = key
-        this.#vesselValues.delete(valuesKey)
+        // read again when asked again; playback does not wait for values that fail
+        if (lumen) this.#vesselValues.delete(valuesKey)
         this.#lastFailure = `the vessels: ${String(error instanceof Error ? error.message : error)}`
       },
     )
+  }
+
+  #lumenKey(view: PanelView): string {
+    return `${String(view.store)}/${view.image}/${String(view.time)}`
+  }
+
+  /**
+   * The vessels' lumen values of `view`'s image at its time (none for a property: they are stored
+   * per field over time): read once, the last few kept.
+   */
+  #lumenOf(view: PanelView): Read<Float32Array | undefined> {
+    const key = this.#lumenKey(view)
+    const kept = this.#vesselValues.get(key, this.#frames)
+    if (kept) return kept
+    const store = this.stores[view.store]
+    const field = store && imageOf(store.meta, view.image)?.kind === 'field'
+    const values = read(
+      field ? store.vesselValues(view.image, view.time) : Promise.resolve(undefined),
+    )
+    this.#vesselValues.set(key, values, this.#frames)
+    return values
   }
 
   /** The value and the level a slice panel's plane holds at `p` (um), drawn in value mode. */

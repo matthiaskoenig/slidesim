@@ -26,8 +26,9 @@
 // join) have the same depth and a see-through one is blended once.
 //
 // Lit as the surface (surface.wgsl): Lambert on the normal towards the camera's light, plus the
-// ambient; coloured by its tree (`colours`); premultiplied at `opacity`. The trees shown are the
-// bits of `trees`: another tree's box is a point, no fragments.
+// ambient; coloured along it by its bands where it has some (`bands`: the voxel viewer's pieces
+// of a run, each in its lumen concentration's colour), else by its tree (`colours`); premultiplied
+// at `opacity`. The trees shown are the bits of `trees`: another tree's box is a point, no fragments.
 //
 // `vs_pick` and `fs_pick` draw a pick, as surface.wgsl does (renderer3d.ts): the depth of the
 // tube's point at the picked pixel (where it is, not where it is lifted to) and the id
@@ -75,6 +76,16 @@ struct Tube {
   tree: u32,
   // the segment's index in the result's trees
   segment: u32,
+  // its bands of colour (`bands`): the first, and how many (none: the colour of its tree)
+  band_first: u32,
+  band_count: u32,
+}
+
+// a colour along a tube: RGBA8 sRGB (red the low byte), from `at` along it (0 its start, 1 its end)
+// to the next band's
+struct Band {
+  at: f32,
+  colour: u32,
 }
 
 struct Pick {
@@ -87,6 +98,7 @@ struct Pick {
 @group(0) @binding(1) var<storage, read> tubes: array<Tube>;
 // the colour of each tree, sRGB 0 to 1
 @group(0) @binding(2) var<uniform> colours: array<vec4f, 32>;
+@group(0) @binding(3) var<storage, read> bands: array<Band>;
 @group(1) @binding(0) var<uniform> pick: Pick;
 
 // renderer3d.ts `PICKED.vessel`: the id of a tube, plus its segment
@@ -592,6 +604,27 @@ fn covered(in: Varyings) -> Covered {
   return Covered(hit, mask, depth);
 }
 
+// The colour of tube `t` at `point` (relative to the mesh's centre): its tree's, or that of its band
+// there (the last which starts at or before it; before the first, the first's).
+fn colour_at(t: Tube, point: vec3f) -> vec3f {
+  if (t.band_count == 0u) {
+    return colours[t.tree].rgb;
+  }
+  let axis = t.b - t.a;
+  let s = dot(point - t.a, axis) / max(dot(axis, axis), 1e-30);
+  var lo = 0u;
+  var hi = t.band_count - 1u;
+  while (lo < hi) {
+    let mid = (lo + hi + 1u) / 2u;
+    if (bands[t.band_first + mid].at <= s) {
+      lo = mid;
+    } else {
+      hi = mid - 1u;
+    }
+  }
+  return unpack4x8unorm(bands[t.band_first + lo].colour).rgb;
+}
+
 @fragment
 fn fs(in: Varyings) -> Drawn {
   let c = covered(in);
@@ -599,7 +632,7 @@ fn fs(in: Varyings) -> Drawn {
     discard;
   }
   let light = u.ambient + u.diffuse * max(dot(c.hit.normal, u.to_eye), 0.0);
-  let colour = colours[tubes[in.tube].tree].rgb * light;
+  let colour = colour_at(tubes[in.tube], c.hit.point) * light;
   return Drawn(c.depth, vec4f(colour * u.opacity, u.opacity), c.mask);
 }
 
