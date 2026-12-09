@@ -651,7 +651,9 @@ constexpr u32 CONTINUITY_SLOTS = 1024;
 
 // The word after the continuity's slots and totals in single precision, set to 1 where an integer
 // of the fixed point leaves its range (`FIXED_RANGE`), never cleared: the host reads it at every
-// stop of a run and fails the run (`transport::gpu::OVERFLOW_WORD`).
+// stop of a run and fails the run (`transport::gpu::OVERFLOW_WORD`). A sweep cut into parts over
+// several cards has a word on each: it must read every card's, and clear (or not count) the words
+// its passes set on the values they guessed across a cut, which the last pass replaces.
 constexpr u32 OVERFLOW_WORD = 3 * CONTINUITY_SLOTS;
 
 // The range of the fixed point's integers: the scale keeps every amount, sum and step's amount
@@ -737,12 +739,16 @@ __device__ __forceinline__ void check_range(Fixed& x, long long n) {
     x.high |= (u32)(((unsigned long long)n + (unsigned long long)FIXED_RANGE) >> 32);
 }
 
-// The overflow word set where a check of the thread failed (`Fixed::most`, `Fixed::high`): once,
-// at the end of a kernel, after its last check.
+// Whether a check of the thread failed: a checked product of 2^62 or more in magnitude (or not a
+// number), or a checked amount not within `FIXED_RANGE`.
+__device__ __forceinline__ bool range_failed(const Fixed& x) {
+    return x.most >= __float_as_uint((float)FIXED_RANGE) || (x.high >> 31) != 0;
+}
+
+// The overflow word set where a check of the thread failed (`range_failed`): once, at the end of a
+// kernel, after its last check.
 __device__ __forceinline__ void flag_range(const Arrays& a, const Fixed& x) {
-    if (x.most >= __float_as_uint((float)FIXED_RANGE) || (x.high >> 31) != 0) {
-        ((u64*)a.continuity)[OVERFLOW_WORD] = 1;
-    }
+    if (range_failed(x)) ((u64*)a.continuity)[OVERFLOW_WORD] = 1;
 }
 
 // Takes `units` from the amount of the slot `s` (an integer atomic, whose sum has no order).
@@ -898,7 +904,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
         un[k] = u[other];
         nn[k] = next[other];
     }
-    float q_in = 0.0f, adv = 0.0f, dif = 0.0f, below = 0.0f;
+    float q_in = 0.0f, adv = 0.0f, dif = 0.0f, carried = 0.0f, below = 0.0f;
     long long num = amount;
     // The tissue faces, in the order of the row; the bead links after the well links.
 #pragma unroll
@@ -910,6 +916,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
             q_in += into;
             const float f = into * nn[k];
             adv += f;
+            carried += fabsf(f);
             num += units_unchecked(f, x.k);
         }
         if (d[k] > 0.0f) {
@@ -919,19 +926,28 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
             if (k < 3) below += fabsf(f);
         }
     }
-    // The faces' products checked at once, by a sum each is at most: a sum in float of terms at
-    // least 0 is at least each of them, as its product with `k` is at least theirs (a rounding is
-    // monotonic), and NaN where one is. The in-flows' `f`, a positive flow times a value (which no
-    // step takes below 0), are summed in `adv`; the diffusion's, `d (un - uc)`, in magnitude in
-    // `below` over the faces below the cell alone: the cell across a face above takes the same
-    // product with its sign flipped (the same `d`, the values swapped), and checks it there. The
-    // out-flows' products, each the in-flow of the cell downwind, which checks it, are not checked
-    // here. Within `c_max` the in-flows move at most what `fixed_scale` allows a face (2^60
-    // units: a cell's in-flow is at most the field's) and the diffusion a small share of it, so the
-    // sum leaves the range only far past `c_max`, as the products would. One check on the
-    // wavefronts' chain in place of up to eighteen: with a check of each the step on set 10 trees
-    // at 200 um took 22.8 ms in place of 21.7.
-    bound(x, adv + below, x.k);
+    // The faces' products checked at once, by a sum of their magnitudes: a sum in float of terms
+    // at least 0 is at least each of them, as its product with `k` is at least theirs (a rounding
+    // is monotonic), and NaN where one is. The in-flows' `f` are summed in `carried` (in magnitude,
+    // so the bound holds whatever the values' signs); the diffusion's, `d (un - uc)`, in `below`
+    // over the faces below the cell alone: the cell across a face above takes the same product
+    // with its sign flipped (the same `d`, the values swapped) and checks it there, so checking
+    // the faces above instead (`k >= 3`) would check every face as well. The out-flows' products,
+    // each the in-flow of the cell downwind, which checks it, are not checked here.
+    //
+    // The sum may fail the check earlier than its terms would, never later: it is at most nine
+    // times the largest (six in-flows, three diffusions). Within `c_max` the in-flows move at
+    // most what `fixed_scale` allows a face (2^60 units: a cell's in-flow is at most the field's)
+    // and the diffusion a small share of it, so it fails only far past `c_max`.
+    //
+    // No input the tests can build fails this check alone: a product past the range takes a
+    // cell's amount out of it (`check_range` below, or downwind) unless the saturated integers
+    // cancel in pairs, and every chain of such cells ends at a product checked one by one (a
+    // boundary face, a well link) or at a value the next step's `held` checks. The check keeps the
+    // guarantee local, with no such argument, at one check on the wavefronts' chain in place of up
+    // to eighteen (with a check of each the step on set 10 trees at 200 um took 22.8 ms in place
+    // of 21.7).
+    bound(x, carried + below, x.k);
     // The well links, in the order of the wells: the node's amount taken from it.
     for (u32 e = links; e < links_end; ++e) {
         const float ql = a.link_flow[e];
@@ -1808,4 +1824,18 @@ extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
     const float t = slot_tissue(a.word[s]);
     out[0] = tissue_in_flow(a, s, t);
     out[1] = (double)volume_source(a.source_voxels, a.source_rate, a.volume, a.voxel[s], t);
+}
+
+// The checks of the fixed point's range on their own, for the tests
+// (`testing::fixed_range_checks`): per `i` of `n` a thread's check of the product `v[i] k[i]`
+// (`bound`) and of the amount `amount[i]` (`check_range`), and `failed[i]` 1 where one fails
+// (`range_failed`), else 0.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    range_checks(const float* v, const float* k, const long long* amount, u64 n, u32* failed) {
+    const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (i >= n) return;
+    Fixed x = {};
+    bound(x, v[i], k[i]);
+    check_range(x, amount[i]);
+    failed[i] = range_failed(x) ? 1u : 0u;
 }

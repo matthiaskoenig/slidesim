@@ -124,6 +124,13 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError>;
 
+    /// The value of the first tissue cell set to NaN on the device, its amount kept, past the
+    /// checks of [`DeviceTransport::set_state`], as a value gone wrong in a step would be, for
+    /// the tests ([`crate::testing::poison_a_value`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn poison_a_value(&mut self) -> Result<(), VoxelError>;
+
     /// The concentration of each voxel in mM, NaN where it is no cell.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
@@ -390,6 +397,51 @@ pub(crate) fn sweep_ptx(
     let (source, options) = sweep_source();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     device.ptx("sweep", &source, precision, &options)
+}
+
+/// The checks of the fixed point's range of the single sweep on `device` on their own
+/// (`sweep.cu`'s `range_checks`): per case `(v, k, amount)` whether the check of the product
+/// `v k` or of the amount fails, as a kernel's thread would set the overflow word, for the tests
+/// ([`crate::testing::fixed_range_checks`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, the launch or a copy fails.
+pub(crate) fn fixed_range_checks(
+    device: &CudaDevice,
+    cases: &[(f32, f32, i64)],
+) -> Result<Vec<bool>, VoxelError> {
+    let (source, options) = sweep_source();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let module = device.module("sweep", &source, contracts::Precision::Single, &options)?;
+    let range_checks = module.function("range_checks")?;
+    let v: Vec<f32> = cases.iter().map(|c| c.0).collect();
+    let k: Vec<f32> = cases.iter().map(|c| c.1).collect();
+    let amount: Vec<i64> = cases.iter().map(|c| c.2).collect();
+    let (v, k, amount) = (
+        Buffer::from_host(device, &v)?,
+        Buffer::from_host(device, &k)?,
+        Buffer::from_host(device, &amount)?,
+    );
+    let failed = Buffer::<u32>::zeros(device, cases.len())?;
+    let stream = device.stream();
+    let n = cases.len() as u64;
+    let (v, k, amount, out) = (
+        address(&v, stream),
+        address(&k, stream),
+        address(&amount, stream),
+        address(&failed, stream),
+    );
+    launch!(
+        stream,
+        range_checks,
+        linear(cases.len(), SWEEP_THREADS),
+        &v,
+        &k,
+        &amount,
+        &n,
+        &out
+    )?;
+    let failed = download(device, &failed, 0..cases.len(), "the range checks")?;
+    Ok(failed.into_iter().map(|f| f != 0).collect())
 }
 
 /// The slots of the continuity's amounts and of the amounts the cells exchange in single
@@ -1479,6 +1531,17 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         (self.device.stream().memcpy_htod(&words, totals))
             .map_err(|e| cuda_error("the continuity's totals to the device", e))?;
         fixed.base -= CONTINUITY_SLOTS as i128 * i128::from(units);
+        self.device.synchronize()
+    }
+
+    fn poison_a_value(&mut self) -> Result<(), VoxelError> {
+        let s = self.flows.cell_slots()[0] as usize;
+        let mut value = (self.u[self.current].slice).slice_mut(s..s + 1);
+        (self
+            .device
+            .stream()
+            .memcpy_htod(&[R::from_f64(f64::NAN)], &mut value))
+        .map_err(|e| cuda_error("a NaN to the device", e))?;
         self.device.synchronize()
     }
 

@@ -765,13 +765,17 @@ happened and the remedy, double precision. A cell or a part holds a small share 
 storage, so the word trips only far past \(c_{\max}\). A thread keeps its checks in registers and
 sets the word once, at its kernel's end: a store at each check had cost a third of the step on
 set 1000 trees at 100 um (149.6 ms against 111.6). On the wavefronts' chain the products of many
-terms are checked by one sum each of them is at most (a sum in float of terms at least 0 is at
-least each, and a rounding is monotonic, so the sum's product with \(k\) is at least theirs): a
-tissue cell's in-flows over its faces and the magnitudes of its diffusion over the faces below it
-(the cell above a face takes the same product with its sign flipped and checks it). A cell's
-out-flows are not checked where they leave it: each is the in-flow of the cell downwind, which
-checks it. A node checks each product of its in-flows, the sums' additions on its chain of loads
-costing more than the checks. Every amount a
+terms are checked by one sum of their magnitudes (a sum in float of terms at least 0 is at least
+each, and a rounding is monotonic, so the sum's product with \(k\) is at least theirs): a tissue
+cell's in-flows over its faces and its diffusion over the faces below it (the cell above a face
+takes the same product with its sign flipped and checks it). The sum may trip earlier than its
+terms would, never later: it is at most nine times the largest (six in-flows, three
+diffusions), which within \(c_{\max}\) move a small share of the range. A cell's out-flows are
+not checked where they leave it: each is the in-flow of the cell downwind, which checks it. A
+node checks each product of its in-flows, the sums' additions on its chain of loads costing
+more than the checks. A sweep cut into parts over several cards will hold a word on each card:
+it must read every card's, and clear (or not count) the words its passes set on the values they
+guessed across a cut, which the last pass replaces. Every amount a
 step moves is the integer
 \(\text{rint}(k\, x)\) of its float term \(x\) and \(k = \Delta t\, 2^e\), and the two cells it
 moves between compute it from the same float operands:

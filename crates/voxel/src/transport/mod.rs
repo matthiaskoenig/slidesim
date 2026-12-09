@@ -1060,6 +1060,18 @@ impl Transport {
         }
     }
 
+    /// On a CUDA device the value of the first tissue cell set to NaN, its amount kept, past the
+    /// checks of [`Transport::set_state`], for the tests ([`crate::testing::poison_a_value`]);
+    /// nothing on the CPU.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn poison_a_value(&mut self) -> Result<(), VoxelError> {
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.poison_a_value(),
+        }
+    }
+
     /// In single precision on a CUDA device the exponent `e` of the fixed point and each cell's
     /// amount in it, in the order of [`Transport::state`], for the tests
     /// ([`crate::testing::fixed_amounts`]); `None` in double and on the CPU.
