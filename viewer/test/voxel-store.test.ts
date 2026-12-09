@@ -233,6 +233,24 @@ describe('voxel store', () => {
     expect(await suffix.text()).toBe(whole.slice(-5))
   })
 
+  test('the_test_server_answers_the_preflight_of_a_suffix_range', async () => {
+    // a suffix range (`bytes=-n`, the index of a shard) is no simple header of CORS: a browser
+    // asks a server of another origin first, and a store it may not read fails every brick
+    const key = `${url}/zarr.json`
+    const preflight = await fetch(key, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://127.0.0.1:1',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'range',
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('*')
+    expect(preflight.headers.get('access-control-allow-methods')).toBe('GET, HEAD')
+    expect(preflight.headers.get('access-control-allow-headers')).toBe('range')
+  })
+
   test('a_host_as_github_pages_gives_a_head_the_gzipped_length_and_a_suffix_the_file_s_bytes', async () => {
     // the server's Pages mode, as the site test uses it: why a shard's index is read by a suffix
     const pages = await serve(dir, { gzip: true })

@@ -1,12 +1,14 @@
-// A static HTTP server of a directory on 127.0.0.1 (byte ranges too, as a sharded store is read): the tests read their stores and slides over
-// HTTP with it, as the viewer does, and serve the live page's bundle with it as GitHub Pages
-// would (without the headers of cross-origin isolation); `node scripts/serve.ts <directory>
-// <port>` serves a local store or slide to the viewer (docs/viewer.md) until stopped. GET and
-// HEAD, a directory as its index.html, 404 for what is not a file, the content type by the
-// extension. Every response allows any origin (CORS), as the viewer's pages read the stores from
-// another one, and closes its connection: a kept-alive connection which the server times out
-// while the client reuses it fails the client's next request (ECONNRESET), which a loaded machine
-// makes likely.
+// A static HTTP server of a directory on 127.0.0.1 (byte ranges too, as a sharded store is read):
+// the tests read their stores and slides over HTTP with it, as the viewer does, and serve the live
+// page's bundle with it as GitHub Pages would (without the headers of cross-origin isolation);
+// `node scripts/serve.ts <directory> <port>` serves a local store or slide to the viewer
+// (docs/viewer.md) until stopped. GET and HEAD, a directory as its index.html, 404 for what is not
+// a file, the content type by the extension. Every response allows any origin (CORS), as the
+// viewer's pages read the stores from another one, and a preflight (OPTIONS) allows the headers it
+// asks for: a suffix range (`bytes=-n`), as the voxel viewer reads a shard's index, is no simple
+// header, so a browser asks before it sends one. Each response closes its connection: a
+// kept-alive connection which the server times out while the client reuses it fails the client's
+// next request (ECONNRESET), which a loaded machine makes likely.
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { open, readFile, stat } from 'node:fs/promises'
@@ -72,6 +74,16 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
   const server = createServer((request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*')
     response.setHeader('Connection', 'close')
+    if (request.method === 'OPTIONS') {
+      response
+        .writeHead(204, {
+          'Access-Control-Allow-Methods': 'GET, HEAD',
+          'Access-Control-Allow-Headers': request.headers['access-control-request-headers'] ?? '',
+          'Access-Control-Max-Age': '600',
+        })
+        .end()
+      return
+    }
     void (async () => {
       const path = decodeURIComponent(new URL(request.url ?? '/', 'http://x').pathname)
       const file = await fileOf(base, path)
