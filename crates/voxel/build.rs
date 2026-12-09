@@ -5,10 +5,13 @@
 //! `rustc --version` gives it) and the build profile (`VOXEL_PROFILE`, `debug` or `release`).
 //!
 //! The commit and the dirty state are those of the tree at the build: the script runs again when
-//! the checkout's `HEAD`, its log, the branch it names or its index moves (a commit, a checkout,
-//! a change staged), and when a source of the engine changes (the crate and the workspace crates
-//! it is built from), so that an uncommitted edit makes a build dirty. It reads the status
-//! without refreshing the index (`--no-optional-locks`): a refresh would run it on every build.
+//! the checkout's `HEAD`, its log or the branch it names moves (a commit, a checkout), and when a
+//! source of the engine changes (the crate and the workspace crates it is built from), so that an
+//! uncommitted edit makes a build dirty. It does not watch the index: `git add` or a `git status`
+//! that refreshes it would rebuild the engine and everything above it with no source changed. So
+//! an edit outside the watched sources, or a revert by the index alone, can leave the dirty
+//! state of the last run until one of those moves. It reads the status without refreshing the
+//! index (`--no-optional-locks`).
 
 use std::path::Path;
 use std::process::Command;
@@ -65,10 +68,10 @@ fn main() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-    // A worktree keeps its `HEAD`, log and index in its own git directory, the branches in the
-    // common one.
+    // A worktree keeps its `HEAD` and log in its own git directory, the branches in the common
+    // one. Not its index (see the module documentation).
     if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        for file in ["HEAD", "logs/HEAD", "index"] {
+        for file in ["HEAD", "logs/HEAD"] {
             println!("cargo:rerun-if-changed={dir}/{file}");
         }
     }
