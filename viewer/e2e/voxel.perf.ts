@@ -1,17 +1,18 @@
 // The voxel viewer's timing gates (docs/superpowers/specs/2026-12-09-voxel-viewer-design.md,
 // "Budgets and gates"), on this machine's GPU, on the stores of a hepatobiliary run read from a
-// local server: `SLIDESIM_VOXEL_STORE` (the run of set 10 at 200 um, 8.4 GB; default its place in
-// /datam2/workspaces/slidesim-bile-runs) and, when set, `SLIDESIM_VOXEL_STORE_100` (100 um, 20 GB).
-// Skipped where a store is not there. On SwiftShader the numbers are printed, not gated.
+// local server: `SLIDESIM_VOXEL_STORE` (the run of set 10 at 200 um) and `SLIDESIM_VOXEL_STORE_100`
+// (at 100 um), by default the reference runs in /datam2/workspaces/slidesim-reference
+// (docs/viewer.md, "The reference runs"). Skipped where a store is not there. On SwiftShader the
+// numbers are printed, not gated.
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
 
-const STORE_200 =
-  process.env.SLIDESIM_VOXEL_STORE ?? '/datam2/workspaces/slidesim-bile-runs/bile-200um/result.zarr'
-const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100
+const REFERENCE = '/datam2/workspaces/slidesim-reference'
+const STORE_200 = process.env.SLIDESIM_VOXEL_STORE ?? `${REFERENCE}/bile-200um/result.zarr`
+const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100um/result.zarr`
 
 const FIRST_PICTURE_MS = 1000
 const TURN_MS = 16
@@ -205,8 +206,7 @@ for (const [name, store] of [
   ['100 um', STORE_100],
 ] as const) {
   test(`the voxel viewer's gates on the bile run at ${name}`, async ({ baseURL }) => {
-    test.skip(!store || !existsSync(store), `no store at ${String(store)}`)
-    if (!store) return
+    test.skip(!existsSync(store), `no store at ${store}`)
     test.setTimeout(600_000)
     const server: Served = await serve(dirname(store))
     const { browser, adapter, hardware } = await launchChromium(
@@ -372,8 +372,7 @@ for (const [name, store] of [
   ['100 um', STORE_100],
 ] as const) {
   test(`playback_of_the_reference_runs_shows_every_time at ${name}`, async ({ baseURL }) => {
-    test.skip(!store || !existsSync(store), `no store at ${String(store)}`)
-    if (!store) return
+    test.skip(!existsSync(store), `no store at ${store}`)
     test.setTimeout(600_000)
     const server: Served = await serve(dirname(store))
     const { browser, adapter, hardware } = await launchChromium(
