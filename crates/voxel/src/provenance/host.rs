@@ -17,7 +17,8 @@ pub(super) struct Host {
     pub kernel: String,
     /// The CPU model (the first `model name` of `/proc/cpuinfo`).
     pub cpu: String,
-    /// The cores the process may run on ([`std::thread::available_parallelism`]).
+    /// The host's logical CPUs, all of them (the `processor` lines of `/proc/cpuinfo`, else
+    /// [`std::thread::available_parallelism`]); the threads a run uses are in its run record.
     pub cores: usize,
     /// The memory of the host in bytes (`MemTotal` of `/proc/meminfo`).
     pub memory_bytes: u64,
@@ -32,7 +33,9 @@ impl Host {
             os: known(read("/etc/os-release").as_deref().and_then(pretty_name)),
             kernel: known(read("/proc/sys/kernel/osrelease").as_deref().map(str::trim)),
             cpu: known(read("/proc/cpuinfo").as_deref().and_then(cpu_model)),
-            cores: std::thread::available_parallelism().map_or(0, |n| n.get()),
+            cores: (read("/proc/cpuinfo").as_deref().and_then(logical_cpus))
+                .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
+                .unwrap_or(0),
             memory_bytes: read("/proc/meminfo")
                 .as_deref()
                 .and_then(mem_total)
@@ -68,6 +71,17 @@ fn cpu_model(text: &str) -> Option<&str> {
     })
 }
 
+/// The logical CPUs of a `/proc/cpuinfo` `text`: its `processor` lines; `None` for none.
+fn logical_cpus(text: &str) -> Option<usize> {
+    let count = (text.lines())
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim() == "processor")
+        })
+        .count();
+    (count > 0).then_some(count)
+}
+
 /// The `MemTotal` of a `/proc/meminfo` `text` in bytes (the file gives kB, kibibytes).
 fn mem_total(text: &str) -> Option<u64> {
     let line = text
@@ -79,7 +93,15 @@ fn mem_total(text: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{UNKNOWN, cpu_model, known, mem_total, pretty_name};
+    use super::{UNKNOWN, cpu_model, known, logical_cpus, mem_total, pretty_name};
+
+    #[test]
+    fn the_cores_are_the_processor_lines() {
+        let text = "processor\t: 0\nmodel name\t: x\n\nprocessor\t: 1\nmodel name\t: x\n\n\
+                    processor\t: 2\n";
+        assert_eq!(logical_cpus(text), Some(3));
+        assert_eq!(logical_cpus("model name\t: x\n"), None);
+    }
 
     #[test]
     fn the_os_is_the_pretty_name_without_its_quotes() {

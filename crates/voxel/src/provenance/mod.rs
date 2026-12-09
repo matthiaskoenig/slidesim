@@ -2,6 +2,8 @@
 //! (`contracts::EngineRecord`, `contracts::InfrastructureRecord`): the build of the engine, read
 //! when it was compiled (`build.rs`), and the host and its CUDA devices, read where the run runs.
 
+#[cfg(test)]
+mod git;
 mod host;
 
 use contracts::{DeviceRecord, EngineRecord, InfrastructureRecord};

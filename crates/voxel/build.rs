@@ -1,15 +1,32 @@
 //! What the engine record of a run names of the build ([`voxel::provenance::engine_record`]):
 //! the git commit of the source (`VOXEL_COMMIT`, 40 hex digits), whether the working tree had
-//! changes beyond it (`VOXEL_DIRTY`, `true` or `false`), both empty outside a git checkout or
-//! without git; the version of the Rust compiler (`VOXEL_RUSTC`, as `rustc --version` gives it)
-//! and the build profile (`VOXEL_PROFILE`, `debug` or `release`).
+//! changes beyond it (`VOXEL_DIRTY`, `true` or `false`), both empty outside a git checkout of
+//! the engine or without git; the version of the Rust compiler (`VOXEL_RUSTC`, as
+//! `rustc --version` gives it) and the build profile (`VOXEL_PROFILE`, `debug` or `release`).
 //!
-//! The commit is read again when the checkout's `HEAD`, its log or the branch it names moves (a
-//! commit, a checkout). The dirty state is the tree's when the script last ran: an edit alone
-//! does not run it again, which would rebuild the engine on every build.
+//! The commit and the dirty state are those of the tree at the build: the script runs again when
+//! the checkout's `HEAD`, its log, the branch it names or its index moves (a commit, a checkout,
+//! a change staged), and when a source of the engine changes (the crate and the workspace crates
+//! it is built from), so that an uncommitted edit makes a build dirty. It reads the status
+//! without refreshing the index (`--no-optional-locks`): a refresh would run it on every build.
 
 use std::path::Path;
 use std::process::Command;
+
+// The decisions on git's answers, shared with the crate for their tests.
+#[path = "src/provenance/git.rs"]
+mod git;
+
+/// The sources of the engine, relative to the crate: its own, its CUDA kernels and the workspace
+/// crates it is built from.
+const SOURCES: [&str; 6] = [
+    "src",
+    "kernels",
+    "build.rs",
+    "Cargo.toml",
+    "../contracts/src",
+    "../vessels/src",
+];
 
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
@@ -25,16 +42,33 @@ fn main() {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
 
-    let commit = git(&["rev-parse", "--verify", "HEAD"])
+    // Only a checkout that holds the crate is the engine's: not one `GIT_DIR` points elsewhere.
+    let canonical = |path: &Path| path.canonicalize().ok();
+    let own = git(&["rev-parse", "--show-toplevel"]).is_some_and(|toplevel| {
+        match (canonical(Path::new(&toplevel)), canonical(manifest)) {
+            (Some(toplevel), Some(manifest)) => git::is_own_checkout(&toplevel, &manifest),
+            _ => false,
+        }
+    });
+    let commit = own
+        .then(|| git(&["rev-parse", "--verify", "HEAD"]))
+        .flatten()
         .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
-    // Untracked files count: a new source file the build compiles is a change beyond the commit.
     let dirty = commit
         .as_ref()
-        .and_then(|_| git(&["status", "--porcelain"]))
-        .map(|status| !status.is_empty());
-    // A worktree keeps its `HEAD` and log in its own git directory, the branches in the common one.
+        .and_then(|_| git(&["--no-optional-locks", "status", "--porcelain"]))
+        .map(|status| git::dirty(&status));
+    for source in SOURCES {
+        let path = manifest.join(source);
+        // A path that does not exist would run the script on every build.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    // A worktree keeps its `HEAD`, log and index in its own git directory, the branches in the
+    // common one.
     if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        for file in ["HEAD", "logs/HEAD"] {
+        for file in ["HEAD", "logs/HEAD", "index"] {
             println!("cargo:rerun-if-changed={dir}/{file}");
         }
     }

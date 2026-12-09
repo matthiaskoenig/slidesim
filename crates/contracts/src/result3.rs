@@ -380,7 +380,8 @@ pub struct InfrastructureRecord {
     pub kernel: String,
     /// The CPU model.
     pub cpu: String,
-    /// The number of cores.
+    /// The host's logical CPUs, all of them, not only those the run used: the threads the run
+    /// uses are in its run record.
     pub cores: usize,
     /// The memory of the host in bytes.
     pub memory_bytes: u64,
@@ -402,9 +403,10 @@ pub struct DeviceRecord {
     pub memory_bytes: u64,
     /// The driver version.
     pub driver: String,
-    /// The CUDA runtime version; `None` where unknown.
+    /// The version of the CUDA runtime (`libcudart`) the system offers, which the engine does not
+    /// use for its kernels: NVRTC compiles them (`nvrtc`); `None` where no `libcudart` loads.
     pub cuda_runtime: Option<String>,
-    /// The NVRTC version; `None` where unknown.
+    /// The version of NVRTC, which compiles the engine's kernels; `None` where unknown.
     pub nvrtc: Option<String>,
 }
 

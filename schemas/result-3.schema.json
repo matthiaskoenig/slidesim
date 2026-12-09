@@ -106,7 +106,7 @@
           "type": "array"
         },
         "cuda_runtime": {
-          "description": "The CUDA runtime version; `None` where unknown.",
+          "description": "The version of the CUDA runtime (`libcudart`) the system offers, which the engine does not\nuse for its kernels: NVRTC compiles them (`nvrtc`); `None` where no `libcudart` loads.",
           "type": [
             "string",
             "null"
@@ -133,7 +133,7 @@
           "type": "string"
         },
         "nvrtc": {
-          "description": "The NVRTC version; `None` where unknown.",
+          "description": "The version of NVRTC, which compiles the engine's kernels; `None` where unknown.",
           "type": [
             "string",
             "null"
@@ -268,7 +268,7 @@
       "description": "The machine of a run.",
       "properties": {
         "cores": {
-          "description": "The number of cores.",
+          "description": "The host's logical CPUs, all of them, not only those the run used: the threads the run\nuses are in its run record.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

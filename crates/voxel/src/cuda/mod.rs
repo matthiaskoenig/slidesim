@@ -249,8 +249,9 @@ impl CudaDevice {
 
     /// The versions of the CUDA driver, of the CUDA runtime and of the NVRTC the engine compiles
     /// its kernels with, each `major.minor` (`"13.0"`). The driver's is `"unknown"` where it
-    /// cannot tell it; the runtime's is `None` where no `libcudart` loads (the engine runs on the
-    /// driver API, without the runtime), NVRTC's where NVRTC fails.
+    /// cannot tell it. The runtime's is that of the `libcudart` the system offers, which the
+    /// engine does not use for its kernels (it runs on the driver API, its kernels compiled by
+    /// NVRTC), `None` where none loads; NVRTC's is `None` where NVRTC fails.
     pub fn versions(&self) -> (String, Option<String>, Option<String>) {
         let mut driver = 0;
         // SAFETY: the driver writes the integer; it is loaded, since the device opened.
