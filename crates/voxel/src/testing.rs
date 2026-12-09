@@ -451,6 +451,12 @@ pub fn preload_continuity(transport: &mut Transport, units: i64) -> Result<(), V
     transport.preload_continuity(units)
 }
 
+/// On a CUDA device the graph of a step of `transport` dropped, as the sweep of flows without
+/// cells has none: each step then launches nothing, as there; nothing on the CPU.
+pub fn drop_step_graph(transport: &mut Transport) {
+    transport.drop_step_graph();
+}
+
 /// While the guard lives, the sweeps compiled in single precision keep no link out of a tissue
 /// cell walked from the balls (`sweep.cu`'s `WALKED_OUT` 0): every cell with one walks its balls
 /// again once its value is known, the branch of a cell with more such links than kept.

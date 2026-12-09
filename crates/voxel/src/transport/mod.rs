@@ -986,6 +986,14 @@ impl Transport {
         }
     }
 
+    /// On a CUDA device the graph of a step dropped, as flows without cells have none, for the
+    /// tests ([`crate::testing::drop_step_graph`]); nothing on the CPU.
+    pub(crate) fn drop_step_graph(&mut self) {
+        if let Backend::Cuda { state, .. } = &mut self.backend {
+            state.drop_graph();
+        }
+    }
+
     /// Checks that the fixed-point amounts of single precision on a CUDA device stayed within
     /// their range since time 0 (`transport::gpu::OVERFLOW_WORD`, read from the device): a run
     /// checks at every stop, its output times and its end among them. Nothing to check in double

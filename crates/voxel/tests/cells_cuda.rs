@@ -873,6 +873,28 @@ fn the_cells_launch_once_per_step_of_their_transport() {
 }
 
 #[test]
+fn a_step_without_a_graph_still_closes_the_cells_exchange() {
+    // The gadoxetate model on the closed box in single precision, its transport's graph of a step
+    // dropped (`drop_step_graph`), as the sweep of flows without cells has none: a step that
+    // launches nothing still ends the cells' launch of the split step before it, so the next
+    // split step steps.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (gadoxetate, _) = gadoxetate();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..gadoxetate
+    });
+    let precision = Precision::Single;
+    let (mut transport, _) = closed_box_on(&dev, precision, |_| 1.0, |_| {});
+    let mut cells =
+        Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
+    voxel::testing::drop_step_graph(&mut transport);
+    split_step(&mut transport, &mut cells, 0.0, BOX_SPLIT).unwrap();
+    split_step(&mut transport, &mut cells, BOX_SPLIT, BOX_SPLIT).unwrap();
+}
+
+#[test]
 fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // The cells of the gadoxetate model on the closed box: the bytes their buffers hold are those
     // counted ([`cells_buffers`]), all given back when they are dropped; in single precision

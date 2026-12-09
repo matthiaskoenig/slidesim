@@ -221,6 +221,10 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// fails.
     fn bound_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError>;
 
+    /// The graph of a step dropped, as flows without cells have none, for the tests
+    /// ([`crate::testing::drop_step_graph`]): each step then launches nothing.
+    fn drop_graph(&mut self);
+
     /// The first tissue cell, by the index of its voxel, whose sink its in-flow cannot carry at
     /// the step `dt` s (`S_c + dt (q_in + Q_c) <= 0`, the host's `TransportPlan::with_step`): its
     /// voxel, its in-flow and its source in um^3/s as the device holds them; `None` where every
@@ -1365,6 +1369,9 @@ impl<R: Real> DeviceTransport for Sweep<R> {
     }
 
     fn step(&mut self, boundaries: &[Boundary], t: f64, h: f64) -> Result<(), VoxelError> {
+        // The step folds the cells' exchange (its graph's `fold_slots`), also where it launches
+        // nothing: flows without cells have no graph.
+        self.exchange_open = false;
         let Some(graph) = &self.graph else {
             return Ok(());
         };
@@ -1402,8 +1409,6 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         }
         .map_err(|e| cuda_error("the graph of a step", e))?;
         self.current = 1 - self.current;
-        // The step folds the cells' exchange.
-        self.exchange_open = false;
         Ok(())
     }
 
@@ -1654,6 +1659,10 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         )?;
         let values = download(&self.device, &out, 0..2, "the sink")?;
         Ok(Some((voxel as usize, values[0], values[1])))
+    }
+
+    fn drop_graph(&mut self) {
+        self.graph = None;
     }
 
     fn fixed_overflow(&self) -> Result<bool, VoxelError> {
