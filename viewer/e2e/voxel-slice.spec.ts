@@ -1,0 +1,118 @@
+// The voxel viewer's slices (voxel/gpu/slice-pass.ts) in Chromium with WebGPU (SwiftShader, as
+// CI): a plane through the atlas drawn in value mode (r and g: the value and the level drawn) and in
+// colour mode, on a grid of 128 x 64 x 8 voxels of 1 um whose bricks the harness fills
+// (harness/voxel-slice.ts): at level 0 every pixel centre on a voxel centre reads the stored value
+// exactly, a coarse slice its coarse values, NaN the background, a log range decades evenly.
+import { expect, test, type Page } from '@playwright/test'
+
+type Vec3 = [number, number, number]
+const linear = (p: Vec3): number => 1 + 0.5 * p[0] + 0.25 * p[1] + 0.125 * p[2]
+
+let errors: string[] = []
+test.beforeEach(({ page }) => {
+  errors = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(String(error)))
+})
+test.afterEach(() => {
+  expect(errors).toEqual([])
+})
+
+async function open(page: Page, field: 'linear' | 'decades' = 'linear'): Promise<void> {
+  await page.goto('/e2e/harness/voxel-slice.html')
+  await page.waitForFunction(() => 'slice' in window)
+  await page.evaluate((f) => window.slice.init(f), field)
+}
+
+test('a_level_0_slice_equals_the_stored_values', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.slice.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
+  // the plane z = 3.5 um (voxel centres of z index 3), 128 x 64 px over the grid's 128 x 64 um
+  const { values, levels } = await page.evaluate(() =>
+    window.slice.values({ axis: 2, positionUm: 3.5, width: 128, height: 64, finest: 0 }),
+  )
+  for (let y = 0; y < 64; y++)
+    for (let x = 0; x < 128; x++) {
+      const i = y * 128 + x
+      expect(levels[i]).toBe(0)
+      expect(values[i]).toBe(Math.fround(linear([x + 0.5, y + 0.5, 3.5])))
+    }
+})
+
+test('a_coarse_slice_equals_the_stored_coarse_values', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.slice.upload(1, [0, 0, 0]))
+  // level 1's voxel centres: x, y = 1, 3, 5, ... um; the plane z = 3 um; 64 x 32 px
+  const { values, levels } = await page.evaluate(() =>
+    window.slice.values({ axis: 2, positionUm: 3, width: 64, height: 32, finest: 0 }),
+  )
+  for (let y = 0; y < 32; y++)
+    for (let x = 0; x < 64; x++) {
+      const i = y * 64 + x
+      expect(levels[i]).toBe(1)
+      expect(values[i]).toBe(Math.fround(linear([2 * x + 1, 2 * y + 1, 3])))
+    }
+})
+
+test('a_slice_along_x_reads_its_plane', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
+  // the plane x = 100.5 um: its in-plane axes y (width, 64 px) and z (height, 8 px)
+  const { values, levels } = await page.evaluate(() =>
+    window.slice.values({ axis: 0, positionUm: 100.5, width: 64, height: 8, finest: 0 }),
+  )
+  for (let z = 0; z < 8; z++)
+    for (let y = 0; y < 64; y++) {
+      const i = z * 64 + y
+      expect(levels[i]).toBe(0)
+      expect(values[i]).toBe(Math.fround(linear([100.5, y + 0.5, z + 0.5])))
+    }
+})
+
+test('nan_draws_as_the_background', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.slice.upload(0, [0, 0, 0], true))
+  await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
+  const rgba = await page.evaluate(() =>
+    window.slice.colours({
+      axis: 2,
+      positionUm: 3.5,
+      width: 128,
+      height: 64,
+      range: [0, 200],
+      log: false,
+      colormap: 'grey',
+    }),
+  )
+  // left half absent: the background (transparent); right half the field, opaque
+  expect(rgba.slice(0, 4)).toEqual([0, 0, 0, 0])
+  const right = (10 * 128 + 100) * 4
+  expect(rgba[right + 3]).toBe(255)
+})
+
+test('a_log_range_maps_decades_evenly', async ({ page }) => {
+  await open(page, 'decades')
+  await page.evaluate(() => window.slice.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
+  // the field is 1 for x < 32 um, 10 below 64, 100 below 96, 1000 beyond; log range [1, 100]
+  const rgba = await page.evaluate(() =>
+    window.slice.colours({
+      axis: 2,
+      positionUm: 3.5,
+      width: 128,
+      height: 64,
+      range: [1, 100],
+      log: true,
+      colormap: 'grey',
+    }),
+  )
+  const grey = (x: number) => rgba[(10 * 128 + x) * 4] ?? -1
+  expect(grey(16)).toBe(0)
+  expect(Math.abs(grey(48) - 128)).toBeLessThanOrEqual(1)
+  expect(grey(80)).toBe(255)
+  // past the range: clamped to its end
+  expect(grey(112)).toBe(255)
+})
