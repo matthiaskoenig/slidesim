@@ -2,14 +2,22 @@
 // (SwiftShader, as CI) on result/3 stores of scripts/fixture-voxel.ts served over HTTP: a store
 // opens in a volume panel and its bricks arrive; panels share the time; panels on two grids say
 // they cannot share their slices; the probe reads a stored value and its level; the vessels are
-// drawn; the totals plot shows a time course; playback advances the time. The page's test hook
-// `window.voxelViewer` reads its state.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+// drawn; the totals plot shows a time course; playback advances the time; the About panel shows
+// the record of the run and a panel's information button its image's description. The page's
+// test hook `window.voxelViewer` reads its state.
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { fixtureVoxel, type VoxelFixture } from '../scripts/fixture-voxel'
+import {
+  exampleProvenance,
+  fixtureVoxel,
+  GED_INFO,
+  MRI_INFO,
+  type FieldFixture,
+  type VoxelFixture,
+} from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 
 const value = (level: number, t: number, x: number, y: number, z: number): number =>
@@ -37,6 +45,14 @@ function fixture(dims: [number, number, number]): VoxelFixture {
       series: { 'ged_bile.outflow.B_root': [0, 1, 2, 3, 4], 'ged.residual': [0, 0, 0, 0, 0] },
     },
   }
+}
+
+/** The inputs the recorded store holds. */
+const STORED_INPUTS = {
+  'inputs/voxel.study.json': '{"version": "study/1", "scene": "voxel.scene.json"}\n',
+  'inputs/voxel.scene.json': '{"version": "scene/1"}\n',
+  'inputs/gdeobdtpa_liver_bile.xml': '<sbml/>\n',
+  'inputs/study.resolved.json': '{"version": "study/1"}\n',
 }
 
 let dir: string
@@ -73,6 +89,19 @@ test.beforeAll(async () => {
   await fixtureVoxel(join(dir, 'long.zarr'), {
     ...fixture([80, 70, 30]),
     times: Array.from({ length: 12 }, (_, t) => 10 * t),
+  })
+  // a store with the record of its run, its images described, its inputs stored; as the engine
+  // writes them, its arrays have no units of their own (the descriptions have them)
+  const recorded = fixture([80, 70, 30])
+  await fixtureVoxel(join(dir, 'recorded.zarr'), {
+    ...recorded,
+    fields: recorded.fields.map((f) => {
+      const described: FieldFixture = { ...f, info: f.name === 'ged' ? GED_INFO : MRI_INFO }
+      delete described.units
+      return described
+    }),
+    provenance: exampleProvenance(recorded.grid),
+    inputs: STORED_INPUTS,
   })
   // a store whose first chunk does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture([80, 70, 30]))
@@ -475,4 +504,110 @@ test('a_volume_panel_moves_its_cut_plane_along_its_axis', async ({ page }) => {
     min: [600, 0, 0],
     max: [800, 700, 300],
   })
+})
+
+test('the_about_panel_shows_the_run_s_record', async ({ page }) => {
+  await open(page, ['recorded.zarr'])
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.getByRole('button', { name: 'About this run' }).click()
+  const about = viewer.getByRole('dialog', { name: 'About this run' })
+  await expect(about).toBeVisible()
+  const sections = about.locator('section h3')
+  await expect(sections).toHaveText([
+    'Simulation',
+    'Voxels',
+    'Composition',
+    'Run',
+    'Runtimes',
+    'Engine',
+    'Infrastructure',
+    'Settings',
+  ])
+  const fact = (section: string, label: string) =>
+    about.locator(`[data-section="${section}"] dt:text-is("${label}") + dd`)
+  // the numbers with their units
+  await expect(fact('Voxels', 'Voxels')).toHaveText('168\u202f000 (80 \u00d7 70 \u00d7 30)')
+  await expect(fact('Voxels', 'Voxel edge')).toHaveText('10\u00a0µm')
+  await expect(fact('Composition', 'Tissue volume')).toHaveText('188\u00a0mL')
+  await expect(fact('Composition', 'Blood volume')).toHaveText(
+    '28.2\u00a0mL (15.0\u00a0% of the tissue)',
+  )
+  await expect(about.locator('[data-tree="B"] td').last()).toHaveText('12.9\u00a0µL')
+  await expect(fact('Run', 'Wall time')).toHaveText('34.7\u00a0s')
+  await expect(fact('Run', 'Precision')).toHaveText('double (asked for single)')
+  await expect(about.locator('[data-phase="transport"] td').last()).toHaveText('27.9\u00a0s')
+  await expect(fact('Runtimes', 'Host memory')).toHaveText('157\u00a0MiB at its peak')
+  await expect(fact('Engine', 'Commit')).toHaveText('ede008a9dea0')
+  await expect(fact('Infrastructure', 'CPU')).toHaveText(
+    '12th Gen Intel(R) Core(TM) i7-12700, 20 logical CPUs',
+  )
+  await expect(fact('Infrastructure', 'Memory')).toHaveText('62.5\u00a0GiB')
+  // the vessel set is not stored; the study is, and its link downloads its bytes
+  await expect(about.locator('[data-input="Vessel set"]')).toContainText('not stored')
+  const study = about.locator('[data-input="Study"]')
+  await expect(study).toContainText('voxel.study.json')
+  await expect(study).toContainText('1.89\u00a0KiB')
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    study.getByRole('link', { name: 'Download' }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe('voxel.study.json')
+  expect(await readFile(await download.path(), 'utf8')).toBe(
+    STORED_INPUTS['inputs/voxel.study.json'],
+  )
+  await page.keyboard.press('Escape')
+  await expect(about).toBeHidden()
+})
+
+test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
+  await open(page, ['recorded.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      { store: 0, image: 'mri', view: 'slice', axis: 2, colormap: 'grey' },
+      { store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' },
+    ],
+  })
+  const viewer = page.locator('slidesim-voxel-viewer')
+  // the legend's units are the description's (the arrays have none): the MRI signal has none
+  await expect(viewer.locator('.legend').nth(1)).toContainText('mM')
+  await viewer.getByRole('button', { name: 'about mri' }).click()
+  const info = viewer.getByRole('dialog', { name: 'about mri' })
+  await expect(info).toBeVisible()
+  await expect(info.locator('.long-name')).toHaveText(MRI_INFO.long_name)
+  await expect(info.locator('.description')).toHaveText(MRI_INFO.description)
+  await expect(info.locator('.level')).toHaveText('Made at level 1 of the pyramid.')
+  await expect(info.locator('[data-input]')).toHaveText([
+    'ged in blood: agent concentration',
+    'cells.ged in cells: agent concentration',
+    'ged_bile in bile: agent concentration',
+  ])
+  const r1 = info.locator('[data-parameter="r1 of ged in blood"]')
+  await expect(r1.locator('td')).toHaveText(['6.4', '1/(mM s)', '[4]'])
+  // the sources, each once: Ziemian 2021 the fourth, its DOI a link
+  const sources = info.locator('[data-source]')
+  await expect(sources).toHaveCount(5)
+  await expect(sources.nth(3)).toContainText('Ziemian S, Green C, Sourbron S')
+  await expect(sources.nth(3).getByRole('link')).toHaveAttribute(
+    'href',
+    'https://doi.org/10.1002/nbm.4401',
+  )
+  await expect(info.locator('[data-parameter="r2* of ged in blood"] td').last()).toHaveText('model')
+  await page.keyboard.press('Escape')
+  await expect(info).toBeHidden()
+})
+
+test('an_old_store_says_not_recorded', async ({ page }) => {
+  await open(page, ['a.zarr'])
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.getByRole('button', { name: 'About this run' }).click()
+  const about = viewer.getByRole('dialog', { name: 'About this run' })
+  await expect(about).toContainText('Not recorded')
+  await expect(about.locator('section')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await viewer.getByRole('button', { name: 'about ged' }).click()
+  await expect(viewer.getByRole('dialog', { name: 'about ged' })).toContainText('Not recorded')
+  // the legend keeps the units of the store's arrays
+  await expect(viewer.locator('.legend')).toContainText('mM')
 })

@@ -7,6 +7,8 @@ import { COLORMAP_NAMES, type ColormapName } from '../../src/gpu/colormap'
 import type { VoxelEngine } from '../render/engine'
 import type { VoxelMeta } from '../store/meta'
 import { heldAt, imageOf } from '../store/meta'
+import { displayUnits } from '../../src/ui/format'
+import ImageInfo from './ImageInfo.vue'
 import { formatNumber, formatRange, type RangeChoice } from './ranges'
 import type { PanelState, PanelViewMode } from './state'
 
@@ -50,10 +52,12 @@ const images = computed(() => {
   if (!m) return []
   return [...m.fields.map((f) => f.name), ...m.properties.map((p) => p.name)]
 })
-const units = computed(() => {
+const image = computed(() => {
   const m = meta.value
-  return m ? (imageOf(m, props.panel.image)?.units ?? '') : ''
+  return m ? imageOf(m, props.panel.image) : undefined
 })
+/** The image's units as shown: its description's, else its arrays' (stores before them). */
+const units = computed(() => displayUnits(image.value?.info?.units ?? image.value?.units ?? ''))
 
 /** The extent of the grid along the panel's axis, and a voxel's step, um. */
 const axisRange = computed(() => {
@@ -66,9 +70,8 @@ const axisRange = computed(() => {
 
 const note = computed(() => {
   const parts: string[] = []
-  const m = meta.value
-  const image = m ? imageOf(m, props.panel.image) : undefined
-  if (image?.kind === 'field' && !image.levels.some((l) => heldAt(image, l.level, props.time))) {
+  const img = image.value
+  if (img?.kind === 'field' && !img.levels.some((l) => heldAt(img, l.level, props.time))) {
     parts.push('not written at this time')
   }
   if (props.level !== undefined) parts.push(`drawn from level ${String(props.level)}`)
@@ -189,6 +192,7 @@ onBeforeUnmount(() => {
       <select :value="panel.image" aria-label="image" @change="onImage">
         <option v-for="name in images" :key="name" :value="name">{{ name }}</option>
       </select>
+      <ImageInfo :name="panel.image" :info="image?.info" />
       <select
         :value="panel.view"
         aria-label="view"

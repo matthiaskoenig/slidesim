@@ -163,6 +163,22 @@ value under it and the level it is drawn from. A volume panel draws the vessel t
 coloured by the lumen concentration of its field. Below the panels a plot shows the time courses
 of `totals/` (the excreted amount at the biliary root first where the store has it).
 
+A store says how it came about
+([The record of a run](methods/voxel/store.md#the-record-of-a-run)). **About this run** opens its
+record in sections: the inputs (the study, the scene, the vessel set and the cell model, each with
+its size and SHA-256; each one the store keeps under `inputs/` downloads), the voxels and their
+levels, the composition (the tissue's, the blood's and the bile's volumes, each vessel tree's
+pieces, terminals, roots and lumen), the run (when, how long, the command line, threads,
+processes, the device and the precision asked for and used), its runtimes (the wall time of each
+phase and field, the memory at its peak), the engine (version, commit, build), the machine and the
+settings, the study as the run loaded it (`study.resolved.json`, also downloadable); with several
+stores, a menu picks one. The `i` beside a panel's image opens the image's description
+([The description of an image](methods/voxel/store.md#the-description-of-an-image)): its name,
+units and kind, what it shows, and its derivation: the method, the level it is made at, its inputs
+and its parameters with their values, units and sources, each source once, numbered, a DOI a link.
+The legend's units are the description's. A store written before the engine recorded its runs
+says "Not recorded" in both places.
+
 The layers over a panel, from the panel's menu and boxes:
 
 - **Pressure lines** on a slice: the iso-lines of `pressure` (or `pressure_bile`) at twelve values

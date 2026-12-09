@@ -1,13 +1,15 @@
 // Opens a result/3 store of the voxel engine (docs/methods/voxel/store.md) for the voxel viewer:
 // over HTTP (zarrita's FetchStore, range requests for the chunks of a shard) or from a local folder
 // (FolderStore). The opening reads the root and each image level's metadata (small JSON files,
-// concurrently); a chunk is read when asked for, as one 64^3 brick of float32.
+// concurrently); a chunk is read when asked for, as one 64^3 brick of float32. The run's inputs,
+// which the store keeps as plain files under `inputs/`, are read whole when asked for.
 import { indexFetch } from '../../src/source/index-fetch'
 import * as zarr from 'zarrita'
 import type { Vessels } from '../../src/source/types'
 import { FolderStore } from './folder-store'
 import {
   BRICK,
+  imageInfoOf,
   imageOf,
   levelMeta,
   rootMeta,
@@ -48,6 +50,13 @@ export interface VoxelStore {
   /** The lumen concentration of each vessel piece at output time index `t`, where stored. */
   vesselValues(field: string, t: number): Promise<Float32Array | undefined>
   totals(): Promise<VoxelTotals>
+  /**
+   * Where the stored input at `path` (an `InputFile.stored`, `inputs/<name>`) is fetched from: its
+   * URL; undefined for a store of a local folder, which has none.
+   */
+  inputUrl(path: string): string | undefined
+  /** The bytes of the stored input at `path`; rejects naming it where the store has none. */
+  input(path: string): Promise<Blob>
 }
 
 type Store = zarr.FetchStore | FolderStore
@@ -112,7 +121,14 @@ export async function openVoxelStore(
         return levelMeta(kind, level, head.grid.voxelUm * 2 ** level, shape, la, T)
       }),
     )
-    return { name, kind, levels, ...(units !== undefined ? { units } : {}) }
+    const info = imageInfoOf(ga.slidesim)
+    return {
+      name,
+      kind,
+      levels,
+      ...(units !== undefined ? { units } : {}),
+      ...(info !== undefined ? { info } : {}),
+    }
   }
 
   const [fields, properties] = await Promise.all([
@@ -126,6 +142,7 @@ export async function openVoxelStore(
     fields,
     properties,
     mriLevel: head.mriLevel,
+    ...(head.provenance !== undefined ? { provenance: head.provenance } : {}),
   }
 
   const chunk: VoxelStore['chunk'] = async (name, level, t, brick, signal) => {
@@ -168,7 +185,39 @@ export async function openVoxelStore(
   let totalsRead: Promise<VoxelTotals> | undefined
   const totals = (): Promise<VoxelTotals> => (totalsRead ??= readTotals(root, openArray, error))
 
-  return { meta, chunk, vessels, vesselValues, totals }
+  const inputUrl = (path: string): string | undefined =>
+    typeof source === 'string' && isInput(path)
+      ? new URL(path.split('/').map(encodeURIComponent).join('/'), `${href.replace(/\/$/, '')}/`)
+          .href
+      : undefined
+
+  const input = async (path: string): Promise<Blob> => {
+    if (!isInput(path)) throw error(`${path} is not an input of the run (inputs/<name>)`)
+    let bytes: Uint8Array | undefined
+    try {
+      bytes = await store.get(`/${path}`)
+    } catch (e) {
+      throw error(`cannot read ${path}: ${String(e)}`)
+    }
+    if (!bytes) throw error(`has no ${path}`)
+    return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mediaType(path) })
+  }
+
+  return { meta, chunk, vessels, vesselValues, totals, inputUrl, input }
+}
+
+/** Whether `path` names a file directly under `inputs/` (none of `..` or a directory). */
+function isInput(path: string): boolean {
+  const parts = path.split('/')
+  const name = parts[1] ?? ''
+  return parts.length === 2 && parts[0] === 'inputs' && name !== '' && name !== '.' && name !== '..'
+}
+
+/** The media type of an input by its extension: JSON, SBML (XML), else bytes. */
+function mediaType(path: string): string {
+  if (path.endsWith('.json')) return 'application/json'
+  if (path.endsWith('.xml')) return 'application/xml'
+  return 'application/octet-stream'
 }
 
 /** The chunk as a 64^3 brick: padded with NaN past the grid's edge; all NaN reads `'absent'`. */

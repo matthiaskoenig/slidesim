@@ -6,7 +6,14 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { fixtureVoxel, levelDims, type VoxelFixture } from '../scripts/fixture-voxel'
+import {
+  exampleProvenance,
+  fixtureVoxel,
+  GED_INFO,
+  levelDims,
+  MRI_INFO,
+  type VoxelFixture,
+} from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { openZarrResult } from '../src/source/zarr'
 import { openVoxelStore } from '../voxel/store/open'
@@ -48,6 +55,17 @@ const FIXTURE: VoxelFixture = {
   totals: { time: [0, 5, 10, 15, 20], series: { 'ged_bile.outflow.B_root': [0, 1, 2, 3, 4] } },
 }
 
+/** The store with the record of its run, the images' descriptions and the stored inputs. */
+const RECORDED: VoxelFixture = {
+  ...FIXTURE,
+  fields: FIXTURE.fields.map((f) => ({ ...f, info: f.name === 'ged' ? GED_INFO : MRI_INFO })),
+  provenance: exampleProvenance(FIXTURE.grid),
+  inputs: {
+    'inputs/voxel.study.json': '{"version": "study/1"}\n',
+    'inputs/voxel.scene.json': '{"version": "scene/1"}\n',
+  },
+}
+
 let dir: string
 let server: Served
 let url: string
@@ -56,6 +74,7 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-store-'))
   await fixtureVoxel(join(dir, 'result.zarr'), FIXTURE)
   await fixtureVoxel(join(dir, 'other.zarr'), { ...FIXTURE, contract: 'result/2' })
+  await fixtureVoxel(join(dir, 'recorded.zarr'), RECORDED)
   server = await serve(dir)
   url = `${server.url}result.zarr`
 })
@@ -85,6 +104,42 @@ describe('voxel store', () => {
     const mri = meta.fields[1]
     expect(mri?.levels[0]?.ranges).toEqual([[0.25, 0.25], null, null])
     expect(meta.properties[0]?.levels[0]?.ranges).toEqual([[400, 469]])
+  })
+
+  test('a_store_s_provenance_and_image_infos_are_read', async () => {
+    for (const source of [
+      `${server.url}recorded.zarr`,
+      fakeDirectory(join(dir, 'recorded.zarr')),
+    ]) {
+      const store = await openVoxelStore(source)
+      expect(store.meta.provenance).toEqual(exampleProvenance(FIXTURE.grid))
+      expect(store.meta.fields.map((f) => f.info)).toEqual([GED_INFO, MRI_INFO])
+      // a property without a description reads as one without
+      expect(store.meta.properties[0]?.info).toBeUndefined()
+      const study = await store.input('inputs/voxel.study.json')
+      expect(await study.text()).toBe('{"version": "study/1"}\n')
+      await expect(store.input('inputs/missing.json')).rejects.toThrow(/inputs\/missing\.json/)
+      // a path outside inputs/ is not an input
+      await expect(store.input('zarr.json')).rejects.toThrow(/not an input/)
+      await expect(store.input('inputs/../zarr.json')).rejects.toThrow(/not an input/)
+    }
+    const http = await openVoxelStore(`${server.url}recorded.zarr`)
+    expect(http.inputUrl('inputs/voxel.study.json')).toBe(
+      `${server.url}recorded.zarr/inputs/voxel.study.json`,
+    )
+    const folder = await openVoxelStore(fakeDirectory(join(dir, 'recorded.zarr')))
+    expect(folder.inputUrl('inputs/voxel.study.json')).toBeUndefined()
+  })
+
+  test('a_store_without_them_reads_as_not_recorded', async () => {
+    const store = await openVoxelStore(url)
+    expect(store.meta.provenance).toBeUndefined()
+    expect([...store.meta.fields, ...store.meta.properties].map((i) => i.info)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ])
+    await expect(store.input('inputs/voxel.study.json')).rejects.toThrow(/inputs/)
   })
 
   test('a_chunk_reads_the_values_the_fixture_wrote', async () => {

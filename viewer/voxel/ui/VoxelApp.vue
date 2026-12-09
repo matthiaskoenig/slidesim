@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import { defaultOrbit, orbitBy, zoomBy, type Vec3 } from '../../src/gpu3d/orbit'
 import { gridBox, VELOCITY_IMAGES, VoxelEngine, type PanelView } from '../render/engine'
 import { imageOf, type VoxelMeta } from '../store/meta'
-import type { VoxelTotals } from '../store/open'
+import type { VoxelStore, VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { defaultRange, formatNumber, levelsIn, type RangeChoice } from './ranges'
 import {
@@ -17,6 +17,7 @@ import {
   type ViewState,
   type Zoom,
 } from './state'
+import AboutRun from './AboutRun.vue'
 import VoxelPanel from './VoxelPanel.vue'
 
 const props = defineProps<{
@@ -41,6 +42,8 @@ const notes = ref<string[]>([])
 const totals = shallowRef<VoxelTotals>()
 const series = ref('')
 const playing = ref(false)
+/** The About panel is open. */
+const about = ref(false)
 const url = ref('')
 let raf = 0
 let ids: number[] = []
@@ -50,6 +53,13 @@ let timer: ReturnType<typeof setInterval> | undefined
 const times = computed(() => metas.value[0]?.times ?? [])
 const timeLabel = computed(() => `${formatNumber(times.value[state.time] ?? 0)} s`)
 const storeNames = computed(() => state.stores.map((s) => s.split('/').filter(Boolean).at(-1) ?? s))
+/** The open stores, as the engine holds them: in the order of `metas`. */
+const stores = computed(() =>
+  metas.value.flatMap((_, i) => {
+    const s = engine.value?.stores[i]
+    return s ? [s] : ([] as VoxelStore[])
+  }),
+)
 
 function sameGrid(a: VoxelMeta | undefined, b: VoxelMeta | undefined): boolean {
   if (!a || !b) return true
@@ -500,6 +510,15 @@ onBeforeUnmount(() => {
       <button type="button" @click="openUrl">Open</button>
       <button type="button" @click="openFolder">Open folder</button>
       <button type="button" :disabled="metas.length === 0" @click="addPanel">Add panel</button>
+      <button
+        type="button"
+        name="about"
+        :disabled="metas.length === 0"
+        :aria-expanded="about"
+        @click="about = true"
+      >
+        About this run
+      </button>
       <span class="time">
         <button type="button" name="play" :aria-pressed="playing" @click="playing = !playing">
           {{ playing ? 'Pause' : 'Play' }}
@@ -544,6 +563,7 @@ onBeforeUnmount(() => {
         @pointer="(x, y, w, h) => onPointer(i, x, y, w, h)"
       />
     </div>
+    <AboutRun :open="about" :stores="stores" :names="storeNames" @close="about = false" />
     <section v-if="totals && totals.series.length > 0" class="totals">
       <select v-model="series" aria-label="time course">
         <option v-for="s in totals.series" :key="s.name" :value="s.name">{{ s.name }}</option>
