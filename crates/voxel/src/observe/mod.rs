@@ -771,9 +771,9 @@ impl Observation {
 /// with its source: of the blood in the blood, the lumen and the cells, the blood's given (the
 /// study) or the blood table's at the protocol's field strength ([`MriProtocol::blood_r1`],
 /// Ziemian et al. 2021), the lumen's given or the blood's, the cells' given or
-/// [`GADOXETATE_R1_CELLS`] ([`cells_r1_source`] of the cell model `model`); of the bile in the bile and the lumen (and 0
-/// in the cells it has none of), the bile's given or the bile table's ([`MriProtocol::bile_r1`]),
-/// the lumen's given or the bile's.
+/// [`GADOXETATE_R1_CELLS`] ([`cells_r1_source`] of the cell model `model`); of the bile in the
+/// bile and the lumen (and 0 in the cells it has none of), the bile's given or the bile table's
+/// ([`MriProtocol::bile_r1`]), the lumen's given or the bile's.
 ///
 /// Errors: [`VoxelError::Contract`] where neither gives the phase's own (the study's check
 /// refuses it as the study loads).

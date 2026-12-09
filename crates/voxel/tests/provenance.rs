@@ -615,8 +615,8 @@ const R1_LUMEN: f64 = 7.0;
 /// phase linked to both at a split step of 0.5 s (its `rtol` given, its `atol` the default), MRI
 /// at level 1 and 3 T with TR given, the rest of the sequence and the tissue the defaults, of `ged`
 /// (its cell species `ged`, its r1 in the lumen [`R1_LUMEN`], the rest the defaults) and of
-/// `ged_bile` (the defaults) and, where `ct`, CT of `ged`. Returns the store's output directory once run on the
-/// CPU.
+/// `ged_bile` (the defaults) and, where `ct`, CT of `ged`. Returns the store's output directory
+/// once run on the CPU.
 fn observed_bile_run(dir: &Path, ct: bool) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let (spec, study_dir) = two_links();
