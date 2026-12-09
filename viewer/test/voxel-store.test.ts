@@ -373,7 +373,7 @@ describe('voxel store', () => {
     await expect(openZarrResult(url)).rejects.toThrow(/voxel viewer \(voxel\.html\?store=/)
   })
 
-  const REAL = '/datam2/workspaces/slidesim-bile-runs/bile-200um/result.zarr'
+  const REAL = '/datam2/workspaces/slidesim-reference/bile-200um/result.zarr'
   test.skipIf(!existsSync(REAL))('the_real_bile_store_opens', async () => {
     const store = await openVoxelStore(fakeDirectory(REAL))
     expect(store.meta.fields.map((f) => f.name)).toEqual(['ged', 'ged_bile', 'cells.ged', 'mri'])

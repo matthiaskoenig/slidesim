@@ -234,31 +234,69 @@ compiled while the stores open. The view state is kept in the URL (`?v=`).
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
 machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
-new times: the bricks are fetched and decoded on the CPU, which other processes share:
+new times: the bricks are fetched and decoded on the CPU, which other processes share. The table
+gives the median of three runs of the gates (2026-12-09, the machine at a load of about 10): at 200
+um on the [reference run](#the-reference-runs) `bile-200um`, at 100 um on the run of the bile study
+of 2026-12-08 (written before the stores held their record and velocities, the same grid, levels,
+images and times):
 
-| Gate                           | Budget | 200 um | 100 um |
-| ------------------------------ | ------ | ------ | ------ |
-| First picture                  | 1 s    | 0.31 s | 0.33 s |
-| Frame while turning            | 16 ms  | 6.4 ms | 5.6 ms |
-| New time, coarse               | 100 ms | 43 ms  | 30 ms  |
-| New time, every brick wanted   | 1 s    | 0.35 s | 0.44 s |
-| Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
-| Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
-| Iso values changed (best of 3) | 200 ms | 32 ms  | 82 ms  |
-| Playback at 2/s, worst step    | 50 ms  | 0.2 ms | 0.2 ms |
+| Gate                           | Budget | 200 um  | 100 um  |
+| ------------------------------ | ------ | ------- | ------- |
+| First picture                  | 1 s    | 0.68 s  | 0.46 s  |
+| Frame while turning            | 16 ms  | 12 ms   | 10 ms   |
+| New time, coarse               | 100 ms | 45 ms   | 51 ms   |
+| New time, every brick wanted   | 1 s    | 0.26 s  | 0.75 s  |
+| Slice move, first frame        | 50 ms  | 13 ms   | 13 ms   |
+| Slice move, every brick wanted | 0.5 s  | 29 ms   | 28 ms   |
+| Iso values changed (best of 3) | 200 ms | 27 ms   | 82 ms   |
+| Playback at 2/s, worst step    | 50 ms  | 0.2 ms  | 0.3 ms  |
 
 Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
 the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
 difference above, and no step drawn before every brick of its time has arrived at the playback's
 level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
-slowing (the brick rate about 200 a second). At 10/s the frame of a step comes about 23 ms after the one
-before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame over
-25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames between
-steps in 4 s (none measured).
+slowing (the brick rate 130 to 220 a second). At 10/s the frame of a step comes about 23 ms after
+the one before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame
+over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames
+between steps in the 3 s watched (0 to 3 measured).
 
-Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
-three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above
-were written before the stores held velocities.
+Flow lines from 256 seeds of 256 steps take 15 ms on the same GPU (the harness's channel, best of
+three; the first trace of a page also compiles its shader, 0.6 s).
+
+### The reference runs
+
+Four runs of the voxel engine keep what a store holds today: the run's record, its inputs, the
+description of every image and the velocities. They were made on 2026-12-09 from main at
+`b3d0c88c`, on hu-gpu, each on one RTX 4090 in single precision (`--device cuda --threads 32`),
+and live on the workstation in `/datam2/workspaces/slidesim-reference/<name>/`, each with its
+`result.zarr`, `summary.json` and `run.log` (the run's progress and `/usr/bin/time -v`). They are
+too large for the repository and the site. The wall time and the GPU are those of the store's
+record ([About this run](#the-voxel-viewer)); the size is that of the store's files.
+
+| Name          | What                                                                                                                                                                                                                       | Voxels                        | Store   | Wall time   | GPU      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------- | ----------- | -------- |
+| `bile-200um`  | Set 10 with trees and the bile phase (`testdata/studies/voxels/vessels_10_ged_trees_bile.study.json` at 200 um): `ged`, `ged_bile`, the cells and the MRI over 1800 s, 181 output times, every image from level 1 at each time and from level 0 at 0, 600, 1200 and 1800 s | 25 000 000 (500 x 500 x 100)  | 9.7 GB  | 5 min 54 s  | RTX 4090 |
+| `trees-200um` | The same without the bile phase: no `bile`, no `ged_bile`, the cell model `gdeobdtpa_liver.xml` (that of `vessels_10_ged_trees_cells.study.json`)                                                                       | 25 000 000 (500 x 500 x 100)  | 7.3 GB  | 2 min 56 s  | RTX 4090 |
+| `docs-1000um` | The example of the site's voxel viewer as `.github/workflows/docs.yml` makes it: the bile study at 1000 um over its first 600 s, 61 output times, the MRI and the images at level 1 (CI runs it on the CPU)                 | 200 000 (100 x 100 x 20)      | 35 MB   | 12.3 s      | RTX 4090 |
+
+The bile study at 100 um (`bile-100um`, 200 million voxels) needs about 37 GB of device memory
+([The voxel engine](usage.md#the-voxel-engine)), more than an RTX 4090 has, and is not among them
+yet: it runs on a card of 80 GB ([On a Slurm cluster](slurm.md)). The timing gates take it from
+`bile-100um` there once it is.
+
+To open one, serve the directory and the viewer's page, in `viewer/`:
+
+```bash
+(
+  trap 'kill 0' EXIT
+  node scripts/serve.ts /datam2/workspaces/slidesim-reference 8010 &
+  npx vite --port 5173
+)
+```
+
+and open `http://localhost:5173/voxel.html?store=http://127.0.0.1:8010/bile-200um/result.zarr`
+(or `trees-200um`, `docs-1000um`; several stores comma separated). **Open folder** opens a
+store's `result.zarr` without a server.
 
 ## What it shows
 
