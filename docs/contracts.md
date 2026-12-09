@@ -934,6 +934,9 @@ time s, pressure Pa, flow um^3/s.
 | `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
 | `totals/<name>` | f64 | `[c]` | all | a time course at the times of `totals/time`; each name of the attribute `names` of the group `totals` |
 
+The arrays of `vessels` and `totals` store every chunk written, one of NaN alone too, so that a
+reader over HTTP finds each chunk it asks for; the images store no chunk of NaN alone.
+
 The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
 halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
 voxels per axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value
