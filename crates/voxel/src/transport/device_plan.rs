@@ -235,6 +235,8 @@ struct PlanArg {
     link_index: u64,
     link_flow: u64,
     segment_start: u64,
+    out_start: u64,
+    out_flow: u64,
     segment_first: u64,
     into_node: u64,
     rate: f64,
@@ -245,8 +247,8 @@ struct PlanArg {
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 47 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 47 * 8 + 72);
+// The kernels' `Plan`: 49 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 49 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -317,6 +319,8 @@ struct Kernels {
     tissue_rows: CudaFunction,
     link_counts: CudaFunction,
     link_fill: CudaFunction,
+    out_flags: CudaFunction,
+    out_list: CudaFunction,
     row_counts: CudaFunction,
     row_fill: CudaFunction,
     node_rows: CudaFunction,
@@ -529,6 +533,27 @@ pub(crate) struct StoredLinks<R: Real> {
     /// Where each segment's links start among the links (after every slot's), by the segments'
     /// index (a box's from its well's first, row after row), and the end of the last.
     pub(crate) segment_start: Buffer<u32>,
+    /// In single precision the links out of the tissue cells into the balls' nodes by the cell,
+    /// with which each cell takes their amounts at its new value from its own at the end of a
+    /// step, as the node's tasks add them to the node's (no integer atomic per link); `None` in
+    /// double.
+    pub(crate) out: Option<OutLinks<R>>,
+}
+
+/// The links out of the tissue cells into the balls' nodes by the cell ([`StoredLinks::out`]):
+/// the flows of the links of the segments of the boxes' rows again, each in its cell's row, of
+/// the cells with some alone.
+pub(crate) struct OutLinks<R: Real> {
+    /// The slots of the tissue cells with links out, in the order of the slots.
+    pub(crate) cells: Buffer<u32>,
+    /// Where each of these cells' links start, and the end of the last.
+    pub(crate) start: Buffer<u32>,
+    /// The flow of each link along it in um^3/s, positive, in `REAL`, the bits of its entry in
+    /// the box's row (`plan.cu`'s `link_fill` and `row_fill`); each cell's in the order of the
+    /// wells.
+    pub(crate) flow: Buffer<R>,
+    /// The number of cells with links out ([`OutLinks::cells`]).
+    pub(crate) count: usize,
 }
 
 /// The sweep's walk of the wells' balls on the device as the kernels read it: `sweep.cu`'s
@@ -1000,6 +1025,8 @@ impl<'a> Builder<'a> {
             tissue_rows: function("tissue_rows")?,
             link_counts: function("link_counts")?,
             link_fill: function("link_fill")?,
+            out_flags: function("out_flags")?,
+            out_list: function("out_list")?,
             row_counts: function("row_counts")?,
             row_fill: function("row_fill")?,
             node_rows: function("node_rows")?,
@@ -1522,6 +1549,36 @@ impl Builder<'_> {
         Ok(rows)
     }
 
+    /// The tissue cells with links out into the balls' nodes, from `start`, every slot's links'
+    /// start among the links `flow` (`cells` slots and the end): their slots in the order of the
+    /// slots and their links' starts ([`OutLinks`]); `start` is freed after.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
+    fn out_list<R: Real>(
+        &self,
+        start: &Buffer<u32>,
+        flow: Buffer<R>,
+        cells: usize,
+    ) -> Result<OutLinks<R>, VoxelError> {
+        let (device, s) = (self.device, self.stream());
+        let at = Buffer::<u32>::zeros(device, cells + 1)?;
+        let all = linear(cells + 1, THREADS);
+        let (start_at, at_at, n) = (address(start, s), address(&at, s), cells as u64);
+        launch!(s, self.k.out_flags, all, &start_at, &at_at, &n)?;
+        self.scan(at_at, n + 1)?;
+        let count = self.read(&at, cells, "the cells with links out")? as usize;
+        let list = Buffer::<u32>::zeros(device, count)?;
+        let list_start = Buffer::<u32>::zeros(device, count + 1)?;
+        let (l, ls) = (address(&list, s), address(&list_start, s));
+        launch!(s, self.k.out_list, all, &start_at, &at_at, &l, &ls, &n)?;
+        Ok(OutLinks {
+            cells: list,
+            start: list_start,
+            flow,
+            count,
+        })
+    }
+
     /// Whether some link of each of the `wells` wells of `a` (with `segments` segments of their
     /// boxes' rows) flows into its node (phase 3), the links counted per segment: the flags,
     /// which `a` points at for the nodes' rows.
@@ -1564,11 +1621,27 @@ impl Builder<'_> {
         let start = Buffer::<u32>::zeros(device, cells + 1)?;
         let segment_start = Buffer::<u32>::zeros(device, segments + 1)?;
         let into_node = Buffer::<u32>::zeros(device, wells)?;
+        // In single precision each tissue cell's links into the balls' nodes in its row as well.
+        let out_start = match R::PRECISION {
+            Precision::Single => Some(Buffer::<u32>::zeros(device, cells + 1)?),
+            Precision::Double => None,
+        };
         a.link_start = address(&start, s);
         a.segment_start = address(&segment_start, s);
         a.into_node = address(&into_node, s);
+        a.out_start = out_start.as_ref().map_or(0, |b| address(b, s));
         launch!(s, self.k.link_counts, linear(voxels, THREADS), &*a)?;
         self.scan(a.link_start, cells as u64 + 1)?;
+        let out_flow = match &out_start {
+            Some(out_start) => {
+                self.scan(a.out_start, cells as u64 + 1)?;
+                let n = self.read(out_start, cells, "the links out of the cells")? as usize;
+                let flow = Buffer::<R>::zeros(device, n)?;
+                a.out_flow = address(&flow, s);
+                Some(flow)
+            }
+            None => None,
+        };
         let cfg = LaunchConfig {
             grid_dim: (wells as u32, 1, 1),
             block_dim: (THREADS, 1, 1),
@@ -1589,10 +1662,16 @@ impl Builder<'_> {
         a.link_flow = address(&flow, s);
         launch!(s, self.k.link_fill, linear(voxels, THREADS), &*a)?;
         launch!(s, self.k.row_fill, cfg, &*a)?;
+        let out = match (out_start, out_flow) {
+            (Some(start), Some(flow)) => Some(self.out_list(&start, flow, cells)?),
+            _ => None,
+        };
+        (a.out_start, a.out_flow) = (0, 0);
         let stored = StoredLinks {
             csr: WellCsr { start, index },
             flow,
             segment_start,
+            out,
         };
         Ok((stored, links as u64, into_node))
     }
@@ -1937,6 +2016,9 @@ impl<R: Real> Flows<R> {
         let (wavefronts, tasks) =
             wavefronts(problem, &order.offsets, &balls, &order.node_slot, tasked);
         let task_count = tasks.len() as u64;
+        let out = stored_links.as_ref().and_then(|l| l.out.as_ref());
+        let out_links = out.map_or(0, |out| out.flow.slice.len() as u64);
+        let out_cells = out.map_or(0, |out| out.count as u64);
         let link_of = match (stored_links, walked) {
             (Some(stored), _) => Some(FlowLinks::Stored(Box::new(stored))),
             (None, Some(mut walked)) => {
@@ -1986,6 +2068,8 @@ impl<R: Real> Flows<R> {
             tasks: task_count,
             in_flows: node_from.len() as u64,
             stored_links: stored && wells.is_some(),
+            out_links,
+            out_cells,
         };
         let storage: Vec<f64> = problem.graph.nodes.iter().map(|n| n.volume_um3).collect();
         let node_storage_single = if single {

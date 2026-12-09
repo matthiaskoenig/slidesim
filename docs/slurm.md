@@ -155,7 +155,7 @@ the partition's `MaxMemPerCPU` (`MAX_MEM_PER_CPU`). On some Slurm installations 
 is not enforced, and a job may get more or fewer CPUs than it asked for: `run.log` prints both.
 
 The memory a run needs grows with its voxels ([The voxel engine](usage.md#the-voxel-engine)): on
-the GPU in single precision at most 64 bytes per voxel for the transport (measured 59.8 to 62.1)
+the GPU in single precision at most 64 bytes per voxel for the transport (measured 59.9 to 62.1)
 and some 84 with the cells of the gadoxetate model (20.3 more measured), plus the CUDA context (0.4 GB); on the host at least 47 bytes per voxel
 (a lower bound), measured 66 with cells. For the box of vessel set 10 (100 x 100 x 20 mm), in GB
 of 1e9 bytes:

@@ -47,6 +47,11 @@ pub struct FlowsView {
     /// `q_in` of the node, in the order of the nodes; empty in double
     /// ([`crate::transport::TransportPlan::node_in_flows_single`]).
     pub node_in_flows: Vec<f32>,
+    /// In single precision with the well links stored (or walked, as a build that stores them
+    /// stores them) the flows of each cell's links out of it into the balls' nodes in um^3/s as
+    /// the cell holds them, with which it takes their amounts itself, in the order of the wells;
+    /// empty in double and without wells.
+    pub out_flows: Vec<Vec<f64>>,
 }
 
 impl DeviceFlows {
@@ -142,6 +147,8 @@ impl<R: Real> Flows<R> {
         let entries = node_start.last().copied().unwrap_or(0) as usize;
         let node_from = download(d, &self.node_from, 0..entries, what)?;
         let node_flow = download(d, &self.node_flow, 0..entries, what)?;
+        let slot_cell = self.slot_cells();
+        let mut out_flows = Vec::new();
         let links = match &self.wells {
             Some(w) => {
                 let walked;
@@ -155,6 +162,20 @@ impl<R: Real> Flows<R> {
                 let segments = stored.segment_start.slice.len();
                 let segment_start = download(d, &stored.segment_start, 0..segments, what)?;
                 let total = *segment_start.last().unwrap_or(&0) as usize;
+                if let Some(out) = &stored.out {
+                    let n = out.count;
+                    let cells = download(d, &out.cells, 0..n, what)?;
+                    let start = download(d, &out.start, 0..n + 1, what)?;
+                    let flows = download(d, &out.flow, 0..start[n] as usize, what)?;
+                    out_flows = vec![Vec::new(); c];
+                    for (i, &s) in cells.iter().enumerate() {
+                        out_flows[slot_cell[s as usize] as usize] = (flows
+                            [start[i] as usize..start[i + 1] as usize])
+                            .iter()
+                            .map(|q| q.to_f64())
+                            .collect();
+                    }
+                }
                 Some((
                     download(d, &stored.csr.start, 0..c + 1, what)?,
                     download(d, &stored.csr.index, 0..total, what)?,
@@ -167,7 +188,6 @@ impl<R: Real> Flows<R> {
             }
             None => None,
         };
-        let slot_cell = self.slot_cells();
         // The residuals ([`Flows::residual`]): in double in the order of the bricks, each brick's
         // tissue cells by their position in it, then the nodes; in single by slot.
         let mut continuity = vec![0.0; c];
@@ -287,6 +307,7 @@ impl<R: Real> Flows<R> {
             segment_links,
             source,
             node_in_flows,
+            out_flows,
         })
     }
 }

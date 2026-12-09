@@ -430,17 +430,17 @@ time), in bytes per voxel with the graph's, and the least of the card free in an
 
 | Case | Well links | Perfusion | Plan build | Sweep | Output | Least free |
 | --- | --- | --- | --- | --- | --- | --- |
-| set 10 trees, 200 um (2.5e7 voxels) | stored (the limit's layout) | 60.5 | 59.8 | 59.8 | 59.8 | 92 % |
+| set 10 trees, 200 um (2.5e7 voxels) | stored (the limit's layout) | 60.5 | 59.9 | 59.9 | 59.9 | 92 % |
 | set 10 trees, 200 um | walked (no run takes it) | 60.5 | 64.8 | 64.8 | 64.8 | 92 % |
 | set 1000 trees, 100 um (2e8 voxels) | walked (the limit's layout) | 61.8 | 62.1 | 62.1 | 62.1 | 49 % |
-| set 1000 trees, 100 um | stored (the run's choice on this card) | 61.8 | 84.4 | 84.4 | 84.4 | 31 % |
+| set 1000 trees, 100 um | stored (the run's choice on this card) | 61.8 | 99.4 | 99.4 | 99.4 | 19 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
 the output hold the build's peak and add nothing; the graph of a step takes 1.85 of these bytes per
 voxel at 200 um and 0.26 at 100 um. Set 10 stores its 8.2e5 well links on any card (walking them
 takes 5 bytes per voxel more than their table). Set 1000 at 100 um stores its 6.7e8 (3.35 per voxel,
-from 3003 balls of 4000 um) on one RTX 4090, 16.9 GB, and walks them on a card with less room, 12.4
-GB, at about twice the step's time. At 64 bytes per voxel with a tenth of the card free, an RTX 4090
+from 3003 balls of 4000 um) on one RTX 4090, 19.9 GB, and walks them on a card with less room, 12.4
+GB, at about three times the step's time (330 ms against 112). At 64 bytes per voxel with a tenth of the card free, an RTX 4090
 holds some 3.5e8 voxels. The cells of the gadoxetate model and the observation take their own
 budget of at most 30 bytes per voxel beside these (four stored states and the step in `float` per
 voxel of tissue): measured on set 10 with beads at 200 um, they add 20.3 to the steps' 57.8 bytes

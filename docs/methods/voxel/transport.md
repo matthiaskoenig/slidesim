@@ -455,9 +455,10 @@ buffer, so one graph serves every step.
 
 **The wells.** A well link of the trees mode is stored once wherever the run with it leaves a
 tenth of the card free, or walking them would take no less (set 10 at 200 um on any card, set 1000
-at 100 um on one RTX 4090: 84.2 bytes per voxel), else walked from the wells' balls at each use,
-the voxels' pressures and fractions kept (9 bytes per voxel; set 1000 at 100 um 62.0 bytes per
-voxel, whose 6.7e8 links stored take 22 more): each flow \(g\,(p_n - p_v)\) computed as the build
+at 100 um on one RTX 4090: 99.4 bytes per voxel measured, the links out of the tissue cells held
+again by cell in single precision among them), else walked from the wells' balls at each use, the
+voxels' pressures and fractions kept (9 bytes per voxel; set 1000 at 100 um 62.0 bytes per voxel,
+whose 6.7e8 links stored take 37 more): each flow \(g\,(p_n - p_v)\) computed as the build
 computes a stored one, so either way gives the same bits. A run chooses in its early check, before
 the perfusion, which counts the need of both (the build of the flows and the arrays held after it,
 with every field, the cells and the observation) and the card's size; the build takes its choice,
@@ -750,12 +751,14 @@ amounts and are folded into their totals at the step's end, so no run is long en
 moves between compute it from the same float operands:
 
 - an in-flow \(Q_f v_f\): the cell downwind adds it, the float product its \(\text{adv}\) sums;
-  the cell upwind gives the same integer, a tissue cell for its tissue faces (and walking the
-  balls, its links into their nodes, whose amounts it adds to the nodes' by an integer atomic)
-  itself at its new value, the others (a node's edges and links, a link into a node where the
-  links are stored, which the node's tasks add to its amount) by the cell downwind's integer atomic
-  on its amount, once the cell upwind has written its own in an earlier launch (the integers' sum
-  has no order);
+  the cell upwind gives the same integer, a tissue cell for its tissue faces and its links into
+  the balls' nodes itself at its new value (walking the balls it adds the links' amounts to the
+  nodes' by an integer atomic; where the links are stored the node's tasks add them to the node's
+  amount, and after the step's wavefronts a kernel of a thread per tissue cell with such links
+  takes them from the cell's, from the flows of its links held again in a row of its own, 4 bytes
+  per link and 8 per such cell), the others (a node's edges and its links into the tissue cells)
+  by the cell downwind's integer atomic on its amount, once the cell upwind has written its own in
+  an earlier launch (the integers' sum has no order);
 - a diffusive face \(D_f (w_f - u_c)\): each cell adds its own, the other's is its negative to the
   bit (a float difference and product are odd in their sign, and the rounding to the nearest
   integer, ties to even, too);
@@ -844,7 +847,8 @@ from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estim
 of its buffers, 57.2 at 100 um for set 10 with beads and 62.0 for set 1000 with trees, its well
 links walked, which with the output's 0.17 (its 9.6 MB as the pool takes them, 32 MiB) makes 62.1,
 within the run's limit of 64 (66.0 while the output held its level 0, 4 bytes per voxel); stored,
-84.2, which a run takes on one RTX 4090 (the card's tenth stays free). Measured after the first
+105.0 with room for every link out of a tissue cell (99.4 measured), which a run takes on one RTX
+4090 (the card's tenth stays free). Measured after the first
 step on an RTX 4090 of hu-gpu, the engine's live bytes with the output are 61.8 per voxel for set
 1000 walked at 100 um (65.8 before) and 60.4 for the slab of set 1000 at 50 um of [The wavefront
 chain](#the-wavefront-chain), 3.2e8 voxels (64.3 before; 61.1 at the peak since the perfusion),

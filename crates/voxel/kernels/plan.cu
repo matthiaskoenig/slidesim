@@ -88,6 +88,10 @@ struct Plan {
     u32* link_index;   // per link: the slot it flows from
     REAL* link_flow;   // per link: its flow, positive
     u32* segment_start;  // per segment of the wells' boxes' rows and one more: its links' start
+    u32* out_start;    // in single precision per slot and one more: its links into the balls'
+                       // nodes' start (`out_flow`), while the build lists the cells with some;
+                       // 0 in double
+    REAL* out_flow;    // per link of a tissue cell into a ball's node: its flow, positive
     const u64* segment_first;  // per well: its box's first segment (the Rust `Well::segments`)
     u32* into_node;    // per well: 1 where some link of it flows into its node
     double rate;       // the volume source per s and um^3 of tissue
@@ -99,7 +103,7 @@ struct Plan {
     const float2* well_p2;  // ... per well its node's pressure, where `well_p` is 0
     Wells wells;
 };
-static_assert(sizeof(Plan) == 47 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 49 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -735,34 +739,68 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) 
 // the links into the ball's node. ---
 
 // The links of each tissue cell whose flow runs from the node into it, at its slot in
-// `link_start` (scanned after).
+// `link_start`, and where `out_start` is given (single precision) those whose flow runs from it
+// into the node, at its slot there (each scanned after).
 extern "C" __global__ void __launch_bounds__(THREADS) link_counts(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    u32 count = 0;
+    u32 count = 0, out = 0;
     for_each_covering_link(a, v, ijk, [&](u32, double q) {
         if (q > 0.0) ++count;
+        if (q < 0.0) ++out;
     });
-    a.link_start[a.index[v]] = count;
+    const u32 s = a.index[v];
+    a.link_start[s] = count;
+    if (a.out_start != nullptr) a.out_start[s] = out;
 }
 
 // The links of each tissue cell whose flow runs from the node into it, in the order of the
-// wells: the node's slot and the flow.
+// wells: the node's slot and the flow; and where `out_start` is given the flow of each link from
+// it into the node, in the order of the wells, as `row_fill` stores the link in the ball's row.
 extern "C" __global__ void __launch_bounds__(THREADS) link_fill(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    u32 at = a.link_start[a.index[v]];
+    const u32 s = a.index[v];
+    u32 at = a.link_start[s];
+    u32 out = a.out_start != nullptr ? a.out_start[s] : 0;
     for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
         if (q > 0.0) {
             a.link_index[at] = a.node_slot[a.wells.balls[w].node];
             a.link_flow[at] = (REAL)q;
             ++at;
+        } else if (q < 0.0 && a.out_start != nullptr) {
+            a.out_flow[out] = (REAL)(-q);
+            ++out;
         }
     });
+}
+
+// Per slot of `start` (its links out of its tissue cell into the balls' nodes, scanned, `cells`
+// slots and the end) 1 where it has some, else 0, and 0 past the last: what the list of the cells
+// with links out is scanned from (`out_list`).
+extern "C" __global__ void __launch_bounds__(THREADS)
+    out_flags(const u32* start, u32* flags, u64 cells) {
+    const u64 s = thread_index();
+    if (s < cells) flags[s] = start[s + 1] > start[s] ? 1u : 0u;
+    if (s == cells) flags[s] = 0;
+}
+
+// The tissue cells with links out into the balls' nodes in the order of their slots, from the
+// starts `start` of every slot's (`cells` slots and the end) and the scanned flags `at`
+// (`out_flags`): each one's slot into `list` and its links' start into `list_start` at its place
+// `at[s]`, and the end of the last after them.
+extern "C" __global__ void __launch_bounds__(THREADS)
+    out_list(const u32* start, const u32* at, u32* list, u32* list_start, u64 cells) {
+    const u64 s = thread_index();
+    if (s < cells && start[s + 1] > start[s]) {
+        list[at[s]] = (u32)s;
+        list_start[at[s]] = start[s];
+    }
+    if (s == cells) list_start[at[s]] = start[s];
 }
 
 // The segment of the voxel `v` of a row of the box of the ball `b` among its row's

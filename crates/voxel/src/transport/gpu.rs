@@ -510,6 +510,9 @@ struct Kernels {
     still: CudaFunction,
     /// The boundary faces' amounts of a step.
     book_faces: CudaFunction,
+    /// The amounts of the stored links out of the tissue cells into the balls' nodes, taken from
+    /// the cells' own after the wavefronts, in single precision.
+    book_links_out: CudaFunction,
     /// The compensation's amounts of a step per brick and chunk.
     book_continuity: CudaFunction,
     /// The continuity's or the exchange's slots folded into their totals, in single precision.
@@ -685,6 +688,7 @@ impl<R: Real> Sweep<R> {
             wavefront: module.function(wavefront)?,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
+            book_links_out: module.function("book_links_out")?,
             book_continuity: module.function("book_continuity")?,
             amount_bricks: module.function("amount_bricks")?,
             set_amounts: module.function("set_amounts")?,
@@ -1182,6 +1186,27 @@ impl<R: Real> Sweep<R> {
                     &stage_stride,
                     &next_start,
                     &next_cells
+                )?;
+            }
+            // In single precision with the well links stored, the cells' links out into the
+            // balls' nodes, whose amounts the nodes' tasks added to theirs.
+            let out = (self.flows.wells.as_ref()).and_then(|w| match &w.links {
+                FlowLinks::Stored(stored) => stored.out.as_ref(),
+                FlowLinks::Walked(_) => None,
+            });
+            if let Some(out) = out.filter(|o| o.count > 0) {
+                let n = out.count as u64;
+                let (cells, start) = (address(&out.cells, stream), address(&out.start, stream));
+                let flow = address(&out.flow, stream);
+                launch!(
+                    stream,
+                    self.k.book_links_out,
+                    linear(out.count, SWEEP_THREADS),
+                    arrays,
+                    &cells,
+                    &start,
+                    &flow,
+                    &n
                 )?;
             }
         } else {

@@ -636,6 +636,63 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
 }
 
 #[test]
+fn each_stored_link_into_a_node_is_held_once_by_the_cell_it_flows_from() {
+    // Set 10 trees at 1000 and 400 um with the well links stored: in single precision each
+    // tissue cell holds the flow of every link out of it into a ball's node, the bits of that
+    // link's entry in the node's rows, each link once and no other (with which the cell takes the
+    // link's amount itself, the node's tasks adding it to the node's: a link held twice or not
+    // at all would book its amount twice or never); a node holds none. In double no cell holds
+    // any (the double sweep sums the links at the node).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for voxel_um in [1000.0, 400.0] {
+        let (problem, flow, _, _) = perfused("trees", voxel_um);
+        let tissue = PlanSizes::of(&problem).cells as usize - problem.graph.nodes.len();
+        for precision in [Precision::Double, Precision::Single] {
+            let name = format!("set 10 trees at {voxel_um} um in {precision:?}");
+            let view = flows_in(&problem, &flow, &dev, precision)
+                .unwrap()
+                .view()
+                .unwrap();
+            if precision == Precision::Double {
+                assert!(
+                    view.out_flows.is_empty(),
+                    "{name}: the cells hold links out"
+                );
+                continue;
+            }
+            // The links into the nodes by the tissue cell they flow from: the flows into a node
+            // from a tissue cell (its edges come from nodes).
+            let mut into_nodes = vec![Vec::new(); view.cells.len()];
+            for into in &view.in_flows[tissue..] {
+                for &(from, q) in into {
+                    if let Upwind::Cell(c) = from
+                        && (c as usize) < tissue
+                    {
+                        into_nodes[c as usize].push((q as f32).to_bits());
+                    }
+                }
+            }
+            assert_eq!(
+                view.out_flows.len(),
+                view.cells.len(),
+                "{name}: a list per cell"
+            );
+            let mut links = 0;
+            for (c, (held, into)) in view.out_flows.iter().zip(&mut into_nodes).enumerate() {
+                let mut held: Vec<u32> = held.iter().map(|&q| (q as f32).to_bits()).collect();
+                held.sort_unstable();
+                into.sort_unstable();
+                assert_eq!(&held, into, "{name}: the links out of cell {c}");
+                links += held.len();
+            }
+            eprintln!("{name}: {links} links out of the tissue cells, each held once");
+            assert!(links > 0, "{name}: no link flows into a node");
+        }
+    }
+}
+
+#[test]
 fn walked_well_links_step_as_the_stored_bit_for_bit() {
     // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
     // whose sweep walks the wells' balls are those that store the well links, bit for bit, in
@@ -698,6 +755,9 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
                 run.push(bits(&transport.state().unwrap()));
                 run.push(sums(&transport));
             }
+            let out_flows: Vec<Vec<u64>> = (view.out_flows.iter())
+                .map(|q| q.iter().map(|q| q.to_bits()).collect())
+                .collect();
             runs.push((
                 view.cells,
                 view.offsets,
@@ -705,6 +765,7 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
                 bits(&view.continuity),
                 view.segment_links,
                 run,
+                out_flows,
             ));
         }
         let [stored, walked] = <[_; 2]>::try_from(runs).ok().unwrap();
@@ -719,6 +780,10 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
         );
         assert!(stored.3 == walked.3, "{precision:?}: the residuals");
         assert!(stored.4 == walked.4, "{precision:?}: the links per segment");
+        assert!(
+            stored.6 == walked.6,
+            "{precision:?}: the links out of the cells"
+        );
         for (k, (s, w)) in stored.5.iter().zip(&walked.5).enumerate() {
             let differing = s.iter().zip(w).filter(|(a, b)| a != b).count();
             assert_eq!(

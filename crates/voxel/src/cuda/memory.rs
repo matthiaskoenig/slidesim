@@ -58,7 +58,8 @@
 //! step, a kernel per wavefront ([`sweep_graph_bytes`]). Estimated so from the sizes of the
 //! buffers (the graph at the depth of a run's early check), set 10 trees at 200 um takes 58.5
 //! bytes per voxel in single precision with its links stored (63.3 walked), set 10 beads at 100
-//! um 57.2 and set 1000 trees at 100 um 62.6 with its links walked (84.8 stored, 6.7e8 links).
+//! um 57.2 and set 1000 trees at 100 um 62.6 with its links walked (105.0 stored, 6.7e8 links, with
+//! room for every link out of a tissue cell, measured 99.4).
 //! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.7 bytes per voxel
 //! from the flows' build through ten steps, its graph's 2.2 among them (the estimate at the
 //! depth of the order 61.2, its buffers' 1.6 % above theirs). The run's output comes on top once,
@@ -401,6 +402,14 @@ pub struct FlowCounts {
     /// Whether the flows store the well links in compressed rows; else the sweep walks the
     /// wells' balls at each use, from the voxels' pressures (the `trees` mode alone).
     pub stored_links: bool,
+    /// Of the stored well links those out of a tissue cell into a ball's node, which in single
+    /// precision the flows hold again in the row of the cell they flow from
+    /// ([`well_link_buffers`]); room for every well link, as the flows' signs are known only
+    /// once built.
+    pub out_links: u64,
+    /// The tissue cells with such links; room for as many as there are cells or well links,
+    /// whichever is fewer.
+    pub out_cells: u64,
 }
 
 impl FlowCounts {
@@ -421,6 +430,12 @@ impl FlowCounts {
             tasks: ball_tasks(sizes),
             in_flows: node_entries(sizes.edges, sizes.boundaries),
             stored_links: stored,
+            out_links: if stored { sizes.well_links } else { 0 },
+            out_cells: if stored {
+                sizes.cells.min(sizes.well_links)
+            } else {
+                0
+            },
         }
     }
 }
@@ -494,7 +509,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
     }
     if s.wells.wells > 0 {
         if counts.stored_links {
-            buffers.extend(well_link_buffers(s, counts.well_links, real));
+            buffers.extend(well_link_buffers(s, counts, precision));
         } else {
             buffers.extend(walked_buffers(s, precision));
         }
@@ -666,17 +681,29 @@ pub(crate) fn node_entries(edges: u64, boundaries: u64) -> u64 {
     edges.saturating_add(boundaries)
 }
 
-/// The bytes of the buffers of the `links` well links of the flows ([`flows_buffers`]) of a
-/// plan of `sizes` stored with values of `real` bytes: per link its index and its flow, then the
-/// starts of the cells' links and of the links of the segments of the boxes' rows.
-pub fn well_link_buffers(sizes: &PlanSizes, links: u64, real: u64) -> [u64; 4] {
+/// The bytes of the buffers of the well links of the flows ([`flows_buffers`]) of a plan of
+/// `sizes` with the counts `counts` stored in `precision`: the starts of the cells' links and of
+/// the links of the segments of the boxes' rows; in single precision per link out of a tissue
+/// cell into a ball's node its flow and per tissue cell with such links its slot and its links'
+/// start (4 bytes each), with which the cells take their amounts at the end of a step
+/// (`sweep.cu`'s `book_links_out`); then per link its index and its flow in `REAL` (8 bytes in
+/// single).
+pub fn well_link_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
-    [
-        bytes(links, 4),
-        bytes(links, real),
+    let real = real_bytes(precision);
+    let mut buffers = vec![
         bytes(sizes.cells.saturating_add(1), 4),
         bytes(sizes.wells.segments.saturating_add(1), 4),
-    ]
+    ];
+    if precision == Precision::Single {
+        buffers.extend([
+            bytes(counts.out_links, real),
+            bytes(counts.out_cells, 4),
+            bytes(counts.out_cells.saturating_add(1), 4),
+        ]);
+    }
+    buffers.extend([bytes(counts.well_links, 4), bytes(counts.well_links, real)]);
+    buffers
 }
 
 /// Whether the flows of a plan of `sizes` can store the well links in compressed rows
@@ -697,8 +724,8 @@ const LINKS_HEADROOM: u64 = 10;
 /// which `free` are free, where a run needs `stored` bytes with the links stored and `walked`
 /// with them walked from the balls: wherever it can store them ([`can_store_well_links`]) and
 /// the stored need leaves a tenth of the card free (`LINKS_HEADROOM`), or walking would take no
-/// less. Stored, a step is faster (set 1000 trees at 100 um in single on an RTX 4090: 230 ms
-/// against 389); walked, the flows take a byte and a pressure per voxel in place of 4 bytes per
+/// less. Stored, a step is faster (set 1000 trees at 100 um in single on an RTX 4090: 112 ms
+/// against 330); walked, the flows take a byte and a pressure per voxel in place of 4 bytes per
 /// cell and 8 per link, the layout [`BYTES_PER_VOXEL_MAX`] bounds, which must always fit. Set 10
 /// trees at 200 um stores them on any card (8.2e5 links on 2.5e7 voxels, walking takes more), set
 /// 1000 trees at 100 um (6.7e8 links on 2e8 voxels) on a card of 24 GB, and at 50 um on five such
@@ -857,8 +884,13 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     if wells {
         let segments = s.wells.segments.saturating_add(1);
         if counts.stored_links {
-            links.extend(well_link_buffers(s, counts.well_links, real));
+            links.extend(well_link_buffers(s, counts, precision));
             links.extend(scan_bytes(c.saturating_add(1)));
+            if precision == Precision::Single {
+                // Every slot's start of its links out, and the flags of the cells with some that
+                // list them (`out_list`), both freed once listed.
+                links.extend([bytes(c.saturating_add(1), 4); 2]);
+            }
         } else {
             links.push(bytes(segments, 4));
         }
@@ -962,14 +994,15 @@ pub fn early_depth(sizes: &PlanSizes) -> u64 {
 }
 
 /// The device memory in bytes the CUDA graph of a sweep of `wavefronts` wavefronts takes: a
-/// kernel per wavefront and two for the step's amounts at [`GRAPH_NODE_BYTES`] each and a
-/// [`GRANULE`] for the graph itself, rounded up to the [`GRANULE`]; none for no wavefront.
+/// kernel per wavefront, two for the step's amounts and one for the stored links out of the
+/// tissue cells at [`GRAPH_NODE_BYTES`] each and a [`GRANULE`] for the graph itself, rounded up to
+/// the [`GRANULE`]; none for no wavefront.
 pub fn sweep_graph_bytes(wavefronts: u64) -> u64 {
     if wavefronts == 0 {
         return 0;
     }
     (wavefronts
-        .saturating_add(2)
+        .saturating_add(3)
         .saturating_mul(GRAPH_NODE_BYTES))
     .saturating_add(GRANULE)
     .checked_next_multiple_of(GRANULE)

@@ -627,11 +627,11 @@ __device__ void ball_task(const Arrays& a, u32 t, u32 lane, double h, const REAL
 // - its new amount `num - sum_out a_f + rint(k d_c u_c')`: the amounts its out-flows carry at its
 //   new value and its continuity residual's, which joins the continuity amount. A tissue cell
 //   subtracts those of its tissue faces (and walking the balls, of its links into their nodes,
-//   whose amounts it adds to the nodes', `book_link_out`); the amounts of the other out-flows
-//   (into a node from a tissue cell's link, a node's edges and links, the stored links into a
-//   ball's node, the boundary faces) the cell downwind subtracts (`take_from`, an integer atomic:
-//   the integers' sum has no order), once the cell upwind has written its own in an earlier
-//   launch; the stored links into a ball's node its tasks add to the node's amount.
+//   whose amounts it adds to the nodes', `book_link_out`; stored, of its links into the balls'
+//   nodes after the wavefronts, `book_links_out`, which the node's tasks add to the node's); the
+//   amounts of the other out-flows (into a tissue cell from a node's link, a node's edges, the
+//   boundary faces) the cell downwind subtracts (`take_from`, an integer atomic: the integers'
+//   sum has no order), once the cell upwind has written its own in an earlier launch.
 //
 // The step's buffer in single precision: `h` and `k` as floats, the addresses of the values at
 // the step's start and end, `2^e` and `2^-e`, a tissue cell's storage per tissue fraction and its
@@ -1007,7 +1007,8 @@ __device__ long long node_fixed(const Arrays& a, const Fixed& x, u64 s, u64 n, c
 
 // The task `t` by the warp of `lane` in single precision, the links stored (walking the balls,
 // the cells book their links into the nodes and there are no tasks): its rows' links, each
-// link's amount taken from its voxel's cell and, with the link's units at the node's value at the
+// link's amount at its cell's new value (which the cell takes from its own after the wavefronts,
+// `book_links_out`, with the same product and rounding) and its units at the node's value at the
 // step's start, summed over the warp and added to the node's amount and even amount
 // (`book_link_out`'s); then by the warp of the node's task that finishes last, the node
 // (`node_fixed`). Returns the node's continuity's amount in lane 0 of that warp, else 0.
@@ -1028,7 +1029,6 @@ __device__ long long ball_task_fixed(const Arrays& a, const Fixed& x, u32 t, u32
                 const InUnits in = in_units(x, a.link_flow[e], next[from], un);
                 moved += in.moved;
                 even += in.even;
-                take_from(a, from, in.moved);
             }
         }
         for (u32 off = 16; off > 0; off >>= 1) {
@@ -1393,6 +1393,27 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if (lane != 0) return;
     out[2 * w] = sum.sum;
     out[2 * w + 1] = sum.compensation;
+}
+
+// In single precision with the well links stored, after the step's wavefronts: each of the `n`
+// tissue cells with links out into the balls' nodes (`cells`, their links' flows `flow` from
+// `start`) takes their amounts at its new value from its own, each the integer the node's task
+// added to the node's (`ball_task_fixed`, the same float product and rounding): a thread per
+// cell, no atomic (no other thread writes the cell's amount in this launch). Out of the
+// wavefronts' chain, so their cells load no link of this kind.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    book_links_out(const Arrays a, const u32* cells, const u32* start, const REAL* flow, u64 n) {
+    if constexpr (SINGLE) {
+        const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+        if (i >= n) return;
+        const Fixed x = fixed_of(a);
+        const u32 s = cells[i];
+        const float value = ((const float*)a.step[2])[s];
+        long long out = 0;
+        const u32 end = start[i + 1];
+        for (u32 e = start[i]; e < end; ++e) out += units((float)flow[e] * value, x.k);
+        a.amount[s] -= out;
+    }
 }
 
 // The slots `slots[0..CONTINUITY_SLOTS]` of the continuity's or the exchange's amounts folded into
