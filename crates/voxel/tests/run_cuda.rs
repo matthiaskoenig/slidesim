@@ -304,10 +304,10 @@ fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // perfusion solve, within 64 bytes per voxel), nine times the driver pool's step
     // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test: the
     // run is refused with the transport's need and the free bytes once the problem is assembled,
-    // before the perfusion is solved (no progress line of it), and leaves no output. The free memory is the device's:
-    // the test runs alone (.config/nextest.toml, and `device_alone` among the tests of a process)
-    // and needs an idle GPU, which no other process allocates on meanwhile
-    // (`CUDA_VISIBLE_DEVICES`).
+    // before the perfusion is solved (no progress line of it), and leaves no output. The free
+    // memory is the device's: the test runs alone (.config/nextest.toml, and `device_alone` among
+    // the tests of a process) and needs an idle GPU, which no other process allocates on
+    // meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
     let alone = voxel::testing::device_alone();
     keep_lines(&alone);

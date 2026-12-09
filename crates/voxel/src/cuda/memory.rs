@@ -18,7 +18,8 @@
 //! - with beads their tags, a byte per voxel; the right-hand side is 0 but at the free voxels
 //!   beside the beads' faces, which alone hold it (with an index and a pressure gathered for the
 //!   imbalance each, 20 bytes); with a volume source (the bile's secretion, or the blood's loss
-//!   of it, [`crate::VolumeSource`]) the whole right-hand side in double, 8 bytes per voxel;
+//!   of it, [`crate::perfusion::VolumeSource`]) the whole right-hand side in double, 8 bytes per
+//!   voxel;
 //! - each coarser level ([`level_dims`], no padding) its iterate, right-hand side, diagonal and
 //!   three faces in `REAL`, 24 or 48 bytes per cell, the coarse levels together about 1/7 of the
 //!   grid's cells, in one buffer.
@@ -189,9 +190,10 @@ pub const OBSERVE_PROGRAM_BYTES: u64 = GRANULE;
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
 /// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
 /// links from the balls alone), with the beads `beads` (the free voxels beside the beads' faces;
-/// `None` without beads) and, with `source`, a volume source ([`crate::VolumeSource`]), in
-/// `precision`, in the order the solve allocates them, the finest level's diagonal in `REAL` where
-/// the solve keeps it ([`keeps_diagonal`]); saturating at `u64::MAX`.
+/// `None` without beads) and, with `source`, a volume source
+/// ([`crate::perfusion::VolumeSource`]), in `precision`, in the order the solve allocates them,
+/// the finest level's diagonal in `REAL` where the solve keeps it ([`keeps_diagonal`]); saturating
+/// at `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     wells: &WellSizes,
@@ -286,11 +288,11 @@ fn perfusion_buffers_with(
 /// The device memory in bytes a perfusion solve of a grid of `dims` voxels needs in
 /// `precision`, its wells' arrays of the counts `wells` ([`crate::Wells::sizes`],
 /// [`WellSizes::default`] without wells), its beads `beads` (the free voxels beside their
-/// faces, `None` without beads) and, with `source`, its volume source ([`crate::VolumeSource`]),
-/// as the driver's pool takes its buffers: each of a [`GRANULE`] or more rounded up to it, the
-/// smaller ones together, their sum at least the pool's step ([`POOL_CHUNK`]), saturating at
-/// `u64::MAX`. From the dims and the counts alone, so a grid too large for the device is refused
-/// before any array of it exists on the device.
+/// faces, `None` without beads) and, with `source`, its volume source
+/// ([`crate::perfusion::VolumeSource`]), as the driver's pool takes its buffers: each of a
+/// [`GRANULE`] or more rounded up to it, the smaller ones together, their sum at least the pool's
+/// step ([`POOL_CHUNK`]), saturating at `u64::MAX`. From the dims and the counts alone, so a grid
+/// too large for the device is refused before any array of it exists on the device.
 pub fn perfusion_bytes(
     dims: [usize; 3],
     wells: &WellSizes,

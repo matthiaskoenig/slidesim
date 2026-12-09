@@ -754,7 +754,7 @@ impl DeviceFlows {
     /// has one ([`DevicePerfusion::upload`]); per node its in-flows. The well links are stored
     /// or walked from the balls as `links` says (stored wherever the plan has wells), each way
     /// with the same bits; a run takes the layout its early check chose
-    /// ([`crate::cuda::memory::ensure_transport_fits`]). The conductances are freed once the
+    /// ([`crate::cuda::memory::ensure_run_fits`]). The conductances are freed once the
     /// flows are built, the pressures once the rows are: of the perfusion the flows keep nothing,
     /// but where the sweep walks the wells' balls, the voxels' pressures.
     ///
