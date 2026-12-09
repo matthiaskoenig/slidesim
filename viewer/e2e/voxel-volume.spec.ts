@@ -1,8 +1,8 @@
 // The voxel viewer's volume (voxel/gpu/volume-pass.ts) in Chromium with WebGPU (SwiftShader, as
 // CI): the grid of 128 x 64 x 8 voxels of 1 um seen from above, orthographically, one pixel per
 // voxel column (harness/voxel-volume.ts): a constant field composites to the analytic opacity of 8
-// voxels, maximum intensity shows the largest value of each column, NaN is transparent, and a clip
-// box hides what lies outside it.
+// voxels, maximum intensity shows the largest value of each column, NaN is transparent, a ray ends
+// at a vessel's tube, and a clip box hides what lies outside it.
 import { expect, test, type Page } from '@playwright/test'
 
 type Vec3 = [number, number, number]
@@ -70,6 +70,43 @@ test('nan_regions_are_transparent', async ({ page }) => {
   expect(rgba[(10 * 128 + 100) * 4 + 3]).toBeGreaterThan(0)
 })
 
+test('the_volume_ends_at_a_tube', async ({ page }) => {
+  // a short tube of radius 2 um at the top of the grid (its axis at z = 7 um, cut by the grid's
+  // top at z = 8 um, a cap there) seen from straight above at the middle of the picture, in an
+  // opaque white volume: the cap's pixels show its colour alone, as if no volume lay behind it;
+  // beside it the volume shows
+  await open(page, 'constant')
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
+  const alone = await page.evaluate(() => window.voxelVolume.overTube({ volume: false }))
+  const over = await page.evaluate(() => window.voxelVolume.overTube({ volume: true }))
+  const at = (rgba: number[], x: number, y: number) =>
+    rgba.slice((y * 128 + x) * 4, (y * 128 + x) * 4 + 4)
+  const tube = at(alone, 64, 32)
+  expect(tube[3]).toBe(255)
+  // red, the colour of tree A
+  expect(tube[0]).toBeGreaterThan(200)
+  for (const [x, y] of [
+    [64, 32],
+    [63, 31],
+    [65, 33],
+  ] as const) {
+    const want = at(alone, x, y)
+    const got = at(over, x, y)
+    for (let c = 0; c < 4; c++)
+      expect(Math.abs((got[c] ?? 0) - (want[c] ?? 0))).toBeLessThanOrEqual(2)
+  }
+  // beside the tube: the volume, white, nearly opaque
+  for (const [x, y] of [
+    [64, 4],
+    [10, 32],
+  ] as const) {
+    expect(at(alone, x, y)[3]).toBe(0)
+    expect(at(over, x, y)[3]).toBeGreaterThan(200)
+    expect(at(over, x, y)[1]).toBeGreaterThan(200)
+  }
+})
+
 test('a_clip_box_hides_what_lies_outside', async ({ page }) => {
   await open(page, 'constant')
   await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
@@ -84,4 +121,20 @@ test('a_clip_box_hides_what_lies_outside', async ({ page }) => {
   )
   const a = rgba[(20 * 128 + 20) * 4 + 3] ?? -1
   expect(Math.abs(a - alphaOf(0.1, 4))).toBeLessThanOrEqual(1)
+})
+
+test('a_ray_cut_short_adds_the_opacity_of_its_length', async ({ page }) => {
+  // the clip at z = 4.5 um: 4.5 voxels of path, not 4 or 5 (no bands where a step is cut short)
+  await open(page, 'constant')
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
+  const rgba = await page.evaluate(() =>
+    window.voxelVolume.colours({
+      mode: 'composite',
+      opacity: 0.1,
+      clip: { min: [0, 0, 0], max: [128, 64, 4.5] },
+    }),
+  )
+  const a = rgba[(20 * 128 + 20) * 4 + 3] ?? -1
+  expect(Math.abs(a - alphaOf(0.1, 4.5))).toBeLessThanOrEqual(1)
 })

@@ -2,7 +2,11 @@
 // ray from the near to the far plane (the inverse view-projection), clipped to the grid and the clip
 // box, sampled at the step of the finest level drawn. Composite: front to back, each sample's
 // opacity `opacity * t` per level-0 voxel of path; maximum intensity: the largest value. NaN
-// (no data) adds nothing.
+// (no data) adds nothing. The last step of a ray, cut short by where it ends, is sampled in its
+// middle and adds its opacity for its length: a ray's opacity grows smoothly with its length, with
+// no bands where its count of steps changes. With a depth (`depthMode`: the multisampled depth of
+// the vessels' tubes, drawn before it) a ray ends where they cover half of its pixel's samples or
+// more, at the nearest of them: no sample of what they hide.
 
 struct Volume {
   invViewProj: mat4x4f,
@@ -18,11 +22,14 @@ struct Volume {
   viewport: vec2f,
   mode: u32,
   valueMode: u32,
-  pad: vec2u,
+  // 1: the rays end at `depth`, of the target's size
+  depthMode: u32,
+  pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> volume: Volume;
 @group(0) @binding(1) var colormap: texture_2d<f32>;
+@group(0) @binding(2) var depth: texture_depth_multisampled_2d;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -70,7 +77,23 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let t0 = (lo - near) * inv;
   let t1 = (hi - near) * inv;
   let tmin = max(max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z)), 0.0);
-  let tmax = min(min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z)), len);
+  var tmax = min(min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z)), len);
+  // the solids drawn before: the ray ends at them
+  if (volume.depthMode == 1u) {
+    let samples = textureNumSamples(depth);
+    var covered = 0u;
+    var nearest = 1.0;
+    for (var k = 0u; k < samples; k++) {
+      let d = textureLoad(depth, vec2i(frag.xy), k);
+      if (d < 1.0) {
+        covered++;
+        nearest = min(nearest, d);
+      }
+    }
+    if (2u * covered >= samples) {
+      tmax = min(tmax, dot(unproject(vec3f(ndc, nearest)) - near, dir));
+    }
+  }
   if (tmax <= tmin) {
     discard;
   }
@@ -83,7 +106,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   var bestLevel = -1.0;
   var found = false;
   for (var i = 0u; i < n; i++) {
-    let p = near + dir * (tmin + (f32(i) + 0.5) * step);
+    // the step's part of the ray, the last cut short where the ray ends
+    let first = tmin + f32(i) * step;
+    let last = min(first + step, tmax);
+    let p = near + dir * (0.5 * (first + last));
     let s = sampleVoxel(p);
     if (isNan(s.x)) {
       continue;
@@ -97,7 +123,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
       continue;
     }
     let t = normalized(s.x);
-    let a = 1.0 - pow(max(1.0 - volume.opacity * t, 0.0), perVoxel);
+    let a = 1.0 - pow(max(1.0 - volume.opacity * t, 0.0), perVoxel * (last - first) / step);
     colour += (1.0 - alpha) * a * colourOf(t);
     alpha += (1.0 - alpha) * a;
     if (alpha > 0.995) {

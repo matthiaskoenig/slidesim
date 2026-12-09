@@ -1,5 +1,6 @@
 // The vessel trees in the 3D view: a lit tube along each segment of a result's trees
-// (`Vessels`), coloured by its tree, cut by the mesh's box and the clip plane
+// (`Vessels`), coloured by its tree (or by colours of its own along it, `VesselState.bands`: the
+// voxel viewer's lumen concentrations), cut by the mesh's box and the clip plane
 // (shaders/tube.wgsl). `tubeSet` makes the tubes on the CPU, once per result: the segments which
 // reach into the box (the trees reach beyond it), each a round cone from its own radius at its
 // start to that of the widest segment of its tree which continues from its end (tapered where
@@ -85,6 +86,19 @@ export interface VesselHit {
   tree: string
   /** um. */
   radius: number
+}
+
+/**
+ * Colours along the segments of a result's trees (`VesselState.bands`): segment k's bands are
+ * those from `first[k]` to `first[k + 1]` (none: the colour of its tree), band j in `colour[j]`
+ * (RGBA8 sRGB, red the low byte) at `at[j]` along the segment (0 its start, 1 its end; rising),
+ * the colour between two bands mixed linearly, before the first and after the last theirs.
+ */
+export interface Bands {
+  /** `[n + 1]`. */
+  first: Uint32Array
+  at: Float32Array
+  colour: Uint32Array
 }
 
 /** The tubes of the segments of a result's trees which reach into the mesh's box (or all). */
@@ -174,6 +188,11 @@ export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
  */
 export class VesselState {
   vessels: Vessels | undefined
+  /**
+   * The colours along the segments of the result's trees; none: each by its tree. New bands for
+   * new colours: the tubes are uploaded again.
+   */
+  bands: Bands | undefined
   /** The names of the trees shown; none: all. */
   shown: string[] | undefined
   opacity = 1
@@ -279,6 +298,8 @@ export function seenVessel(
 
 /** The bytes of a tube on the device (tube.wgsl `Tube`). */
 const TUBE_BYTES = 48
+/** The bytes of a band of colour on the device (tube.wgsl `Band`). */
+const BAND_BYTES = 8
 /** The bytes of the uniforms of tube.wgsl. */
 const UNIFORM_BYTES = 224
 /** The bytes between the uniforms of the draws of a frame (the alignment of an offset). */
@@ -331,9 +352,11 @@ export class TubePass {
   private readonly colours: GPUBuffer
   private readonly pickUniforms: GPUBuffer
   private readonly pickGroup: GPUBindGroup
-  private tubes: { buffer: GPUBuffer; count: number; group: GPUBindGroup } | undefined
-  /** The set and centre of the tubes uploaded last (`setTubes`). */
-  private uploaded: { set: TubeSet | undefined; centre: number[] } | undefined
+  private tubes:
+    { buffer: GPUBuffer; bands: GPUBuffer; count: number; group: GPUBindGroup } | undefined
+  /** The set, bands and centre of the tubes uploaded last (`setTubes`). */
+  private uploaded:
+    { set: TubeSet | undefined; bands: Bands | undefined; centre: number[] } | undefined
   /** The opacity of the see-through ones' layer. */
   private readonly layerOpacity: GPUBuffer
   /**
@@ -380,6 +403,7 @@ export class TubePass {
         },
         { binding: 1, visibility: vertex | fragment, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: fragment, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     })
     this.pickLayout = bindGroupLayout(device, {
@@ -404,14 +428,27 @@ export class TubePass {
   }
 
   /**
-   * The tubes of `set`, relative to the mesh's `centre`; none: nothing is drawn. The same set
-   * about the same centre as the tubes there: they stay.
+   * The tubes of `set`, relative to the mesh's `centre`, coloured along by `bands`
+   * (`VesselState.bands`); none: nothing is drawn. The same set and bands about the same centre
+   * as the tubes there: they stay.
    */
-  private setTubes(set: TubeSet | undefined, centre: readonly number[]): void {
+  private setTubes(
+    set: TubeSet | undefined,
+    bands: Bands | undefined,
+    centre: readonly number[],
+  ): void {
     const now = this.uploaded
-    if (now && now.set === set && now.centre.every((c, k) => c === centre[k])) return
-    this.uploaded = { set, centre: [...centre] }
+    if (
+      now &&
+      now.set === set &&
+      now.bands === bands &&
+      now.centre.every((c, k) => c === centre[k])
+    ) {
+      return
+    }
+    this.uploaded = { set, bands, centre: [...centre] }
     this.tubes?.buffer.destroy()
+    this.tubes?.bands.destroy()
     this.tubes = undefined
     this.solids.version++
     if (!set || set.count === 0) return
@@ -430,8 +467,13 @@ export class TubePass {
       f[o + 5] = (g[5] ?? 0) - cy
       f[o + 6] = (g[6] ?? 0) - cz
       f[o + 7] = g[7] ?? 0
+      const segment = set.segment[k] ?? 0
       u[o + 8] = set.tree[k] ?? 0
-      u[o + 9] = set.segment[k] ?? 0
+      u[o + 9] = segment
+      // its bands: the first, and how many
+      const first = bands?.first[segment] ?? 0
+      u[o + 10] = first
+      u[o + 11] = (bands?.first[segment + 1] ?? first) - first
     }
     const buffer = this.device.createBuffer({
       label: 'tubes',
@@ -439,6 +481,21 @@ export class TubePass {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.device.queue.writeBuffer(buffer, 0, data)
+    // the bands: where each is, and its colour; one where there are none (a binding is not empty)
+    const m = Math.max(bands?.at.length ?? 0, 1)
+    const banded = new ArrayBuffer(BAND_BYTES * m)
+    const at = new Float32Array(banded)
+    const colour = new Uint32Array(banded)
+    for (let j = 0; j < (bands?.at.length ?? 0); j++) {
+      at[2 * j] = bands?.at[j] ?? 0
+      colour[2 * j + 1] = bands?.colour[j] ?? 0
+    }
+    const bandBuffer = this.device.createBuffer({
+      label: 'tube bands',
+      size: banded.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+    this.device.queue.writeBuffer(bandBuffer, 0, banded)
     const group = this.device.createBindGroup({
       label: 'tubes',
       layout: this.layout,
@@ -446,14 +503,15 @@ export class TubePass {
         { binding: 0, resource: { buffer: this.uniforms, size: UNIFORM_BYTES } },
         { binding: 1, resource: { buffer } },
         { binding: 2, resource: { buffer: this.colours } },
+        { binding: 3, resource: { buffer: bandBuffer } },
       ],
     })
-    this.tubes = { buffer, count: set.count, group }
+    this.tubes = { buffer, bands: bandBuffer, count: set.count, group }
   }
 
   /** The tubes of `state` on the device, relative to the mesh's `centre` (none: no tubes). */
   upload(state: VesselState, centre: readonly number[] | undefined): void {
-    this.setTubes(centre && state.tubes, centre ?? [0, 0, 0])
+    this.setTubes(centre && state.tubes, state.bands, centre ?? [0, 0, 0])
     this.setColours(state.colours())
   }
 
@@ -674,6 +732,7 @@ export class TubePass {
 
   destroy(): void {
     this.tubes?.buffer.destroy()
+    this.tubes?.bands.destroy()
     this.tubes = undefined
     this.uploaded = undefined
     this.dropLayer()

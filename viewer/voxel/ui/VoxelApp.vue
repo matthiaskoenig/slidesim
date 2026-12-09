@@ -40,6 +40,8 @@ const levels = ref<(number | undefined)[]>([])
 const probes = ref<string[]>([])
 /** What the engine says of each panel's layers (a cut iso-surface). */
 const notes = ref<string[]>([])
+/** The vessel pieces of each store, by its index (not known yet: undefined). */
+const vesselPieces = ref<(number | undefined)[]>([])
 const totals = shallowRef<VoxelTotals>()
 const series = ref('')
 const playing = ref(false)
@@ -87,7 +89,8 @@ function viewOf(panel: PanelState): PanelView {
     view: panel.view,
     axis: panel.axis,
     slicePos: state.slice[panel.axis],
-    ...(state.orbit ? { orbit: state.orbit } : {}),
+    // the camera of a 3D view only: a slice is not drawn again while the camera turns
+    ...(state.orbit && panel.view !== 'slice' ? { orbit: state.orbit } : {}),
     ...(zoom && panel.view === 'slice' ? { zoom } : {}),
     range: r.range,
     log: r.log,
@@ -97,7 +100,15 @@ function viewOf(panel: PanelState): PanelView {
     ...flowOf(panel),
     ...clipOf(panel),
     ...(panel.view === 'iso' ? { iso: { levels: panel.iso ?? levelsIn(r, ISO_LEVELS) } } : {}),
+    ...vesselsOf(panel),
   }
+}
+
+/** How a volume or iso panel draws the vessels: as tubes coloured by their lumen by default. */
+function vesselsOf(panel: PanelState): Pick<PanelView, 'vessels'> {
+  const style = panel.vessels ?? 'tubes'
+  if (panel.view === 'slice' || style === 'none') return {}
+  return { vessels: { style, colour: panel.vesselColour ?? 'lumen' } }
 }
 
 /** The pressure lines' levels: evenly inside the default range of their image. */
@@ -198,6 +209,11 @@ async function openStores(
       if (!meta) continue
       metas.value = [...metas.value, meta]
       state.stores.push(typeof source === 'string' ? source : source.name)
+      e.stores[index]?.vessels().then(
+        (v) => (vesselPieces.value[index] = v?.radius.length ?? 0),
+        // the engine reports the failure when it draws them
+        () => (vesselPieces.value[index] = 0),
+      )
       moved.set(asked[k] ?? index, index)
     } catch (err) {
       errors.push(String(err instanceof Error ? err.message : err))
@@ -420,6 +436,14 @@ const hook = {
     const panel = state.panels[i]
     if (panel) state.panels[i] = { ...panel, ...patch }
   },
+  /** Where the point `p` (um) lies in panel `i`'s canvas, CSS px. */
+  screenOf: (i: number, p: Vec3) => {
+    const panel = state.panels[i]
+    const id = ids[i]
+    return panel && id !== undefined && engine.value
+      ? engine.value.screenOf(id, viewOf(panel), p)
+      : undefined
+  },
   /** Panel `i`'s cutaway box, um. */
   clipOf: (i: number) => {
     const panel = state.panels[i]
@@ -554,6 +578,7 @@ onBeforeUnmount(() => {
         :time="state.time"
         :range="rangeOf(panel)"
         :has-velocity="hasVelocity(panel.store)"
+        :vessel-pieces="vesselPieces[panel.store]"
         :engine-note="notes[i] ?? ''"
         :plane="state.slice[panel.axis]"
         :iso-levels="panel.view === 'iso' ? (viewOf(panel).iso?.levels ?? []) : []"

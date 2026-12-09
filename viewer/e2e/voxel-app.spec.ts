@@ -116,6 +116,21 @@ test.beforeAll(async () => {
   })
   // a store whose first chunk does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture([80, 70, 30]))
+  // two straight vessels along x in the plane z = 150 um, each of two pieces (x 150 to 400 um and
+  // 400 to 650 um): of radius 20 um at y = 250 um (tree A), their lumen far above any value of
+  // the field; and of 10 um at y = 450 um (tree V), the lumen of its first piece below the field's
+  // values, of its second far above
+  await fixtureVoxel(join(dir, 'tubes.zarr'), {
+    ...fixture([80, 70, 30]),
+    vessels: {
+      start: [150, 250, 150, 400, 250, 150, 150, 450, 150, 400, 450, 150],
+      end: [400, 250, 150, 650, 250, 150, 400, 450, 150, 650, 450, 150],
+      radius: [20, 20, 10, 10],
+      tree: [0, 0, 2, 2],
+      trees: ['A', 'P', 'V', 'B'],
+      values: { ged: (_t, i) => (i === 2 ? 0 : 1e9), mri: () => 0.2 },
+    },
+  })
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   server = await serve(dir)
 })
@@ -228,6 +243,212 @@ test('the_vessels_are_drawn_coloured_by_the_lumen_concentration', async ({ page 
   await settled(page)
   const s = await page.evaluate(() => window.voxelViewer?.stats())
   expect(s?.vessels).toBe(2)
+})
+
+/** The straight vessels of tubes.zarr: their axis's y (um), their radius (um). */
+const TUBES = [
+  { y: 250, radius: 20 },
+  { y: 450, radius: 10 },
+] as const
+
+/**
+ * A panel of tubes.zarr seen from straight above: the field's colours pinned far above its values,
+ * so that its volume is clear and its iso-surfaces none; the vessels as tubes coloured by their
+ * lumen (the top of the range: viridis's yellow).
+ */
+function tubesView(view: 'volume' | 'iso', panel: object = {}): object {
+  return {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    orbit: {
+      target: [400, 350, 150],
+      yaw: -Math.PI / 2,
+      pitch: Math.PI / 2 - 0.01,
+      distance: 1000,
+    },
+    panels: [
+      {
+        store: 0,
+        image: 'ged',
+        view,
+        axis: 2,
+        colormap: 'viridis',
+        range: { range: [1e6, 2e6], log: false },
+        iso: [1.5e6],
+        ...panel,
+      },
+    ],
+  }
+}
+
+/** The canvas of the first panel, as on the screen. */
+async function canvasShot(page: Page): Promise<PNG> {
+  return PNG.sync.read(
+    await page.locator('slidesim-voxel-viewer').locator('canvas').first().screenshot(),
+  )
+}
+
+/** The colour of the pixel at `p` (CSS px of the canvas). */
+function pixel(png: PNG, p: [number, number]): [number, number, number] {
+  const x = Math.min(png.width - 1, Math.max(0, Math.floor(p[0])))
+  const y = Math.min(png.height - 1, Math.max(0, Math.floor(p[1])))
+  const i = (y * png.width + x) * 4
+  return [png.data[i] ?? 0, png.data[i + 1] ?? 0, png.data[i + 2] ?? 0]
+}
+
+const distance = (a: number[], b: number[]) =>
+  Math.hypot((a[0] ?? 0) - (b[0] ?? 0), (a[1] ?? 0) - (b[1] ?? 0), (a[2] ?? 0) - (b[2] ?? 0))
+
+/** Where the point `p` (um) lies in the first panel's canvas, CSS px. */
+async function screenOf(page: Page, p: [number, number, number]): Promise<[number, number]> {
+  const at = await page.evaluate((q) => window.voxelViewer?.screenOf(0, q), p)
+  if (!at) throw new Error(`${JSON.stringify(p)} is not on the screen`)
+  return at
+}
+
+/**
+ * The width (px) of the tube across the line on the screen from `a` to `b` (um, both beside it),
+ * and that line's px per um: the pixels whose colour lies nearer the tube's middle than the
+ * background's, sampled at a quarter of a px.
+ */
+async function widthAcross(
+  page: Page,
+  png: PNG,
+  a: [number, number, number],
+  b: [number, number, number],
+): Promise<{ px: number; pxPerUm: number; middle: [number, number, number] }> {
+  const [p, q] = [await screenOf(page, a), await screenOf(page, b)]
+  const length = Math.hypot(q[0] - p[0], q[1] - p[1])
+  const at = (t: number): [number, number] => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]
+  const background = pixel(png, at(0))
+  const middle = pixel(png, at(0.5))
+  const contrast = distance(middle, background)
+  expect(contrast).toBeGreaterThan(60)
+  const n = Math.ceil(length * 4)
+  let inside = 0
+  for (let k = 0; k <= n; k++) {
+    if (distance(pixel(png, at(k / n)), background) > contrast / 2) inside++
+  }
+  return {
+    px: (inside / (n + 1)) * length,
+    pxPerUm: length / distance(a, b),
+    middle,
+  }
+}
+
+/** Waits until the first panel draws `tubes` tubes and has drawn them. */
+async function tubesDrawn(page: Page, tubes: number): Promise<void> {
+  await page.waitForFunction((n) => window.voxelViewer?.stats()?.tubes === n, tubes, {
+    timeout: 30_000,
+  })
+  const frames = await page.evaluate(() => window.voxelViewer?.stats()?.frames ?? 0)
+  await page.waitForFunction(
+    (n) => {
+      const s = window.voxelViewer?.stats()
+      return (s?.frames ?? 0) > n && s?.loading === 0
+    },
+    frames,
+    { timeout: 30_000 },
+  )
+}
+
+for (const view of ['volume', 'iso'] as const) {
+  test(`the_vessels_are_tubes_of_their_radius in the ${view} view`, async ({ page }) => {
+    await open(page, ['tubes.zarr'], tubesView(view))
+    await settled(page)
+    await tubesDrawn(page, 2)
+    const png = await canvasShot(page)
+    // across the middle of each vessel's second piece
+    for (const { y, radius } of TUBES) {
+      const beside = 3 * radius
+      const { px, pxPerUm, middle } = await widthAcross(
+        page,
+        png,
+        [525, y - beside, 150],
+        [525, y + beside, 150],
+      )
+      expect(pxPerUm).toBeGreaterThan(0.2)
+      expect(Math.abs(px - 2 * radius * pxPerUm)).toBeLessThanOrEqual(2)
+      // lit, by its lumen: the top of viridis, yellow
+      expect(middle[0]).toBeGreaterThan(150)
+      expect(middle[2]).toBeLessThan(100)
+    }
+    // the first piece of tree V: the bottom of viridis, purple; between the pieces' middles mixed
+    const purple = pixel(png, await screenOf(page, [275, 450, 150]))
+    expect(purple[0]).toBeLessThan(120)
+    expect(purple[2]).toBeGreaterThan(60)
+    expect(purple[1]).toBeLessThan(60)
+    const between = pixel(png, await screenOf(page, [400, 450, 150]))
+    expect(between[1]).toBeGreaterThan(purple[1] + 40)
+    expect(between[1]).toBeLessThan(200)
+  })
+}
+
+test('the_tubes_are_coloured_by_tree_or_drawn_as_lines_or_not_at_all', async ({ page }) => {
+  await open(page, ['tubes.zarr'], tubesView('volume', { vesselColour: 'tree' }))
+  await settled(page)
+  await tubesDrawn(page, 2)
+  const png = await canvasShot(page)
+  // tree A red, tree V blue
+  const a = pixel(png, await screenOf(page, [400, 250, 150]))
+  const v = pixel(png, await screenOf(page, [400, 450, 150]))
+  expect(a[0]).toBeGreaterThan(150)
+  expect(a[2]).toBeLessThan(120)
+  expect(v[2]).toBeGreaterThan(150)
+  expect(v[0]).toBeLessThan(120)
+  // the menu: lines, then none; kept in the view's state
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const menu = viewer.locator('select[aria-label="vessels"]')
+  await expect(menu).toHaveValue('tubes')
+  await menu.selectOption('lines')
+  await page.waitForFunction(() => {
+    const s = window.voxelViewer?.stats()
+    return s?.tubes === 0 && s.vessels === 4
+  })
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.vessels).toBe('lines')
+  await menu.selectOption('none')
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.vessels === 0)
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.vessels).toBe('none')
+  await viewer.locator('select[aria-label="vessel colour"]').waitFor({ state: 'detached' })
+})
+
+/** The largest difference from `background` of the pixels within `r` px of `p`. */
+function mostDifferent(png: PNG, p: [number, number], background: number[], r: number): number {
+  let most = 0
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      most = Math.max(most, distance(pixel(png, [p[0] + dx, p[1] + dy]), background))
+    }
+  return most
+}
+
+test('the_cutaway_cuts_the_tubes', async ({ page }) => {
+  // the cut at x = 400 um: what lies at x < 400 is cut away, the tubes too, and the lines
+  await open(page, ['tubes.zarr'], {
+    ...tubesView('volume', { axis: 0, cut: true }),
+    slice: [400, 350, 150],
+  })
+  await settled(page)
+  await tubesDrawn(page, 2)
+  let png = await canvasShot(page)
+  const background = pixel(png, await screenOf(page, [400, 350, 150]))
+  for (const { y } of TUBES) {
+    const kept = pixel(png, await screenOf(page, [500, y, 150]))
+    const cut = pixel(png, await screenOf(page, [300, y, 150]))
+    expect(distance(kept, background)).toBeGreaterThan(60)
+    expect(distance(cut, background)).toBeLessThan(8)
+  }
+  await page.evaluate(() => window.voxelViewer?.setPanel(0, { vessels: 'lines' }))
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.vessels === 4)
+  await tubesDrawn(page, 0)
+  png = await canvasShot(page)
+  for (const { y } of TUBES) {
+    expect(mostDifferent(png, await screenOf(page, [500, y, 150]), background, 2)).toBeGreaterThan(
+      60,
+    )
+    expect(mostDifferent(png, await screenOf(page, [300, y, 150]), background, 2)).toBeLessThan(8)
+  }
 })
 
 test('the_totals_plot_shows_a_time_course', async ({ page }) => {
@@ -467,7 +688,8 @@ test('an_iso_view_left_frees_its_buffers', async ({ page }) => {
     timeout: 30_000,
   })
   expect(await page.evaluate(() => window.voxelViewer?.stats()?.panelBytes)).toBeGreaterThan(0)
-  await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'volume' }))
+  // a slice: no iso-surfaces, and no multisampled targets (a volume view keeps them for its tubes)
+  await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'slice' }))
   await page.waitForFunction(() => window.voxelViewer?.stats()?.panelBytes === 0, null, {
     timeout: 10_000,
   })

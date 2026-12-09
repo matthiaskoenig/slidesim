@@ -1,12 +1,20 @@
 // The voxel viewer's view state, kept in the page's URL (`?v=`, JSON) so that a view can be shared:
-// the stores, the panels (store, image, view, slice axis, colormap, a pinned range), the time
-// index, the slice positions, the 3D camera and the 2D slice's zoom.
+// the stores, the panels (store, image, view, slice axis, colormap, a pinned range, how the vessels
+// are drawn), the time index, the slice positions, the 3D camera and the 2D slice's zoom.
 import { COLORMAP_NAMES, type ColormapName } from '../../src/gpu/colormap'
 import type { Orbit } from '../../src/gpu3d/orbit'
 import type { RangeChoice } from './ranges'
 
 /** A panel's view: the volume, a slice, or iso-surfaces in 3D. */
 export type PanelViewMode = 'volume' | 'slice' | 'iso'
+
+/** How a 3D view draws the vessels: as tubes of their radii, as lines, or not. */
+export type VesselStyle = 'tubes' | 'lines' | 'none'
+export const VESSEL_STYLES: readonly VesselStyle[] = ['tubes', 'lines', 'none']
+
+/** What the vessels are coloured by: their lumen concentration of the panel's field, or tree. */
+export type VesselColour = 'lumen' | 'tree'
+export const VESSEL_COLOURS: readonly VesselColour[] = ['lumen', 'tree']
 
 export interface PanelState {
   store: number
@@ -25,6 +33,10 @@ export interface PanelState {
   flow?: { lines?: boolean; arrows?: boolean }
   /** The cutaway of the volume and the iso-surfaces: what lies before the slice plane is cut. */
   cut?: boolean
+  /** How a 3D view draws the vessels; else as tubes. */
+  vessels?: VesselStyle
+  /** What the vessels are coloured by; else their lumen concentration. */
+  vesselColour?: VesselColour
 }
 
 export interface ViewState {
@@ -79,7 +91,10 @@ function isPanel(v: unknown): v is PanelState {
         p.iso.length <= 4 &&
         p.iso.every((l) => typeof l === 'number' && Number.isFinite(l)))) &&
     (p.flow === undefined || isFlow(p.flow)) &&
-    (p.cut === undefined || typeof p.cut === 'boolean')
+    (p.cut === undefined || typeof p.cut === 'boolean') &&
+    (p.vessels === undefined || (VESSEL_STYLES as readonly unknown[]).includes(p.vessels)) &&
+    (p.vesselColour === undefined ||
+      (VESSEL_COLOURS as readonly unknown[]).includes(p.vesselColour))
   )
 }
 

@@ -1,9 +1,11 @@
 // Draws the volume of the voxel grid (shaders/volume.wgsl): a ray per pixel through the atlas,
-// composited front to back or as maximum intensity, clipped to a box; premultiplied colour, so it
-// blends over what lies behind (the tubes, the background).
+// composited front to back or as maximum intensity, clipped to a box, ending at the depth of what
+// is drawn before it (the vessels' tubes, `VolumeFrame.depth`); premultiplied colour, so it blends
+// over what lies behind (the tubes, the background).
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
 import { invertMatrix, type Vec3 } from '../../src/gpu3d/orbit'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
+import { ISO_DEPTH, ISO_SAMPLES } from './iso-pass'
 import volumeCode from './shaders/volume.wgsl?raw'
 
 export interface VolumeFrame {
@@ -21,6 +23,12 @@ export interface VolumeFrame {
   clip?: { min: Vec3; max: Vec3 }
   /** While the view moves: half the samples. */
   moving: boolean
+  /**
+   * The depth of the solids drawn before the volume (the tubes' pass): of the target's size,
+   * `ISO_SAMPLES` samples, `ISO_DEPTH`, of the same `viewProj`. A ray ends where it meets them
+   * (where they cover half of its pixel's samples); none: at the far plane.
+   */
+  depth?: GPUTexture
 }
 
 const UNIFORM_BYTES = 64 + 16 * 4 + 16 + 16
@@ -33,6 +41,8 @@ export class VolumePass {
   readonly #colormaps = new Map<ColormapName, GPUTexture>()
   readonly #groups = new WeakMap<PageTable, GPUBindGroup>()
   readonly #value: boolean
+  /** The depth where there is none (`VolumeFrame.depth`): a texel, not read. */
+  readonly #noDepth: GPUTexture
 
   constructor(device: GPUDevice, atlas: Atlas, format: GPUTextureFormat, mode: 'colour' | 'value') {
     this.#device = device
@@ -67,6 +77,14 @@ export class VolumePass {
       label: 'voxel volume',
       size: UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    this.#noDepth = device.createTexture({
+      label: 'voxel volume no depth',
+      size: [1, 1],
+      format: ISO_DEPTH,
+      sampleCount: ISO_SAMPLES,
+      // a multisampled texture is a target as well
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     })
   }
 
@@ -114,6 +132,7 @@ export class VolumePass {
     f[35] = frame.viewport[1]
     u[36] = frame.mode === 'mip' ? 1 : 0
     u[37] = this.#value ? 1 : 0
+    u[38] = frame.depth ? 1 : 0
     this.#device.queue.writeBuffer(this.#uniform, 0, data)
     const group0 = this.#device.createBindGroup({
       label: 'voxel volume',
@@ -121,6 +140,7 @@ export class VolumePass {
       entries: [
         { binding: 0, resource: { buffer: this.#uniform } },
         { binding: 1, resource: this.#colormap(frame.colormap).createView() },
+        { binding: 2, resource: (frame.depth ?? this.#noDepth).createView() },
       ],
     })
     let group1 = this.#groups.get(table)
@@ -136,6 +156,7 @@ export class VolumePass {
 
   destroy(): void {
     this.#uniform.destroy()
+    this.#noDepth.destroy()
     for (const t of this.#colormaps.values()) t.destroy()
   }
 }

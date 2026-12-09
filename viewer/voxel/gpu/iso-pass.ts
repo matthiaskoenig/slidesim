@@ -4,6 +4,7 @@
 // never comes back to the host. `build` runs again when the time, the level, the values or the
 // bricks change; `draw` only draws.
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
+import { DEPTH_FORMAT } from '../../src/gpu3d/surface-pass'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
 import { marchingTable } from './marching'
 import drawCode from './shaders/iso.wgsl?raw'
@@ -15,8 +16,13 @@ export const MAX_ISO_BRICKS = 4095
 export const MAX_ISO_LEVELS = 4
 /** The most vertices the buffer holds (3 per triangle, 16 bytes each: 48 MiB). */
 export const ISO_CAPACITY = 3 * 1024 * 1024
-/** The depth format of the panels that draw iso-surfaces. */
-export const ISO_DEPTH: GPUTextureFormat = 'depth24plus'
+/**
+ * The depth format of the iso view's pass: that of the vessels' tubes (src/gpu3d/tubes.ts), which
+ * are drawn into it among the surfaces.
+ */
+export const ISO_DEPTH: GPUTextureFormat = DEPTH_FORMAT
+/** The samples of the iso view's pass, and of the tubes' pass of the volume view: the tubes'. */
+export const ISO_SAMPLES = 4
 
 export interface IsoFrame {
   viewProj: Float32Array
@@ -81,6 +87,7 @@ export class IsoPass {
       fragment: { module: draw, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: ISO_DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      multisample: { count: ISO_SAMPLES },
     })
     this.#build = device.createBuffer({
       label: 'voxel iso build',

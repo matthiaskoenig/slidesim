@@ -10,7 +10,7 @@ import { heldAt, imageOf } from '../store/meta'
 import { displayUnits } from '../../src/ui/format'
 import ImageInfo from './ImageInfo.vue'
 import { formatNumber, formatRange, type RangeChoice } from './ranges'
-import type { PanelState, PanelViewMode } from './state'
+import type { PanelState, PanelViewMode, VesselColour, VesselStyle } from './state'
 
 const props = defineProps<{
   id: number
@@ -28,6 +28,8 @@ const props = defineProps<{
   isoLevels: number[]
   /** The store holds the tissue's velocity: the flow can be drawn. */
   hasVelocity: boolean
+  /** The vessel pieces of the panel's store (not known yet: undefined). */
+  vesselPieces: number | undefined
   /** What the engine says of the panel's layers. */
   engineNote: string
   /** The position of the panel's plane along its axis, um (the slice, the cut, the seeds). */
@@ -114,6 +116,12 @@ function onIso(event: Event): void {
   else delete rest.iso
   emit('change', rest)
 }
+
+/** How the panel draws the vessels, and whether it draws them (some, in a 3D view). */
+const vesselStyle = computed<VesselStyle>(() => props.panel.vessels ?? 'tubes')
+const vesselsDrawn = computed(
+  () => props.panel.view !== 'slice' && vesselStyle.value !== 'none' && props.vesselPieces !== 0,
+)
 
 /** Turns a flow layer on or off. */
 function onFlow(layer: 'lines' | 'arrows', on: boolean): void {
@@ -281,6 +289,34 @@ onBeforeUnmount(() => {
         />
         cut
       </label>
+      <select
+        v-if="panel.view !== 'slice'"
+        :value="vesselStyle"
+        aria-label="vessels"
+        :disabled="vesselPieces === 0"
+        :title="
+          vesselPieces === 0
+            ? 'no vessels in this store'
+            : 'the vessels: tubes of their radii, lines, or none'
+        "
+        @change="change({ vessels: ($event.target as HTMLSelectElement).value as VesselStyle })"
+      >
+        <option value="tubes">tubes</option>
+        <option value="lines">lines</option>
+        <option value="none">no vessels</option>
+      </select>
+      <select
+        v-if="vesselsDrawn"
+        :value="panel.vesselColour ?? 'lumen'"
+        aria-label="vessel colour"
+        title="the vessels' colour: their lumen concentration of the image (where the store has it), or their tree"
+        @change="
+          change({ vesselColour: ($event.target as HTMLSelectElement).value as VesselColour })
+        "
+      >
+        <option value="lumen">by lumen</option>
+        <option value="tree">by tree</option>
+      </select>
       <label class="log">
         <input
           type="checkbox"

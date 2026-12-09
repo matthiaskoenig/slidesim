@@ -22,10 +22,11 @@ import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } fro
 import { Atlas, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
-import { ISO_DEPTH, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
+import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
 import { multiply, orthoForView, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
-import { VesselPass } from '../gpu/vessel-pass'
+import { pieceColours, VesselPass } from '../gpu/vessel-pass'
+import { VesselTubes } from '../gpu/vessel-tubes'
 import { VolumePass } from '../gpu/volume-pass'
 import { imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import { openVoxelStore, type VoxelStore } from '../store/open'
@@ -50,8 +51,13 @@ export interface PanelView {
   iso?: { levels: number[] }
   /** The flow of the store's velocity: lines from seeds on the slice plane, arrows on a slice. */
   flow?: { lines: boolean; arrows: boolean; range: [number, number] }
-  /** The cutaway: the box kept of the volume and the iso-surfaces, um. */
+  /** The cutaway: the box kept of the volume, the iso-surfaces and the tubes, um. */
   clip?: { min: Vec3; max: Vec3 }
+  /**
+   * The vessels of a volume or iso view (none: not drawn): as tubes of their radii or as lines,
+   * coloured by their lumen concentration of the image (where the store has it) or by tree.
+   */
+  vessels?: { style: 'tubes' | 'lines'; colour: 'lumen' | 'tree' }
 }
 
 /** The velocity's properties, x, y and z. */
@@ -72,8 +78,10 @@ export interface EngineStats {
   loading: number
   /** Frames drawn. */
   frames: number
-  /** Vessel pieces drawn in the last frame. */
+  /** Vessel pieces drawn in the last frame (of the panel which drew the most), as tubes or lines. */
   vessels: number
+  /** The tubes they were drawn as (a tube per run of pieces along a straight vessel). */
+  tubes: number
   failed: number
   /** Why the last brick failed. */
   lastFailure: string
@@ -94,10 +102,14 @@ interface PanelGpu {
   canvas: HTMLCanvasElement
   slice: SlicePass
   volume: VolumePass
+  /** The vessels as lines, and as tubes (made at the panel's first tubes). */
   vessels: VesselPass
+  tubes?: VesselTubes
+  /** What the vessels were last set of (their key), and the key being read. */
   vesselsKey: string
-  /** The vessels' colours being read (their key). */
   vesselsPending: string
+  /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
+  drawn: { pieces: number; tubes: number }
   last: string
   /** The finest level the panel draws now (its note). */
   level: number
@@ -115,8 +127,11 @@ interface PanelGpu {
   isoShown: boolean
   /** Why the iso-surfaces are not whole, where they are not. */
   isoNote: string
-  /** The depth of the iso view, the canvas's size. */
-  depth?: GPUTexture
+  /**
+   * The multisampled colour and depth of the iso view, and of the volume view's tubes, the
+   * canvas's size (`ISO_SAMPLES` samples, resolved into the canvas).
+   */
+  targets?: { colour: GPUTexture; depth: GPUTexture }
   /** The flow lines and the arrows, made at the panel's first flow. */
   flowLines?: FlowLines
   arrows?: Arrows
@@ -236,7 +251,11 @@ export class VoxelEngine {
 
   stats(): EngineStats {
     let vessels = 0
-    for (const p of this.#panels.values()) vessels = Math.max(vessels, p.vessels.count)
+    let tubes = 0
+    for (const p of this.#panels.values()) {
+      vessels = Math.max(vessels, p.drawn.pieces)
+      tubes = Math.max(tubes, p.drawn.tubes)
+    }
     return {
       frameMs: [...this.#frameMs],
       brickMs: [...this.#brickMs],
@@ -246,6 +265,7 @@ export class VoxelEngine {
       loading: this.#scheduler.loading + this.#arrived.length,
       frames: this.#frames,
       vessels,
+      tubes,
       failed: this.#failed,
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
@@ -310,6 +330,7 @@ export class VoxelEngine {
       vessels: new VesselPass(this.device, this.#format),
       vesselsKey: '',
       vesselsPending: '',
+      drawn: { pieces: 0, tubes: 0 },
       last: '',
       level: 0,
       cameraKey: '',
@@ -329,8 +350,9 @@ export class VoxelEngine {
     p.slice.destroy()
     p.volume.destroy()
     p.vessels.destroy()
+    p.tubes?.destroy()
     p.iso?.destroy()
-    p.depth?.destroy()
+    this.#dropTargets(p)
     p.flowLines?.destroy()
     p.arrows?.destroy()
     this.#panels.delete(id)
@@ -609,8 +631,33 @@ export class VoxelEngine {
     }
     const box = gridBox(store.meta)
     const aspect = width / Math.max(1, height)
-    const orbit = view.orbit ?? defaultOrbit(box, aspect)
+    const orbit = this.#orbitOf(store.meta, view, width, height)
     return multiply(projMatrix(orbit, aspect, box), viewMatrix(orbit))
+  }
+
+  /** The camera of a 3D view of `view` on a canvas of `width` x `height`. */
+  #orbitOf(meta: VoxelMeta, view: PanelView, width: number, height: number): Orbit {
+    return view.orbit ?? defaultOrbit(gridBox(meta), width / Math.max(1, height))
+  }
+
+  /**
+   * Where the point `p` (um) lies in panel `id`'s canvas drawn with `view`, CSS px from its top
+   * left; none behind the eye.
+   */
+  screenOf(id: number, view: PanelView, p: Vec3): [number, number] | undefined {
+    const canvas = this.#panels.get(id)?.canvas
+    const m = canvas && this.viewProj(view, canvas.width, canvas.height)
+    if (!canvas || !m) return undefined
+    const clip = [0, 1, 2, 3].map(
+      (r) =>
+        (m[r] ?? 0) * p[0] + (m[4 + r] ?? 0) * p[1] + (m[8 + r] ?? 0) * p[2] + (m[12 + r] ?? 0),
+    )
+    const w = clip[3] ?? 0
+    if (w <= 0) return undefined
+    return [
+      (((clip[0] ?? 0) / w + 1) / 2) * canvas.clientWidth,
+      ((1 - (clip[1] ?? 0) / w) / 2) * canvas.clientHeight,
+    ]
   }
 
   /** One frame of the panels `views` (by id): wants, uploads, draws. */
@@ -748,6 +795,7 @@ export class VoxelEngine {
 
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean): void {
     this.#release(p, view)
+    p.drawn = { pieces: 0, tubes: 0 }
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     if (view.view === 'iso') {
@@ -755,11 +803,24 @@ export class VoxelEngine {
       return
     }
     const encoder = this.device.createCommandEncoder({ label: 'voxel frame' })
+    const canvas = p.context.getCurrentTexture().createView()
+    // the volume's tubes first, multisampled, resolved into the canvas: the volume is drawn over
+    // them, its rays ending at their depth
+    const tubes =
+      view.view === 'volume' && table && viewProj ? this.#tubesFor(p, view, viewProj) : undefined
+    let solids: GPUTexture | undefined
+    if (tubes) {
+      const first = this.#beginMultisampled(encoder, p, canvas, true)
+      tubes.encode(first)
+      first.end()
+      solids = p.targets?.depth
+      p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+    }
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
-          view: p.context.getCurrentTexture().createView(),
-          loadOp: 'clear',
+          view: canvas,
+          loadOp: tubes ? 'load' : 'clear',
           storeOp: 'store',
           clearValue: [0, 0, 0, 0],
         },
@@ -791,8 +852,10 @@ export class VoxelEngine {
         }
         this.#drawFlow(p, view, pass, viewProj, false)
       } else {
-        this.#vesselsFor(p, view)
-        p.vessels.draw(pass, viewProj)
+        if (this.#linesFor(p, view)) {
+          p.vessels.draw(pass, viewProj, this.#keptBox(view))
+          p.drawn.pieces = p.vessels.count
+        }
         p.volume.draw(pass, {
           table,
           viewProj,
@@ -806,6 +869,7 @@ export class VoxelEngine {
           mode: 'composite',
           moving,
           ...(view.clip ? { clip: view.clip } : {}),
+          ...(solids ? { depth: solids } : {}),
         })
         this.#drawFlow(p, view, pass, viewProj, false)
       }
@@ -814,13 +878,77 @@ export class VoxelEngine {
     this.device.queue.submit([encoder.finish()])
   }
 
+  /**
+   * Begins a pass of panel `p`'s multisampled targets (`ISO_SAMPLES` samples, made again at a new
+   * size), cleared, resolved into `canvas`; `keepDepth`: its depth kept for a later pass (the
+   * volume's rays end at it).
+   */
+  #beginMultisampled(
+    encoder: GPUCommandEncoder,
+    p: PanelGpu,
+    canvas: GPUTextureView,
+    keepDepth = false,
+  ): GPURenderPassEncoder {
+    const { width, height } = p.canvas
+    if (p.targets?.colour.width !== width || p.targets.colour.height !== height) {
+      this.#dropTargets(p)
+      const target = (label: string, format: GPUTextureFormat, usage: number) =>
+        this.device.createTexture({
+          label,
+          size: [width, height],
+          format,
+          sampleCount: ISO_SAMPLES,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | usage,
+        })
+      p.targets = {
+        colour: target('voxel multisampled colour', this.#format, 0),
+        depth: target('voxel multisampled depth', ISO_DEPTH, GPUTextureUsage.TEXTURE_BINDING),
+      }
+    }
+    return encoder.beginRenderPass({
+      label: 'voxel multisampled',
+      colorAttachments: [
+        {
+          view: p.targets.colour.createView(),
+          resolveTarget: canvas,
+          loadOp: 'clear',
+          storeOp: 'discard',
+          clearValue: [0, 0, 0, 0],
+        },
+      ],
+      depthStencilAttachment: {
+        view: p.targets.depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: keepDepth ? 'store' : 'discard',
+      },
+    })
+  }
+
+  /** Frees panel `p`'s multisampled targets. */
+  #dropTargets(p: PanelGpu): void {
+    p.targets?.colour.destroy()
+    p.targets?.depth.destroy()
+    delete p.targets
+  }
+
   /** Gives back the GPU memory of the passes panel `p` no longer draws with `view`. */
   #release(p: PanelGpu, view: PanelView): void {
-    if (view.view !== 'iso' && (p.iso || p.depth)) {
-      p.iso?.destroy()
-      p.depth?.destroy()
+    const tubes = view.view !== 'slice' && view.vessels?.style === 'tubes'
+    const lines = view.view !== 'slice' && view.vessels?.style === 'lines'
+    if (!tubes && p.tubes) {
+      p.tubes.destroy()
+      delete p.tubes
+      p.vesselsKey = ''
+    }
+    if (!lines && p.vessels.count > 0) {
+      p.vessels.set(undefined, undefined)
+      p.vesselsKey = ''
+    }
+    if (view.view !== 'iso' && !tubes) this.#dropTargets(p)
+    if (view.view !== 'iso' && p.iso) {
+      p.iso.destroy()
       delete p.iso
-      delete p.depth
       delete p.isoTable
       delete p.isoLevel
       p.isoKey = ''
@@ -844,7 +972,8 @@ export class VoxelEngine {
     let bytes = 0
     for (const p of this.#panels.values()) {
       if (p.iso) bytes += p.iso.capacity * 16
-      if (p.depth) bytes += p.depth.width * p.depth.height * 4
+      // 4 bytes of colour and 4 of depth per sample
+      if (p.targets) bytes += p.targets.colour.width * p.targets.colour.height * ISO_SAMPLES * 8
       bytes += (p.flowLines?.bytes ?? 0) + (p.arrows?.bytes ?? 0)
     }
     return bytes
@@ -863,7 +992,8 @@ export class VoxelEngine {
   /**
    * The iso view of panel `p`: its surfaces built at the finest level from `finest` up whose bricks
    * have all arrived (a coarser one stands in meanwhile; one level, so no seams), again where the
-   * image, the time, that level or the values change; then drawn with the vessels, depth tested.
+   * image, the time, that level or the values change; then drawn with the vessels and the flow
+   * among them, depth tested, multisampled (as the tubes are).
    */
   #drawIso(
     p: PanelGpu,
@@ -873,16 +1003,6 @@ export class VoxelEngine {
     viewProj: Float32Array | undefined,
   ): void {
     const store = this.stores[view.store]
-    const { width, height } = p.canvas
-    if (p.depth?.width !== width || p.depth.height !== height) {
-      p.depth?.destroy()
-      p.depth = this.device.createTexture({
-        label: 'voxel iso depth',
-        size: [width, height],
-        format: ISO_DEPTH,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
-      })
-    }
     p.iso ??= new IsoPass(this.device, this.atlas, this.#format)
     const iso = p.iso
     const values = view.iso?.levels ?? []
@@ -924,37 +1044,31 @@ export class VoxelEngine {
       }
     }
     const encoder = this.device.createCommandEncoder({ label: 'voxel iso frame' })
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: p.context.getCurrentTexture().createView(),
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: [0, 0, 0, 0],
-        },
-      ],
-      depthStencilAttachment: {
-        view: p.depth.createView(),
-        depthClearValue: 1,
-        depthLoadOp: 'clear',
-        depthStoreOp: 'discard',
-      },
-    })
+    const pass = this.#beginMultisampled(encoder, p, p.context.getCurrentTexture().createView())
     // the surfaces of the table shown now only: an older time's or image's are not drawn while
     // the new ones load (nor ever for a time the image is not written at)
     p.isoShown = viewProj !== undefined && store !== undefined && p.isoTable === table?.key
-    if (viewProj && store && p.isoShown) {
-      const orbit = view.orbit ?? defaultOrbit(gridBox(store.meta), width / Math.max(1, height))
-      iso.draw(pass, {
-        viewProj,
-        eye: eye(orbit),
-        range: view.range,
-        log: view.log,
-        colormap: view.colormap,
-        ...(view.clip ? { clip: view.clip } : {}),
-      })
-      this.#vesselsFor(p, view)
-      p.vessels.draw(pass, viewProj, true)
+    if (viewProj && store) {
+      if (p.isoShown) {
+        const { width, height } = p.canvas
+        iso.draw(pass, {
+          viewProj,
+          eye: eye(this.#orbitOf(store.meta, view, width, height)),
+          range: view.range,
+          log: view.log,
+          colormap: view.colormap,
+          ...(view.clip ? { clip: view.clip } : {}),
+        })
+      }
+      const tubes = this.#tubesFor(p, view, viewProj)
+      if (tubes) {
+        tubes.encode(pass)
+        p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      }
+      if (this.#linesFor(p, view)) {
+        p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
+        p.drawn.pieces = p.vessels.count
+      }
       this.#drawFlow(p, view, pass, viewProj, true)
     }
     pass.end()
@@ -962,22 +1076,60 @@ export class VoxelEngine {
   }
 
   /**
-   * The panel's vessels, read once per store, coloured by the field's lumen values at its time:
-   * one read per store, field and time (the last few kept), started once whatever the frames
-   * that ask meanwhile; a read that fails is reported and the vessels keep their tree colours.
+   * Panel `p`'s tubes for a frame of `view` (`viewProj`), prepared, where it draws its vessels as
+   * tubes and has some within the grid; else none.
+   */
+  #tubesFor(p: PanelGpu, view: PanelView, viewProj: Float32Array): VesselTubes | undefined {
+    const store = this.stores[view.store]
+    if (view.vessels?.style !== 'tubes' || !store) return undefined
+    this.#vesselsFor(p, view)
+    const tubes = p.tubes
+    if (!tubes || tubes.count === 0) return undefined
+    const { width, height } = p.canvas
+    tubes.prepare({
+      viewProj,
+      orbit: this.#orbitOf(store.meta, view, width, height),
+      viewport: [width, height],
+      ...(view.clip ? { clip: view.clip } : {}),
+    })
+    return tubes
+  }
+
+  /** What a 3D view of `view` keeps of the grid (um): its box, cut by the cutaway's. */
+  #keptBox(view: PanelView): Box3 {
+    const store = this.stores[view.store]
+    const grid: Box3 = store ? gridBox(store.meta) : { min: [0, 0, 0], max: [0, 0, 0] }
+    const clip = view.clip ?? grid
+    return {
+      min: [0, 1, 2].map((a) => Math.max(grid.min[a as 0], clip.min[a as 0])) as Vec3,
+      max: [0, 1, 2].map((a) => Math.min(grid.max[a as 0], clip.max[a as 0])) as Vec3,
+    }
+  }
+
+  /** Whether panel `p` draws its vessels as lines with `view` (and has some). */
+  #linesFor(p: PanelGpu, view: PanelView): boolean {
+    if (view.vessels?.style !== 'lines') return false
+    this.#vesselsFor(p, view)
+    return p.vessels.count > 0
+  }
+
+  /**
+   * Panel `p`'s vessels as `view` draws them (tubes or lines), read once per store, coloured by
+   * the field's lumen values at its time or by tree: one read of the values per store, field and
+   * time (the last few kept), started once whatever the frames that ask meanwhile; a read that
+   * fails is reported, and the vessels keep what they were.
    */
   #vesselsFor(p: PanelGpu, view: PanelView): void {
+    const drawn = view.vessels
+    const store = this.stores[view.store]
+    if (!drawn || !store) return
+    const lumen = drawn.colour === 'lumen'
     const key = JSON.stringify([
       view.store,
-      view.image,
-      view.time,
-      view.range,
-      view.log,
-      view.colormap,
+      drawn,
+      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
     ])
     if (p.vesselsKey === key || p.vesselsPending === key) return
-    const store = this.stores[view.store]
-    if (!store) return
     p.vesselsPending = key
     let vessels = this.#vessels.get(view.store)
     if (!vessels) {
@@ -985,7 +1137,7 @@ export class VoxelEngine {
       this.#vessels.set(view.store, vessels)
     }
     const valuesKey = `${String(view.store)}/${view.image}/${String(view.time)}`
-    let values = this.#vesselValues.get(valuesKey)
+    let values = lumen ? this.#vesselValues.get(valuesKey) : Promise.resolve(undefined)
     if (!values) {
       // the lumen concentrations are stored per field over time, none for a property
       const field = imageOf(store.meta, view.image)?.kind === 'field'
@@ -997,18 +1149,25 @@ export class VoxelEngine {
         this.#vesselValues.delete(oldest)
       }
     }
+    const grid = gridBox(store.meta)
     Promise.all([vessels, values]).then(
-      ([v, lumen]) => {
+      ([v, lumenValues]) => {
         if (p.vesselsPending !== key) return
         p.vesselsPending = ''
         p.vesselsKey = key
-        p.vessels.set(v, lumen, view.range, view.log, view.colormap)
+        const colours = v && pieceColours(v, lumenValues, view.range, view.log, view.colormap)
+        if (drawn.style === 'tubes') {
+          p.tubes ??= new VesselTubes(this.device, this.#format)
+          p.tubes.set(v, grid, colours)
+        } else {
+          p.vessels.set(v, colours)
+        }
         this.#dirty = true
       },
       (error: unknown) => {
         if (p.vesselsPending === key) p.vesselsPending = ''
         p.vesselsKey = key
-        this.#vesselValues.delete(valuesKey)
+        if (lumen) this.#vesselValues.delete(valuesKey)
         this.#lastFailure = `the vessels: ${String(error instanceof Error ? error.message : error)}`
       },
     )

@@ -1,32 +1,63 @@
 // The vessel trees of a voxel store (`vessels/`) as lines in the 3D view: each piece from its
-// start to its end, coloured by its lumen concentration of the panel's field through the colormap
-// where the store has it, else by its tree.
+// start to its end, in its colour (`pieceColours`: by its lumen concentration of the panel's field
+// through the colormap where the store has it, else by its tree; the tubes' colours too), cut by
+// a box (the grid's, or the cutaway's), as the tubes are.
 import { sampleColormap, colormaps, type ColormapName } from '../../src/gpu/colormap'
+import { treeColour } from '../../src/gpu3d/tubes'
 import type { Vessels } from '../../src/source/types'
-import { ISO_DEPTH } from './iso-pass'
+import { ISO_DEPTH, ISO_SAMPLES } from './iso-pass'
 
 const SHADER = /* wgsl */ `
-struct Frame { viewProj: mat4x4f }
+struct Frame { viewProj: mat4x4f, lo: vec4f, hi: vec4f }
 @group(0) @binding(0) var<uniform> frame: Frame;
-struct Out { @builtin(position) clip: vec4f, @location(0) colour: vec4f }
+struct Out {
+  @builtin(position) clip: vec4f,
+  @location(0) colour: vec4f,
+  @location(1) world: vec3f,
+}
 @vertex
 fn vs(@location(0) p: vec3f, @location(1) colour: vec4f) -> Out {
   var out: Out;
   out.clip = frame.viewProj * vec4f(p, 1.0);
   out.colour = colour;
+  out.world = p;
   return out;
 }
 @fragment
-fn fs(in: Out) -> @location(0) vec4f { return in.colour; }
+fn fs(in: Out) -> @location(0) vec4f {
+  if (any(in.world < frame.lo.xyz) || any(in.world > frame.hi.xyz)) {
+    discard;
+  }
+  return in.colour;
+}
 `
 
-/** The colours of the trees A, P, V, B (and others), RGBA 0..1. */
-const TREE_COLOURS: [number, number, number, number][] = [
-  [0.85, 0.2, 0.2, 1],
-  [0.6, 0.3, 0.8, 1],
-  [0.2, 0.35, 0.85, 1],
-  [0.2, 0.7, 0.3, 1],
-]
+/**
+ * The colour of each piece of `vessels`, RGBA8 sRGB packed (red the low byte, alpha 255): by
+ * `values` (the lumen concentration of each piece) over `range` through `colormap` where a value
+ * is finite, else by its tree (tubes.ts `treeColour`, as the 3D viewer's).
+ */
+export function pieceColours(
+  vessels: Vessels,
+  values: Float32Array | undefined,
+  range: [number, number],
+  log: boolean,
+  colormap: ColormapName,
+): Uint32Array {
+  const n = vessels.radius.length
+  const table = colormaps[colormap]
+  const trees = vessels.trees.map((name) => treeColour(name, vessels.trees))
+  const out = new Uint32Array(n)
+  for (let i = 0; i < n; i++) {
+    const v = values?.[i]
+    const [r, g, b] =
+      v !== undefined && Number.isFinite(v)
+        ? sampleColormap(table, normalized(v, range, log))
+        : (trees[vessels.tree[i] ?? 0] ?? [255, 255, 255])
+    out[i] = (Math.round(r) | (Math.round(g) << 8) | (Math.round(b) << 16) | (255 << 24)) >>> 0
+  }
+  return out
+}
 
 export class VesselPass {
   readonly #device: GPUDevice
@@ -45,7 +76,13 @@ export class VesselPass {
     const module = device.createShaderModule({ label: 'voxel vessels', code: SHADER })
     this.#bindLayout = device.createBindGroupLayout({
       label: 'voxel vessels',
-      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
     })
     this.#layout = device.createPipelineLayout({ bindGroupLayouts: [this.#bindLayout] })
     const pipeline = (depth: GPUDepthStencilState | undefined) =>
@@ -68,10 +105,10 @@ export class VesselPass {
         },
         fragment: { module, entryPoint: 'fs', targets: [{ format }] },
         primitive: { topology: 'line-list' },
-        ...(depth ? { depthStencil: depth } : {}),
+        ...(depth ? { depthStencil: depth, multisample: { count: ISO_SAMPLES } } : {}),
       })
     this.#pipeline = pipeline(undefined)
-    // the vessels among the iso-surfaces: depth tested against them
+    // the vessels among the iso-surfaces: depth tested against them, in the iso view's pass
     this.#depthPipeline = pipeline({
       format: ISO_DEPTH,
       depthWriteEnabled: true,
@@ -79,7 +116,7 @@ export class VesselPass {
     })
     this.#uniform = device.createBuffer({
       label: 'voxel vessels',
-      size: 64,
+      size: 96,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
     this.#group = device.createBindGroup({
@@ -93,17 +130,8 @@ export class VesselPass {
     return this.#count
   }
 
-  /**
-   * The vessels and their colours: by `values` (the lumen concentration of each piece) over
-   * `range` through `colormap`, else by tree.
-   */
-  set(
-    vessels: Vessels | undefined,
-    values: Float32Array | undefined,
-    range: [number, number],
-    log: boolean,
-    colormap: ColormapName,
-  ): void {
+  /** The vessels, each piece in its colour of `colours` (`pieceColours`). */
+  set(vessels: Vessels | undefined, colours: Uint32Array | undefined): void {
     this.#positions?.destroy()
     this.#colours?.destroy()
     this.#positions = undefined
@@ -112,22 +140,16 @@ export class VesselPass {
     if (!vessels) return
     const n = vessels.radius.length
     const positions = new Float32Array(n * 6)
-    const colours = new Float32Array(n * 8)
-    const table = colormaps[colormap]
+    const rgba = new Float32Array(n * 8)
     for (let i = 0; i < n; i++) {
       for (let a = 0; a < 3; a++) {
         positions[6 * i + a] = vessels.start[3 * i + a] ?? 0
         positions[6 * i + 3 + a] = vessels.end[3 * i + a] ?? 0
       }
-      let colour = TREE_COLOURS[(vessels.tree[i] ?? 0) % TREE_COLOURS.length] ?? [1, 1, 1, 1]
-      const v = values?.[i]
-      if (v !== undefined && Number.isFinite(v)) {
-        const t = normalized(v, range, log)
-        const [r, g, b] = sampleColormap(table, t)
-        colour = [r / 255, g / 255, b / 255, 1]
-      }
-      colours.set(colour, 8 * i)
-      colours.set(colour, 8 * i + 4)
+      const c = colours?.[i] ?? 0xffffffff
+      const colour = [0, 8, 16, 24].map((shift) => ((c >>> shift) & 255) / 255)
+      rgba.set(colour, 8 * i)
+      rgba.set(colour, 8 * i + 4)
     }
     this.#positions = this.#device.createBuffer({
       label: 'voxel vessels positions',
@@ -136,18 +158,30 @@ export class VesselPass {
     })
     this.#colours = this.#device.createBuffer({
       label: 'voxel vessels colours',
-      size: colours.byteLength,
+      size: rgba.byteLength,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     })
     this.#device.queue.writeBuffer(this.#positions, 0, positions)
-    this.#device.queue.writeBuffer(this.#colours, 0, colours)
+    this.#device.queue.writeBuffer(this.#colours, 0, rgba)
     this.#count = n
   }
 
-  /** Draws the vessels; `depth`: into a pass with an [`ISO_DEPTH`] attachment, depth tested. */
-  draw(pass: GPURenderPassEncoder, viewProj: Float32Array, depth = false): void {
+  /**
+   * Draws the vessels within `box` (um); `depth`: into the iso view's pass (an [`ISO_DEPTH`]
+   * attachment of [`ISO_SAMPLES`] samples), depth tested.
+   */
+  draw(
+    pass: GPURenderPassEncoder,
+    viewProj: Float32Array,
+    box: { min: readonly number[]; max: readonly number[] },
+    depth = false,
+  ): void {
     if (!this.#positions || !this.#colours || this.#count === 0) return
-    this.#device.queue.writeBuffer(this.#uniform, 0, viewProj as Float32Array<ArrayBuffer>)
+    const frame = new Float32Array(24)
+    frame.set(viewProj)
+    frame.set(box.min.slice(0, 3), 16)
+    frame.set(box.max.slice(0, 3), 20)
+    this.#device.queue.writeBuffer(this.#uniform, 0, frame)
     pass.setPipeline(depth ? this.#depthPipeline : this.#pipeline)
     pass.setBindGroup(0, this.#group)
     pass.setVertexBuffer(0, this.#positions)

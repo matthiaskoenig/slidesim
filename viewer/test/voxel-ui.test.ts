@@ -92,7 +92,15 @@ describe('state', () => {
     const s: ViewState = {
       stores: ['http://a/result.zarr', 'http://b/result.zarr'],
       panels: [
-        { store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' },
+        {
+          store: 0,
+          image: 'ged',
+          view: 'volume',
+          axis: 2,
+          colormap: 'viridis',
+          vessels: 'lines',
+          vesselColour: 'tree',
+        },
         {
           store: 1,
           image: 'mri',
@@ -157,6 +165,36 @@ describe('state', () => {
     expect(panels[1]?.lines).toBe('pressure')
     expect(panels[1]?.flow).toEqual({ lines: true, arrows: true })
     expect(panels[1]?.cut).toBe(true)
+  })
+
+  test('a_panel_keeps_how_it_draws_the_vessels_and_their_colour', () => {
+    const text = JSON.stringify({
+      stores: ['x'],
+      time: 0,
+      slice: [0, 0, 0],
+      panels: [
+        { store: 0, image: 'a', view: 'volume', axis: 2, colormap: 'viridis', vessels: 'lines' },
+        {
+          store: 0,
+          image: 'b',
+          view: 'iso',
+          axis: 2,
+          colormap: 'grey',
+          vessels: 'none',
+          vesselColour: 'tree',
+        },
+        { store: 0, image: 'c', view: 'volume', axis: 2, colormap: 'grey' },
+        { store: 0, image: 'd', view: 'volume', axis: 2, colormap: 'grey', vessels: 'sticks' },
+        { store: 0, image: 'e', view: 'iso', axis: 2, colormap: 'grey', vesselColour: 'red' },
+      ],
+    })
+    const panels = decodeState(text).panels
+    expect(panels.map((p) => p.image)).toEqual(['a', 'b', 'c'])
+    expect(panels.map((p) => [p.vessels, p.vesselColour])).toEqual([
+      ['lines', undefined],
+      ['none', 'tree'],
+      [undefined, undefined],
+    ])
   })
 
   test('the_slice_zoom_is_kept_per_axis', () => {
