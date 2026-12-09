@@ -61,9 +61,9 @@ pub fn tissue_of(samples: u8) -> f32 {
 /// The lumen and tissue volume fractions of each voxel of a grid, in the order of its indices
 /// ([`Grid::index`]): of each voxel the samples of the [`SAMPLES`] in the vessels' lumen, from
 /// which its lumen fraction ([`lumen_of`]) and its tissue fraction ([`tissue_of`]) follow, every
-/// fraction a multiple of `1 / SAMPLES`. Cheap to clone: the run's observation and the
-/// transport's plan share them ([`crate::observe::Observation`]), and keep them after the problem
-/// is dropped.
+/// fraction a multiple of `1 / SAMPLES`, and the samples of the lumen of the biliary tree B.
+/// Cheap to clone, both shared: the run's problem, its observation and the transport's plan share
+/// them ([`crate::observe::Observation`]), and keep them after the problem is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fractions {
     /// The samples of each voxel in the lumen, at most [`SAMPLES`].
@@ -72,7 +72,7 @@ pub struct Fractions {
     /// voxels ascending ([`Grid::index`]) with their samples, each at most the voxel's in the
     /// lumen, those inside a capsule of B ([`lumen_shares`]). The rest of a voxel's lumen is the
     /// blood's trees' (A, P and V): a sample inside a capsule of B and one of another tree is B's.
-    bile_lumen: Vec<(u64, u8)>,
+    bile_lumen: Arc<[(u64, u8)]>,
 }
 
 impl Fractions {
@@ -102,7 +102,7 @@ impl Fractions {
         };
         Fractions {
             lumen: lumen.into(),
-            bile_lumen,
+            bile_lumen: bile_lumen.into(),
         }
     }
 
@@ -114,7 +114,7 @@ impl Fractions {
         match lumen.iter().position(|&m| usize::from(m) > SAMPLES) {
             None => Ok(Fractions {
                 lumen: lumen.into(),
-                bile_lumen: Vec::new(),
+                bile_lumen: Arc::new([]),
             }),
             Some(v) => Err(VoxelError::Contract(ContractError::Invalid(format!(
                 "voxel {v} has {} lumen samples, more than the {SAMPLES} of a voxel",
@@ -182,10 +182,11 @@ impl Fractions {
         self.lumen.par_iter().map(|&m| lumen_of(m)).collect()
     }
 
-    /// Whether `other` shares these fractions' samples ([`Fractions::lumen_samples`]): a clone of
-    /// them, not merely equal ones; a constant-time check.
+    /// Whether `other` shares these fractions' samples ([`Fractions::lumen_samples`],
+    /// [`Fractions::bile_lumen_samples`]): a clone of them, not merely equal ones; a
+    /// constant-time check.
     pub fn shares_samples_with(&self, other: &Fractions) -> bool {
-        Arc::ptr_eq(&self.lumen, &other.lumen)
+        Arc::ptr_eq(&self.lumen, &other.lumen) && Arc::ptr_eq(&self.bile_lumen, &other.bile_lumen)
     }
 
     /// The samples of each voxel in the lumen of the biliary tree B where it has some: the voxels

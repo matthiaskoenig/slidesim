@@ -234,6 +234,25 @@ fn lumen_shares_are_the_fractions_above_0_on_any_number_of_threads() {
 }
 
 #[test]
+fn a_clone_of_the_fractions_shares_their_samples() {
+    // The fractions of `mixed` with B's lumen: a clone shares the samples of the lumen and of B's
+    // lumen (the run's problem, observation and plans hold clones), copying neither.
+    let (grid, capsules) = mixed();
+    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, &capsules, true));
+    assert!(!fractions.bile_lumen_samples().is_empty());
+    let clone = fractions.clone();
+    assert!(clone.shares_samples_with(&fractions));
+    assert!(std::ptr::eq(
+        clone.lumen_samples().as_ptr(),
+        fractions.lumen_samples().as_ptr()
+    ));
+    assert!(std::ptr::eq(
+        clone.bile_lumen_samples().as_ptr(),
+        fractions.bile_lumen_samples().as_ptr()
+    ));
+}
+
+#[test]
 fn a_voxels_fractions_are_its_samples_in_the_lumen() {
     // Each of the 65 counts of a voxel's 64 samples in the lumen: the lumen fraction `m / 64` and
     // the tissue `1 - m / 64`, the rest of the voxel, exact multiples of 1/64.
