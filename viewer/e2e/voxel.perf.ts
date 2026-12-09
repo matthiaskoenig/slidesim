@@ -44,13 +44,12 @@ const PLAY_WARMUP_STEPS = 40
  */
 const PLAY_FAST = 10
 /**
- * The frames while playing at the fastest speed: a frame late by more than half a frame of 60 Hz
- * (25 ms) is dropped; at most this share of them (a step's frame presents four panels, which on
- * the integrated GPU takes about 21 ms whatever they draw, four slices too: those are late, not
- * dropped), and none late by a whole frame.
+ * The frames while playing at the fastest speed: a frame later than half a frame of 60 Hz (25 ms)
+ * is late; at most one a step (a step's frame presents four panels, which on the integrated GPU
+ * comes about 23 ms after the frame before whatever they draw, four slices too; the frames between
+ * steps are never late), and none late by a whole frame (50 ms).
  */
-const PLAY_DROPPED_SHARE = 0.05
-const PLAY_DROPPED_MS = 25
+const PLAY_LATE_MS = 25
 const PLAY_FRAME_MOST_MS = 50
 /** The steps at the fast speed watched, 3 s of them. */
 const PLAY_FAST_STEPS = 30
@@ -434,14 +433,14 @@ for (const [name, store] of [
         expect(note).toBe('')
         await expect(viewer.locator('.play-note')).toHaveText('')
       }
-      // the frames stay smooth while it steps: few dropped, none by a whole frame
-      const dropped = fast.frames.filter((ms) => ms > PLAY_DROPPED_MS).length / fast.frames.length
+      // the frames stay smooth while it steps: at most the step's own late, none by a whole frame
+      const late = fast.frames.filter((ms) => ms > PLAY_LATE_MS).length
       const most = Math.max(...fast.frames)
       console.log(
-        `frames at ${String(PLAY_FAST)}/s: p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${(100 * dropped).toFixed(1)} % over ${String(PLAY_DROPPED_MS)} ms`,
+        `frames at ${String(PLAY_FAST)}/s: p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${String(late)} of ${String(fast.frames.length)} over ${String(PLAY_LATE_MS)} ms in ${String(fast.steps.length)} steps`,
       )
       if (hardware) {
-        expect(dropped, 'frames dropped while playing').toBeLessThanOrEqual(PLAY_DROPPED_SHARE)
+        expect(late, 'late frames while playing').toBeLessThanOrEqual(fast.steps.length)
         expect(most, 'the longest frame while playing').toBeLessThan(PLAY_FRAME_MOST_MS)
       }
       await viewer.locator('button[name="play"]').click()

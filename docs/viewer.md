@@ -251,8 +251,8 @@ the times ahead loaded): each step's interval within 10 % of 500 ms, off by the 
 difference above, and no step drawn before every brick of its time has arrived at the playback's
 level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
 slowing (the brick rate about 200 a second). At 10/s the frame of a step comes about 23 ms after the one
-before it on this GPU (four slices alike), the others at 16.7 ms: 3 to 4 % of the frames over
-25 ms, where the gate allows 5 %, and none over 50 ms.
+before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame over
+25 ms a step and none over 50 ms.
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above
