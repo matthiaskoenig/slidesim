@@ -1,5 +1,5 @@
 //! The implicit diffusion of a transport's step on the CPU: after the upwind sweep has advected
-//! the field ([`super::sweep`], the values `u'`), one backward Euler step of the diffusion alone
+//! the field (`transport::sweep`, the values `u'`), one backward Euler step of the diffusion alone
 //! takes the tissue cells to the step's end (`u''`), solved by the preconditioned conjugate
 //! gradient. The nodes of the trees do not diffuse.
 //!
@@ -23,11 +23,11 @@
 //! where the step couples the cells, `kappa = dt max_c sum_f D_f / S_c` above [`KAPPA_VCYCLE`],
 //! else by the diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step)
 //! converge in a few iterations of it and pay no V-cycle. The diagonal is the operator's
-//! ([`Operator::diagonal`]); a row `(A x)_c = diag_c x_c - sum_f D_f x_nb` sums its neighbours in
-//! the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||` (rtol at least
-//! [`DIFFUSION_RESIDUAL_FLOOR`] `eps (1 + 2 kappa)`) of the true residual `r = b - A x` in double
-//! ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at most [`DIFFUSION_MAX_ITERATIONS`]
-//! iterations ([`VoxelError::Diffusion`]).
+//! ([`crate::multigrid::Operator::diagonal`]); a row `(A x)_c = diag_c x_c - sum_f D_f x_nb` sums
+//! its neighbours in the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||`
+//! (rtol at least [`DIFFUSION_RESIDUAL_FLOOR`] `eps (1 + 2 kappa)`) of the true residual `r = b - A
+//! x` in double ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at most
+//! [`DIFFUSION_MAX_ITERATIONS`] iterations ([`VoxelError::Diffusion`]).
 //!
 //! The solution is applied in flux form: each face moves `F_f = dt D_f (u''_c - w_f)` out of its
 //! cell, the cell's amount `S_c u'_c - sum_f F_f` over its row in its order (the tissue faces
@@ -36,29 +36,28 @@
 //! and given to the other, its bits negated, so the amount changes only through the held links:
 //! a held link's `-F_f` is booked as its boundary's inflow where it is at least 0, as its outflow
 //! (`F_f`) where it is below, each boundary's links summed in the order of their keys
-//! ([`TransportPlan::boundary_order`]).
+//! (`TransportPlan::boundary_order`).
 //!
-//! In single precision the solve runs in float as a device runs it, so that the CPU's copy of
-//! the single path (the emulated sweep, [`crate::partition::emulate`]) is a device's bits: the
-//! faces' and the held links' conductances and the storages over the step rounded to float from
-//! double, the diagonal a float sum of them in its order ([`Operator::diagonal`]'s), each coarser
-//! level of the multigrid built in double from the one before as float holds it and rounded to
-//! float once (`Multigrid::of_finest`), the vectors, the operator, the V-cycle and Jacobi in
-//! float operation for operation; the dot
-//! products of two floats in double, each product exact, summed in the brick shape of
-//! [`crate::reduce`]; `alpha` and `beta` in double, rounded to float where they scale a vector.
-//! The true residual of float values cannot fall far below `eps_f (1 + 2 kappa)` of `||b||` (1e-4
-//! at kappa 1680), so single precision stops on the recurrence's residual, which keeps falling,
-//! at [`DIFFUSION_RTOL_SINGLE`], without the true residual's check: the same iterations on any
-//! device that repeats the operations. Each face's flux is then rounded once to the field's
-//! fixed point (`transport::gpu::fixed_scale`, a unit `2^-e` mM um^3), `rint(k x)` of its float
-//! term `x = D_f (u''_c - w_f)` and `k = dt 2^e` as a device's sweep rounds its amounts (R2): the
-//! amounts given and taken are integers, so the balance stays exact in fixed point, and a cell's
-//! value moves by the units it gave and took over its storage in float. Its value is not its
-//! amount over its storage: the sweep keeps a cell's remainder, its amount less its value times
-//! its storage, from one step to the next (`new_value_fixed`), up to 1e-5 of the value at a
-//! front; a value set from the amount lost that lag, and set 10 trees at 400 um drifted 1.7e-5
-//! from double's over 20 s, against 8.3e-7 with the value moved.
+//! In single precision the solve runs in float as a device runs it, so that the CPU's copy of the
+//! single path (the emulated sweep, [`crate::partition::emulate`]) is a device's bits: the faces'
+//! and the held links' conductances and the storages over the step rounded to float from double,
+//! the diagonal a float sum of them in its order ([`crate::multigrid::Operator::diagonal`]'s), each
+//! coarser level of the multigrid built in double from the one before as float holds it and rounded
+//! to float once (`Multigrid::of_finest`), the vectors, the operator, the V-cycle and Jacobi in
+//! float operation for operation; the dot products of two floats in double, each product exact,
+//! summed in the brick shape of [`crate::reduce`]; `alpha` and `beta` in double, rounded to float
+//! where they scale a vector. The true residual of float values cannot fall far below `eps_f (1 + 2
+//! kappa)` of `||b||` (1e-4 at kappa 1680), so single precision stops on the recurrence's residual,
+//! which keeps falling, at [`DIFFUSION_RTOL_SINGLE`], without the true residual's check: the same
+//! iterations on any device that repeats the operations. Each face's flux is then rounded once to
+//! the field's fixed point (`transport::gpu::fixed_scale`, a unit `2^-e` mM um^3), `rint(k x)` of
+//! its float term `x = D_f (u''_c - w_f)` and `k = dt 2^e` as a device's sweep rounds its amounts
+//! (R2): the amounts given and taken are integers, so the balance stays exact in fixed point, and a
+//! cell's value moves by the units it gave and took over its storage in float. Its value is not its
+//! amount over its storage: the sweep keeps a cell's remainder, its amount less its value times its
+//! storage, from one step to the next (`new_value_fixed`), up to 1e-5 of the value at a front; a
+//! value set from the amount lost that lag, and set 10 trees at 400 um drifted 1.7e-5 from double's
+//! over 20 s, against 8.3e-7 with the value moved.
 //!
 //! Every sum and every cell's operations run in a fixed order and every vector operation per
 //! voxel, so the results are the same bit for bit on any number of threads.
@@ -182,7 +181,7 @@ struct Solver<R: Real> {
     /// The conductance between each voxel and its neighbour along `+d`, 0 where either is no
     /// tissue cell.
     face: [Vec<R>; 3],
-    /// The diagonal of each voxel ([`Operator::diagonal`], rounded to `R`).
+    /// The diagonal of each voxel ([`crate::multigrid::Operator::diagonal`], rounded to `R`).
     diag: Vec<R>,
     /// The storage over the step of each voxel, `S / dt`, rounded to `R`.
     volume: Vec<R>,
@@ -570,7 +569,7 @@ impl Diffusion {
     /// `inflow_at_end` the inflow concentration of each boundary at the step's end; the amounts
     /// of the held links added to `totals`' inflow and outflow of their boundaries. In single
     /// precision each cell's amount is its fixed point's of its value, `rint(2^e S u)`
-    /// ([`Diffusion::step_fixed`]). Runs on the threads of the rayon pool it is called in.
+    /// (`Diffusion::step_fixed`). Runs on the threads of the rayon pool it is called in.
     ///
     /// Errors: [`VoxelError::Diffusion`] where the solve does not reach its tolerance (`u` then
     /// holds the values after the sweep).
@@ -1154,7 +1153,7 @@ pub struct DiffusionTally {
 /// time or one of two halves, rebuilds the step's coefficients alone, and the next whole step
 /// those of the plan's step); the amounts its held links moved since time 0, per held link (a
 /// boundary face) a compensated sum over the steps of what entered and one of what left, which a
-/// boundary's totals sum in the order of their keys ([`TransportPlan::boundary_order`]) as the
+/// boundary's totals sum in the order of their keys (`TransportPlan::boundary_order`) as the
 /// sweep's faces are summed; and its iterations.
 #[derive(Debug)]
 pub(crate) struct DiffusionSteps {
@@ -1252,7 +1251,7 @@ impl DiffusionSteps {
     }
 
     /// [`DiffusionSteps::diffuse`] of the values `u` and their fixed-point amounts `amounts` in
-    /// single precision ([`Diffusion::step_fixed`]).
+    /// single precision (`Diffusion::step_fixed`).
     ///
     /// Errors: those of [`DiffusionSteps::step`].
     pub(crate) fn diffuse_fixed(

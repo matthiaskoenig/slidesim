@@ -772,8 +772,8 @@ impl<R: Real> DeviceDiffusion<R> {
     /// The conjugate gradient of the step from `x = u'`, the CPU's `Solver::solve` scalar for
     /// scalar. Returns its iterations.
     ///
-    /// Errors: [`VoxelError::Diffusion`] where it does not reach its tolerance; [`VoxelError::Cuda`]
-    /// where a launch or a copy fails.
+    /// Errors: [`VoxelError::Diffusion`] where it does not reach its tolerance;
+    /// [`VoxelError::Cuda`] where a launch or a copy fails.
     fn solve(&self, arrays: &ArraysArg) -> Result<u32, VoxelError> {
         let single = R::PRECISION == contracts::Precision::Single;
         let rtol = match single {
