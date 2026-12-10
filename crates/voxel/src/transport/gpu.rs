@@ -762,14 +762,16 @@ impl<R: Real> Sweep<R> {
         let (source, options) = sweep_source();
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
-        // In single precision walking the wells' balls has its own kernel.
-        let walks = flows
-            .wells
-            .as_ref()
-            .is_some_and(|w| matches!(w.links, FlowLinks::Walked(_)));
-        let wavefront = match R::PRECISION == contracts::Precision::Single && walks {
-            true => "wavefront_walked",
-            false => "wavefront",
+        // In single precision walking the wells' balls has its own kernel, and reading their
+        // compact table another.
+        let walked = flows.wells.as_ref().and_then(|w| match &w.links {
+            FlowLinks::Walked(walked) => Some(walked.table.is_some()),
+            FlowLinks::Stored(_) => None,
+        });
+        let wavefront = match (R::PRECISION, walked) {
+            (contracts::Precision::Single, Some(true)) => "wavefront_table",
+            (contracts::Precision::Single, Some(false)) => "wavefront_walked",
+            _ => "wavefront",
         };
         let k = Kernels {
             wavefront: module.function(wavefront)?,
@@ -906,8 +908,8 @@ impl<R: Real> Sweep<R> {
             } else {
                 0
             },
-            link_start: stored.map_or(0, |w| address(&w.csr.start, stream)),
-            link_index: stored.map_or(0, |w| address(&w.csr.index, stream)),
+            link_start: stored.map_or(0, |w| address(&w.start, stream)),
+            link_index: stored.map_or(0, |w| address(&w.index, stream)),
             link_flow: stored.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
             segment_start: stored.map_or(0, |w| address(&w.segment_start, stream)),

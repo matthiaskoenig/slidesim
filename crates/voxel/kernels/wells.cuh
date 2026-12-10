@@ -113,6 +113,31 @@ __device__ __forceinline__ u32 walk_inside(const Wells& wells, const WalkBall& b
     return ball_inside(wells, wells.balls[b.ball], i, j, k);
 }
 
+// The bits of an entry of the compact table of the well links (the Rust
+// `crate::cuda::wells::CompactLinks`) below its well: the samples of the link's voxel inside the
+// well's ball, so that the table holds a link in 32 bits and wells up to 2^24.
+constexpr u32 LINK_INSIDE_BITS = 8;
+static_assert(WELL_SAMPLES < (1u << LINK_INSIDE_BITS), "a voxel's samples inside a ball in a byte");
+
+// The well of the entry `e` of the compact table, and the samples of its voxel inside the ball.
+__device__ __forceinline__ u32 link_well(u32 e) { return e >> LINK_INSIDE_BITS; }
+__device__ __forceinline__ u32 link_inside(u32 e) { return e & ((1u << LINK_INSIDE_BITS) - 1); }
+
+// A well's ball as the single precision sweep reads it through the compact table of the well
+// links (the Rust `transport::device_plan::TableBallArg`), a copy per well, so that a link finds
+// what it needs of its ball in one sector of 32 bytes: the ball's `G / W` in float, its node's
+// slot and index, and the node's pressure as its pair of floats (`split_pressure`). In 16 bytes,
+// the node's index read from its slot's word, a step on set 1000 trees at 100 um took 115.2 ms
+// in place of 112.5.
+struct __align__(16) TableBall {
+    u32 unused[3];
+    float gw;   // G / W in float
+    u32 slot;   // the slot of the well's node
+    u32 node;   // the well's node
+    float2 p;   // the node's pressure (split_pressure)
+};
+static_assert(sizeof(TableBall) == 32, "the Rust TableBallArg");
+
 // The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
 // before the normalisation: `inside / WELL_SAMPLES * tissue`.
 __device__ __forceinline__ double well_weight(u32 inside, float tissue) {
