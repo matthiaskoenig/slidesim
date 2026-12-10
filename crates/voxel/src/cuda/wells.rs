@@ -92,7 +92,7 @@ pub(crate) struct WellsArg {
     rows: u64,
     /// The sample counts of their surfaces' voxels.
     samples: u64,
-    /// Where each bin's balls start, and their end.
+    /// Where each bin's balls start, and their end, 64-bit each.
     bin_offsets: u64,
     /// The balls of each bin.
     bin_wells: u64,
@@ -124,7 +124,7 @@ pub(crate) fn wells_buffers(sizes: &WellSizes) -> Vec<u64> {
         at_least_one(sizes.wells).saturating_mul(std::mem::size_of::<BallArg>() as u64),
         at_least_one(sizes.rows).saturating_mul(12),
         at_least_one(sizes.samples),
-        (sizes.bins + 1).saturating_mul(4),
+        (sizes.bins + 1).saturating_mul(8),
         at_least_one(sizes.binned).saturating_mul(4),
     ]
 }
@@ -138,7 +138,7 @@ pub(crate) struct DeviceWells {
     /// The sample counts of their surfaces' voxels.
     samples: Buffer<u8>,
     /// Where each bin's balls start, and their end.
-    bin_offsets: Buffer<u32>,
+    bin_offsets: Buffer<u64>,
     /// The balls of each bin.
     bin_wells: Buffer<u32>,
     /// The kernels' argument without its addresses.

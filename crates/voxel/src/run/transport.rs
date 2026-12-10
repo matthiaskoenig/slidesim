@@ -10,7 +10,7 @@ use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
 use crate::perfusion::PerfusionSolution;
 use crate::store::Total;
-use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
+use crate::transport::{PlanSizes, Transport, TransportPlan, check_sizes, check_step};
 use crate::{PerfusionProblem, VoxelError};
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
@@ -64,8 +64,11 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 /// and faces on its phase's flows, and the run holds them all at once with the cells and the
 /// observation, from the cells' start to the end of the steps.
 ///
+/// Then each phase with fields has its plan's indices checked ([`check_sizes`]).
+///
 /// Errors: [`VoxelError::Memory`] naming the part of the run of the largest need, the cells and
-/// the observation, where it does not fit.
+/// the observation, where it does not fit; [`VoxelError::Capacity`] naming card 0 where a plan's
+/// 32-bit index would not hold.
 pub(super) fn ensure_fields_fit(
     problem: &PerfusionProblem,
     bile: Option<&PerfusionProblem>,
@@ -90,7 +93,7 @@ pub(super) fn ensure_fields_fit(
     };
     let blood = need(problem, &blood_fields)?;
     let bile = bile.map(|bile| need(bile, &bile_fields)).transpose()?;
-    ensure_run_fits(
+    let links = ensure_run_fits(
         &blood,
         bile.as_ref(),
         cells,
@@ -98,7 +101,14 @@ pub(super) fn ensure_fields_fit(
         precision,
         free,
         total,
-    )
+    )?;
+    // The indices of each phase's plan, before its perfusion is solved.
+    for phase in std::iter::once(&blood).chain(&bile) {
+        if !phase.fields.is_empty() {
+            check_sizes(&phase.sizes)?;
+        }
+    }
+    Ok(links)
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time
