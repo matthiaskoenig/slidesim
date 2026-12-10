@@ -517,8 +517,7 @@ fn secreting_is_the_same_on_one_and_four_threads() {
     assert_eq!(one.dry_tissue_um3.to_bits(), four.dry_tissue_um3.to_bits());
 }
 
-/// The step of the tests of the bile field in s: far below its diffusion bound at 1000 um (about
-/// 250 s), and a whole share of every curve time.
+/// The step of the tests of the bile field in s: a whole share of every curve time.
 const BILE_DT: f64 = 1.0;
 
 /// The times the tests of the bile field take its totals at: every 60 s to 600 s.

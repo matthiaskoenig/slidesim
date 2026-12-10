@@ -749,8 +749,7 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
     // Set 10 beads at 1000 um with the bolus in double, its field not advected (diffusion alone,
     // the flows unread, every cell stepped in one launch), 60 s at the default step: the
     // concentrations, the amounts and the boundaries' totals are the CPU's bits, as are the
-    // diffusion bound (the beads' links among its faces), the depth (one wavefront) and the
-    // Courant number (0).
+    // depth (one wavefront) and the Courant number (0).
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let (problem, flow, mut field, options) = perfused("beads", 1000.0);
@@ -975,9 +974,8 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
     // into each cell, each residual, the links into the nodes per segment and out of the cells,
     // the order) read a table either way, the bins' flows one built for the readback alone: they
     // show the two builds' order, residuals and tables alike, not the walk of the bins, which
-    // the transport's diffusion bound, Courant number, rates, states and sums over a minute
-    // compare. Each way the flows hold the bytes of the buffers counted, and the build's estimate
-    // counts its peak.
+    // the transport's Courant number, rates, states and sums over a minute compare. Each way the
+    // flows hold the bytes of the buffers counted, and the build's estimate counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);

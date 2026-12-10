@@ -84,9 +84,9 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// the transport of every field of the study on the problem and the flows of its phase ([`Phase`]),
 /// on the same device and in the same precision, and with cells the cells of every tissue voxel of
 /// their field on that device and in that precision ([`Cells::new`]), and steps them together from
-/// time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step checked
-/// against its diffusion bound once the problem is assembled, before the perfusion is solved),
-/// stopping at every output and curve time, the step before a stop shortened to it; with cells
+/// time 0 to `time.end`: the implicit sweep and the implicit diffusion in steps of `time.dt` (each
+/// field checked against the transport once the problem is assembled, before the perfusion is
+/// solved), stopping at every output and curve time, the step before a stop shortened to it; with cells
 /// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
 /// ending the last before it (an output time inside a split step ends it; the curve step is a whole
 /// multiple of the split step, so curve times end none early), each half a split step of the cells'
