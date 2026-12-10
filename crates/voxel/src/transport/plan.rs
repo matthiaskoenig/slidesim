@@ -24,6 +24,7 @@ use contracts::{
     voxel_field,
 };
 use rayon::prelude::*;
+use vessels::TreeId;
 
 use super::device_plan::Upwind;
 use super::order::SweepOrder;
@@ -273,6 +274,8 @@ pub struct TransportPlan {
     pub(crate) boundaries: Vec<Boundary>,
     /// The well links of the trees mode, `None` without wells.
     pub(crate) wells: Option<PlanWells>,
+    /// The tree of each node, in the order of the nodes.
+    pub(crate) node_tree: Vec<TreeId>,
     /// The faces of each cell, in compressed rows over `links`: the cell `c`'s are
     /// `links[offsets[c]..offsets[c + 1]]` (its well links are not among them).
     pub(crate) offsets: Vec<usize>,
@@ -748,6 +751,7 @@ impl TransportPlan {
             boundary_faces,
             boundaries,
             wells,
+            node_tree: problem.graph.nodes.iter().map(|n| n.tree).collect(),
             offsets,
             links,
             continuity: Vec::new(),
@@ -1084,6 +1088,15 @@ impl TransportPlan {
     /// The number of tissue cells, the first [`TransportPlan::cells`].
     pub fn tissue_cells(&self) -> usize {
         self.tissue_cells
+    }
+
+    /// The tree of the node `n` (the cell `tissue_cells + n`).
+    ///
+    /// # Panics
+    ///
+    /// Where `n` is no node of the plan.
+    pub fn node_tree(&self, n: usize) -> TreeId {
+        self.node_tree[n]
     }
 
     /// The cell of voxel `voxel` (its linear index, [`crate::Grid::index`]), `None` for a voxel
@@ -1505,7 +1518,6 @@ fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<
 #[cfg(test)]
 pub(crate) mod tests {
     use contracts::{FieldSpec, Phase, VoxelOptions};
-    use vessels::TreeId;
 
     use super::*;
     use std::sync::Arc;
