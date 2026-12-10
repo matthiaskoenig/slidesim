@@ -186,14 +186,14 @@ ray across the grid's mean edge at the top of the range letting 5 % through: a g
 looks as the same box at 1000 um, the vessels' tubes showing through.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level, linear; on a log scale where a sample of the image's
-values (its coarsest level at the time a view opens at, a brick or a few) spans more than three
-decades in its bulk (5th to 95th percentile of its positive values). The stored ranges alone do not
-decide it: their lows are each time's single least voxel (1e-44 mM somewhere in set 100), far below
-the bulk. A panel waits for its image's sample (at most 0.7 s from the store's opening; a read
-that fails is tried twice more) before its first picture, which so opens in the range it keeps
-(about 0.1 s later where the view opens at another time than the sample's). An iso view's default values
-are the sample's quartiles. The **log** box switches it: on a range from 0, from the sample's 1st
-percentile of its positive values (a log scale from 0 draws every voxel at its top).
+values (its coarsest level, a brick or a few, at the first time it is shown: the first picture's
+own bricks, which every view wants first) spans more than three decades in its bulk (5th to 95th
+percentile of its positive values). The stored ranges alone do not decide it: their lows are each
+time's single least voxel (1e-44 mM somewhere in set 100), far below the bulk. A panel waits for
+its image's sample (at most 0.7 s from the store's opening) before its first picture, which so
+opens in the range it keeps. An iso view's default values are the sample's quartiles. The
+**log** box switches it: on a range from 0, from the sample's 1st percentile of its positive values
+(a log scale from 0 draws every voxel at its top).
 A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso
 panel draws the vessel trees as tubes of their radii (or as lines, or not: the panel's menu),
 coloured by the lumen concentration of its field or by tree. Below the panels a plot shows the

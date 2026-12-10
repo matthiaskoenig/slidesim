@@ -15,6 +15,7 @@ import {
   type PanelView,
 } from '../render/engine'
 import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
+import type { BrickKey } from '../bricks/key'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
@@ -136,84 +137,55 @@ function sameGrid(a: VoxelMeta | undefined, b: VoxelMeta | undefined): boolean {
 }
 
 /**
- * A sample of each image's values, by `store/image`: its coarsest level at the time a fresh view
- * opens at (`defaultTime`), a few bricks read once and sorted once (`valueSample`); its bulk
- * decides the default scale and iso values (`defaultRange`, `defaultIsoLevels`). Until it is
- * read the range is linear; a read that fails is tried again, `SAMPLE_TRIES` times in all.
+ * A sample of each image's values, by `store/image`: its coarsest level at the first time whose
+ * coarsest bricks all arrived (the first picture's own bricks, `VoxelEngine.onCoarseBrick`: no
+ * read of its own, so the first picture waits for none), sorted once (`valueSample`); its bulk
+ * decides the default scale and iso values (`defaultRange`, `defaultIsoLevels`). Until it is in
+ * the range is linear.
  */
 const samples = shallowRef(new Map<string, ValueSample>())
-/** The samples being read: since when (`performance.now`), and whether they failed for good. */
-const sampling = new Map<string, { since: number; failed: boolean }>()
-/** The most bricks of a sample. */
-const SAMPLE_BRICKS = 8
-/** The reads of a sample, the first and its tries again, 0.5 s and 1 s after. */
-const SAMPLE_TRIES = 3
+/** The coarsest bricks of a sample gathered so far, by `store/image`: their time and values. */
+const gathering = new Map<string, { time: number; bricks: Set<string>; values: number[] }>()
+/** When each store opened (`performance.now`), by its index: a panel's wait counts from it. */
+const openedAt = new Map<number, number>()
 /**
  * How long a panel of a default range waits for its image's sample before it draws, from when
- * the sample was asked for (as the store opened): one which arrives meanwhile decides the range
- * of the first picture, not a linear one turned log after it. Short: the sample is read beside
- * the first picture's bricks, which it delays by about 0.1 s where it comes after them (a view of
- * another time than the sample's), and at most by this.
+ * its store opened: the sample comes with the first picture's coarsest bricks, so that picture is
+ * in the range it keeps (not a linear one turned log after it); a sample that does not come (its
+ * bricks failed) holds it no longer than this.
  */
 const SAMPLE_HOLD_MS = 700
 
 function sampleOf(store: number, image: string): ValueSample | undefined {
-  const key = `${String(store)}/${image}`
-  const got = samples.value.get(key)
-  if (got || sampling.has(key)) return got
-  const read = { since: performance.now(), failed: false }
-  sampling.set(key, read)
-  const attempt = (tries: number): void => {
-    readSample(store, image).then(
-      (sample) => {
-        if (sample) samples.value = new Map(samples.value).set(key, sample)
-        else read.failed = true
-      },
-      () => {
-        if (tries + 1 < SAMPLE_TRIES)
-          setTimeout(
-            () => {
-              attempt(tries + 1)
-            },
-            500 * (tries + 1),
-          )
-        // no sample: the linear default stays
-        else read.failed = true
-      },
-    )
-  }
-  attempt(0)
-  return undefined
+  return samples.value.get(`${String(store)}/${image}`)
+}
+
+/** A coarsest brick arrived (`VoxelEngine.onCoarseBrick`): gathered into its image's sample. */
+function gatherSample(k: BrickKey, data: Float32Array | 'absent'): void {
+  const key = `${String(k.store)}/${k.image}`
+  if (samples.value.has(key)) return
+  const s = engine.value?.stores[k.store]
+  const level = s && imageOf(s.meta, k.image)?.levels[k.level]
+  if (!level) return
+  let got = gathering.get(key)
+  if (!got) gathering.set(key, (got = { time: k.time, bricks: new Set(), values: [] }))
+  if (got.time !== k.time) return
+  const id = `${String(k.x)},${String(k.y)},${String(k.z)}`
+  if (got.bricks.has(id)) return
+  got.bricks.add(id)
+  if (data !== 'absent') for (const v of data) if (Number.isFinite(v)) got.values.push(v)
+  const [bx, by, bz] = levelBricks(level)
+  if (got.bricks.size < bx * by * bz) return
+  gathering.delete(key)
+  if (got.values.length > 0)
+    samples.value = new Map(samples.value).set(key, valueSample(got.values))
 }
 
 /** Whether `panel` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
 function waitsForSample(panel: PanelState): boolean {
-  if (panel.range) return false
-  const key = `${String(panel.store)}/${panel.image}`
-  if (samples.value.has(key)) return false
-  const read = sampling.get(key)
-  return read !== undefined && !read.failed && performance.now() - read.since < SAMPLE_HOLD_MS
-}
-
-async function readSample(store: number, image: string): Promise<ValueSample | undefined> {
-  const s = engine.value?.stores[store]
-  const img = s && imageOf(s.meta, image)
-  const level = img?.levels.at(-1)
-  if (!s || !img || !level) return undefined
-  const t = img.kind === 'property' ? null : defaultTime(s.meta, image)
-  const [bx, by, bz] = levelBricks(level)
-  const bricks: [number, number, number][] = []
-  for (let z = 0; z < bz; z++)
-    for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++) bricks.push([x, y, z])
-  const read = await Promise.all(
-    bricks.slice(0, SAMPLE_BRICKS).map((b) => s.chunk(image, level.level, t, b)),
-  )
-  const values: number[] = []
-  for (const data of read) {
-    if (data === 'absent') continue
-    for (const v of data) if (Number.isFinite(v)) values.push(v)
-  }
-  return values.length > 0 ? valueSample(values) : undefined
+  if (panel.range || sampleOf(panel.store, panel.image)) return false
+  const since = openedAt.get(panel.store)
+  return since !== undefined && performance.now() - since < SAMPLE_HOLD_MS
 }
 
 function rangeOf(panel: PanelState): RangeChoice {
@@ -362,6 +334,7 @@ async function openStores(
   for (const [k, source] of sources.entries()) {
     try {
       const index = await e.addStore(source)
+      openedAt.set(index, performance.now())
       const meta = e.stores[index]?.meta
       if (!meta) continue
       metas.value = [...metas.value, meta]
@@ -391,9 +364,6 @@ async function openStores(
     if (p) state.panels.push(p)
   }
   ids = state.panels.map(() => nextId++)
-  // the samples of the panels' images asked for now, before the first frame asks for their
-  // bricks: their reads first in line, the first picture's wait for them short
-  for (const p of state.panels) if (!p.range) sampleOf(p.store, p.image)
   // the viewer's first store, its URL naming no time: where its first panel's image shows the
   // most (a dose's first time shows nothing but the vessels)
   const panel = state.panels[0]
@@ -820,6 +790,7 @@ onMounted(async () => {
     engine.value = await VoxelEngine.create(
       (Number.isFinite(budget) && budget > 0 ? budget : 256) * 1024 ** 2,
     )
+    engine.value.onCoarseBrick = gatherSample
   } catch (err) {
     error.value = String(err instanceof Error ? err.message : err)
     return

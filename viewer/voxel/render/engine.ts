@@ -30,7 +30,7 @@ import { VesselTubes } from '../gpu/vessel-tubes'
 import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
-import { imageOf, levelDims, type VoxelMeta } from '../store/meta'
+import { heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
 import { openVoxelStore, type VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
@@ -396,6 +396,13 @@ export class VoxelEngine {
   budgetNote = ''
 
   /**
+   * Called with each brick of an image's coarsest level as it arrives, its values before they go
+   * to the GPU (absent: none): the samples of the images' values (VoxelApp), from the first
+   * picture's own bricks, no read of their own.
+   */
+  onCoarseBrick: ((k: BrickKey, data: Float32Array | 'absent') => void) | undefined
+
+  /**
    * Compiles the pipelines of the tubes and of the volume over them ahead, while the stores open:
    * off the first picture's path. The panels draw without tubes until they are made.
    */
@@ -670,6 +677,21 @@ export class VoxelEngine {
       if (!Number.isFinite(finest)) finest = 0
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
+    // the image's coarsest level whole, first: a few bricks, its sample (`onCoarseBrick`) with
+    // the first picture, whatever level the view draws
+    const coarsest = img && img.levels.length - 1
+    // (where it is written at the view's time)
+    if (img && coarsest !== undefined && coarsest >= 0 && heldAt(img, coarsest, time)) {
+      const level = img.levels[coarsest]
+      const [bx, by, bz] = level ? levelBricks(level) : [0, 0, 0]
+      const whole: BrickKey[] = []
+      for (let z = 0; z < bz; z++)
+        for (let y = 0; y < by; y++)
+          for (let x = 0; x < bx; x++)
+            whole.push({ store: view.store, image: view.image, level: coarsest, time, x, y, z })
+      const ids = new Set(keys.map(brickId))
+      keys = [...whole.filter((k) => !ids.has(brickId(k))), ...keys]
+    }
     if (view.coarser) ({ keys, finest } = coarsened(keys, finest, view.image, view.coarser))
     if (view.flow && (view.flow.lines || view.flow.arrows)) {
       for (const name of VELOCITY_IMAGES) {
@@ -1175,6 +1197,12 @@ export class VoxelEngine {
       const next = this.#arrived.shift()
       if (!next) break
       this.#arrivedIds.delete(brickId(next.k))
+      // an image's coarsest brick: a sample of its values (`onCoarseBrick`), read before its
+      // buffer goes back
+      const meta = this.stores[next.k.store]?.meta
+      const levels = meta && imageOf(meta, next.k.image)?.levels.length
+      if (this.onCoarseBrick && levels !== undefined && next.k.level === levels - 1)
+        this.onCoarseBrick(next.k, next.data)
       const table = fitIds.has(brickId(next.k))
         ? this.table(next.k.store, next.k.image, next.k.time)
         : undefined

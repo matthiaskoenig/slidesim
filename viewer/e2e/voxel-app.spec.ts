@@ -63,8 +63,8 @@ const STORED_INPUTS = {
 let dir: string
 let server: Served
 /**
- * The same directory, a sample's brick held back (`decades.zarr`'s coarsest at its third time,
- * 0.4 s) or failing once (`decades-retry.zarr`'s): its range decided after the panel's bricks.
+ * The same directory, `decades.zarr`'s coarsest brick of its first time held back 0.4 s: its
+ * sample, and so its range, decided after the panel's finer bricks have arrived.
  */
 let sampled: Served
 
@@ -218,8 +218,7 @@ test.beforeAll(async () => {
         : f,
     ),
   })
-  // a field over six decades along x, the most at the third time (where a fresh view opens and
-  // its sample is read): its default range log, once the sample is in
+  // a field over six decades along x: its default range log, once its sample is in
   const decades = fixture([80, 70, 30])
   const decadesStore: VoxelFixture = {
     ...decades,
@@ -234,24 +233,17 @@ test.beforeAll(async () => {
     ),
   }
   await fixtureVoxel(join(dir, 'decades.zarr'), decadesStore)
-  await fixtureVoxel(join(dir, 'decades-retry.zarr'), decadesStore)
   // a store without vessels
   const plain = fixture([80, 70, 30])
   delete plain.vessels
   await fixtureVoxel(join(dir, 'plain.zarr'), plain)
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   server = await serve(dir)
-  let failed = false
   sampled = await serve(dir, {
     before: (path) =>
-      path.includes('/decades.zarr/fields/ged/1/c/2/')
+      path.includes('/decades.zarr/fields/ged/1/c/0/')
         ? new Promise((done) => setTimeout(done, 400))
         : Promise.resolve(),
-    status: (path) => {
-      if (failed || !path.includes('/decades-retry.zarr/fields/ged/1/c/2/')) return undefined
-      failed = true
-      return 500
-    },
   })
 })
 
@@ -1349,19 +1341,13 @@ async function scalesDrawn(page: Page, store: string): Promise<boolean[]> {
 }
 
 test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', async ({ page }) => {
-  // the sample's brick arrives after the panel's own: the panel waits for it (at most 0.7 s), so
-  // its first picture is in the log range it keeps, not linear and log after it
+  // the sample's brick (the coarsest) arrives after the panel's finer ones: the panel waits for
+  // it (at most 0.7 s), so its first picture is in the log range it keeps, not linear and log
+  // after it
   expect(await scalesDrawn(page, 'decades.zarr')).toEqual([true])
   await expect(page.locator('slidesim-voxel-viewer').locator('.legend').first()).toContainText(
     '(log)',
   )
-})
-
-test('a_sample_that_fails_once_is_read_again', async ({ page }) => {
-  // its brick refused once: read again, and the range log as the sample has it
-  const seen = await scalesDrawn(page, 'decades-retry.zarr')
-  expect(seen.at(-1)).toBe(true)
-  errors = errors.filter((e) => !/500|Failed to load resource/.test(e))
 })
 
 test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) => {
