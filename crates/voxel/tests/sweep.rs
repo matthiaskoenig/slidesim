@@ -1,9 +1,9 @@
 //! The implicit transport on the CPU: first-order upwind backward Euler solved exactly by one
-//! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
-//! times the explicit scheme's stable step within the diffusion bound.
+//! sweep over the wavefronts of the upwind graph, then the implicit diffusion, at steps up to 100
+//! times the explicit scheme's stable step.
 
 use contracts::{
-    Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions, VoxelSweepOrder,
+    Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptions, VoxelSweepOrder,
 };
 use vessels::TreeId;
 use voxel::partition::Partition;
@@ -13,8 +13,8 @@ use voxel::reduce::{
     Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
 use voxel::testing::sweep_parts;
-use voxel::transport::{DIFFUSION_SAFETY, Transport, TransportPlan};
-use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
+use voxel::transport::{Transport, TransportPlan};
+use voxel::{PerfusionProblem, VoxelError};
 
 mod common;
 
@@ -68,10 +68,12 @@ fn bolus(mode: &str) -> Case {
 #[test]
 fn the_sweep_solves_the_backward_euler_upwind_system() {
     // One step from a random state, the inflow rising over the step (a ramp from 0.2 mM at 0 to
-    // 1 mM at 1000 s), so that the blood entering takes its value at the step's end and a bead
-    // link diffuses towards its value at the start.
+    // 1 mM at 1000 s), so that the blood entering takes its value at the step's end; a field
+    // without diffusion, so that the step is the sweep's alone (the diffusion's own system:
+    // tests/diffusion.rs).
     for mode in ["trees", "beads"] {
-        let (problem, flow, field) = set_10_flow(mode);
+        let (problem, flow, mut field) = set_10_flow(mode);
+        field.diffusion = Coefficient::Constant(0.0);
         let mut options = constant_inflow(mode, &field, 0.0);
         for inflow in &mut options.inflow {
             inflow.points = vec![[0.0, 0.2], [1000.0, 1.0]];
@@ -87,7 +89,7 @@ fn the_sweep_solves_the_backward_euler_upwind_system() {
             transport.advance(dt).unwrap();
             assert_eq!(transport.steps(), 1);
             let next = transport.state().unwrap();
-            let r = residual(&plan, &couplings, (&u, &next), 0.0, dt);
+            let r = residual(&plan, &couplings, (&u, &next), dt);
             eprintln!("set 10 {mode} at 1000 um, {k} x the explicit limit ({dt:.4e} s): {r:.3e}");
             assert!(r <= 1e-12, "{mode}, {k} x: residual {r:e} of the storage");
         }
@@ -295,41 +297,52 @@ fn the_front_through_a_tube_arrives_at_volume_over_flow_within_one_step() {
 }
 
 #[test]
-fn without_advection_the_sweep_is_forward_euler_diffusion() {
+fn without_advection_the_step_is_backward_euler_diffusion() {
+    // The sweep of a field that is not advected keeps every value; the diffusion after it solves
+    // `S (u'' - u) = dt sum D (u''_nb - u''_c)`, to the solve's tolerance of the right-hand side
+    // `S u / dt` (1e-12 of its norm over the cells), the values applied in flux form within the
+    // operator's norm of it.
     let (problem, flow, mut field) = set_10_flow("trees");
     field.advection = false;
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
     assert_eq!(plan.order().depth(), 1, "one wavefront");
     let couplings = couplings(&problem, &flow, &field, &plan);
-    let plan = at_multiple(plan, 1.0);
-    let dt = plan.dt();
-    let u = random_state(plan.cells(), 13);
-    let mut transport = cpu(plan.clone());
-    transport.set_state(&u).unwrap();
-    transport.advance(dt).unwrap();
-    let next = transport.state().unwrap();
-    let mut worst: f64 = 0.0;
-    for (c, &s) in plan.storage().iter().enumerate() {
-        let mut sum = 0.0;
-        let mut scale = u[c];
-        for k in couplings[c].iter().filter(|k| k.d > 0.0) {
-            let Other::Cell(o) = k.other else {
-                panic!("a boundary in the trees mode diffuses");
-            };
-            sum += k.d * (u[o] - u[c]);
-            scale = scale.max(u[o]);
+    for k in MULTIPLES {
+        let plan = at_multiple(plan.clone(), k);
+        let dt = plan.dt();
+        let u = random_state(plan.cells(), 13);
+        let mut transport = cpu(plan.clone());
+        transport.set_state(&u).unwrap();
+        transport.advance(dt).unwrap();
+        let next = transport.state().unwrap();
+        let mut worst: f64 = 0.0;
+        for (c, &s) in plan.storage().iter().enumerate() {
+            let mut r = s * (next[c] - u[c]);
+            let mut scale = u[c];
+            for k in couplings[c].iter().filter(|k| k.d > 0.0) {
+                let Other::Cell(o) = k.other else {
+                    panic!("a boundary in the trees mode diffuses");
+                };
+                r -= dt * k.d * (next[o] - next[c]);
+                scale = scale.max(u[o]);
+            }
+            worst = worst.max(r.abs() / (s * scale));
         }
-        let expected = u[c] + dt / s * sum;
-        worst = worst.max((next[c] - expected).abs() / scale);
+        eprintln!(
+            "set 10 trees without advection, {k} x the explicit limit, one step of {dt:.4e} s: \
+             {worst:e} relative"
+        );
+        // The values in flux form differ from the solution by `dt r / S`, which the operator
+        // takes up by its norm, `1 + 2 kappa`.
+        assert!(worst <= 1e-9, "{k} x: {worst:e}");
     }
-    eprintln!("set 10 trees without advection, one step of {dt:.4e} s: {worst:e} relative");
-    assert!(worst <= 1e-15, "{worst:e}");
 
-    // Without diffusion either, nothing changes a value: no step bound, every bit kept.
+    // Without diffusion either, nothing changes a value: every bit kept.
     field.diffusion = Coefficient::Constant(0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
-    assert_eq!(on_one_thread(|| plan.bound_dt()), f64::INFINITY);
+    let u = random_state(plan.cells(), 13);
     let mut transport = cpu(on_one_thread(|| plan.with_step(1.0)).unwrap());
+    assert_eq!(transport.diffusion(), None);
     transport.set_state(&u).unwrap();
     transport.advance(10.0).unwrap();
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
@@ -402,15 +415,10 @@ fn boundaries_take_their_value_by_the_sign_of_their_flow() {
         .filter(|&v| grid.ijk(v)[0] == 10)
         .map(|v| plan.cell_of_voxel(v).unwrap())
         .collect();
-    let bound = on_one_thread(|| plan.bound_dt());
-    // The flow of 1 Pa over 12 voxels bounds 100 times the explicit limit out.
     let steps: Vec<f64> = (MULTIPLES.iter())
         .map(|k| k * explicit_limit(&plan))
-        .filter(|&dt| dt <= bound)
-        .chain([bound])
         .collect();
-    eprintln!("steps {steps:?} s, the diffusion bound {bound} s");
-    assert!(steps.len() >= 3, "{steps:?}");
+    eprintln!("steps {steps:?} s");
     for dt in steps {
         let mut transport = cpu(on_one_thread(|| plan.clone().with_step(dt)).unwrap());
         let start = transport.amounts().unwrap().tissue;
@@ -445,9 +453,11 @@ fn an_arterial_ball_voxel_above_its_node_feeds_the_node() {
     // its node's flows into the node. The field 1 mM in that voxel alone, 0 elsewhere and at the
     // inflow: after one step the node holds what the voxel's blood (and whatever reached the
     // node's other upwind cells within the step) brought it. The calibrated study drains no
-    // inflow terminal, so the test takes the perfusion before the calibration, which does.
+    // inflow terminal, so the test takes the perfusion before the calibration, which does. A
+    // field without diffusion: the step is the sweep's alone.
     let (problem, flow, mut field) = set_10_recorded_flow_at("trees", 1000.0);
     field.initial = 0.0;
+    field.diffusion = Coefficient::Constant(0.0);
     for b in &mut field.boundaries {
         b.condition = Condition::Dirichlet { value: 0.0 };
     }
@@ -517,83 +527,6 @@ fn the_well_links_of_set_10_trees_run_both_ways() {
     }
     eprintln!("well links into the tissue {into}, into the nodes {out}");
     assert!(into > 0 && out > 0, "{into} and {out}");
-}
-
-#[test]
-fn a_step_above_the_diffusion_bound_is_refused_naming_the_bound() {
-    let (problem, flow, field) = set_10_flow("beads");
-    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
-    let bound = on_one_thread(|| plan.bound_dt());
-    assert!(bound.is_finite() && bound > 0.0, "{bound}");
-    let error = on_one_thread(|| plan.clone().with_step(1.01 * bound)).unwrap_err();
-    let message = error.to_string();
-    eprintln!("{message}");
-    let VoxelError::Step {
-        field: id,
-        dt,
-        bound: named,
-        voxel,
-    } = &error
-    else {
-        panic!("not a step error: {error}");
-    };
-    assert_eq!((id.as_str(), *dt, *named), ("ged", 1.01 * bound, bound));
-    // The voxel named is a cell whose own bound is the plan's.
-    let cell = plan
-        .cell_of_voxel(problem.grid.index(*voxel))
-        .expect("the voxel is a cell");
-    let diffusive = on_one_thread(|| plan.diffusive_conductances());
-    let own = DIFFUSION_SAFETY * plan.storage()[cell] / diffusive[cell];
-    assert_eq!(own, bound);
-    assert!(message.contains(&bound.to_string()), "{message}");
-    assert!(message.contains(&format!("{voxel:?}")), "{message}");
-    assert!(on_one_thread(|| plan.with_step(bound)).is_ok());
-}
-
-#[test]
-fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
-    // Its six faces' harmonic means are `2 t / (1 + t)` of its tissue `t`: `sum D / S = 12 d /
-    // (h^2 (1 + t))`, near twice a full voxel's, the worst a partial voxel gets: the least tissue
-    // of a voxel, 1/64, a sample of its 64.
-    let h = 100.0;
-    let grid = Grid::new([[0.0; 3], [3.0 * h; 3]], h).unwrap();
-    let mut fractions = Fractions::new(&grid, &[], &[], false);
-    voxel::testing::set_lumen_samples(&mut fractions, grid.index([1, 1, 1]), 63);
-    let problem = PerfusionProblem {
-        grid,
-        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
-        wells: Default::default(),
-        graph: common::empty_graph(),
-        root_pa: Vec::new(),
-        fractions,
-        phase: Phase::Blood,
-        volume_source: None,
-        bile: None,
-    };
-    let n = grid.len();
-    let flow = PerfusionSolution {
-        tissue_pa: vec![0.0; n].into(),
-        node_pa: Vec::new(),
-        face_flux: std::array::from_fn(|_| vec![0.0; n]),
-        edge_flow: Vec::new(),
-        bead_flow: Vec::new(),
-        root_flow: Vec::new(),
-        terminal_flow: Vec::new(),
-        iterations: 0,
-        residual: 0.0,
-        imbalance: 0.0,
-        imbalance_tolerance: 0.0,
-        volume_source: None,
-        well_links: None,
-    };
-    let field = field(0.0, false, &[], 0.0);
-    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
-    let expected = 0.45 * h * h * (1.0 + 1.0 / 64.0) / (12.0 * 300.0);
-    let bound = on_one_thread(|| plan.bound_dt());
-    eprintln!("the bound {bound} s, expected {expected} s");
-    assert!(((bound - expected) / expected).abs() <= 1e-9, "{bound}");
 }
 
 #[test]
@@ -695,8 +628,15 @@ fn the_amounts_are_brick_sums_of_the_state() {
 fn the_continuity_is_brick_sums_over_the_steps() {
     // Per fixed brick of the grid and per chunk of 4096 nodes a compensated sum over the steps of
     // the step's `h d_c u_c'` summed in the brick's shape, the bricks then the chunks combined
-    // in the fixed tree.
-    let (plan, mut transport) = set_10_trees_bolus();
+    // in the fixed tree: `u'` the sweep's values, the step's own where the field does not
+    // diffuse.
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.diffusion = Coefficient::Constant(0.0);
+    let plan = at_multiple(
+        plan_of(&problem, &flow, &field, &bolus("trees").options()),
+        10.0,
+    );
+    let mut transport = Transport::new(plan.clone(), 1).unwrap();
     let (d, tissue, dt) = (plan.continuity(), plan.tissue_cells(), plan.dt());
     let nodes = plan.cells() - tissue;
     let dims = plan.sizes().dims;
@@ -739,13 +679,15 @@ fn the_continuity_is_brick_sums_over_the_steps() {
 /// (`0x2f70_e48d_2a88_0ea0` before); the beads carve no lumen and keep theirs. The trees'
 /// re-pinned when a tissue cell's sums took its well links first, for the trees apart
 /// (`0xae7b_ebf9_c3ee_7728` before, the state moved by at most 3.3e-16 mM); the beads have no
-/// well links and keep theirs.
-const SWEEP_TREES_1000_BITS: u64 = 0x4f62_ce1e_6833_f15b;
+/// well links and keep theirs. Both re-pinned when the explicit diffusion of the sweep became the
+/// implicit diffusion after it (`0x4f62_ce1e_6833_f15b` and `0x9ce3_bcaf_651c_f8fa` before).
+const SWEEP_TREES_1000_BITS: u64 = 0xbbb4_068f_6477_3ed9;
 /// See [`SWEEP_TREES_1000_BITS`].
-const SWEEP_BEADS_1000_BITS: u64 = 0x9ce3_bcaf_651c_f8fa;
+const SWEEP_BEADS_1000_BITS: u64 = 0x6edb_1a45_87d6_3eba;
 
 #[test]
 fn without_sources_the_sweep_keeps_its_bits() {
+    let mut hashes = Vec::new();
     for (mode, pin) in [
         ("trees", SWEEP_TREES_1000_BITS),
         ("beads", SWEEP_BEADS_1000_BITS),
@@ -762,6 +704,9 @@ fn without_sources_the_sweep_keeps_its_bits() {
         assert_eq!(transport.steps(), 40);
         let hash = fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap());
         eprintln!("set 10 {mode} at 1000 um, 40 steps of the bolus: state hash {hash:#018x}");
+        hashes.push((mode, hash, pin));
+    }
+    for (mode, hash, pin) in hashes {
         assert_eq!(hash, pin, "{mode}: state hash {hash:#018x}");
     }
 }

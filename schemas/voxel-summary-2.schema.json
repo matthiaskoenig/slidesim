@@ -485,6 +485,39 @@
         }
       ]
     },
+    "VoxelDiffusionSummary": {
+      "additionalProperties": false,
+      "description": "The implicit diffusion of a field's steps in a voxel run: one backward Euler step of the\ndiffusion after each sweep, solved by the conjugate gradient.",
+      "properties": {
+        "iterations_max": {
+          "description": "The most iterations of a step.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "iterations_mean": {
+          "description": "The mean iterations of a step.",
+          "format": "double",
+          "type": "number"
+        },
+        "kappa": {
+          "description": "The diffusion number of the step, `dt max D / S` over the cells with a cell's blood volume\n`S` and the sum `D` of the diffusive conductances of its faces: how far a step spreads a\ncell into its neighbours (about 1e-5 for the vessel sets at their step, hundreds in a\nlobule at 5 um).",
+          "format": "double",
+          "type": "number"
+        },
+        "preconditioner": {
+          "$ref": "#/$defs/VoxelPreconditioner",
+          "description": "The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where\n`kappa` is above 0.01, else the diagonal."
+        }
+      },
+      "required": [
+        "kappa",
+        "preconditioner",
+        "iterations_max",
+        "iterations_mean"
+      ],
+      "type": "object"
+    },
     "VoxelFluidBalance": {
       "additionalProperties": false,
       "description": "The balance of the fluid of a study with the bile phase: the blood that enters at A and P\nleaves at V and, secreted into the bile, at B. Flows in um^3/s, positive.",
@@ -795,6 +828,21 @@
       ],
       "type": "object"
     },
+    "VoxelPreconditioner": {
+      "description": "The preconditioner of a voxel run's implicit diffusion.",
+      "oneOf": [
+        {
+          "const": "jacobi",
+          "description": "The diagonal of the system.",
+          "type": "string"
+        },
+        {
+          "const": "v_cycle",
+          "description": "One V-cycle of the tissue multigrid.",
+          "type": "string"
+        }
+      ]
+    },
     "VoxelSweepOrder": {
       "description": "How the sweep of a voxel run ordered the nodes of the vessel trees and the tissue cells; each\ncell is swept after every cell whose flow runs into it either way, with the same bits.",
       "oneOf": [
@@ -827,16 +875,8 @@
     },
     "VoxelTransportSummary": {
       "additionalProperties": false,
-      "description": "The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion\nbound, the steps it took, the depth of its sweep, its balance and its timings.",
+      "description": "The transport of one field of a voxel run, the implicit sweep and the implicit diffusion: its\nstep, the steps it took, its diffusion, the depth of its sweep, its balance and its timings.",
       "properties": {
-        "bound_dt": {
-          "description": "The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45\nmin S / sum D` over the cells, with a cell's blood volume `S` and the diffusive\nconductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing\ndiffuses, no cell having a diffusive face (a grid of free voxels none of which touch):\nthen no bound holds the step.",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
         "courant": {
           "description": "The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into\neach: how many times its own blood volume the fastest cell takes in during a step, which\nthe implicit sweep allows at any value.",
           "format": "double",
@@ -847,6 +887,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "diffusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelDiffusionSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The implicit diffusion of the field's steps: its diffusion number, its preconditioner and\nthe iterations of its conjugate gradient. `None` (`null`) where nothing diffuses (a\ndiffusion of 0, or no cell with a diffusive face), and on a CUDA device, whose diffusion\ndoes not report it."
         },
         "dt": {
           "description": "The step in s, the study's `time.dt`. A step that ends past an output or a curve time is\nshortened to it; a rest of one to two steps before it takes two equal steps.",

@@ -142,8 +142,8 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // uploaded to the device. In double: the device's order (its cells by wavefront, so each
     // cell's depth and every wavefront's list) is the host's order's, every flow into each cell
     // (as the sweep holds it, with the cell or the boundary it comes from) and each cell's
-    // continuity residual are the host plan's bits, and a transport's diffusion bound and
-    // Courant number at the default step are the plan's bits. In single: the same order, every
+    // continuity residual are the host plan's bits, and a transport's Courant number at the
+    // default step is the plan's bits. In single: the same order, every
     // flow the host's rounded to `float` once, the well links' those of single precision
     // (`link_flow_single`, in float from the pressures split into pairs of floats), and each
     // residual summed from them the host's bits.
@@ -233,11 +233,6 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                         &flows, &problem, &field, &options, DEFAULT_DT, precision,
                     )
                     .unwrap();
-                    assert_eq!(
-                        transport.bound_dt().to_bits(),
-                        plan.bound_dt().to_bits(),
-                        "{name}: the diffusion bound"
-                    );
                     let courant = on_threads(THREADS, || plan.courant(DEFAULT_DT));
                     assert_eq!(
                         transport.courant().to_bits(),
@@ -728,7 +723,6 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
         )
     });
     assert_eq!(gpu.depth(), cpu.depth(), "the depth");
-    assert_eq!(gpu.bound_dt().to_bits(), cpu.bound_dt().to_bits());
     assert_eq!(gpu.courant().to_bits(), cpu.courant().to_bits());
     for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
         cpu.advance(t).unwrap();
@@ -781,7 +775,6 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
         )
     });
     assert_eq!(gpu.depth(), cpu.depth(), "the depth");
-    assert_eq!(gpu.bound_dt().to_bits(), cpu.bound_dt().to_bits());
     assert_eq!(gpu.courant().to_bits(), courant.to_bits());
     for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
         cpu.advance(t).unwrap();
@@ -1029,7 +1022,7 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
                 Transport::on_device(&flows, &problem, &field, &options, DEFAULT_DT, precision)
                     .unwrap();
             let mut run = vec![
-                bits(&[transport.bound_dt(), transport.courant()]),
+                bits(&[transport.courant()]),
                 bits(&sweep_rates(&transport).unwrap()),
             ];
             for t in [5.0, 20.0, 60.0] {

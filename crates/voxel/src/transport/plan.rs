@@ -14,10 +14,9 @@
 //! and the roots of the trees. Bead voxels are no cells: an arterial or portal bead holds the
 //! inflow concentration of its tag, a venous bead absorbs what reaches it.
 //!
-//! The step of the implicit sweep is set by [`TransportPlan::with_step`], at most the field's
-//! diffusion bound ([`TransportPlan::bound_dt`]), which depends on the tissue fractions, the
-//! beads and the field alone: a run checks every field's step against it before any is built
-//! ([`check_step`]).
+//! The step of the implicit sweep is set by [`TransportPlan::with_step`]: any step, but one at
+//! which a cell's sink exceeds what its in-flow carries. The diffusion is implicit too and takes
+//! any step ([`super::Diffusion`]).
 
 use contracts::{
     Condition, ContractError, FieldSpec, Precision, VoxelField, VoxelOptions, VoxelTerminals,
@@ -38,13 +37,8 @@ use crate::{Fractions, Grid, PerfusionProblem, VoxelError, WellSizes};
 pub(crate) const NONE: u32 = u32::MAX;
 
 /// The position of no voxel in the whole grid (positions are 64-bit): a root's boundary face's
-/// outside, the worst cell's voxel where nothing diffuses.
+/// outside.
 pub(crate) const NO_VOXEL: u64 = u64::MAX;
-
-/// The share of a cell's diffusive time `S_c / sum_f D_f` the implicit sweep's step may take at
-/// most ([`TransportPlan::bound_dt`]): its explicit diffusion keeps every value within its
-/// neighbours' then, and none goes negative.
-pub const DIFFUSION_SAFETY: f64 = 0.45;
 
 /// A [`VoxelError::Contract`] error with `message`.
 fn invalid(message: String) -> VoxelError {
@@ -213,8 +207,7 @@ pub(crate) struct TissueCoefficients {
 
 impl TissueCoefficients {
     /// The coefficients of the field of `coefficients` in the tissue of `problem`'s grid: the
-    /// one place they are computed, so that the plan's diffusion bound and the run's check of a
-    /// step before any plan ([`check_step`]) are the same bits.
+    /// one place they are computed, so that the plan's and a device's are the same bits.
     pub(crate) fn of(problem: &PerfusionProblem, coefficients: &VoxelField) -> TissueCoefficients {
         let grid = &problem.grid;
         TissueCoefficients {
@@ -296,11 +289,6 @@ pub struct TransportPlan {
     pub(crate) continuity: Vec<f64>,
     /// The concentration of every cell at time 0, in mM.
     pub(crate) initial: f64,
-    /// The diffusion bound in s ([`TransportPlan::bound_dt`]).
-    pub(crate) bound: f64,
-    /// The voxel of the worst cell of the diffusion bound (its position in the whole grid), the
-    /// first of the least bound ([`NO_VOXEL`] where nothing diffuses).
-    pub(crate) bound_voxel: u64,
     /// The step in s, NaN until [`TransportPlan::with_step`] sets it.
     pub(crate) dt: f64,
     /// The cells in the wavefronts of the upwind graph of the flows, the order of the implicit
@@ -481,6 +469,18 @@ pub(crate) fn field_coefficients(
     Ok(voxel_field(field, problem.bile.as_ref())?)
 }
 
+/// Checks the step `dt` s of the field `field`.
+///
+/// Errors: [`VoxelError::Contract`] for a step that is not finite and positive.
+pub(crate) fn check_dt(field: &str, dt: f64) -> Result<(), VoxelError> {
+    if !(dt.is_finite() && dt > 0.0) {
+        return Err(invalid(format!(
+            "the transport step of field '{field}' must be finite and > 0, got {dt} s"
+        )));
+    }
+    Ok(())
+}
+
 /// The harmonic mean of two tissue fractions, that of the perfusion's face conductances.
 fn hmean(a: f32, b: f32) -> f64 {
     harmonic_mean(f64::from(a), f64::from(b))
@@ -494,148 +494,11 @@ fn bead_boundary(tag: u8) -> u32 {
     u32::from(tag - ARTERIAL_BEAD)
 }
 
-/// Checks that the step `dt` s of the transport of `field` through `problem` is within its
-/// diffusion bound ([`TransportPlan::bound_dt`]), computed from the problem's tissue fractions and
-/// beads and the field's coefficients alone, as the plan computes it: before the perfusion is
-/// solved and any plan is built, so that a run refuses a step too long for any of its fields
-/// before the first field steps. Returns the bound in s.
-///
-/// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
-/// ([`voxel_field`]), a field of another phase than the problem's ([`PerfusionProblem::phase`])
-/// and a step that is not finite and positive; [`VoxelError::Step`] for a step above the bound,
-/// naming the field, the bound and the voxel of its worst cell.
-pub fn check_step(
-    problem: &PerfusionProblem,
-    field: &FieldSpec,
-    dt: f64,
-) -> Result<f64, VoxelError> {
-    let tissue = TissueCoefficients::of(problem, &field_coefficients(problem, field)?);
-    let (bound, voxel) = diffusion_bound(problem, &tissue);
-    step_within(&field.id, dt, bound, voxel, problem.grid.dims)?;
-    Ok(bound)
-}
-
-/// Checks the step `dt` s of the field `field` against its diffusion bound `bound`, the bound of
-/// the voxel at the position `voxel` of a grid of `dims` voxels.
-///
-/// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
-/// [`VoxelError::Step`] for a step above the bound.
-pub(crate) fn step_within(
-    field: &str,
-    dt: f64,
-    bound: f64,
-    voxel: u64,
-    dims: [usize; 3],
-) -> Result<(), VoxelError> {
-    if !(dt.is_finite() && dt > 0.0) {
-        return Err(invalid(format!(
-            "the transport step of field '{field}' must be finite and > 0, got {dt} s"
-        )));
-    }
-    if dt > bound {
-        return Err(VoxelError::Step {
-            field: field.into(),
-            dt,
-            bound,
-            voxel: crate::grid::ijk(dims, voxel as usize),
-        });
-    }
-    Ok(())
-}
-
-/// The diffusion bound of `problem` for the tissue coefficients `coefficients`, `DIFFUSION_SAFETY
-/// S_c / sum_f D_f` least over the tissue cells, and the voxel of its cell, the first of the least
-/// bound (infinite and [`NO_VOXEL`] where nothing diffuses), on the threads of the rayon pool. Each
-/// cell's sum runs in the order of its row in the plan, which
-/// [`TransportPlan::diffusive_conductances`] sums: its tissue faces towards -z, -y, -x, +x, +y,
-/// +z, then its bead links in the same order, a venous one adding 0. The nodes do not diffuse.
-fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients) -> (f64, u64) {
-    let grid = &problem.grid;
-    let [nx, ny, nz] = grid.dims;
-    let layer = nx * ny;
-    let stride = [1, nx, layer];
-    let tissue = &problem.fractions;
-    let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
-    let free = |v: usize| free(problem, v);
-    // The diffusive conductance of the face between the voxels `below` and `above` of a cell,
-    // its neighbour `other` one of them, and whether it is a bead link: a tissue face to a free
-    // neighbour, a bead link to a bead (0 to a venous bead), no face to a voxel without tissue.
-    let face = |below: usize, above: usize, other: usize| -> Option<(f64, bool)> {
-        if free(other) {
-            Some((
-                coefficients.diffusive(tissue.tissue(below), tissue.tissue(above)),
-                false,
-            ))
-        } else {
-            match bead(other) {
-                0 => None,
-                VENOUS_BEAD => Some((0.0, true)),
-                _ => Some((
-                    coefficients.diffusive(tissue.tissue(below), tissue.tissue(above)),
-                    true,
-                )),
-            }
-        }
-    };
-    (0..nz)
-        .into_par_iter()
-        .map(|k| {
-            let mut least = (f64::INFINITY, NO_VOXEL);
-            for v in (k * layer..(k + 1) * layer).filter(|&v| free(v)) {
-                let ijk = grid.ijk(v);
-                // The faces of the cell in the order of its row: below along z, y, x, then above
-                // along x, y, z.
-                let mut faces = [None; 6];
-                for (n, d) in [2, 1, 0].into_iter().enumerate() {
-                    if ijk[d] > 0 {
-                        let w = v - stride[d];
-                        faces[n] = face(w, v, w);
-                    }
-                }
-                for d in 0..3 {
-                    if ijk[d] + 1 < grid.dims[d] {
-                        let w = v + stride[d];
-                        faces[3 + d] = face(v, w, w);
-                    }
-                }
-                let mut sum = 0.0;
-                for (d, link) in faces.iter().flatten() {
-                    if !link {
-                        sum += d;
-                    }
-                }
-                for (d, link) in faces.iter().flatten() {
-                    if *link {
-                        sum += d;
-                    }
-                }
-                if sum > 0.0 {
-                    let bound = DIFFUSION_SAFETY * coefficients.storage(tissue.tissue(v)) / sum;
-                    if bound < least.0 {
-                        least = (bound, v as u64);
-                    }
-                }
-            }
-            least
-        })
-        .reduce(
-            || (f64::INFINITY, NO_VOXEL),
-            |a, b| {
-                if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
-                    b
-                } else {
-                    a
-                }
-            },
-        )
-}
-
 impl TransportPlan {
     /// The plan of the transport of `field` through `problem`, the problem of the field's phase
     /// (the blood's, or the bile's for a field of the bile phase), with its steady flows `flow`
-    /// ([`crate::perfusion::solve`]), without a step yet: its diffusion bound
-    /// ([`TransportPlan::bound_dt`]) is known, and [`TransportPlan::with_step`] sets the step a
-    /// transport takes. Its last pass builds the order of the sweep from the pressures of `flow`
+    /// ([`crate::perfusion::solve`]), without a step yet: [`TransportPlan::with_step`] sets the
+    /// step a transport takes. Its last pass builds the order of the sweep from the pressures of `flow`
     /// ([`TransportPlan::order`]).
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
@@ -735,7 +598,6 @@ impl TransportPlan {
             });
         }
         let (offsets, links) = links(cells as usize, &faces, &boundary_faces);
-        let (bound, bound_voxel) = diffusion_bound(problem, &tissue);
         let mut plan = TransportPlan {
             voxel_cell,
             tissue_cells,
@@ -760,8 +622,6 @@ impl TransportPlan {
             links,
             continuity: Vec::new(),
             initial: field.initial,
-            bound,
-            bound_voxel,
             dt: f64::NAN,
             order: SweepOrder::empty(),
             apart: None,
@@ -777,17 +637,16 @@ impl TransportPlan {
 
     /// The plan with the step `dt` in s of the implicit sweep ([`crate::transport`]): first-order
     /// upwind backward Euler, solved exactly by one pass over the wavefronts of its order
-    /// ([`TransportPlan::order`]), the diffusion explicit. Any step solves the advection; the
-    /// diffusion bounds it ([`TransportPlan::bound_dt`]), and so does a sink its in-flow cannot
-    /// carry ([`TransportPlan::source`]): a cell takes `S_c + dt q_out` with `q_out = q_in + Q_c`
-    /// as the denominator of its step, which must stay above 0.
+    /// ([`TransportPlan::order`]), the diffusion implicit after it ([`super::Diffusion`]). Any
+    /// step solves both; a sink its in-flow cannot carry bounds it ([`TransportPlan::source`]): a
+    /// cell takes `S_c + dt q_out` with `q_out = q_in + Q_c` as the denominator of its step, which
+    /// must stay above 0.
     ///
     /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive, and for a
     /// step at which a tissue cell has `S_c + dt q_out <= 0`, naming the voxel of the first such
-    /// cell, its in-flow and its source; [`VoxelError::Step`] for a step above the diffusion
-    /// bound, naming the field, the bound and the voxel of its worst cell.
+    /// cell, its in-flow and its source.
     pub fn with_step(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
-        step_within(&self.field, dt, self.bound, self.bound_voxel, self.dims)?;
+        check_dt(&self.field, dt)?;
         self.sinks_within(dt)?;
         self.dt = dt;
         Ok(self)
@@ -823,18 +682,6 @@ impl TransportPlan {
             self.source[c],
             dt,
         ))
-    }
-
-    /// The longest step of the implicit sweep in s, at which the explicit diffusion of every cell
-    /// stays stable and keeps the values within their neighbours': `DIFFUSION_SAFETY * min_c S_c
-    /// / sum_f D_f` over the cells, with the storage `S_c` and the diffusive conductances of its
-    /// tissue faces and bead links ([`TransportPlan::diffusive_conductances`]); infinite where
-    /// nothing diffuses. In a partial tissue voxel the harmonic means of its faces' tissue
-    /// fractions let `sum D / S` reach `12 d / h^2` for the diffusion coefficient `d` and the voxel
-    /// size `h`, twice a full voxel's. It follows from the tissue fractions, the beads and the
-    /// field alone, as [`check_step`] computes it before a plan is built.
-    pub fn bound_dt(&self) -> f64 {
-        self.bound
     }
 
     /// The Courant number of the step `dt` s, `dt max_c in_c / S_c` over the cells with the sum

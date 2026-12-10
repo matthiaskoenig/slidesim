@@ -157,8 +157,9 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
 /// ([`host::ensure_host_fits`]), before the vessel set is read;
-/// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
-/// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
+/// [`VoxelError::Contract`] for a field the voxel transport does not take, once the problem is
+/// assembled and before the perfusion is solved;
+/// [`VoxelError::Diffusion`] where a field's implicit diffusion does not converge in a step;
 /// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
 /// cells, with regions, MRI or CT the observation, its free memory cannot hold, from their arrays
 /// ([`crate::cuda::memory::ensure_run_fits`]) once the problem is assembled and before the
@@ -384,9 +385,8 @@ fn run_solving_to(
             None => (problem, None),
         };
         let (mut bile_problem, secreting) = bile.unzip();
-        // Every field's step against its diffusion bound, which the tissue fractions and the
-        // beads decide: a step too long for any field is refused now, before the solves and the
-        // first field's steps.
+        // Every field on the problem of its phase at the step: a field the transport does not
+        // take is refused now, before the solves and the first field's steps.
         check_steps(
             &problem,
             bile_problem.as_ref(),

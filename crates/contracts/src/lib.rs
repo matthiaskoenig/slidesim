@@ -59,9 +59,10 @@ pub use voxel::{
 pub use voxel_summary::{
     BileTerminalFlow, DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION,
     VoxelBileSummary, VoxelCellLink, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice,
-    VoxelFluidBalance, VoxelLumenCounts, VoxelLumenPhases, VoxelObservationSummary,
-    VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelSweepOrder,
-    VoxelTransportSummary, VoxelTransportTimings, VoxelWellLinks, schema_voxel_summary,
+    VoxelDiffusionSummary, VoxelFluidBalance, VoxelLumenCounts, VoxelLumenPhases,
+    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
+    VoxelPreconditioner, VoxelSummary, VoxelSweepOrder, VoxelTransportSummary,
+    VoxelTransportTimings, VoxelWellLinks, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

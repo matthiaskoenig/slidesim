@@ -28,7 +28,7 @@ use cudarc::nvrtc::{CompileOptions, Ptx};
 use sha2::{Digest, Sha256};
 
 use crate::VoxelError;
-use crate::perfusion::multigrid::COARSEST;
+use crate::multigrid::COARSEST;
 use download::Downloads;
 
 /// The source of the definitions every kernel source starts with.

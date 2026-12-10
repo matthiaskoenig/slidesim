@@ -1,0 +1,338 @@
+//! The implicit diffusion of the transport on the CPU: one backward Euler step of the diffusion
+//! after each sweep, solved by the conjugate gradient, preconditioned by the tissue multigrid
+//! where the step couples the cells and by Jacobi where it hardly does.
+
+use contracts::{Coefficient, FieldSpec, Phase, Precision, VoxelOptions};
+use voxel::perfusion::PerfusionSolution;
+use voxel::transport::{
+    BoundaryTotals, DIFFUSION_RTOL_DOUBLE, Diffusion, KAPPA_VCYCLE, Preconditioner, Transport,
+    TransportPlan,
+};
+use voxel::{Fractions, Grid, PerfusionProblem};
+
+mod common;
+
+use common::reference::{Case, DEFAULT_DT};
+use common::sweep::{channel_field, random_state, source_channel};
+use common::transport::{balance, field, on_one_thread, plan_at, set_10_flow};
+use common::{box_with_bead_faces, empty_graph};
+
+/// The diffusion coefficient of the SPT model in um^2/s.
+const D_SPT: f64 = 700.0;
+
+/// A perfusion solution without any flow for `problem`, which has neither nodes nor wells.
+fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
+    let n = problem.grid.len();
+    PerfusionSolution {
+        tissue_pa: vec![0.0; n].into(),
+        node_pa: Vec::new(),
+        face_flux: std::array::from_fn(|_| vec![0.0; n]),
+        edge_flow: Vec::new(),
+        bead_flow: vec![0.0; 3],
+        root_flow: Vec::new(),
+        terminal_flow: Vec::new(),
+        iterations: 0,
+        residual: 0.0,
+        imbalance: 0.0,
+        imbalance_tolerance: 0.0,
+        volume_source: None,
+        well_links: None,
+    }
+}
+
+/// A block of `n^3` voxels of `h` um of tissue alone, without flow, beads or trees.
+fn block(n: usize, h: f64) -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], [n as f64 * h; 3]], h).unwrap();
+    PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Default::default(),
+        graph: empty_graph(),
+        root_pa: Vec::new(),
+        fractions: Fractions::new(&grid, &[], &[], false),
+        phase: Phase::Blood,
+        volume_source: None,
+        bile: None,
+    }
+}
+
+/// A field that is not advected, of the diffusion `d` um^2/s (porosity 0.15), at `initial` mM,
+/// held at `inflow` mM on the inflow `tags`.
+fn still_field(d: f64, initial: f64, tags: &[&str], inflow: f64) -> FieldSpec {
+    let mut field = field(initial, false, tags, inflow);
+    field.diffusion = Coefficient::Constant(d);
+    field
+}
+
+/// The plan of the block of [`block`] of 32^3 voxels of 5 um for the SPT diffusion at the step
+/// `dt`, and the state of a pulse of 1 mM in its middle voxel.
+fn pulse(dt: f64) -> (PerfusionProblem, TransportPlan, Vec<f64>) {
+    let problem = block(32, 5.0);
+    let field = still_field(D_SPT, 0.0, &[], 0.0);
+    let plan = plan_at(
+        &problem,
+        &no_flow(&problem),
+        &field,
+        &VoxelOptions::default(),
+        dt,
+    );
+    let mut u = vec![0.0; plan.cells()];
+    let middle = problem.grid.index([16; 3]);
+    u[plan.cell_of_voxel(middle).unwrap()] = 1.0;
+    (problem, plan, u)
+}
+
+/// No boundary's totals: a block without beads or roots.
+fn no_totals() -> BoundaryTotals {
+    BoundaryTotals {
+        inflow: Vec::new(),
+        outflow: Vec::new(),
+        continuity: 0.0,
+    }
+}
+
+#[test]
+fn a_pure_diffusion_step_solves_backward_euler_to_its_tolerance() {
+    // The pulse at 5 um, 700 um^2/s and 10 s: `d dt / h^2 = 280` per face, kappa 1680, the
+    // V-cycle. The solve's true residual is within 1e-12 of the right-hand side `S u' / dt`; the
+    // values applied in flux form, `u' - dt / S sum D (x_c - x_nb)` of the solution `x`, differ
+    // from it by `dt r / S`, so their own residual is within the operator's norm, `1 + 2 kappa`,
+    // times that; the amount stays to rounding.
+    let dt = 10.0;
+    let (problem, plan, u) = pulse(dt);
+    let mut diffusion = on_one_thread(|| Diffusion::new(&plan, dt, Precision::Double))
+        .unwrap()
+        .expect("the field diffuses");
+    let kappa = diffusion.kappa();
+    assert!((kappa / 1680.0 - 1.0).abs() < 1e-12, "kappa {kappa}");
+    assert_eq!(diffusion.preconditioner(), Preconditioner::VCycle);
+    let mut next = u.clone();
+    let stats = on_one_thread(|| diffusion.step(&mut next, &[], &mut no_totals())).unwrap();
+    eprintln!("the pulse at kappa {kappa}: {stats:?}");
+    assert_eq!(stats.preconditioner, Preconditioner::VCycle);
+    assert!(stats.residual <= DIFFUSION_RTOL_DOUBLE, "{stats:?}");
+    assert!(stats.iterations >= 1, "{stats:?}");
+
+    // The residual of the system at the values, from the grid alone: every voxel a cell of
+    // storage `phi h^3`, every face of conductance `d phi h`.
+    let grid = problem.grid;
+    let (h, phi) = (5.0, 0.15);
+    let (s, g) = (phi * h * h * h, D_SPT * phi * h);
+    let [nx, ny, nz] = grid.dims;
+    let stride = [1, nx, nx * ny];
+    let (mut r2, mut b2) = (0.0, 0.0);
+    for v in 0..grid.len() {
+        let c = plan.cell_of_voxel(v).unwrap();
+        let ijk = grid.ijk(v);
+        let mut r = s / dt * (next[c] - u[c]);
+        for d in 0..3 {
+            for (inside, w) in [
+                (ijk[d] > 0, v.wrapping_sub(stride[d])),
+                (ijk[d] + 1 < [nx, ny, nz][d], v + stride[d]),
+            ] {
+                if inside {
+                    r += g * (next[c] - next[plan.cell_of_voxel(w).unwrap()]);
+                }
+            }
+        }
+        r2 += r * r;
+        b2 += (s / dt * u[c]).powi(2);
+    }
+    let relative = (r2 / b2).sqrt();
+    eprintln!("the values' residual {relative:e} of the right-hand side");
+    assert!(
+        relative <= DIFFUSION_RTOL_DOUBLE * (1.0 + 2.0 * kappa),
+        "{relative:e}"
+    );
+    let amount: f64 = next.iter().map(|x| s * x).sum();
+    assert!((amount / s - 1.0).abs() <= 1e-13, "the amount {amount}");
+}
+
+#[test]
+fn implicit_diffusion_keeps_a_constant_field_constant() {
+    // A box between an arterial bead face (held at 5 mM, its links diffusing) and a venous one
+    // (no term), no flow, every value 5 mM, 5 um and the SPT diffusion: 10 steps of 10 s keep
+    // every value within 1e-14 of 5.
+    let problem = box_with_bead_faces([12, 9, 7], 5.0, 0.0, 0.0);
+    let field = still_field(D_SPT, 5.0, &["A_terminal"], 5.0);
+    let plan = plan_at(
+        &problem,
+        &no_flow(&problem),
+        &field,
+        &VoxelOptions::default(),
+        10.0,
+    );
+    let mut transport = Transport::new(plan, 1).unwrap();
+    transport.advance(100.0).unwrap();
+    let diffusion = transport.diffusion().expect("the field diffuses");
+    assert_eq!(diffusion.preconditioner, Preconditioner::VCycle);
+    let deviation = (transport.state().unwrap().iter())
+        .map(|u| (u - 5.0).abs())
+        .fold(0.0, f64::max);
+    eprintln!("a constant field after 10 steps ({diffusion:?}): deviation {deviation:e}");
+    assert!(deviation <= 1e-14, "{deviation:e}");
+}
+
+#[test]
+fn implicit_diffusion_stays_positive_and_within_the_range_at_any_step() {
+    // The pulse at `d dt / h^2 = 280` and at a tenth and a hundredth of it: after each of 10
+    // steps every value at least 0 and at most the pulse's, the amount kept.
+    for dt in [10.0, 1.0, 0.1] {
+        let (_, plan, u) = pulse(dt);
+        let s = plan.storage()[0];
+        let mut transport = Transport::new(plan, 1).unwrap();
+        transport.set_state(&u).unwrap();
+        for n in 1..=10 {
+            transport.advance(f64::from(n) * dt).unwrap();
+            let state = transport.state().unwrap();
+            let (least, most) = (state.iter())
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, m), &x| {
+                    (l.min(x), m.max(x))
+                });
+            assert!(
+                least >= 0.0 && most <= 1.0,
+                "{dt} s, step {n}: [{least:e}, {most}]"
+            );
+            let amount = transport.amounts().unwrap().tissue;
+            assert!(
+                (amount / s - 1.0).abs() <= 1e-12,
+                "{dt} s, step {n}: {amount}"
+            );
+        }
+        eprintln!("{dt} s: {:?}", transport.diffusion());
+    }
+}
+
+#[test]
+fn a_field_without_diffusion_skips_the_solve() {
+    // Diffusion 0: no solve, the sweep's values are the step's; a field that is not advected
+    // either keeps every value's bits.
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.diffusion = Coefficient::Constant(0.0);
+    let options = VoxelOptions::default();
+    let plan = plan_at(&problem, &flow, &field, &options, DEFAULT_DT);
+    for precision in [Precision::Double, Precision::Single] {
+        let diffusion = on_one_thread(|| Diffusion::new(&plan, DEFAULT_DT, precision)).unwrap();
+        assert!(diffusion.is_none(), "{precision:?}");
+    }
+    field.advection = false;
+    let plan = plan_at(&problem, &flow, &field, &options, DEFAULT_DT);
+    let u = random_state(plan.cells(), 5);
+    let mut transport = Transport::new(plan, 1).unwrap();
+    assert_eq!(transport.diffusion(), None);
+    transport.set_state(&u).unwrap();
+    transport.advance(10.0 * DEFAULT_DT).unwrap();
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert!(bits(&transport.state().unwrap()) == bits(&u));
+}
+
+#[test]
+fn a_tiny_kappa_converges_by_jacobi_in_3_iterations() {
+    // Set 10 beads at 1000 um, the shipped step, the bolus for 60 s: kappa about 1e-5, Jacobi,
+    // at most 3 iterations a step, the balance closed.
+    let case = *(Case::ALL.iter())
+        .find(|c| c.mode == "beads" && c.voxel_um == 1000.0 && c.bolus)
+        .unwrap();
+    let (problem, flow, field) = set_10_flow("beads");
+    let plan = plan_at(&problem, &flow, &field, &case.options(), DEFAULT_DT);
+    let mut transport = Transport::new(plan, 1).unwrap();
+    let start = transport.amounts().unwrap();
+    transport.advance(60.0).unwrap();
+    let tally = transport.diffusion().expect("the field diffuses");
+    eprintln!("set 10 beads at 1000 um, {DEFAULT_DT} s: {tally:?}");
+    assert!(tally.kappa < KAPPA_VCYCLE, "{tally:?}");
+    assert_eq!(tally.preconditioner, Preconditioner::Jacobi);
+    assert_eq!(tally.steps, 240);
+    assert!(tally.max_iterations <= 3, "{tally:?}");
+    let residual = balance(&transport, start.tissue + start.lumen);
+    assert!(residual.abs() <= 1e-13, "{residual:e}");
+}
+
+/// The values of the channel of [`source_channel`] (40 voxels of 100 um, an in-flow of 1e4
+/// um^3/s, no source) with a field of 300 um^2/s entering at 1 mM from the arterial bead, after
+/// 300 s in steps of `dt` s.
+fn channel_after(dt: f64) -> Vec<f64> {
+    let (problem, flow) = source_channel(40, 1e4, 0.0);
+    let field = channel_field(300.0);
+    let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), dt);
+    let mut transport = Transport::new(plan, 1).unwrap();
+    transport.advance(300.0).unwrap();
+    transport.state().unwrap()
+}
+
+#[test]
+fn the_split_error_falls_with_the_step() {
+    // The front of the channel against a run at a 64th of the step, from steps of 10 s (two
+    // thirds of a voxel's transit, and kappa 0.6): the error of the split steps (the sweep, then
+    // the diffusion) falls at first order, by at least 2^0.9 per halving.
+    let dt = 10.0;
+    let reference = channel_after(dt / 64.0);
+    let errors: Vec<f64> = [dt, dt / 2.0, dt / 4.0]
+        .iter()
+        .map(|&step| {
+            let values = channel_after(step);
+            (values.iter().zip(&reference))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    eprintln!("the largest error at {dt} s, its half and its quarter: {errors:?}");
+    for pair in errors.windows(2) {
+        assert!(
+            pair[0] / pair[1] >= 2f64.powf(0.9),
+            "{errors:?}: a halving took the error by {}",
+            pair[0] / pair[1]
+        );
+    }
+    assert!(
+        errors[0] > 1e-3,
+        "the front moved too little to measure: {errors:?}"
+    );
+}
+
+/// The bits of the state, the amounts and the boundary's totals of `transport`.
+fn results(transport: &Transport) -> Vec<u64> {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    (transport.state().unwrap().into_iter())
+        .chain([amounts.tissue, amounts.lumen, totals.continuity])
+        .chain(totals.inflow)
+        .chain(totals.outflow)
+        .map(f64::to_bits)
+        .collect()
+}
+
+#[test]
+fn the_diffusion_is_bitwise_alike_on_one_and_four_threads() {
+    // The pulse at kappa 1680 (the V-cycle) and set 10 beads at 1000 um with its bolus (Jacobi,
+    // its arterial and portal bead links diffusing), 10 steps each: the same bits on one thread
+    // and on four.
+    let (_, pulse_plan, u) = pulse(10.0);
+    let case = *(Case::ALL.iter())
+        .find(|c| c.mode == "beads" && c.voxel_um == 1000.0 && c.bolus)
+        .unwrap();
+    let (problem, flow, field) = set_10_flow("beads");
+    let beads = plan_at(&problem, &flow, &field, &case.options(), 10.0 * DEFAULT_DT);
+    for (what, plan, start) in [
+        ("the pulse", pulse_plan, Some(u)),
+        ("set 10 beads", beads, None),
+    ] {
+        let run = |threads: usize| {
+            let mut transport = Transport::new(plan.clone(), threads).unwrap();
+            if let Some(u) = &start {
+                transport.set_state(u).unwrap();
+            }
+            transport.advance(10.0 * plan.dt()).unwrap();
+            (results(&transport), transport.diffusion().unwrap())
+        };
+        let (one, tally) = run(1);
+        let (four, _) = run(4);
+        eprintln!("{what}: {tally:?}");
+        assert!(
+            one == four,
+            "{what}: the bits differ on one and four threads"
+        );
+    }
+}

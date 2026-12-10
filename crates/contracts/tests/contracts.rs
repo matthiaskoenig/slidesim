@@ -292,7 +292,7 @@ fn voxel_summary(
             field: "ged".into(),
             phase: contracts::Phase::Blood,
             dt: 0.25,
-            bound_dt: Some(1.0),
+            diffusion: None,
             steps: 20,
             depth: 3,
             well_links: Some(contracts::VoxelWellLinks::Table),
@@ -3174,14 +3174,14 @@ fn check_voxels_refuses_a_perfusion_the_voxel_engine_does_not_run() {
 }
 
 #[test]
-fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
-    // A field that nothing diffuses has no diffusion bound: `null`, which reads back as `None`,
-    // where an infinite `f64` would be written as `null` and fail to read back as a number.
+fn a_transport_writes_its_diffusion_or_null_where_nothing_diffuses() {
+    // A field that nothing diffuses has no implicit diffusion: `null`, which reads back as
+    // `None`; a diffusing field's diffusion names its preconditioner in snake case.
     let transport = contracts::VoxelTransportSummary {
         field: "ged".into(),
         phase: contracts::Phase::Blood,
         dt: 0.25,
-        bound_dt: None,
+        diffusion: None,
         steps: 4,
         depth: 1,
         well_links: None,
@@ -3195,15 +3195,28 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
         },
     };
     let value = serde_json::to_value(&transport).unwrap();
-    assert_eq!(value["bound_dt"], serde_json::Value::Null);
+    assert_eq!(value["diffusion"], serde_json::Value::Null);
     let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
     assert_eq!(back, transport);
-    let bounded = contracts::VoxelTransportSummary {
-        bound_dt: Some(10.0),
-        ..transport
-    };
-    let value = serde_json::to_value(&bounded).unwrap();
-    assert_eq!(value["bound_dt"], 10.0);
+    for (preconditioner, named) in [
+        (contracts::VoxelPreconditioner::Jacobi, "jacobi"),
+        (contracts::VoxelPreconditioner::VCycle, "v_cycle"),
+    ] {
+        let diffusing = contracts::VoxelTransportSummary {
+            diffusion: Some(contracts::VoxelDiffusionSummary {
+                kappa: 280.0,
+                preconditioner,
+                iterations_max: 9,
+                iterations_mean: 7.5,
+            }),
+            ..transport.clone()
+        };
+        let value = serde_json::to_value(&diffusing).unwrap();
+        assert_eq!(value["diffusion"]["preconditioner"], named);
+        assert_eq!(value["diffusion"]["kappa"], 280.0);
+        let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
+        assert_eq!(back, diffusing);
+    }
 }
 
 #[test]
@@ -3214,7 +3227,7 @@ fn a_transport_names_how_its_sweep_came_by_the_well_links() {
         field: "ged".into(),
         phase: contracts::Phase::Blood,
         dt: 0.25,
-        bound_dt: Some(1.0),
+        diffusion: None,
         steps: 4,
         depth: 1,
         well_links: None,
@@ -3251,7 +3264,7 @@ fn a_transport_names_how_its_sweep_ordered_the_trees() {
         field: "ged".into(),
         phase: contracts::Phase::Blood,
         dt: 0.25,
-        bound_dt: Some(1.0),
+        diffusion: None,
         steps: 4,
         depth: 1,
         well_links: None,

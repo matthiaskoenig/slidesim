@@ -10,7 +10,7 @@
 //! solved by a preconditioned conjugate gradient in double precision whose preconditioner is a
 //! symmetric block Gauss-Seidel sweep over the two blocks: the exact tree solve
 //! ([`tree::TreeSolver`]) with the tissue held, a multigrid V-cycle on the tissue
-//! ([`multigrid::Multigrid`]) with the nodes held, and the tree solve again.
+//! ([`crate::multigrid::Multigrid`]) with the nodes held, and the tree solve again.
 
 pub(crate) mod balance;
 pub(crate) mod cpu;
@@ -18,7 +18,6 @@ pub(crate) mod cuda;
 
 pub use cpu::{velocities, velocity};
 pub use cuda::DevicePerfusion;
-pub mod multigrid;
 pub mod tree;
 
 use std::ops::Range;
@@ -367,6 +366,20 @@ impl Tissue {
             well,
             rhs,
             source,
+        }
+    }
+
+    /// The operator of the tissue block of `problem` for its multigrid
+    /// ([`crate::multigrid::Multigrid::of_operator`]): the voxels of a positive diagonal the
+    /// unknowns, the problem's face conductances between them, the faces to bead voxels held and
+    /// the wells as volume terms.
+    pub(crate) fn operator(&self, problem: &PerfusionProblem) -> crate::multigrid::Operator {
+        crate::multigrid::Operator {
+            dims: problem.grid.dims,
+            face: problem.face_g.clone(),
+            held: self.held.clone(),
+            volume: self.well.clone(),
+            unknown: self.diag.par_iter().map(|&d| d > 0.0).collect(),
         }
     }
 }

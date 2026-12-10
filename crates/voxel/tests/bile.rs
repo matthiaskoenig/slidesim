@@ -13,7 +13,7 @@ use voxel::partition::Axis;
 use voxel::perfusion::{PerfusionSolution, VolumeSource};
 use voxel::run::{DeviceChoice, RunOptions, run};
 use voxel::store::RESULT_STORE;
-use voxel::transport::{Transport, TransportPlan, check_step};
+use voxel::transport::{Transport, TransportPlan};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
@@ -672,11 +672,6 @@ fn a_field_is_planned_on_the_problem_of_its_phase() {
     assert_eq!(
         error,
         "field 'ged' of the blood phase: planned on the problem of the bile phase"
-    );
-    let error = check_step(&phases.blood, &bile_field(1.0), BILE_DT).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "field 'ged_bile' of the bile phase: planned on the problem of the blood phase"
     );
 }
 

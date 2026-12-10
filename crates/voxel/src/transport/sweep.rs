@@ -1,18 +1,18 @@
-//! The implicit transport on the CPU, in double precision: first-order upwind backward Euler,
-//! solved exactly by one sweep over the wavefronts of the plan's order ([`super::SweepOrder`]),
-//! the diffusion explicit. It is the reference a device's sweep equals bit for bit in double.
+//! The implicit advection on the CPU, in double precision: first-order upwind backward Euler,
+//! solved exactly by one sweep over the wavefronts of the plan's order ([`super::SweepOrder`]).
+//! It is the reference a device's sweep equals bit for bit in double. The diffusion is not the
+//! sweep's: an implicit step of its own follows each sweep ([`super::Diffusion`]).
 //!
 //! A step of `dt` from `t` gives each cell `c` of storage `S_c` its value
 //!
 //! ```text
-//! u_c' = u_c + dt (adv + dif - q_out u_c) / (S_c + dt q_out),   0 where that is below 0
+//! u_c' = u_c + dt (adv - q_out u_c) / (S_c + dt q_out),   0 where that is below 0
 //! q_in  = sum over the in-flows of q_f
 //! q_out = q_in + Q_c   (q_in itself without a volume source)
 //! adv   = sum over the in-flows of q_f v_f,    v_f = u_up' (a boundary's inflow at t + dt)
-//! dif   = sum over the diffusive faces of D_f (w_f - u_c),   w_f = u_nb (a bead's inflow at t)
 //! ```
 //!
-//! the solution of `S_c (u_c' - u_c) = dt sum_in q_f v_f - dt q_out u_c' + dt dif`: the
+//! the solution of `S_c (u_c' - u_c) = dt sum_in q_f v_f - dt q_out u_c'`: the
 //! in-flows of a cell come from cells of earlier wavefronts, whose new values the sweep has, and
 //! the out-flows, which carry the cell's new value, are balanced by its in-flows, its volume
 //! source `Q_c` ([`TransportPlan::source`]: agent-free water, which dilutes the cell where it
@@ -42,10 +42,8 @@
 //! double there is none.
 //!
 //! The boundary faces' amounts are summed per face over the steps (R27): blood entering carries
-//! `dt q c_in(t + dt)` in, blood leaving `dt |q| u_c'` out, and an arterial or portal bead link's
-//! diffusion `dt D (c_in(t) - u_c)` counts as inflow where it is positive and as outflow where it
-//! is negative. A boundary's totals sum its faces in the order of their keys
-//! ([`TransportPlan::boundary_order`]).
+//! `dt q c_in(t + dt)` in, blood leaving `dt |q| u_c'` out. A boundary's totals sum its faces in
+//! the order of their keys ([`TransportPlan::boundary_order`]).
 //!
 //! Every sum over the cells has a shape that does not depend on how the grid is cut
 //! ([`crate::reduce`]): the tissue's per fixed brick of the grid, the nodes' per chunk of 4096
@@ -218,8 +216,8 @@ pub(crate) struct Rows {
     adv: BallSum,
 }
 
-/// The sums of the step of a cell: its out-flows `q_out` (its in-flows and its volume source),
-/// the in-flows' advected amounts `adv` and its diffusion `dif`, each per second.
+/// The sums of the step of a cell: its out-flows `q_out` (its in-flows and its volume source) and
+/// the in-flows' advected amounts `adv`, each per second.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sums {
     /// The out-flows, `q_out = sum q_f + Q_c`: the in-flows and the cell's volume source
@@ -228,16 +226,13 @@ pub(crate) struct Sums {
     pub(crate) q_out: f64,
     /// The in-flows times their upwind values, `sum q_f v_f`.
     pub(crate) adv: f64,
-    /// The diffusion, `sum D_f (w_f - u_c)`.
-    pub(crate) dif: f64,
 }
 
 /// The sums of the step of the cell `c` of `plan` in their order: `old` the value of a cell at the
-/// step's start, `ahead` the new value of a cell upwind of it, `coefficient` what a flow or a
-/// diffusive conductance is read as (itself in double; rounded to `float` as a device in single
-/// holds it), `start` and `end` the boundaries' inflow at the step's start and end, the links of
-/// `sums`: a tissue cell's in-flows from its nodes summed first
-/// ([`link_in_flow`], or as `sums` holds them, [`LinkSums::links`]), then its faces
+/// step's start, `ahead` the new value of a cell upwind of it, `coefficient` what a flow is read as
+/// (itself in double; rounded to `float` as a device in single holds it), `end` the boundaries'
+/// inflow at the step's end, the links of `sums`: a tissue cell's in-flows from its nodes summed
+/// first ([`link_in_flow`], or as `sums` holds them, [`LinkSums::links`]), then its faces
 /// ([`face_sums`]) and its boundary faces ([`boundary_sums`]); a node's faces, then its in-flows
 /// from its ball ([`ball_sums`]: per segment of the ball's rows, the segments `sums` holds as its
 /// own from their links, the others' sums as received, each segment's sums added to its row's as
@@ -250,7 +245,6 @@ pub(crate) fn sums_in(
     old: impl Fn(usize) -> f64,
     ahead: impl Fn(usize) -> f64,
     coefficient: impl Fn(f64) -> f64,
-    start: &[f64],
     end: &[f64],
     rows: &mut Rows,
     sums: &impl LinkSums,
@@ -258,7 +252,7 @@ pub(crate) fn sums_in(
     let links = tissue_links(plan, c, &ahead, &coefficient, sums);
     let mut partial = face_sums(plan, c, links, &old, &ahead, &coefficient);
     ball_sums(plan, c, &ahead, &coefficient, rows, sums, &mut partial);
-    boundary_sums(plan, c, &coefficient, start, end, partial)
+    boundary_sums(plan, c, &coefficient, end, partial)
 }
 
 /// The in-flows of the cell `c` from the nodes of its well links, `[q, q u']`: a tissue cell's as
@@ -311,8 +305,6 @@ pub(crate) struct Partial {
     q_in: f64,
     /// The in-flows times their upwind values so far.
     adv: f64,
-    /// The diffusion so far.
-    dif: f64,
     /// The cell's value at the step's start.
     uc: f64,
     /// The first of the cell's boundary faces in [`TransportPlan::links`].
@@ -337,7 +329,6 @@ pub(crate) fn face_sums(
     let (from, to) = (plan.offsets[c], plan.offsets[c + 1]);
     let n_faces = plan.faces.len() as u32;
     let [mut q_in, mut adv] = links;
-    let mut dif = 0.0;
     let mut at = from;
     for &f in &plan.links[from..to] {
         if f >= n_faces {
@@ -351,15 +342,10 @@ pub(crate) fn face_sums(
             q_in += q;
             adv += q * ahead(up);
         }
-        if face.diffusive > 0.0 {
-            let other = if up == c { down } else { up };
-            dif += coefficient(face.diffusive) * (old(other) - uc);
-        }
     }
     Partial {
         q_in,
         adv,
-        dif,
         uc,
         bounds: at,
         row_end: to,
@@ -432,17 +418,15 @@ pub(crate) fn boundary_sums(
     plan: &TransportPlan,
     c: usize,
     coefficient: &impl Fn(f64) -> f64,
-    start: &[f64],
     end: &[f64],
     partial: Partial,
 ) -> Sums {
     let Partial {
         mut q_in,
         mut adv,
-        mut dif,
-        uc,
         bounds,
         row_end,
+        ..
     } = partial;
     let n_faces = plan.faces.len();
     for &f in &plan.links[bounds..row_end] {
@@ -453,16 +437,13 @@ pub(crate) fn boundary_sums(
             q_in += q;
             adv += q * end[b];
         }
-        if face.diffusive > 0.0 {
-            dif += coefficient(face.diffusive) * (start[b] - uc);
-        }
     }
     // The out-flows carry the in-flows and the cell's volume source, read as the flows are.
     let q_out = match plan.source.get(c) {
         Some(&source) => q_in + coefficient(source),
         None => q_in,
     };
-    Sums { q_out, adv, dif }
+    Sums { q_out, adv }
 }
 
 /// Calls `each` with each segment of the rows of the well `w`'s ball ([`crate::wells::segments`])
@@ -570,15 +551,14 @@ pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::Ball
 }
 
 /// The new value in double of a cell of the value `uc` and the storage `storage` after the step
-/// `h` with the sums `s`: `uc + h (adv + dif - q_out uc) / (S + h q_out)`, 0 below 0.
+/// `h` with the sums `s`: `uc + h (adv - q_out uc) / (S + h q_out)`, 0 below 0.
 pub(crate) fn new_value(uc: f64, storage: f64, s: Sums, h: f64) -> f64 {
-    let value = uc + h * (s.adv + s.dif - s.q_out * uc) / (storage + h * s.q_out);
-    // Within the diffusion bound the new value is a convex combination of values at least
-    // 0, scaled by `(S + h q_in) / (S + h q_out) > 0` where the cell has a source
-    // ([`TransportPlan::with_step`] keeps the denominator above 0), which only the rounding
-    // of a value of exactly 0 takes below it, by a few ulp of the cell's value (a sum of many
-    // terms up to 5 to 8): the floor removes that rounding, and a value further below or NaN
-    // is a step above the bound or a broken plan, not to pass silently.
+    let value = uc + h * (s.adv - s.q_out * uc) / (storage + h * s.q_out);
+    // The new value is a convex combination of values at least 0, scaled by `(S + h q_in) /
+    // (S + h q_out) > 0` where the cell has a source ([`TransportPlan::with_step`] keeps the
+    // denominator above 0), which only the rounding of a value of exactly 0 takes below it, by
+    // a few ulp of the cell's value (a sum of many terms up to 5 to 8): the floor removes that
+    // rounding, and a value further below or NaN is a broken plan, not to pass silently.
     debug_assert!(
         value >= -8.0 * f64::EPSILON * uc,
         "the new value {value} from {uc} is below 0 beyond rounding"
@@ -615,16 +595,15 @@ impl Visit for Every {
 
 /// Sweeps the cells of `plan` in the wavefronts `fronts`, one after the other, from the values
 /// `u` at the step's start, writing each new value to `next`: the step of `h` s with the
-/// boundaries' inflow `start` and `end` at its start and its end, the links' sums from `sums`, of
-/// the cells `visit` takes as due. The cells of a wavefront run in blocks of [`CELLS_PER_TASK`]
-/// on the threads of the rayon pool it is called in.
+/// boundaries' inflow `end` at its end, the links' sums from `sums`, of the cells `visit` takes as
+/// due. The cells of a wavefront run in blocks of [`CELLS_PER_TASK`] on the threads of the rayon
+/// pool it is called in.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sweep_fronts<'a, V: Visit>(
     plan: &TransportPlan,
     u: &[f64],
     next: &[AtomicU64],
     h: f64,
-    start: &[f64],
     end: &[f64],
     sums: &impl LinkSums,
     visit: &V,
@@ -685,7 +664,7 @@ pub(crate) fn sweep_fronts<'a, V: Visit>(
                     continue;
                 }
                 let c = c as usize;
-                let s = boundary_sums(plan, c, &coefficient, start, end, partial);
+                let s = boundary_sums(plan, c, &coefficient, end, partial);
                 let value = new_value(partial.uc, plan.storage[c], s, h).to_bits();
                 // A cell's new value is written by the one thread computing it.
                 if V::TRACKS && next[c].load(Ordering::Relaxed) != value {
@@ -746,17 +725,12 @@ pub(crate) fn balls_after(
 }
 
 /// Books the step of `h` s of the boundary face `face` into its sums over the steps `inflow` and
-/// `outflow`, with the values `u` at the step's start, the new values `new` and the boundaries'
-/// inflow `start` and `end` at the step's start and end: blood entering carries `h q c_in(t +
-/// h)` in, blood leaving `h |q| u_c'` out, and the diffusion `h D (c_in(t) - u_c)` counts as
-/// inflow where it is positive, as outflow where it is negative.
-#[allow(clippy::too_many_arguments)]
+/// `outflow`, with the new values `new` and the boundaries' inflow `end` at the step's end: blood
+/// entering carries `h q c_in(t + h)` in, blood leaving `h |q| u_c'` out.
 pub(crate) fn book_face(
     face: &BoundaryFace,
-    u: &[f64],
     new: impl Fn(usize) -> f64,
     h: f64,
-    start: &[f64],
     end: &[f64],
     inflow: &mut Neumaier,
     outflow: &mut Neumaier,
@@ -766,14 +740,6 @@ pub(crate) fn book_face(
         inflow.add(h * (face.flow * end[b]));
     } else if face.flow < 0.0 {
         outflow.add(h * (-face.flow * new(c)));
-    }
-    if face.diffusive > 0.0 {
-        let amount = h * (face.diffusive * (start[b] - u[c]));
-        if amount >= 0.0 {
-            inflow.add(amount);
-        } else {
-            outflow.add(-amount);
-        }
     }
 }
 
@@ -864,22 +830,20 @@ impl Sweep {
     /// the draining trees' nodes; else the plan's one chain ([`TransportPlan::order`]), the links
     /// on it. The two give the same bits.
     pub(crate) fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) {
-        let inflow_at =
-            |t: f64| -> Vec<f64> { plan.boundaries.iter().map(|b| b.inflow.at(t)).collect() };
-        let (start, end) = (inflow_at(t), inflow_at(t + h));
+        let end: Vec<f64> = plan.boundaries.iter().map(|b| b.inflow.at(t + h)).collect();
         let (u, next) = (&self.u, &self.next);
         match plan.trees_apart().filter(|_| self.apart) {
             Some(order) => {
                 let fronts = |r| order.fronts(r);
                 let inflow = fronts(order.inflow_fronts());
-                sweep_fronts(plan, u, next, h, &start, &end, &Whole, &Every, inflow);
+                sweep_fronts(plan, u, next, h, &end, &Whole, &Every, inflow);
                 links_before(plan, next, |_| true, &mut self.links);
                 let summed = Summed {
                     links: &self.links,
                     balls: &self.balls,
                 };
                 let tissue = fronts(order.tissue_fronts());
-                sweep_fronts(plan, u, next, h, &start, &end, &summed, &Every, tissue);
+                sweep_fronts(plan, u, next, h, &end, &summed, &Every, tissue);
                 let draining = &self.draining;
                 balls_after(plan, next, |w| draining[w], &mut self.balls);
                 let summed = Summed {
@@ -887,15 +851,15 @@ impl Sweep {
                     balls: &self.balls,
                 };
                 let draining = fronts(order.draining_fronts());
-                sweep_fronts(plan, u, next, h, &start, &end, &summed, &Every, draining);
+                sweep_fronts(plan, u, next, h, &end, &summed, &Every, draining);
             }
             None => {
                 let order = &plan.order;
                 let fronts = (0..order.depth()).map(|d| order.wavefront(d));
-                sweep_fronts(plan, u, next, h, &start, &end, &Whole, &Every, fronts);
+                sweep_fronts(plan, u, next, h, &end, &Whole, &Every, fronts);
             }
         }
-        self.book(plan, h, &start, &end);
+        self.book(plan, h, &end);
     }
 
     /// Whether the sweep takes the trees apart from the tissue ([`Sweep::apart`]).
@@ -904,18 +868,18 @@ impl Sweep {
     }
 
     /// The amounts of the step of `h` s that ended the sweep: each boundary face's, with the
-    /// boundaries' inflow at the step's `start` and `end`, and the compensation's `sum_c h d_c
-    /// u_c'` of each brick of the grid and each chunk of the nodes merged into its sum over the
-    /// steps; then the new values become the cells'.
-    fn book(&mut self, plan: &TransportPlan, h: f64, start: &[f64], end: &[f64]) {
-        let (u, next) = (&self.u, &self.next);
+    /// boundaries' inflow at the step's `end`, and the compensation's `sum_c h d_c u_c'` of each
+    /// brick of the grid and each chunk of the nodes merged into its sum over the steps; then
+    /// the new values become the cells'.
+    fn book(&mut self, plan: &TransportPlan, h: f64, end: &[f64]) {
+        let next = &self.next;
         let new = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
         (plan.boundary_faces.par_chunks(BLOCK))
             .zip(self.inflow.par_chunks_mut(BLOCK))
             .zip(self.outflow.par_chunks_mut(BLOCK))
             .for_each(|((faces, inflow), outflow)| {
                 for ((face, i), o) in faces.iter().zip(inflow).zip(outflow) {
-                    book_face(face, u, new, h, start, end, i, o);
+                    book_face(face, new, h, end, i, o);
                 }
             });
         let (bricks, chunks) = self.continuity.split_at_mut(grid_bricks(plan));

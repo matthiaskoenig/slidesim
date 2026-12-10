@@ -361,8 +361,17 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 );
             }
             for t in &summary.transport {
-                let bound = match t.bound_dt {
-                    Some(bound) => format!("diffusion bound {bound:.3e} s"),
+                let diffusion = match &t.diffusion {
+                    Some(d) => format!(
+                        "diffusion number {:.3e}, {} iterations at most, {:.1} mean ({})",
+                        d.kappa,
+                        d.iterations_max,
+                        d.iterations_mean,
+                        match d.preconditioner {
+                            contracts::VoxelPreconditioner::Jacobi => "jacobi",
+                            contracts::VoxelPreconditioner::VCycle => "v-cycle",
+                        }
+                    ),
                     None => "nothing diffuses".to_string(),
                 };
                 let links = way(t.well_links);
@@ -371,7 +380,7 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     contracts::VoxelSweepOrder::Chain => " in one chain",
                 };
                 println!(
-                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}{order}{links}, \
+                    "transport of {}: {} steps of {:.3e} s ({diffusion}), sweep depth {}{order}{links}, \
                      Courant number {:.3e}, balance residual {:.3e}",
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );

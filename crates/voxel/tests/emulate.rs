@@ -149,14 +149,15 @@ fn the_passes_counted_where_values_differ_are_those_of_the_full_passes() {
             let mut state = whole.initial();
             for k in 0..4 {
                 let t = k as f64 * DT;
-                let (next, _) = whole.step(&state, t, DT).unwrap();
+                // The passes count the sweep's, which the one-card sweep's values decide.
+                let (swept, _) = whole.sweep(&state, t, DT).unwrap();
                 for (i, sweep) in sweeps.iter().enumerate() {
                     let (_, full) = sweep.step(&state, t, DT).unwrap();
-                    let counted = sweep.passes(&mut scratch, &state, &next, t, DT).unwrap();
+                    let counted = sweep.passes(&mut scratch, &state, &swept, t, DT).unwrap();
                     assert_eq!(counted, full, "{precision:?}: partition {i}, step {k}");
                     assert!(full.passes > 1, "{precision:?}: partition {i}, step {k}");
                 }
-                state = next;
+                state = whole.step(&state, t, DT).unwrap().0;
             }
         }
     });

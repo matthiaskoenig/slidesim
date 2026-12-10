@@ -4,18 +4,20 @@
 //! through A, P and V, or the bile's flow through B ([`TransportPlan::new`]).
 //!
 //! The scheme is first-order upwind backward Euler in flux form over the faces of each cell `c`
-//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f u_up' - dt
-//! q_out u_c' + dt sum_f D_f (u_nb - u_c)` with `q_out = sum_in Q_f + Q_c`, the blood entering at
-//! a boundary at its inflow concentration at the step's end. The cell's volume source `Q_c`
-//! ([`TransportPlan::source`], 0 without one) is agent-free water its out-flows carry beyond its
-//! in-flows: the bile's secretion, which dilutes it, or the blood's loss of that water, which
-//! concentrates it. Each face's flux is taken from one cell and added to the other, so the amount
+//! with its storage `S_c` ([`TransportPlan`]), split per step into the advection and the
+//! diffusion. The advection `S_c (u_c' - u_c) = dt sum_in Q_f u_up' - dt q_out u_c'` with `q_out =
+//! sum_in Q_f + Q_c`, the blood entering at a boundary at its inflow concentration at the step's
+//! end, is solved exactly by one sweep; the diffusion `S_c (u_c'' - u_c') = dt sum_f D_f (w_f -
+//! u_c'')` over the tissue cells after it by the conjugate gradient ([`Diffusion`]). The cell's
+//! volume source `Q_c` ([`TransportPlan::source`], 0 without one) is agent-free water its
+//! out-flows carry beyond its in-flows: the bile's secretion, which dilutes it, or the blood's
+//! loss of that water, which concentrates it. Each face's flux is taken from one cell and added to the other, so the amount
 //! changes only through the boundary. The advection is implicit and solved exactly by one sweep
 //! over the wavefronts of the plan's order ([`SweepOrder`]), each cell after the cells upwind of
-//! it: it takes any step. The diffusion is explicit and bounds the step
-//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative, and without
-//! sources none leaves the range of the initial and the inflow values. A sink its cell's in-flow
-//! cannot carry bounds the step too ([`TransportPlan::with_step`]).
+//! it: it takes any step, and so does the implicit diffusion, whose two-point fluxes keep every
+//! concentration at least 0 and, without sources, within the range of the initial and the inflow
+//! values. Only a sink its cell's in-flow cannot carry bounds the step
+//! ([`TransportPlan::with_step`]).
 //!
 //! The perfusion's flows carry the source per cell only to its residual: a cell's net outflow
 //! less its source, its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but
@@ -35,9 +37,8 @@
 //! On the CPU the plan is built on the host ([`TransportPlan`]), per field. On a CUDA device the
 //! plan's flows, the order of its sweep and its rows are built on the device once, from the
 //! perfusion's pressures and conductances left there ([`DeviceFlows`]), and shared by the
-//! fields; each field's storages, diffusive conductances and step bound are computed on the
-//! device too ([`Transport::on_device`]). Its flows, its order and its residuals are the host
-//! plan's bits.
+//! fields; each field's storages and diffusive conductances are computed on the device too
+//! ([`Transport::on_device`]). Its flows, its order and its residuals are the host plan's bits.
 //!
 //! At an output time the levels of the field's multiscale image ([`Transport::field_levels`]) are
 //! made on the CPU from its concentrations, or on a CUDA device by a kernel queued after the
@@ -45,6 +46,7 @@
 //! the sweep steps on.
 
 pub(crate) mod device_plan;
+pub mod diffusion;
 pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod parts;
@@ -72,11 +74,16 @@ use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
+pub use diffusion::{
+    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, Diffusion,
+    DiffusionStats, DiffusionTally, KAPPA_VCYCLE, Preconditioner,
+};
 pub use order::{OrderTimes, SweepOrder, TreesApart};
-pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
+pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};
 
 use device_plan::FlowsIn;
-use plan::{NO_VOXEL, NONE, TissueCoefficients};
+use diffusion::DiffusionSteps;
+use plan::{NONE, TissueCoefficients};
 
 /// The amounts of the field in the two compartments its phase carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -226,25 +233,29 @@ impl CpuState {
         }
     }
 
-    /// One step of `plan` of `h` s from `t` on the threads of `pool`. A partitioned step runs its
-    /// ranks on threads of their own, which install their sweeps into `pool`; it runs on the
-    /// caller's thread, since a worker of `pool` waiting for the ranks would leave them one
-    /// thread fewer, none on a pool of one.
+    /// One step of `plan` of `h` s from `t` on the threads of `pool`: the sweep, then the
+    /// diffusion `diffusion` (none where the field does not diffuse) on the whole grid. A
+    /// partitioned sweep runs its ranks on threads of their own, which install their sweeps into
+    /// `pool`; it runs on the caller's thread, since a worker of `pool` waiting for the ranks
+    /// would leave them one thread fewer, none on a pool of one.
     ///
-    /// Errors: those of a partitioned step ([`pass_loop::step_on_rank`]).
+    /// Errors: those of a partitioned step ([`pass_loop::step_on_rank`]) and of the diffusion
+    /// ([`Diffusion::step`]).
     fn step(
         &mut self,
         pool: &ThreadPool,
         plan: &TransportPlan,
+        diffusion: Option<&mut DiffusionSteps>,
         t: f64,
         h: f64,
     ) -> Result<(), VoxelError> {
         match self {
-            CpuState::Whole(sweep) => {
-                pool.install(|| sweep.step(plan, t, h));
-                Ok(())
-            }
-            CpuState::Parts(parts) => parts.step(t, h),
+            CpuState::Whole(sweep) => pool.install(|| sweep.step(plan, t, h)),
+            CpuState::Parts(parts) => parts.step(t, h)?,
+        }
+        match diffusion {
+            Some(diffusion) => pool.install(|| diffusion.step(plan, self.u_mut(), t, h)),
+            None => Ok(()),
         }
     }
 
@@ -301,6 +312,8 @@ enum Backend {
         /// The finite volumes and the step, shared with the cells coupled to the transport
         /// ([`crate::cells::Cells`]).
         plan: Arc<TransportPlan>,
+        /// The implicit diffusion after each sweep, `None` where the field does not diffuse.
+        diffusion: Option<Box<DiffusionSteps>>,
     },
     /// A CUDA device, in the precision of its flows.
     Cuda {
@@ -311,9 +324,9 @@ enum Backend {
     },
 }
 
-/// A transport of a field, advanced in steps of its step, each one sweep: on the CPU over its
-/// [`TransportPlan`] ([`Transport::new`]), on a CUDA device over the flows built there
-/// ([`Transport::on_device`]).
+/// A transport of a field, advanced in steps of its step, each one sweep and the implicit
+/// diffusion after it: on the CPU over its [`TransportPlan`] ([`Transport::new`]), on a CUDA
+/// device over the flows built there ([`Transport::on_device`]).
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
 /// number of threads. On a CUDA device they are in the precision of the flows, `float` or
@@ -328,8 +341,6 @@ pub struct Transport {
     field: String,
     /// The step in s.
     dt: f64,
-    /// The diffusion bound in s ([`TransportPlan::bound_dt`]).
-    bound: f64,
     /// The wavefronts of the sweep.
     depth: usize,
     /// The Courant number of the step, from a CUDA device; computed when asked on the CPU.
@@ -473,7 +484,8 @@ fn cpu_pool(plan: &TransportPlan, threads: usize) -> Result<ThreadPool, VoxelErr
 
 impl Transport {
     /// The transport of `plan` on the CPU at time 0 on a rayon pool of `threads` threads, every
-    /// cell at the field's initial concentration, in double precision: the reference.
+    /// cell at the field's initial concentration, in double precision: the reference. Each step
+    /// sweeps and then diffuses ([`Diffusion`] at the plan's step, built here).
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`])
     /// and 0 threads; [`VoxelError::Solver`] where the pool cannot be built.
@@ -484,7 +496,7 @@ impl Transport {
             None => sweep::Sweep::new(&plan),
         };
         let state = CpuState::Whole(Box::new(sweep));
-        Ok(Transport::on_cpu_with(Arc::new(plan), pool, state))
+        Transport::on_cpu_with(Arc::new(plan), pool, state)
     }
 
     /// [`Transport::new`] with the trees in one chain with the tissue ([`TransportPlan::order`],
@@ -498,7 +510,7 @@ impl Transport {
     ) -> Result<Transport, VoxelError> {
         let pool = cpu_pool(&plan, threads)?;
         let state = CpuState::Whole(Box::new(sweep::Sweep::new(&plan)));
-        Ok(Transport::on_cpu_with(Arc::new(plan), pool, state))
+        Transport::on_cpu_with(Arc::new(plan), pool, state)
     }
 
     /// The transport of `plan` on the CPU at time 0 as [`Transport::new`], its sweep cut into the
@@ -530,19 +542,23 @@ impl Transport {
         let plan = Arc::new(plan);
         let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool));
         let state = CpuState::Parts(Box::new(parts));
-        Ok(Transport::on_cpu_with(plan, pool, state))
+        Transport::on_cpu_with(plan, pool, state)
     }
 
-    /// The transport of `plan` on the CPU at time 0 with the pool `pool` and the state `state`.
+    /// The transport of `plan` on the CPU at time 0 with the pool `pool` and the state `state`,
+    /// and its diffusion in double precision.
+    ///
+    /// Errors: those of [`Diffusion::new`].
     fn on_cpu_with(
         plan: Arc<TransportPlan>,
         pool: impl Into<Arc<ThreadPool>>,
         state: CpuState,
-    ) -> Transport {
-        Transport {
+    ) -> Result<Transport, VoxelError> {
+        let pool = pool.into();
+        let diffusion = pool.install(|| DiffusionSteps::new(&plan, Precision::Double))?;
+        Ok(Transport {
             field: plan.field.clone(),
             dt: plan.dt,
-            bound: plan.bound,
             depth: match state.is_apart() {
                 true => plan.trees_apart().map_or(0, |a| a.order().depth()),
                 false => plan.order().depth(),
@@ -552,23 +568,24 @@ impl Transport {
             dims: plan.dims,
             boundaries: plan.boundaries.clone(),
             backend: Backend::Cpu {
-                pool: pool.into(),
+                pool,
                 state,
                 plan,
+                diffusion: diffusion.map(Box::new),
             },
             time: 0.0,
             steps: 0,
             longest: 0.0,
             checked: 0.0,
-        }
+        })
     }
 
     /// The transport of `field` through `problem` with `options` on the flows `flows` built on a
     /// CUDA device ([`DeviceFlows::build`]) at time 0, in steps of `dt` s, every cell at the
     /// field's initial concentration, in `precision`, the flows': the field's storages and
-    /// diffusive conductances computed on the device from the tissue fractions, its diffusion
-    /// bound and Courant number there as fixed-order extrema, its arrays checked against the
-    /// device's free memory before any is allocated ([`crate::cuda::memory::transport_bytes`]).
+    /// diffusive conductances computed on the device from the tissue fractions, its Courant
+    /// number there as a fixed-order extremum, its arrays checked against the device's free
+    /// memory before any is allocated ([`crate::cuda::memory::transport_bytes`]).
     /// A field that is not advected steps every cell in one launch, the flows unread.
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
@@ -577,8 +594,7 @@ impl Transport {
     /// the flows', flows of another problem, a step that is not finite and positive and a step
     /// at which a tissue cell's sink exceeds what its in-flow carries (the CPU's
     /// [`TransportPlan::with_step`], naming the voxel of the first such cell, its in-flow and its
-    /// source); [`VoxelError::Step`] for a step above the diffusion bound, naming the field, the
-    /// bound and the voxel of its worst cell ([`check_step`]); [`VoxelError::Memory`] where the
+    /// source); [`VoxelError::Memory`] where the
     /// transport does not fit the device beside its flows; [`VoxelError::Cuda`] where NVRTC or the
     /// driver fail.
     pub fn on_device(
@@ -610,7 +626,7 @@ impl Transport {
             )));
         }
         let dims = problem.grid.dims;
-        plan::step_within(&field.id, dt, f64::INFINITY, NO_VOXEL, dims)?;
+        plan::check_dt(&field.id, dt)?;
         let (advect, initial) = (field.advection, field.initial);
         let bounds = fixed_bounds(
             problem,
@@ -638,12 +654,7 @@ impl Transport {
                 &field.id,
             )?),
         };
-        let (bound, rate) = state.bounds();
-        if dt > bound {
-            // The host names the voxel of the worst cell, the bound its own.
-            check_step(problem, field, dt)?;
-            plan::step_within(&field.id, dt, bound, NO_VOXEL, dims)?;
-        }
+        let (_, rate) = state.bounds();
         if let Some((voxel, q_in, source)) = state.uncarried_sink(dt)? {
             return Err(plan::sink_error(dims, voxel, q_in, source, dt));
         }
@@ -659,7 +670,6 @@ impl Transport {
             },
             field: field.id.clone(),
             dt,
-            bound,
             depth,
             courant: dt * rate,
             cells,
@@ -711,8 +721,13 @@ impl Transport {
             each(t + h, *steps, wait)
         };
         match &mut self.backend {
-            Backend::Cpu { pool, state, plan } => steps_to(start, t_end, dt, |t, h| {
-                state.step(pool, plan, t, h)?;
+            Backend::Cpu {
+                pool,
+                state,
+                plan,
+                diffusion,
+            } => steps_to(start, t_end, dt, |t, h| {
+                state.step(pool, plan, diffusion.as_deref_mut(), t, h)?;
                 count(t, h, &|| Ok(()))
             })?,
             Backend::Cuda { state, .. } => steps_to(start, t_end, dt, |t, h| {
@@ -825,9 +840,14 @@ impl Transport {
         self.dt
     }
 
-    /// The diffusion bound in s ([`TransportPlan::bound_dt`]); infinite where nothing diffuses.
-    pub fn bound_dt(&self) -> f64 {
-        self.bound
+    /// The implicit diffusion of the steps so far on the CPU ([`DiffusionTally`]): its diffusion
+    /// number, its preconditioner and its iterations; `None` where the field does not diffuse
+    /// and on a CUDA device.
+    pub fn diffusion(&self) -> Option<DiffusionTally> {
+        match &self.backend {
+            Backend::Cpu { diffusion, .. } => diffusion.as_ref().map(|d| d.tally()),
+            Backend::Cuda { .. } => None,
+        }
     }
 
     /// The number of wavefronts of the sweep (one where the field is not advected, a single
@@ -897,9 +917,9 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, plan, pool } => {
-                Ok(pool.install(|| voxel_values(state.u(), plan)))
-            }
+            Backend::Cpu {
+                state, plan, pool, ..
+            } => Ok(pool.install(|| voxel_values(state.u(), plan))),
             Backend::Cuda { state, .. } => state.tissue(),
         }
     }
@@ -929,7 +949,9 @@ impl Transport {
             dims.len()
         );
         match &mut self.backend {
-            Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(
+            Backend::Cpu {
+                pool, state, plan, ..
+            } => Ok(PendingLevels::ready(
                 first,
                 pool.install(|| {
                     let values = voxel_values(state.u(), plan);
@@ -1017,7 +1039,9 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub fn amounts(&self) -> Result<Amounts, VoxelError> {
         let (tissue, lumen) = match &self.backend {
-            Backend::Cpu { pool, state, plan } => pool.install(|| sweep::amounts(plan, state.u())),
+            Backend::Cpu {
+                pool, state, plan, ..
+            } => pool.install(|| sweep::amounts(plan, state.u())),
             Backend::Cuda { state, .. } => state.amounts()?,
         };
         Ok(Amounts { tissue, lumen })
@@ -1176,7 +1200,9 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub(crate) fn sum_parts(&self) -> Result<SumParts, VoxelError> {
         match &self.backend {
-            Backend::Cpu { pool, state, plan } => Ok(SumParts {
+            Backend::Cpu {
+                pool, state, plan, ..
+            } => Ok(SumParts {
                 amounts: pool.install(|| sweep::amount_parts(plan, state.u())),
                 continuity: state.continuity_parts(),
             }),
@@ -1193,15 +1219,23 @@ impl Transport {
     /// bead links also diffuse towards the inflow concentration (a Dirichlet boundary, as the
     /// finite elements' beads); venous bead links do not (an outflow, the finite elements'
     /// natural condition), and roots do not. The sweep books a face's blood, entering at the
-    /// inflow concentration at the step's end or leaving at the cell's new value, and its
-    /// diffusion, from the values at the step's start, each by its own sign: a field diffusing
-    /// back into an arterial bead leaves through it.
+    /// inflow concentration at the step's end or leaving at the cell's new value; the diffusion
+    /// books a link's flux at the step's end ([`Diffusion`]) by its sign: a field diffusing back
+    /// into an arterial bead leaves through it.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {
         let (inflow, outflow, continuity) = match &self.backend {
-            Backend::Cpu { state, plan, .. } => {
-                let (inflow, outflow) = state.totals(plan);
+            Backend::Cpu {
+                state,
+                plan,
+                diffusion,
+                ..
+            } => {
+                let (mut inflow, mut outflow) = state.totals(plan);
+                if let Some(diffusion) = diffusion {
+                    diffusion.add_totals(&mut inflow, &mut outflow);
+                }
                 (
                     inflow,
                     outflow,

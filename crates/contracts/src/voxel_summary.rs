@@ -256,8 +256,8 @@ pub struct TagFlow {
     pub flow_um3_per_s: f64,
 }
 
-/// The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion
-/// bound, the steps it took, the depth of its sweep, its balance and its timings.
+/// The transport of one field of a voxel run, the implicit sweep and the implicit diffusion: its
+/// step, the steps it took, its diffusion, the depth of its sweep, its balance and its timings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelTransportSummary {
@@ -268,12 +268,11 @@ pub struct VoxelTransportSummary {
     /// The step in s, the study's `time.dt`. A step that ends past an output or a curve time is
     /// shortened to it; a rest of one to two steps before it takes two equal steps.
     pub dt: f64,
-    /// The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45
-    /// min S / sum D` over the cells, with a cell's blood volume `S` and the diffusive
-    /// conductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing
-    /// diffuses, no cell having a diffusive face (a grid of free voxels none of which touch):
-    /// then no bound holds the step.
-    pub bound_dt: Option<f64>,
+    /// The implicit diffusion of the field's steps: its diffusion number, its preconditioner and
+    /// the iterations of its conjugate gradient. `None` (`null`) where nothing diffuses (a
+    /// diffusion of 0, or no cell with a diffusive face), and on a CUDA device, whose diffusion
+    /// does not report it.
+    pub diffusion: Option<VoxelDiffusionSummary>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
     /// The depth of the sweep: the wavefronts of the order `order` names, each a set of cells
@@ -303,6 +302,35 @@ pub struct VoxelTransportSummary {
     pub residual: f64,
     /// The wall time of the transport of the field.
     pub timings: VoxelTransportTimings,
+}
+
+/// The implicit diffusion of a field's steps in a voxel run: one backward Euler step of the
+/// diffusion after each sweep, solved by the conjugate gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelDiffusionSummary {
+    /// The diffusion number of the step, `dt max D / S` over the cells with a cell's blood volume
+    /// `S` and the sum `D` of the diffusive conductances of its faces: how far a step spreads a
+    /// cell into its neighbours (about 1e-5 for the vessel sets at their step, hundreds in a
+    /// lobule at 5 um).
+    pub kappa: f64,
+    /// The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where
+    /// `kappa` is above 0.01, else the diagonal.
+    pub preconditioner: VoxelPreconditioner,
+    /// The most iterations of a step.
+    pub iterations_max: u32,
+    /// The mean iterations of a step.
+    pub iterations_mean: f64,
+}
+
+/// The preconditioner of a voxel run's implicit diffusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoxelPreconditioner {
+    /// The diagonal of the system.
+    Jacobi,
+    /// One V-cycle of the tissue multigrid.
+    VCycle,
 }
 
 /// The way the sweep of a voxel run on a CUDA device came by the well links of the trees mode,

@@ -10,9 +10,9 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::balance::{self, BeadFaces, root_flows};
-use super::multigrid::Multigrid;
 use super::tree::TreeSolver;
 use super::{BLOCK, PerfusionSolution, Tissue, Tolerances, sum_blocks};
+use crate::multigrid::Multigrid;
 use crate::wells::BallSum;
 use crate::{PerfusionProblem, VoxelError};
 
@@ -574,7 +574,7 @@ pub(crate) fn solve(
     let faces = BeadFaces::new(problem);
     let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &held(problem), &problem.root_pa)?;
-    let multigrid = Multigrid::of(problem, &system.tissue);
+    let multigrid = Multigrid::of_operator(&system.tissue.operator(problem));
     // Only the multigrid restricts the parts of the diagonal.
     system.tissue.held = Vec::new();
     system.tissue.well = Vec::new();

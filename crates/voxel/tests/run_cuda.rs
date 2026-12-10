@@ -253,11 +253,10 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
     assert_eq!(numbers(&dir.join("table")), bins_numbers, "the numbers");
 }
 
-/// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
-/// diffusion bound and sweep depth, the Courant number to 1e-6; a step above a field's diffusion
-/// bound is refused on the device as on the CPU, before the perfusion (no store).
+/// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps
+/// and sweep depth, the Courant number to 1e-6.
 #[test]
-fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound() {
+fn a_cuda_run_steps_with_time_dt_as_the_cpu() {
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("time-dt");
@@ -275,17 +274,13 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
     )
     .unwrap();
     let (g, c) = (&on_cuda.transport[0], &on_cpu.transport[0]);
-    let bound = g.bound_dt.expect("set 10 diffuses");
     eprintln!(
-        "{} steps of {} s, bound {bound:.4e} s, depth {}, Courant number {:.4e}",
+        "{} steps of {} s, depth {}, Courant number {:.4e}",
         g.steps, g.dt, g.depth, g.courant
     );
     let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(g.dt, value["time"]["dt"].as_f64().unwrap());
-    assert_eq!(
-        (g.dt, g.steps, g.bound_dt, g.depth),
-        (c.dt, c.steps, c.bound_dt, c.depth)
-    );
+    assert_eq!((g.dt, g.steps, g.depth), (c.dt, c.steps, c.depth));
     // The well links named on the device alone, the sweep's and the perfusion's solve's.
     let table = Some(VoxelWellLinks::Table);
     assert_eq!((g.well_links, c.well_links), (table, None));
@@ -302,20 +297,6 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         c.courant
     );
     assert!(g.residual <= 1e-6, "{:e}", g.residual);
-
-    let mut long = value.clone();
-    long["time"]["dt"] = Value::from(1.01 * bound);
-    let long_path = dir.join("long.study.json");
-    std::fs::write(&long_path, long.to_string()).unwrap();
-    let out = dir.join("long");
-    let error = run(
-        &long_path,
-        &out,
-        &RunOptions::new(DeviceChoice::Cuda, Some(1)),
-    )
-    .unwrap_err();
-    assert!(matches!(error, VoxelError::Step { .. }), "{error}");
-    assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
 }
 
 /// The lines the run logs at the info level and above, its progress on stderr in the CLI.

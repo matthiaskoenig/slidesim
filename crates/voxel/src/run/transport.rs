@@ -10,15 +10,18 @@ use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
 use crate::perfusion::PerfusionSolution;
 use crate::store::Total;
-use crate::transport::{PlanSizes, Transport, TransportPlan, check_sizes, check_step};
+use crate::transport::plan::{check_dt, field_coefficients};
+use crate::transport::{PlanSizes, Transport, TransportPlan, check_sizes};
 use crate::{PerfusionProblem, VoxelError};
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
-/// the bile phase the bile's `bile`, that the step `dt` s (the study's `time.dt`) is within the
-/// diffusion bound of every field of `fields`, each on the problem of its phase ([`check_step`]):
-/// a step too long for any field is refused before the first field steps.
+/// the bile phase the bile's `bile`, that the voxel transport takes every field of `fields`, each
+/// on the problem of its phase, at the step `dt` s (the study's `time.dt`): a field the transport
+/// does not take, or a step that is not finite and positive, is refused before the first field
+/// steps. The implicit diffusion takes any step.
 ///
-/// Errors: those of [`check_step`], of the first field refused.
+/// Errors: [`VoxelError::Contract`] for the first field refused ([`contracts::voxel_field`], a
+/// field of another phase than its problem's) and a step that is not finite and positive.
 ///
 /// # Panics
 ///
@@ -37,7 +40,8 @@ pub(super) fn check_steps(
                 bile.expect("check_voxels refuses a field of the bile phase without bile")
             }
         };
-        check_step(of_phase, field, dt)?;
+        field_coefficients(of_phase, field)?;
+        check_dt(&field.id, dt)?;
     }
     Ok(())
 }

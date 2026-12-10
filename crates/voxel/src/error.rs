@@ -84,24 +84,22 @@ pub enum VoxelError {
         /// The pressure of `down` in Pa.
         down_pa: f64,
     },
-    /// The step of a field's transport is above its diffusion bound, the step at which the
-    /// explicit diffusion of the worst cell stays stable
-    /// ([`crate::transport::TransportPlan::bound_dt`]). A run steps with the study's `time.dt`
-    /// and checks it against every field's bound before the perfusion is solved
-    /// ([`crate::transport::check_step`]).
+    /// The implicit diffusion of a field's step did not reach its tolerance: the conjugate
+    /// gradient stopped after its most iterations
+    /// ([`crate::transport::DIFFUSION_MAX_ITERATIONS`]) or broke down, its residual relative to
+    /// its right-hand side still above the tolerance of the precision
+    /// ([`crate::transport::DIFFUSION_RTOL_DOUBLE`], [`crate::transport::DIFFUSION_RTOL_SINGLE`]).
     #[error(
-        "the transport step {dt} s of field '{field}' is above its diffusion bound {bound} s \
-         (0.45 S / sum D at voxel {voxel:?}); a run steps with time.dt"
+        "the implicit diffusion of field '{field}' did not converge: residual {residual:e} of the \
+         right-hand side after {iterations} iterations"
     )]
-    Step {
+    Diffusion {
         /// The id of the field.
         field: String,
-        /// The step in s.
-        dt: f64,
-        /// The diffusion bound in s.
-        bound: f64,
-        /// The voxel of the worst cell along x, y and z.
-        voxel: [usize; 3],
+        /// The iterations taken.
+        iterations: u32,
+        /// The residual `||b - A x|| / ||b||` it stopped at.
+        residual: f64,
     },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.

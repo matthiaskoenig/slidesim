@@ -8,8 +8,9 @@
 //!
 //! ```text
 //! begin: each block's halo gets its neighbours' u^n (in-card by copy, across cards by swap),
-//!        which is the diffusion's halo and the first guess of the cut inflows; the received
-//!        ball segment sums start at the previous step's final ones (0 at the first step)
+//!        the first guess of the cut inflows (the diffusion follows the sweep, on the whole
+//!        grid); the received ball segment sums start at the previous step's final ones (0 at
+//!        the first step)
 //! loop pass = 1, 2, ..:
 //!     sweep every block whose received values changed (all in pass 1), reading local upwind
 //!         cells' new values, remote ones from what it received, nodes from all segment sums

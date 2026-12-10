@@ -43,7 +43,6 @@ use super::balance::{self, BeadFaces};
 use super::cpu::{
     self, Convergence, MAX_ITERATIONS, Nodes, Pair, STAGNATION_FACTOR, STAGNATION_WINDOW,
 };
-use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, FaceTerms, PerfusionSolution, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
@@ -59,6 +58,7 @@ use crate::cuda::{
     COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
     linear,
 };
+use crate::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use crate::partition::{Slab, one_card_slab};
 use crate::reduce::{LANES, brick_count};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
@@ -1822,7 +1822,7 @@ fn half_sweep(
 }
 
 /// The V-cycle of the first of `levels`, level `l` of the multigrid, on its right-hand side from
-/// its iterate, the coarser levels below it: the CPU's ([`super::multigrid::Multigrid`]). `fine`
+/// its iterate, the coarser levels below it: the CPU's ([`crate::multigrid::Multigrid`]). `fine`
 /// is the finest level of the operator and `coarse` holds the coefficients of the coarse levels;
 /// a value of a level takes `size` bytes.
 fn cycle(

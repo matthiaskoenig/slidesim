@@ -276,11 +276,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
         for k in 0..steps {
             let t = k as f64 * dt;
             let measured = t < args.dense || k % args.every == 0 || args.steps.contains(&k);
-            let (next, _) = whole.step(&state, t, dt).map_err(error)?;
             if measured {
+                // The passes count the sweep's, which the one-card sweep's values decide.
+                let (swept, _) = whole.sweep(&state, t, dt).map_err(error)?;
                 let counted: Vec<Result<StepPasses, VoxelError>> = (sweeps.par_iter())
                     .zip(scratches.par_iter_mut())
-                    .map(|(sweep, scratch)| sweep.passes(scratch, &state, &next, t, dt))
+                    .map(|(sweep, scratch)| sweep.passes(scratch, &state, &swept, t, dt))
                     .collect();
                 for ((p, passes), record) in partitions.iter().zip(counted).zip(&mut records) {
                     let passes = passes.map_err(error)?;
@@ -303,7 +304,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     }
                 }
             }
-            state = next;
+            state = whole.step(&state, t, dt).map_err(error)?.0;
             if (k + 1) % 100 == 0 {
                 eprintln!(
                     "step {} of {steps}, {:.0} s",
