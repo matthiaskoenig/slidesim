@@ -97,9 +97,10 @@ struct Walk {
     const u32* node_slots;         // per node: its slot
     const float* gw;               // per well in single: its ball's `G / W` in float
     const WalkBall* balls;         // per entry of the bins in single: its ball (wells.cuh)
+    float inner2, outer2;          // in single the squared distances of `walk_inside`
     Wells wells;                   // the wells' balls, rows, sample counts and bins
 };
-static_assert(sizeof(Walk) == 6 * 8 + 72, "the Rust WalkArg");
+static_assert(sizeof(Walk) == 7 * 8 + 72, "the Rust WalkArg");
 
 // The arrays of a sweep and its constants, the same for every launch: the Rust
 // `transport::gpu::ArraysArg`, field for field, every field 8 bytes (the grid's dims two).
@@ -825,7 +826,8 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
-            inside[q] = at + q < end ? walk_inside(wells, b[q], i, j, k) : 0u;
+            inside[q] =
+                at + q < end ? walk_inside(wells, b[q], i, j, k, wk.inner2, wk.outer2) : 0u;
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {

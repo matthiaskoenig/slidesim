@@ -38,7 +38,7 @@ const ALL: u64 = u64::MAX >> (64 - SAMPLES);
 
 /// The distance from a voxel's centre to its farthest samples, over the voxel edge:
 /// `sqrt(3) (1 - 1/SAMPLES_PER_AXIS) / 2`.
-const REACH_OVER_VOXEL: f64 = 0.75 * 0.866_025_403_784_438_6;
+pub(crate) const REACH_OVER_VOXEL: f64 = 0.75 * 0.866_025_403_784_438_6;
 
 /// The margin, over the voxel edge, by which a voxel's centre must lie farther than its samples
 /// reach outside or inside a capsule for the voxel to be decided without its samples: far above
