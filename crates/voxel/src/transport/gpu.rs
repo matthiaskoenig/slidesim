@@ -900,7 +900,7 @@ impl<R: Real> Sweep<R> {
         let stream = device.stream();
         let f = &sweep.flows;
         let w = f.wells.as_ref();
-        let walked = w.map(|w| &w.links);
+        let found = w.map(|w| &w.links);
         let b = sweep.balls.as_ref();
         sweep.arrays = ArraysArg {
             cells: cells as u64,
@@ -916,7 +916,7 @@ impl<R: Real> Sweep<R> {
             voxel_slot: address(&f.voxel_slots, stream),
             dims: [dims[0] as u32, dims[1] as u32, dims[2] as u32, 0],
             bead_links: f.bead_links.as_ref().map_or(0, |b| address(b, stream)),
-            walk: walked.map_or(0, |w| address(&w.walk, stream)),
+            walk: found.map_or(0, |w| address(&w.walk, stream)),
             flow: address(&f.flow, stream),
             diffusive: address(&sweep.diffusive, stream),
             amount: if single {

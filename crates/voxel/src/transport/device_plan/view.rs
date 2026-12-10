@@ -4,7 +4,7 @@
 use contracts::Precision;
 
 use super::{
-    BALL, DeviceFlows, FACES, Flows, FlowsIn, NODE, SLOT_BEADS, WalkedLinks, download, slot_tissue,
+    BALL, DeviceFlows, FACES, Flows, FlowsIn, FoundLinks, NODE, SLOT_BEADS, download, slot_tissue,
 };
 use crate::VoxelError;
 use crate::cuda::Real;
@@ -120,7 +120,7 @@ struct LinksView {
 }
 
 impl<R: Real> Flows<R> {
-    /// The well links of the flows found with `walked` (of `wells` wells) as the sweep finds
+    /// The well links of the flows found with `found` (of `wells` wells) as the sweep finds
     /// them: each tissue cell's from the compact table by slot (the flows', or one made for the
     /// readback where the sweep walks the bins, [`Flows::walked_table`]), each flow from the
     /// pressures and the ball as the sweep's kernels compute it (in double `g (p_n - p_v)`, in
@@ -129,27 +129,27 @@ impl<R: Real> Flows<R> {
     /// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
     fn well_links(
         &self,
-        walked: &WalkedLinks,
+        found: &FoundLinks,
         wells: usize,
         word: &[u32],
         voxel: &[u32],
     ) -> Result<LinksView, VoxelError> {
         let d = &self.device;
         let what = "the well links from the device";
-        let made = self.walked_table(walked, wells, word)?;
-        let table = made.as_ref().or(walked.table.as_ref()).ok_or_else(|| {
+        let made = self.walked_table(found, wells, word)?;
+        let table = made.as_ref().or(found.table.as_ref()).ok_or_else(|| {
             VoxelError::Cuda("the flows' well links have no compact table to read".into())
         })?;
         let c = self.cells;
         let start = download(d, &table.start, 0..c + 1, what)?;
         let entry = download(d, &table.entry, 0..start[c] as usize, what)?;
         let voxels = self.sizes.voxels as usize;
-        let pressure = download(d, &walked.pressure, 0..voxels, what)?;
-        let well_p = download(d, &walked.well_p, 0..wells, what)?;
-        let balls = walked.wells.balls(d)?;
+        let pressure = download(d, &found.pressure, 0..voxels, what)?;
+        let well_p = download(d, &found.well_p, 0..wells, what)?;
+        let balls = found.wells.balls(d)?;
         let single = R::PRECISION == Precision::Single;
         let gw = match single {
-            true => download(d, &walked.gw, 0..wells, what)?,
+            true => download(d, &found.gw, 0..wells, what)?,
             false => Vec::new(),
         };
         // A pressure as the walk holds it in single precision: its pair of floats in its word.

@@ -504,17 +504,17 @@ pub(crate) struct Flows<R: Real> {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct WalkArg {
-    /// The pressure of each voxel ([`WalkedLinks::pressure`]).
+    /// The pressure of each voxel ([`FoundLinks::pressure`]).
     p: u64,
-    /// In double the samples in the lumen of each voxel ([`WalkedLinks::lumen`]), else 0.
+    /// In double the samples in the lumen of each voxel ([`FoundLinks::lumen`]), else 0.
     lumen: u64,
-    /// The pressure of each well's node ([`WalkedLinks::well_p`]).
+    /// The pressure of each well's node ([`FoundLinks::well_p`]).
     well_p: u64,
     /// The slot of each node ([`Flows::node_slots`]).
     node_slots: u64,
-    /// In single precision each ball's `G / W` as a float ([`WalkedLinks::gw`]), else 0.
+    /// In single precision each ball's `G / W` as a float ([`FoundLinks::gw`]), else 0.
     gw: u64,
-    /// In single precision the balls of the bins' entries ([`WalkedLinks::balls`]), else 0.
+    /// In single precision the balls of the bins' entries ([`FoundLinks::balls`]), else 0.
     balls: u64,
     /// The starts of the compact table of the well links ([`CompactLinks::start`]), else 0 (the
     /// bins walked).
@@ -522,7 +522,7 @@ pub(crate) struct WalkArg {
     /// The entry of each link of the compact table ([`CompactLinks::entry`]), else 0.
     link_entry: u64,
     /// In single precision with the compact table each well's ball as the sweep reads it
-    /// ([`WalkedLinks::table_balls`]), else 0.
+    /// ([`FoundLinks::table_balls`]), else 0.
     table_balls: u64,
     /// In single precision the squared distances in voxels from a ball's centre within which
     /// every sample of a voxel lies inside the ball, and beyond which none ([`walk_reach`]).
@@ -664,12 +664,12 @@ unsafe impl DeviceRepr for WalkArg {}
 unsafe impl cudarc::driver::ValidAsZeroBits for WalkArg {}
 
 /// What the sweep finds the well links with at each use, from their compact table
-/// ([`WalkedLinks::table`]) or walking the bins of the wells' balls, the same links in the same
+/// ([`FoundLinks::table`]) or walking the bins of the wells' balls, the same links in the same
 /// order: a link's flow `g (p_n - p_v)` from its node's and its voxel's pressures and its
 /// conductance, which follows from the ball and the voxel's tissue fraction, the host plan's bits.
 /// In double in double, rounded to `REAL` once; in single in float (`wells.cuh`'s
 /// `link_flow_single`), the pressures held as pairs of floats and each ball's `G / W` as a float.
-pub(crate) struct WalkedLinks {
+pub(crate) struct FoundLinks {
     /// The wells' balls, rows, sample counts and bins.
     pub(crate) wells: DeviceWells,
     /// In double the samples in the lumen of each voxel, of which its tissue fraction follows,
@@ -701,7 +701,7 @@ pub(crate) struct WalkedLinks {
 /// and tasks.
 pub(crate) struct FlowWells {
     /// What the sweep finds the links with: their compact table, or the bins of the balls.
-    pub(crate) links: Box<WalkedLinks>,
+    pub(crate) links: Box<FoundLinks>,
     /// The rows of each well's box ([`crate::Wells::box_rows`]), its own: 32-bit.
     pub(crate) rows: Buffer<u32>,
     /// Where each node's wells start, and the end of the last.
@@ -1989,7 +1989,7 @@ impl<R: Real> Flows<R> {
             nz: a.nz,
             ..PlanArg::default()
         };
-        let walked = match device_wells {
+        let found = match device_wells {
             Some(wells) => {
                 let gw = if single {
                     let gw: Vec<f32> = (problem.wells.wells().iter())
@@ -2026,7 +2026,7 @@ impl<R: Real> Flows<R> {
                     }
                     false => lumen,
                 };
-                Some(WalkedLinks {
+                Some(FoundLinks {
                     wells,
                     lumen,
                     well_p,
@@ -2073,22 +2073,22 @@ impl<R: Real> Flows<R> {
         let (wavefronts, tasks) =
             wavefronts(problem, &order.offsets, &balls, &order.node_slot, !single);
         let task_count = tasks.len() as u64;
-        let link_of = match walked {
-            Some(mut walked) => {
+        let link_of = match found {
+            Some(mut found) => {
                 let walk = WalkArg {
-                    p: address(&walked.pressure, s),
-                    lumen: if single { 0 } else { address(&walked.lumen, s) },
-                    well_p: address(&walked.well_p, s),
+                    p: address(&found.pressure, s),
+                    lumen: if single { 0 } else { address(&found.lumen, s) },
+                    well_p: address(&found.well_p, s),
                     node_slots: address(&order.node_slot_d, s),
-                    gw: if single { address(&walked.gw, s) } else { 0 },
-                    balls: match single && walked.table.is_none() {
-                        true => address(&walked.balls, s),
+                    gw: if single { address(&found.gw, s) } else { 0 },
+                    balls: match single && found.table.is_none() {
+                        true => address(&found.balls, s),
                         false => 0,
                     },
-                    link_start: walked.table.as_ref().map_or(0, |t| address(&t.start, s)),
-                    link_entry: walked.table.as_ref().map_or(0, |t| address(&t.entry, s)),
-                    table_balls: match single && walked.table.is_some() {
-                        true => address(&walked.table_balls, s),
+                    link_start: found.table.as_ref().map_or(0, |t| address(&t.start, s)),
+                    link_entry: found.table.as_ref().map_or(0, |t| address(&t.entry, s)),
+                    table_balls: match single && found.table.is_some() {
+                        true => address(&found.table_balls, s),
                         false => 0,
                     },
                     reach: if single {
@@ -2096,11 +2096,11 @@ impl<R: Real> Flows<R> {
                     } else {
                         [0.0; 2]
                     },
-                    wells: walked.wells.arg(s),
+                    wells: found.wells.arg(s),
                 };
-                (s.memcpy_htod(&[walk], &mut walked.walk.slice))
+                (s.memcpy_htod(&[walk], &mut found.walk.slice))
                     .map_err(|e| cuda_error("the walk of the balls to the device", e))?;
-                Some(Box::new(walked))
+                Some(Box::new(found))
             }
             None => None,
         };
@@ -2191,7 +2191,7 @@ impl<R: Real> Flows<R> {
         Ok(flows)
     }
 
-    /// The compact table of the well links by slot that the sweep reads with `walked`, made on
+    /// The compact table of the well links by slot that the sweep reads with `found`, made on
     /// the device from the voxels' slots, their tissue fractions in their slots' words (`word`,
     /// each slot's) and the wells' balls where the sweep walks the bins instead (`None` where the
     /// flows hold it): what a readback of the flows compares with the host's plan
@@ -2200,11 +2200,11 @@ impl<R: Real> Flows<R> {
     /// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
     fn walked_table(
         &self,
-        walked: &WalkedLinks,
+        found: &FoundLinks,
         wells: usize,
         word: &[u32],
     ) -> Result<Option<CompactLinks>, VoxelError> {
-        if walked.table.is_some() {
+        if found.table.is_some() {
             return Ok(None);
         }
         // Each voxel's samples in the lumen from its slot's tissue fraction `1 - m / SAMPLES`,
@@ -2230,7 +2230,7 @@ impl<R: Real> Flows<R> {
             nz,
             lumen: address(&lumen, s),
             index: address(&self.voxel_slots, s),
-            wells: walked.wells.arg(s),
+            wells: found.wells.arg(s),
             ..PlanArg::default()
         };
         Ok(Some(b.table(&a, self.cells, wells)?))
