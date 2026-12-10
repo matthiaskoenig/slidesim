@@ -211,7 +211,7 @@ impl HostPhases {
 /// | set 10 trees, bile, observed               | 360.8 |
 /// | set 10 trees, bile and its field, observed | 639.6 |
 /// | set 10 trees, a field of the V-cycle       | 419.3 |
-/// | set 10 trees, two fields of the V-cycle    | 826.7 |
+/// | set 10 trees, two fields of the V-cycle    | 811.5 |
 ///
 /// Observed is four regions and the MRI (no CT, no cells). The fields of the V-cycle diffuse at 3e5
 /// um^2/s at the step 0.4 s (kappa about 18), with a rest of the steps at every curve time (1 s): a
@@ -512,7 +512,7 @@ mod tests {
             bile: false,
             vcycle: fields,
         };
-        for (run, peak) in [(vcycle(1), 419.3), (vcycle(2), 826.7)] {
+        for (run, peak) in [(vcycle(1), 419.3), (vcycle(2), 811.5)] {
             let counted = CPU_PHASES.per_voxel(&run);
             assert!(
                 counted as f64 <= 0.9 * peak,
