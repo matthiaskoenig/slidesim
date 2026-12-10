@@ -158,6 +158,7 @@ export interface InfrastructureRecord {
 }
 
 export interface DeviceRecord {
+  /** The device's ordinal in the run's process (`CUDA_VISIBLE_DEVICES` renumbers the cards). */
   index: number
   name: string
   compute_capability: [number, number]
@@ -165,6 +166,12 @@ export interface DeviceRecord {
   driver: string
   cuda_runtime: string | null
   nvrtc: string | null
+  /**
+   * The physical card's PCI bus id (`0000:41:00.0`) and UUID (`GPU-...`): null where the driver
+   * cannot tell them, absent in a store written before they were recorded.
+   */
+  pci_bus_id?: string | null
+  uuid?: string | null
 }
 
 /** The description of an image (its group's `slidesim`). */
@@ -307,6 +314,11 @@ const nullable =
   (shape: Shape): Shape =>
   (v) =>
     v === null || shape(v)
+/** A key its contract does not require (not in its schema's `required`): absent, or `shape`. */
+const optional =
+  (shape: Shape): Shape =>
+  (v) =>
+    v === undefined || shape(v)
 const oneOf =
   (...values: string[]): Shape =>
   (v) =>
@@ -400,6 +412,8 @@ const SECTIONS: { [K in keyof Provenance]: Shape } = {
         driver: str,
         cuda_runtime: nullable(str),
         nvrtc: nullable(str),
+        pci_bus_id: optional(nullable(str)),
+        uuid: optional(nullable(str)),
       }),
     ),
   }),

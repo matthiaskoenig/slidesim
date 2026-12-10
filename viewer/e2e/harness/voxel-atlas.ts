@@ -12,6 +12,8 @@ export interface AtlasHarness {
   table(dims: Vec3[], minUm: Vec3, voxelUm: number): number
   /** Brick `brick` of `level` filled from `field` (`'absent'`: marked absent): whether it fit. */
   upload(table: number, level: number, brick: Vec3, absent?: boolean, frame?: number): boolean
+  /** Uploads a brick whose buffer was moved away (given back): the error, '' for none. */
+  uploadMoved(table: number, level: number, brick: Vec3): string
   /** `[value, level]` at each point (um), sampling from level `finest` on. */
   sample(
     table: number,
@@ -81,6 +83,18 @@ window.atlas = {
           data[(z * 64 + y) * 64 + x] = field(p)
         }
     return atlas.upload(table, level, brick, data, frame)
+  },
+  uploadMoved(t, level, brick) {
+    const table = tables[t]
+    if (!atlas || !table) throw new Error('no table')
+    const data = new Float32Array(64 ** 3)
+    structuredClone(data.buffer, { transfer: [data.buffer] })
+    try {
+      atlas.upload(table, level, brick, data, 0)
+      return ''
+    } catch (error) {
+      return String(error)
+    }
   },
   async sample(t, finest, points) {
     const table = tables[t]

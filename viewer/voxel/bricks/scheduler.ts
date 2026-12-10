@@ -13,6 +13,8 @@ export interface SchedulerOptions {
   resident: (id: string, k: BrickKey) => boolean
   onBrick: (k: BrickKey, data: Float32Array | 'absent') => void
   onFailed: (k: BrickKey, error: Error) => void
+  /** The data of a brick that arrived no longer wanted, for its buffer to be used again. */
+  release: (data: Float32Array) => void
   /** The clock, ms (default `performance.now`). */
   now?: () => number
 }
@@ -112,7 +114,10 @@ export class BrickScheduler {
     this.#inFlight.set(id, controller)
     this.#options.load(k, controller.signal).then(
       (data) => {
-        if (this.#inFlight.get(id) !== controller) return
+        if (this.#inFlight.get(id) !== controller) {
+          if (data !== 'absent') this.#options.release(data)
+          return
+        }
         this.#ended(id, data !== 'absent')
         if (data === 'absent') this.absent.add(id)
         this.#options.onBrick(k, data)

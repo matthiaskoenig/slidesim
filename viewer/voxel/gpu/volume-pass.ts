@@ -27,8 +27,11 @@ export interface VolumeFrame {
   range: [number, number]
   log: boolean
   colormap: ColormapName
-  /** The opacity per level-0 voxel of path at the top of the range. */
-  opacity: number
+  /**
+   * The extinction at the top of the range, per um of path: a sample of normalized value `t`
+   * over a path of `l` um is `1 - exp(-extinction t l)` opaque, whatever the grid's voxels.
+   */
+  extinction: number
   mode: 'composite' | 'mip'
   clip?: { min: Vec3; max: Vec3 }
   /** While the view moves: half the samples. */
@@ -137,7 +140,7 @@ export class VolumePass {
     f.set(hi, 20)
     f[23] = table.voxelUm
     f.set(frame.clip?.min ?? table.minUm, 24)
-    f[27] = frame.opacity
+    f[27] = frame.extinction
     f.set(frame.clip?.max ?? hi, 28)
     u[31] = frame.log ? 1 : 0
     f[32] = frame.range[0]

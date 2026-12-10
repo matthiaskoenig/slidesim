@@ -70,8 +70,9 @@ pub fn infrastructure(devices: &[&CudaDevice]) -> InfrastructureRecord {
     }
 }
 
-/// The record of `device`: its ordinal, name, compute capability and memory, and the versions of
-/// the CUDA driver, runtime and NVRTC ([`CudaDevice::versions`]).
+/// The record of `device`: its ordinal, name, compute capability and memory, the versions of the
+/// CUDA driver, runtime and NVRTC ([`CudaDevice::versions`]), and the physical card's PCI bus id
+/// and UUID (the ordinal is that among the devices `CUDA_VISIBLE_DEVICES` shows).
 fn device_record(device: &CudaDevice) -> DeviceRecord {
     let (major, minor) = device.compute_capability();
     let (driver, cuda_runtime, nvrtc) = device.versions();
@@ -83,6 +84,8 @@ fn device_record(device: &CudaDevice) -> DeviceRecord {
         driver,
         cuda_runtime,
         nvrtc,
+        pci_bus_id: device.pci_bus_id().ok(),
+        uuid: device.uuid().ok(),
     }
 }
 

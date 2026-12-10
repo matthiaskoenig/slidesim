@@ -4293,6 +4293,8 @@ fn sample_provenance() -> contracts::Provenance {
                 driver: "575".into(),
                 cuda_runtime: Some("12.9".into()),
                 nvrtc: None,
+                pci_bus_id: Some("0000:41:00.0".into()),
+                uuid: Some("GPU-5f3c2a10-1b2c-3d4e-5f60-718293a4b5c6".into()),
             }],
         },
     }

@@ -1,7 +1,8 @@
 // The pool of decoding workers (decode.worker.ts): each brick to the worker with the fewest loads
 // in flight; an aborted load is cancelled in its worker too.
 import type { BrickKey } from './key'
-import type { WorkerReply, WorkerRequest } from './decode.worker'
+import type { VoxelImage, VoxelMeta } from '../store/meta'
+import type { WorkerReply, WorkerRequest } from './decoder'
 import DecodeWorker from './decode.worker?worker'
 
 interface Pending {
@@ -15,8 +16,13 @@ export class DecodePool {
   readonly #busy: number[]
   readonly #pending = new Map<number, Pending>()
   /** The stores the workers know, for a worker that replaces a crashed one. */
-  readonly #sources = new Map<number, string | FileSystemDirectoryHandle>()
+  readonly #sources = new Map<
+    number,
+    { source: string | FileSystemDirectoryHandle; meta: VoxelMeta }
+  >()
   #next = 1
+  /** The buffers given back so far: the next goes to the next worker. */
+  #recycled = 0
 
   constructor(size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))) {
     this.#workers = Array.from({ length: size }, (_, w) => this.#make(w))
@@ -39,8 +45,8 @@ export class DecodePool {
       }
       this.#busy[w] = 0
       const next = this.#make(w)
-      for (const [index, source] of this.#sources) {
-        next.postMessage({ type: 'open', store: index, source } satisfies WorkerRequest)
+      for (const [index, { source, meta }] of this.#sources) {
+        next.postMessage({ type: 'open', store: index, source, meta } satisfies WorkerRequest)
       }
       this.#workers[w] = next
     }
@@ -51,10 +57,14 @@ export class DecodePool {
     return this.#workers.length
   }
 
-  /** Makes store `index` (a URL or a local folder) known to every worker. */
-  register(index: number, source: string | FileSystemDirectoryHandle): void {
-    this.#sources.set(index, source)
-    const request: WorkerRequest = { type: 'open', store: index, source }
+  /**
+   * Makes store `index` (a URL or a local folder) known to every worker, with the metadata the
+   * page read of it (`meta`): no worker reads them again.
+   */
+  register(index: number, source: string | FileSystemDirectoryHandle, meta: VoxelMeta): void {
+    const lean = workerMeta(meta)
+    this.#sources.set(index, { source, meta: lean })
+    const request: WorkerRequest = { type: 'open', store: index, source, meta: lean }
     for (const worker of this.#workers) worker.postMessage(request)
   }
 
@@ -88,6 +98,16 @@ export class DecodePool {
     })
   }
 
+  /**
+   * Gives `brick`'s buffer back to a worker, to read a brick into again, once the page is done
+   * with it (uploaded, or no longer wanted): moved, not copied; `brick` is empty after.
+   */
+  recycle(brick: Float32Array): void {
+    if (brick.byteLength === 0) return
+    const worker = this.#workers[this.#recycled++ % this.#workers.length]
+    worker?.postMessage({ type: 'recycle', brick } satisfies WorkerRequest, [brick.buffer])
+  }
+
   destroy(): void {
     for (const worker of this.#workers) worker.terminate()
     for (const p of this.#pending.values()) p.reject(new Error('the decode pool was closed'))
@@ -102,5 +122,27 @@ export class DecodePool {
     if ('data' in reply) p.resolve(reply.data)
     else if ('absent' in reply) p.resolve('absent')
     else p.reject(new Error(reply.error))
+  }
+}
+
+/**
+ * The metadata a worker reads bricks by: the grid, the times and the images' levels, without the
+ * record of the run and the images' descriptions, which it never reads (each worker would hold a
+ * copy).
+ */
+export function workerMeta(meta: VoxelMeta): VoxelMeta {
+  const image = (i: VoxelImage): VoxelImage => ({
+    name: i.name,
+    kind: i.kind,
+    levels: i.levels,
+    ...(i.units !== undefined ? { units: i.units } : {}),
+  })
+  return {
+    href: meta.href,
+    grid: meta.grid,
+    times: meta.times,
+    fields: meta.fields.map(image),
+    properties: meta.properties.map(image),
+    mriLevel: meta.mriLevel,
   }
 }

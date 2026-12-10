@@ -155,6 +155,40 @@ pub fn device_shared() -> RwLockReadGuard<'static, ()> {
     DEVICES.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The environment variable that names the test a process of its own runs ([`own_process`]).
+pub const OWN_PROCESS_ENV: &str = "SLIDESIM_OWN_PROCESS";
+
+/// Whether the test `name` (its full path in its test binary, `module::name` or `name`) runs its
+/// body in this process: where it has the process to itself, under nextest (a process a test)
+/// or as the child this function starts; otherwise (`cargo test`, tests as threads of one
+/// process) it runs the test binary again on `name` alone, asserts the child passed, and returns
+/// false. For a test that measures what the driver takes of a device's free memory: a CUDA graph
+/// captured before in the process, by another test, leaves the driver memory that the next
+/// capture takes without the free memory showing it (44 MiB of a graph of set 10 at 200 um
+/// measured as 0).
+pub fn own_process(name: &str) -> bool {
+    if std::env::var_os("NEXTEST").is_some()
+        || std::env::var(OWN_PROCESS_ENV).is_ok_and(|v| v == name)
+    {
+        return true;
+    }
+    let exe = std::env::current_exe().expect("the test binary");
+    let out = std::process::Command::new(exe)
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(OWN_PROCESS_ENV, name)
+        .output()
+        .expect("the test binary runs");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{name} in a process of its own: {}\n{stdout}\n{stderr}",
+        out.status
+    );
+    eprint!("{stderr}");
+    false
+}
+
 /// A test's use of the CUDA devices of its process alone, while no other test of its process
 /// uses them ([`device_shared`]): a test which measures the devices' free memory, whose fall
 /// another test's buffers would add to, holds it.

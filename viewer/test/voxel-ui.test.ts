@@ -1,9 +1,25 @@
 // The voxel viewer's view state (voxel/ui/state.ts), default colour ranges and time
 // (voxel/ui/ranges.ts), and playback's clock (voxel/ui/playback.ts).
 import { describe, expect, test } from 'vitest'
-import type { VoxelImage, VoxelMeta } from '../voxel/store/meta'
+import {
+  provenanceOf,
+  type DeviceRecord,
+  type InfrastructureRecord,
+  type VoxelGrid,
+  type VoxelImage,
+  type VoxelMeta,
+} from '../voxel/store/meta'
+import { infrastructureFacts } from '../voxel/ui/run-record'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from '../voxel/ui/playback'
-import { defaultRange, defaultTime, formatRange, levelsIn } from '../voxel/ui/ranges'
+import {
+  defaultExtinction,
+  defaultRange,
+  defaultTime,
+  formatRange,
+  formatTotalRange,
+  levelsIn,
+  VOLUME_DEPTH,
+} from '../voxel/ui/ranges'
 import {
   decodeState,
   defaultState,
@@ -32,6 +48,57 @@ function meta(levels: ([number, number] | null)[][]): VoxelMeta {
     mriLevel: null,
   }
 }
+
+describe("the volume's default extinction", () => {
+  // the grid of the docs' run: 100 x 100 x 20 mm in voxels of 1000 um, and the same box finer
+  const box = (voxelUm: number): VoxelGrid => ({
+    minUm: [0, 0, 0],
+    voxelUm,
+    dims: [100, 100, 20].map((mm) => (mm * 1000) / voxelUm) as [number, number, number],
+  })
+  /** The opacity of one voxel of path at the top of the range. */
+  const perVoxel = (voxelUm: number): number =>
+    1 - Math.exp(-defaultExtinction(box(voxelUm)) * voxelUm)
+
+  test('a_voxel_of_1000_um_of_the_docs_grid_is_about_as_opaque_as_before', () => {
+    // the look the voxel viewer had at 1000 um: 0.05 per voxel
+    expect(perVoxel(1000)).toBeGreaterThan(0.045)
+    expect(perVoxel(1000)).toBeLessThan(0.055)
+  })
+
+  test('a_finer_grid_of_the_same_box_is_as_opaque_per_um', () => {
+    // the tubes show through the volume at 200 um as at 1000 um: the same opacity a mm of path
+    const ext = defaultExtinction(box(1000))
+    for (const um of [500, 200, 100, 20]) expect(defaultExtinction(box(um))).toBeCloseTo(ext, 12)
+    expect(perVoxel(200)).toBeLessThan(0.011)
+  })
+
+  test('a_ray_across_the_grid_s_mean_edge_has_the_same_depth_whatever_the_grid', () => {
+    const grids: VoxelGrid[] = [box(1000), { minUm: [5, 5, 5], voxelUm: 2, dims: [300, 200, 50] }]
+    for (const grid of grids) {
+      const mean = Math.cbrt(grid.dims.reduce((p, d) => p * d * grid.voxelUm, 1))
+      expect(defaultExtinction(grid) * mean).toBeCloseTo(VOLUME_DEPTH, 12)
+    }
+  })
+})
+
+describe('the range of a time course of the totals', () => {
+  test('an_amount_reads_in_mol_with_one_si_prefix', () => {
+    // 1 mM um^3 is 1 amol: 2.03e13 amol is 20.3 umol, both ends in the larger one's unit
+    expect(formatTotalRange(0, 2.03e13, 'mM um^3')).toBe('0 to 20.3 µmol')
+    expect(formatTotalRange(0, 1.72e12, 'mM um^3')).toBe('0 to 1.72 µmol')
+    expect(formatTotalRange(3e5, 2.5e6, 'mM um^3')).toBe('0.3 to 2.5 pmol')
+    expect(formatTotalRange(-5e3, 2e6, 'mM um^3/s')).toBe('-0.005 to 2 pmol/s')
+    expect(formatTotalRange(0, 4e3, 'mM*um^3')).toBe('0 to 4 fmol')
+  })
+
+  test('other_units_read_as_they_are', () => {
+    expect(formatTotalRange(0.1, 0.5, 'mM')).toBe('0.1 to 0.5 mM')
+    expect(formatTotalRange(1, 2, 'um^3')).toBe('1 to 2 µm³')
+    // a share (units 1) has none
+    expect(formatTotalRange(0, 0.001, '1')).toBe('0 to 0.001')
+  })
+})
 
 describe('ranges', () => {
   test('the_default_range_is_over_all_times_from_the_finest_full_level', () => {
@@ -324,5 +391,69 @@ describe('playback', () => {
     expect(clock.due(62_500)).toBe(true)
     for (const at of [62_500, 63_000, 63_500, 64_000]) clock.stepped(at)
     expect(clock.slower()).toBeUndefined()
+  })
+})
+
+describe('the machine of a run', () => {
+  const machine = (device: Partial<DeviceRecord> = {}): InfrastructureRecord => ({
+    host: 'gpu1',
+    os: 'Ubuntu 24.04.5 LTS',
+    kernel: '6.8.0-139-generic',
+    cpu: 'AMD EPYC 7763 64-Core Processor',
+    cores: 256,
+    memory_bytes: 2 ** 41,
+    devices: [
+      {
+        index: 0,
+        name: 'NVIDIA GeForce RTX 4090',
+        compute_capability: [8, 9],
+        memory_bytes: 24 * 2 ** 30,
+        driver: '13.0',
+        cuda_runtime: '13.0',
+        nvrtc: '13.0',
+        pci_bus_id: '0000:41:00.0',
+        uuid: 'GPU-5f3c2a10-1b2c-3d4e-5f60-718293a4b5c6',
+        ...device,
+      },
+    ],
+  })
+
+  test('a_gpu_names_its_physical_card_by_its_pci_bus_and_uuid', () => {
+    // device 0 of the process, card 1 of the host (CUDA_VISIBLE_DEVICES=1): the card by its ids
+    const facts = infrastructureFacts(machine())
+    expect(facts.map((f) => f.label)).toEqual([
+      'Host',
+      'System',
+      'Kernel',
+      'CPU',
+      'Memory',
+      'GPU 0',
+      'PCI bus',
+      'UUID',
+      'Driver',
+    ])
+    const of = (label: string) => facts.find((f) => f.label === label)?.value
+    expect(of('PCI bus')).toBe('0000:41:00.0')
+    expect(of('UUID')).toBe('GPU-5f3c2a10-1b2c-3d4e-5f60-718293a4b5c6')
+  })
+
+  test('a_gpu_without_them_shows_none', () => {
+    const facts = infrastructureFacts(machine({ pci_bus_id: null, uuid: null }))
+    expect(facts.map((f) => f.label)).not.toContain('PCI bus')
+    expect(facts.map((f) => f.label)).not.toContain('UUID')
+  })
+
+  test('a_record_with_the_card_s_ids_reads_and_one_without_them_too', () => {
+    // the contract does not require them (they are null where the driver cannot tell them);
+    // a store written before they were recorded has neither
+    const record = machine()
+    expect(provenanceOf({ infrastructure: record })?.infrastructure).toEqual(record)
+    const before = machine()
+    const device = before.devices[0] as Partial<DeviceRecord>
+    delete device.pci_bus_id
+    delete device.uuid
+    expect(provenanceOf({ infrastructure: before })?.infrastructure).toEqual(before)
+    const wrong = machine({ uuid: 7 as unknown as string })
+    expect(provenanceOf({ infrastructure: wrong })?.infrastructure).toBeUndefined()
   })
 })

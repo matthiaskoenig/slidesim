@@ -55,8 +55,11 @@ const PLAY_FRAME_MOST_MS = 50
 /**
  * A step's frame (the frame the step is seen in and the one after it, the later of the two): the
  * median of them within 30 ms (about 23 ms measured); and the late frames between steps, at most
- * 2 in 4 s of them (none measured): a step that grows slower, or late frames drifting in between,
- * show here before the bound of 50 ms.
+ * 1 a 2 s of them (none measured): a step that grows slower, or late frames drifting in between,
+ * show here before the bound of 50 ms. Those that came (3 in a run, 1 run in 12, the machine
+ * loaded) were the page's garbage collector, a major collection every few frames (27 in 6 s, up to
+ * 15 ms each) that the bricks' buffers of 1 MiB set off, before the page gave them back to the
+ * decoding workers (decode.worker.ts): now none in the same load.
  */
 const PLAY_STEP_FRAME_MEDIAN_MS = 30
 const PLAY_LATE_BETWEEN_PER_S = 0.5

@@ -137,7 +137,7 @@
           "type": "string"
         },
         "index": {
-          "description": "The index of the device.",
+          "description": "The index of the device in the run's process: its ordinal among the devices\n`CUDA_VISIBLE_DEVICES` shows, not the physical card (`pci_bus_id` and `uuid` name that).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -154,6 +154,20 @@
         },
         "nvrtc": {
           "description": "The version of NVRTC, which compiles the engine's kernels; `None` where unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pci_bus_id": {
+          "description": "The PCI bus id of the card, `domain:bus:device.function` in hex as the driver gives it\n(`0000:41:00.0`): the physical card, whatever ordinal `CUDA_VISIBLE_DEVICES` gives it;\n`None` where the driver cannot tell it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uuid": {
+          "description": "The UUID of the card as `nvidia-smi` names it, `GPU-` and its 16 bytes in hex grouped\n4-2-2-2-6; `None` where the driver cannot tell it.",
           "type": [
             "string",
             "null"

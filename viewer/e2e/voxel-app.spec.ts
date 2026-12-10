@@ -43,7 +43,12 @@ function fixture(dims: [number, number, number]): VoxelFixture {
     },
     totals: {
       time: [0, 30, 60, 90, 120],
-      series: { 'ged_bile.outflow.B_root': [0, 1, 2, 3, 4], 'ged.residual': [0, 0, 0, 0, 0] },
+      // an amount as the engine writes it, in mM um^3 (amol): 20.3 umol at the end
+      series: {
+        'ged_bile.outflow.B_root': [0, 5e12, 1e13, 1.5e13, 2.03e13],
+        'ged.residual': [0, 0, 0, 0, 0],
+      },
+      units: { 'ged_bile.outflow.B_root': 'mM um^3', 'ged.residual': '1' },
     },
   }
 }
@@ -167,6 +172,31 @@ test.beforeAll(async () => {
       trees: ['A', 'P', 'V', 'B'],
       values: { ged: (_t, i) => (i === 4 ? 0 : i === 5 ? NaN : 1e9), mri: () => 0.2 },
     },
+  })
+  // the images of the bile run, by name (their widths in the panels' menus): two pressures and
+  // two velocities
+  const bile = fixture([40, 40, 20])
+  const constant = (v: number) => () => v
+  await fixtureVoxel(join(dir, 'bile.zarr'), {
+    ...bile,
+    fields: [
+      ...bile.fields,
+      { name: 'ged_bile', levels: 2, value, units: 'mM' },
+      { name: 'cells.ged', levels: 2, value, units: 'mM' },
+    ],
+    properties: [
+      ...(bile.properties ?? []),
+      { name: 'pressure_bile', levels: 2, value: constant(1), units: 'Pa' },
+      { name: 'tissue_fraction', levels: 2, value: constant(1) },
+      ...['velocity', 'velocity_bile'].flatMap((v) =>
+        ['x', 'y', 'z'].map((a) => ({
+          name: `${v}_${a}`,
+          levels: 2,
+          value: constant(1),
+          units: 'um/s',
+        })),
+      ),
+    ],
   })
   // a store without vessels
   const plain = fixture([80, 70, 30])
@@ -585,6 +615,8 @@ test('the_totals_plot_shows_a_time_course', async ({ page }) => {
   const plot = page.locator('slidesim-voxel-viewer').locator('.totals')
   await expect(plot.locator('select option')).toHaveCount(2)
   await expect(plot.locator('path.course')).toHaveCount(1)
+  // the amount in mol with an SI prefix, not 2.03e13 mM µm³
+  await expect(plot.locator('.course-range')).toHaveText('0 to 20.3 µmol')
 })
 
 test('playback_advances_the_time', async ({ page }) => {
@@ -1087,6 +1119,91 @@ test('flow_lines_and_arrows_are_drawn_from_the_store_s_velocity', async ({ page 
   await expect(viewer.locator('.panel-note')).not.toContainText('no velocity')
 })
 
+test('a_panel_s_header_wraps_by_its_groups_of_controls', async ({ page }) => {
+  // the view (image, view, axis, plane), the colour (colormap, log) and the layers (lines, flow,
+  // arrows, cut, vessels): a group wraps whole to the next row where it fits one; one wider than
+  // its panel wraps within itself, never between flow and arrows, nor its vessels' two menus
+  test.setTimeout(120_000)
+  const views = [
+    { image: 'ged', view: 'volume' },
+    { image: 'ged', view: 'slice', lines: 'pressure_bile', flow: { lines: true, arrows: true } },
+    { image: 'cells.ged', view: 'slice' },
+    { image: 'mri', view: 'slice', colormap: 'grey' },
+  ]
+  // a page a count of panels, resized to each width (the layout follows the viewport)
+  for (const n of [1, 2, 3, 4]) {
+    await page.setViewportSize({ width: 1920, height: 800 })
+    await open(page, ['bile.zarr'], {
+      stores: [],
+      time: 0,
+      slice: [200, 200, 100],
+      panels: views.slice(0, n).map((v) => ({ store: 0, axis: 2, colormap: 'viridis', ...v })),
+    })
+    for (const width of [1920, 1280, 1024]) {
+      await page.setViewportSize({ width, height: 800 })
+      // the layout of the new width, two frames on
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      )
+      const problems = await page.evaluate(() => {
+        const found: string[] = []
+        const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot ?? document
+        const rows = (els: Element[]): number =>
+          new Set(
+            els
+              .map((e) => e.getBoundingClientRect())
+              .filter((r) => r.width > 0)
+              .map((r) => Math.round(r.top + r.height / 2)),
+          ).size
+        root.querySelectorAll('.panel > header').forEach((header, k) => {
+          const box = header.getBoundingClientRect()
+          header.querySelectorAll('[role="group"]').forEach((group) => {
+            // the width the groups wrap in
+            const inner = group.parentElement?.clientWidth ?? 0
+            const name = group.getAttribute('aria-label') ?? '?'
+            const items = [...group.children].filter((c) => c.getBoundingClientRect().width > 0)
+            const gap = parseFloat(getComputedStyle(group).columnGap) || 0
+            const natural =
+              items.reduce((w, c) => w + c.getBoundingClientRect().width, 0) +
+              gap * Math.max(0, items.length - 1)
+            if (natural <= inner && rows(items) > 1) {
+              found.push(
+                `panel ${String(k)}: ${name} (${String(Math.round(natural))} px of ${String(Math.round(inner))}) split over ${String(rows(items))} rows`,
+              )
+            }
+          })
+          for (const pair of header.querySelectorAll('.together')) {
+            if (rows([...pair.children]) > 1)
+              found.push(`panel ${String(k)}: ${pair.textContent.trim()} split`)
+          }
+          for (const control of header.querySelectorAll('select, input, button, label')) {
+            const r = control.getBoundingClientRect()
+            if (r.width > 0 && (r.right > box.right + 0.5 || r.left < box.left - 0.5)) {
+              found.push(
+                `panel ${String(k)}: ${control.getAttribute('aria-label') ?? control.textContent.trim()} outside its header`,
+              )
+            }
+          }
+          const groups = header.querySelectorAll('[role="group"]').length
+          if (groups < 3) found.push(`panel ${String(k)}: ${String(groups)} groups`)
+        })
+        // the panels of a row (their tops alike) have their canvases' tops alike: their
+        // headers of one height, their pictures lined up
+        const panels = [...root.querySelectorAll('.panel')].map((panel) => ({
+          top: Math.round(panel.getBoundingClientRect().top),
+          canvas: panel.querySelector('canvas')?.getBoundingClientRect().top ?? NaN,
+        }))
+        for (const a of panels)
+          for (const b of panels)
+            if (a.top === b.top && Math.abs(a.canvas - b.canvas) > 0.5)
+              found.push(`canvases of a row at ${String(a.canvas)} and ${String(b.canvas)}`)
+        return found
+      })
+      expect(problems, `${String(width)} px, ${String(n)} panels`).toEqual([])
+    }
+  }
+})
+
 test('a_store_without_velocities_turns_flow_off_with_a_note', async ({ page }) => {
   await open(page, ['a.zarr'], {
     stores: [],
@@ -1310,6 +1427,18 @@ test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
     'cells.ged in cells: agent concentration',
     'ged_bile in bile: agent concentration',
   ])
+  // every image's name alike, in the text's font: none in code font (`cells.ged` and `ged_bile`
+  // read as code beside a `ged` that did not)
+  await expect(info.locator('code')).toHaveCount(0)
+  const fonts = await info.evaluate((dialog) => {
+    const font = (e: Element): string => getComputedStyle(e).fontFamily
+    return {
+      text: font(dialog.querySelector('.description') ?? dialog),
+      names: [...dialog.querySelectorAll('.image-name, [data-input] .name')].map(font),
+    }
+  })
+  expect(fonts.names).toHaveLength(4)
+  expect(new Set(fonts.names)).toEqual(new Set([fonts.text]))
   const r1 = info.locator('[data-parameter="r1 of ged in blood"]')
   await expect(r1.locator('td')).toHaveText(['6.4', '1/(mM s)', '[4]'])
   // the sources, each once: Ziemian 2021 the fourth, its DOI a link

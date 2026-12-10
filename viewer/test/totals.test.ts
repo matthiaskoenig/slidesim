@@ -138,6 +138,9 @@ describe('the totals of a run', () => {
     expect(amountSuffix('mM*um^3/s')).toBe('/s')
     expect(amountSuffix('mM*um^2/s')).toBe('/(µm·s)')
     expect(amountSuffix('Pa')).toBeUndefined()
+    // the voxel engine's units, a space between the factors
+    expect(amountSuffix('mM um^3')).toBe('')
+    expect(amountSuffix('mM um^3/s')).toBe('/s')
     // 1 mM·µm³ is 1 amol: 2.5e6 amol is 2.50 pmol, its lane in pmol, the other line too
     const big = [
       total('S.amount', 'mM*um^2', [2.5e6, 2.6e6]),

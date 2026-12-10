@@ -265,10 +265,10 @@ impl CudaDevice {
     }
 
     /// The device's UUID as NVML and `nvidia-smi` name it, `GPU-` and its 16 bytes in hex,
-    /// grouped 4-2-2-2-6.
+    /// grouped 4-2-2-2-6: the physical card, whatever its ordinal ([`CudaDevice::ordinal`]).
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver cannot tell it.
-    pub(crate) fn uuid(&self) -> Result<String, VoxelError> {
+    pub fn uuid(&self) -> Result<String, VoxelError> {
         let uuid = (self.inner.ctx.uuid()).map_err(|e| cuda_error("the device's UUID", e))?;
         let hex: Vec<String> = (uuid.bytes.iter())
             .map(|&b| format!("{:02x}", b as u8))
@@ -281,6 +281,34 @@ impl CudaDevice {
             hex[8..10].concat(),
             hex[10..16].concat()
         ))
+    }
+
+    /// The device's PCI bus id, `domain:bus:device.function` in hex as the driver gives it
+    /// (`0000:41:00.0`): the physical card, whatever ordinal `CUDA_VISIBLE_DEVICES` gives it
+    /// ([`CudaDevice::ordinal`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver cannot tell it.
+    pub fn pci_bus_id(&self) -> Result<String, VoxelError> {
+        // an error the context holds from earlier work first, as cudarc's own queries do
+        (self.inner.ctx.check_err()).map_err(|e| cuda_error("the device's PCI bus id", e))?;
+        // `domain:bus:device.function`, 13 bytes with its NUL; room for a longer domain
+        let mut id = [0 as std::ffi::c_char; 64];
+        // SAFETY: the driver writes at most `len` bytes into `id`, a NUL-terminated string; it is
+        // loaded, since the device opened, and the device is one of its.
+        unsafe {
+            cudarc::driver::sys::cuDeviceGetPCIBusId(
+                id.as_mut_ptr(),
+                id.len() as std::ffi::c_int,
+                self.inner.ctx.cu_device(),
+            )
+        }
+        .result()
+        .map_err(|e| cuda_error("the device's PCI bus id", e))?;
+        // the last byte stays NUL whatever the driver wrote
+        id[id.len() - 1] = 0;
+        // SAFETY: `id` is NUL-terminated within its length.
+        let id = unsafe { std::ffi::CStr::from_ptr(id.as_ptr()) };
+        Ok(id.to_string_lossy().into_owned())
     }
 
     /// The bytes free on the device now, for every process using it (at most what a test caps

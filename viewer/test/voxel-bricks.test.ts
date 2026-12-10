@@ -158,6 +158,7 @@ describe('scheduler', () => {
       resident: () => false,
       onBrick: () => undefined,
       onFailed: () => undefined,
+      release: () => undefined,
     })
     s.want([key(0), key(1), key(2), key(3)])
     expect(l.calls.length).toBe(2)
@@ -172,6 +173,7 @@ describe('scheduler', () => {
       resident: () => false,
       onBrick: (k, data) => got.push(`${brickId(k)}:${data === 'absent' ? 'absent' : 'data'}`),
       onFailed: () => undefined,
+      release: () => undefined,
     })
     s.want([key(0)])
     l.pending.get(brickId(key(0)))?.resolve('absent')
@@ -184,6 +186,32 @@ describe('scheduler', () => {
     expect(s.absent.has(brickId(key(0)))).toBe(true)
   })
 
+  test('the_data_of_a_brick_no_longer_wanted_is_given_back', async () => {
+    // its buffer goes back to the decoding workers (`release`), not to the page's garbage: a
+    // brick of 1 MiB a few hundred times a second made the page's collector run every few frames
+    const l = loader()
+    const got: string[] = []
+    const released: Float32Array[] = []
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 4,
+      resident: () => false,
+      onBrick: (k) => got.push(brickId(k)),
+      onFailed: () => undefined,
+      release: (data) => released.push(data),
+    })
+    s.want([key(0), key(1)])
+    s.want([key(1)])
+    const late = new Float32Array(8)
+    l.pending.get(brickId(key(0)))?.resolve(late)
+    l.pending.get(brickId(key(1)))?.resolve(new Float32Array(8))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(got).toEqual([brickId(key(1))])
+    expect(released).toEqual([late])
+    expect(released[0]).toBe(late)
+  })
+
   test('a_brick_no_longer_wanted_is_aborted', () => {
     const l = loader()
     const s = new BrickScheduler({
@@ -192,6 +220,7 @@ describe('scheduler', () => {
       resident: () => false,
       onBrick: () => undefined,
       onFailed: () => undefined,
+      release: () => undefined,
     })
     s.want([key(0), key(1)])
     s.want([key(1), key(2)])
@@ -208,6 +237,7 @@ describe('scheduler', () => {
       resident: (id) => id === brickId(key(1)),
       onBrick: () => undefined,
       onFailed: () => undefined,
+      release: () => undefined,
     })
     s.want([key(0), key(1)])
     expect(l.calls).toEqual([brickId(key(0))])
@@ -225,6 +255,7 @@ describe('scheduler', () => {
       resident: () => false,
       onBrick: () => undefined,
       onFailed: (k, e) => failed.push(`${brickId(k)}:${e.message}`),
+      release: () => undefined,
     })
     s.want([key(0)])
     await new Promise((r) => setTimeout(r, 0))
@@ -243,6 +274,7 @@ describe('scheduler', () => {
       resident: (id) => arrived.has(id),
       onBrick: (k) => arrived.add(brickId(k)),
       onFailed: () => undefined,
+      release: () => undefined,
       now: () => now,
     })
     const settle = async (x: number, at: number) => {
@@ -277,6 +309,7 @@ describe('scheduler', () => {
       resident: (id) => arrived.has(id),
       onBrick: (k) => arrived.add(brickId(k)),
       onFailed: () => undefined,
+      release: () => undefined,
       now: () => now,
     })
     const settle = async (x: number, at: number, data: boolean) => {

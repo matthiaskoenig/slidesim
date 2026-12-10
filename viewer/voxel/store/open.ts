@@ -1,7 +1,8 @@
 // Opens a result/3 store of the voxel engine (docs/methods/voxel/store.md) for the voxel viewer:
 // over HTTP (zarrita's FetchStore, range requests for the chunks of a shard) or from a local folder
 // (FolderStore). The opening reads the root and each image level's metadata (small JSON files,
-// concurrently); a chunk is read when asked for, as one 64^3 brick of float32. The run's inputs,
+// concurrently), or takes them from an opening before (the decoding workers take the page's); a
+// chunk is read when asked for, as one 64^3 brick of float32. The run's inputs,
 // which the store keeps as plain files under `inputs/`, are read whole when asked for.
 import { indexFetch } from '../../src/source/index-fetch'
 import * as zarr from 'zarrita'
@@ -37,7 +38,9 @@ export interface VoxelStore {
   /**
    * The brick (`x`, `y`, `z`) of `level` of image `name` at output time index `t` (`null` for a
    * property): 64^3 float32, x fastest, NaN past the grid's edge; `'absent'` where the store holds
-   * no data there (an all-NaN chunk is not written). Rejects naming the image where it fails.
+   * no data there (an all-NaN chunk is not written). Read into `into` where given (a brick of
+   * 64^3 float32 to be used again: the decoding workers' buffers), else into a new brick. Rejects
+   * naming the image where it fails.
    */
   chunk(
     name: string,
@@ -45,6 +48,7 @@ export interface VoxelStore {
     t: number | null,
     brick: [number, number, number],
     signal?: AbortSignal,
+    into?: Float32Array,
   ): Promise<Float32Array | 'absent'>
   vessels(): Promise<Vessels | undefined>
   /** The lumen concentration of each vessel piece at output time index `t`, where stored. */
@@ -64,6 +68,13 @@ type Root = zarr.Location<Store>
 
 export interface OpenOptions {
   fetch?: typeof fetch
+  /**
+   * The store's metadata as an opening of the same store read them: none is read again, an
+   * array's own metadata only once a chunk of it is read. The decoding workers take the page's,
+   * where each of them read every image's and level's again before (a store with the velocity's
+   * images about twice the requests, before the first picture).
+   */
+  meta?: VoxelMeta
 }
 
 export async function openVoxelStore(
@@ -86,9 +97,6 @@ export async function openVoxelStore(
       : new FolderStore(source)
   const error = (message: string): Error => new Error(`the store at ${href}: ${message}`)
   const root = zarr.root(store)
-  const attrs = await groupAttributes(root, '', error)
-  const head = rootMeta(attrs, error)
-  const T = head.times.length
 
   const arrays = new Map<string, Promise<zarr.Array<zarr.DataType, Store>>>()
   const openArray = (path: string): Promise<zarr.Array<zarr.DataType, Store>> => {
@@ -103,49 +111,9 @@ export async function openVoxelStore(
     return found
   }
 
-  const image = async (name: string, kind: 'field' | 'property'): Promise<VoxelImage> => {
-    const group = `${kind === 'field' ? 'fields' : 'properties'}/${name}`
-    const ga = await groupAttributes(root, group, error)
-    const datasets = multiscaleDatasets(ga, group, error)
-    let units: string | undefined
-    const levels: VoxelLevel[] = await Promise.all(
-      datasets.map(async (path, level) => {
-        const array = await openArray(`${group}/${path}`)
-        const la = array.attrs as Record<string, unknown>
-        if (typeof la.units === 'string') units = la.units
-        const shape = array.shape
-        const want = kind === 'field' ? 4 : 3
-        if (shape.length !== want) {
-          throw error(`${group}/${path} has ${String(shape.length)} axes, not ${String(want)}`)
-        }
-        return levelMeta(kind, level, head.grid.voxelUm * 2 ** level, shape, la, T)
-      }),
-    )
-    const info = imageInfoOf(ga.slidesim)
-    return {
-      name,
-      kind,
-      levels,
-      ...(units !== undefined ? { units } : {}),
-      ...(info !== undefined ? { info } : {}),
-    }
-  }
+  const meta = options.meta ?? (await readMeta(root, href, openArray, error))
 
-  const [fields, properties] = await Promise.all([
-    Promise.all(head.fields.map((n) => image(n, 'field'))),
-    Promise.all(head.properties.map((n) => image(n, 'property'))),
-  ])
-  const meta: VoxelMeta = {
-    href,
-    grid: head.grid,
-    times: head.times,
-    fields,
-    properties,
-    mriLevel: head.mriLevel,
-    ...(head.provenance !== undefined ? { provenance: head.provenance } : {}),
-  }
-
-  const chunk: VoxelStore['chunk'] = async (name, level, t, brick, signal) => {
+  const chunk: VoxelStore['chunk'] = async (name, level, t, brick, signal, into) => {
     const img = imageOf(meta, name)
     const lv = img?.levels[level]
     if (!img || !lv) throw error(`no level ${String(level)} of ${name}`)
@@ -163,7 +131,7 @@ export async function openVoxelStore(
         `cannot read the chunk ${coords.join(',')} of ${group}/${String(level)}: ${String(e)}`,
       )
     }
-    return toBrick(got, lv, brick)
+    return toBrick(got, lv, brick, into)
   }
 
   let vesselsRead: Promise<Vessels | undefined> | undefined
@@ -203,6 +171,57 @@ export async function openVoxelStore(
   return { meta, chunk, vessels, vesselValues, totals, inputUrl, input }
 }
 
+/** The store's metadata: its root's, then each image's and its levels', concurrently. */
+async function readMeta(
+  root: Root,
+  href: string,
+  openArray: OpenArray,
+  error: (message: string) => Error,
+): Promise<VoxelMeta> {
+  const head = rootMeta(await groupAttributes(root, '', error), error)
+  const T = head.times.length
+  const image = async (name: string, kind: 'field' | 'property'): Promise<VoxelImage> => {
+    const group = `${kind === 'field' ? 'fields' : 'properties'}/${name}`
+    const ga = await groupAttributes(root, group, error)
+    const datasets = multiscaleDatasets(ga, group, error)
+    let units: string | undefined
+    const levels: VoxelLevel[] = await Promise.all(
+      datasets.map(async (path, level) => {
+        const array = await openArray(`${group}/${path}`)
+        const la = array.attrs as Record<string, unknown>
+        if (typeof la.units === 'string') units = la.units
+        const shape = array.shape
+        const want = kind === 'field' ? 4 : 3
+        if (shape.length !== want) {
+          throw error(`${group}/${path} has ${String(shape.length)} axes, not ${String(want)}`)
+        }
+        return levelMeta(kind, level, head.grid.voxelUm * 2 ** level, shape, la, T)
+      }),
+    )
+    const info = imageInfoOf(ga.slidesim)
+    return {
+      name,
+      kind,
+      levels,
+      ...(units !== undefined ? { units } : {}),
+      ...(info !== undefined ? { info } : {}),
+    }
+  }
+  const [fields, properties] = await Promise.all([
+    Promise.all(head.fields.map((n) => image(n, 'field'))),
+    Promise.all(head.properties.map((n) => image(n, 'property'))),
+  ])
+  return {
+    href,
+    grid: head.grid,
+    times: head.times,
+    fields,
+    properties,
+    mriLevel: head.mriLevel,
+    ...(head.provenance !== undefined ? { provenance: head.provenance } : {}),
+  }
+}
+
 /**
  * The URL of the stored input at `path` of the store at `href` (resolved against `page`, the
  * viewer's page, where relative), its query kept, as zarrita's FetchStore keeps it for the chunks
@@ -235,11 +254,15 @@ function mediaType(path: string): string {
   return 'application/octet-stream'
 }
 
-/** The chunk as a 64^3 brick: padded with NaN past the grid's edge; all NaN reads `'absent'`. */
+/**
+ * The chunk as a 64^3 brick (`into` where given, else a new one): padded with NaN past the grid's
+ * edge; all NaN reads `'absent'`.
+ */
 function toBrick(
   got: zarr.Chunk<'float32'>,
   level: VoxelLevel,
   brick: [number, number, number],
+  into?: Float32Array,
 ): Float32Array | 'absent' {
   const n = got.shape.length
   const d = got.shape[n - 3] ?? 0
@@ -250,7 +273,9 @@ function toBrick(
   const sx = got.stride[n - 1] ?? 0
   const s = level.shape
   const dims = [s[s.length - 1] ?? 0, s[s.length - 2] ?? 0, s[s.length - 3] ?? 0]
-  const out = new Float32Array(BRICK * BRICK * BRICK).fill(NaN)
+  const out = (
+    into?.length === BRICK * BRICK * BRICK ? into : new Float32Array(BRICK * BRICK * BRICK)
+  ).fill(NaN)
   let any = false
   for (let z = 0; z < Math.min(d, BRICK); z++) {
     if (brick[2] * BRICK + z >= (dims[2] ?? 0)) break
