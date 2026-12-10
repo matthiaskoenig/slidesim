@@ -817,7 +817,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     fn amounts(&self) -> Result<CellAmounts, VoxelError> {
         let partials = (self.partials.lock()).unwrap_or_else(|e| e.into_inner());
         let count = self.model.amount_count();
-        let sums = self.brick_sums(&self.k.amounts, "amounts", &*partials, count)?;
+        let sums = self.brick_sums(&self.k.amounts, "amounts", &partials, count)?;
         drop(partials);
         let mut amounts: Vec<f64> = (sums.into_iter())
             .map(|sum| self.volume * sum.value())

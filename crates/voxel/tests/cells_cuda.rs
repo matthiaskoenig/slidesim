@@ -956,9 +956,9 @@ fn a_step_without_a_graph_still_closes_the_cells_exchange() {
 #[test]
 fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // The cells of the gadoxetate model on the closed box: the bytes their buffers hold are those
-    // counted ([`cells_buffers`]), all given back when they are dropped; in single precision
-    // their need per cell (four stored states and the step, 20 bytes) is within the budget of the
-    // cells per voxel.
+    // counted ([`cells_buffers`]), all given back when they are dropped, so with the SPT model's
+    // two links and a link in no law; in single precision their need per cell (four stored states
+    // and the step, 20 bytes) is within the budget of the cells per voxel.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (model, _) = gadoxetate();
@@ -982,6 +982,49 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
             before,
             "{precision:?}: the cells freed all"
         );
+    }
+    // With several links (the SPT model's two of the blood, the table of the links) and a link
+    // in no law (what the cells gave its field per slot and its sums per brick) alike.
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let sizes = PlanSizes::of(&problem);
+    let still = |id: &str| FieldSpec {
+        id: id.into(),
+        ..still_field(0.5)
+    };
+    let options = VoxelOptions::default();
+    for (model, ids) in [
+        (spt_model(), vec!["S", "P"]),
+        (decaying_model("cells_cuda"), vec!["ged"]),
+    ] {
+        let model = Arc::new(model);
+        for precision in [Precision::Single, Precision::Double] {
+            let fields: Vec<FieldSpec> = ids.iter().map(|id| still(id)).collect();
+            let mut transports = fields_on_cuda(
+                &problem, &flow, &fields, &options, BOX_SPLIT, &dev, precision,
+            );
+            let before = dev.live_bytes();
+            let cells = Cells::new(
+                Arc::clone(&model),
+                &mut each(&mut transports),
+                0.0,
+                1,
+                precision,
+            )
+            .unwrap();
+            let counted: u64 = cells_buffers(&sizes, &model, precision).iter().sum();
+            assert_eq!(
+                dev.live_bytes() - before,
+                counted,
+                "{ids:?} in {precision:?}"
+            );
+            drop(cells);
+            assert_eq!(
+                dev.live_bytes(),
+                before,
+                "{ids:?} in {precision:?}: freed all"
+            );
+        }
     }
     // Per cell of a grid of 2e8 voxels, all cells, the pool's granules and partial sums included.
     let sizes = PlanSizes {
