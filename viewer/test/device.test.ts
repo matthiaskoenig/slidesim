@@ -152,4 +152,23 @@ describe('the device the renderers share', () => {
       maxStorageBufferBindingSize: 2147483644,
     })
   })
+
+  test('an_adapter_that_reports_neither_limit_gets_a_device_of_the_defaults', async () => {
+    let asked: GPUDeviceDescriptor | undefined
+    vi.stubGlobal('navigator', {
+      gpu: {
+        requestAdapter: () =>
+          Promise.resolve({
+            limits: {},
+            requestDevice: (descriptor?: GPUDeviceDescriptor) => {
+              asked = descriptor
+              return Promise.resolve(fakeDevice())
+            },
+          }),
+      },
+    })
+    const device = await acquireDevice()
+    expect(device).toBeDefined()
+    expect(asked?.requiredLimits).toEqual({})
+  })
 })

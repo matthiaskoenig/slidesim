@@ -189,7 +189,10 @@ value ranges the store records per level, linear; on a log scale where a sample 
 values (its coarsest level at the time a view opens at, a brick or a few) spans more than three
 decades in its bulk (5th to 95th percentile of its positive values). The stored ranges alone do not
 decide it: their lows are each time's single least voxel (1e-44 mM somewhere in set 100), far below
-the bulk. An iso view's default values are the sample's quartiles. The **log** box switches it.
+the bulk. A panel waits for its image's sample (at most 1.5 s; a read that fails is tried twice
+more) before its first picture, which so opens in the range it keeps. An iso view's default values
+are the sample's quartiles. The **log** box switches it: on a range from 0, from the sample's 1st
+percentile of its positive values (a log scale from 0 draws every voxel at its top).
 A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso
 panel draws the vessel trees as tubes of their radii (or as lines, or not: the panel's menu),
 coloured by the lumen concentration of its field or by tree. Below the panels a plot shows the
@@ -235,12 +238,15 @@ traced at a level of at most 64 bricks the same way.
 The viewer streams the pyramids as a slide viewer streams tiles: each frame asks for the bricks
 (64^3 voxels of one level and time) its panels show, the coarsest level first so that every panel
 draws at once, then finer levels down to about one voxel per screen pixel, nearest first; workers
-decode them; a fixed GPU atlas (`?budget=` MiB, default 256; larger where the GPU allows, the
-device asking for the adapter's largest buffers) holds them, and the shaders draw each pixel from
-the finest brick resident, a coarser one standing in until it arrives. Where the atlas cannot hold
-everything wanted, the panels' finest bricks give way first: the bricks of the flow and of the
-pressure lines come before those of the images at each level, and a panel says when they are held
-only in part. A frame never
+decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the shaders draw each
+pixel from the finest brick resident, a coarser one standing in until it arrives. The atlas takes
+at most the device's largest buffer (clearing it takes a buffer of its size): the viewer asks the
+adapter for its largest buffers (4 GiB on the integrated Intel GPU, where the default 256 MiB lost
+the GPU at `?budget=512`), and a larger `?budget=` is cut to it with a note saying so; the 3D
+iso-surfaces' buffers keep their own bound of 128 MiB. Where the atlas cannot hold everything
+wanted, a panel's flow and pressure lines come before its own image's bricks of each level (not
+before another panel's), so its image's finest bricks give way first, and the panel says when
+the flow or the lines are held only in part. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
 camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
 frame after it (or, where no brick shows, once nothing more is loading), their pipelines
@@ -284,6 +290,12 @@ the one before it on this GPU (four slices alike), the others at 16.7 ms: the ga
 over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames
 between steps in the 3 s watched (0 to 1 measured; 0 to 3 before the bricks' buffers went back
 to the workers, when a major collection of the page's heap came every few frames).
+
+Two gates of this machine's GPU only (not CI, whose GPU is SwiftShader): playback at 2/s of set
+10 000 at 200 um (`bile-set10000-200um`, 118 000 tubes of 576 000 pieces), its longest frame
+within 80 ms (about 45 ms: the tubes and the volume drawn again; 80 to 330 ms before the pieces'
+colours were written alone); and two idle iso panels of default values at the display's rate
+(their frames' 90th percentile within 20 ms).
 
 Flow lines from 256 seeds of 256 steps take 19 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s).

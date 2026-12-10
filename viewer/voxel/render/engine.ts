@@ -19,7 +19,7 @@ import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
 import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } from '../bricks/want'
-import { Atlas, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
+import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
@@ -49,6 +49,11 @@ export interface PanelView {
   colormap: ColormapName
   /** The volume's extinction at the top of the range, per um of path (`defaultExtinction`). */
   extinction: number
+  /**
+   * Its bricks wanted, not drawn yet: its range waits for its image's sample (VoxelApp
+   * `waitsForSample`), so that its first picture is in the range it keeps.
+   */
+  held?: boolean
   /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
   lines?: { image: string; levels: number[] }
   /** The iso view's levels of the image. */
@@ -101,6 +106,8 @@ interface Wants {
   cut: Set<string>
   /** The tables the panels draw now. */
   now: Set<string>
+  /** Each panel's (by id) note of what of its flow and lines the atlas holds only in part. */
+  overlayNotes: Map<number, string>
 }
 
 /** How playback loads (`VoxelEngine.playback`). */
@@ -179,6 +186,8 @@ interface PanelGpu {
   drewBricks: boolean
   /** A refinement held (`REFINE_MS`): the panel draws it once due, the others are not dirty. */
   refine: boolean
+  /** The scale the panel last drew in (log or linear); undefined before it drew. */
+  drawnLog?: boolean
   /** While the camera moves (until this time, ms), the volume draws coarser and faster. */
   movingUntil: number
   /** The iso-surfaces, made at the panel's first iso view. */
@@ -378,9 +387,13 @@ export class VoxelEngine {
   static async create(budgetBytes: number): Promise<VoxelEngine> {
     const device = await shareDevice()
     const engine = new VoxelEngine(device, await Atlas.create(device, budgetBytes))
+    engine.budgetNote = atlasBudget(budgetBytes, device.limits).note
     engine.#warm()
     return engine
   }
+
+  /** What the atlas's budget says where the GPU holds less than `?budget=` (`atlasBudget`). */
+  budgetNote = ''
 
   /**
    * Compiles the pipelines of the tubes and of the volume over them ahead, while the stores open:
@@ -997,10 +1010,18 @@ export class VoxelEngine {
     const wanted: BrickKey[] = []
     /** The tables the panels draw now: their own, their lines', the flow's. */
     const now = new Set<string>()
+    /** Each panel's flow's and lines' bricks (by id), for what its note says of them. */
+    const overlaid = new Map<number, { keys: BrickKey[]; view: PanelView }>()
     for (const [id, view] of views) {
       const p = this.#panels.get(id)
       if (!p) continue
-      for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+      // the panel's flow and lines first among its own bricks (not before another panel's image:
+      // one panel's velocity does not make another panel's image coarser)
+      const names = overlaysOf(view).filter((n) => n !== view.image)
+      const keys = this.#wanted(view, p.canvas.width, p.canvas.height).keys
+      const over = keys.filter((k) => names.includes(k.image))
+      overlaid.set(id, { keys: over, view })
+      for (const k of [...over, ...keys.filter((k) => !names.includes(k.image))]) {
         wanted.push(k)
         now.add(this.#tableKey(k.store, k.image, k.time))
       }
@@ -1015,12 +1036,7 @@ export class VoxelEngine {
     const order = new Map(shown.map((k, i) => [k, i]))
     const timeRanks = new Map<string, number>()
     const propertyTables = new Set<string>()
-    /**
-     * The tables of what the panels draw over their images now (the flow's velocity, the lines'
-     * image): wanted with the images' own, before the images' bricks of the same level, so that
-     * the images' finest bricks give way where the atlas is full, not the flow and the lines
-     * (which at 100 um the images' finest bricks pushed out of 256 MiB, and they were not drawn).
-     */
+    // the flow's and the lines' tables of the panels drawn now: ranked as the images' own
     const overlays = new Set<string>()
     for (const v of views.values()) {
       const meta = this.stores[v.store]?.meta
@@ -1057,25 +1073,38 @@ export class VoxelEngine {
           : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
       )
     }
-    const overlay = (k: BrickKey) =>
-      overlays.has(this.#tableKey(k.store, k.image, k.time)) ? 0 : 1
     shown.sort((a, b) => {
       const pa = ranks.get(a) ?? 0
       const pb = ranks.get(b) ?? 0
       if (pa !== pb) return pa - pb
       if (a.level !== b.level) return b.level - a.level
-      const oa = overlay(a)
-      const ob = overlay(b)
-      if (oa !== ob) return oa - ob
       return (order.get(a) ?? 0) - (order.get(b) ?? 0)
     })
     const fit = shown.slice(0, Math.max(1, Math.floor(0.9 * this.atlas.slots)))
+    const cut = new Set(shown.slice(fit.length).map(brickId))
+    // what of each panel's flow and lines the atlas leaves out: said, not silently missing (the
+    // lines of the panel's own image are its image's bricks, not the lines')
+    const overlayNotes = new Map<number, string>()
+    for (const [id, { keys, view }] of overlaid) {
+      const left = keys.filter((k) => cut.has(brickId(k)))
+      const what = [
+        ...(left.some((k) => VELOCITY_IMAGES.some((v) => v === k.image)) ? ['the flow'] : []),
+        ...(left.some((k) => k.image === view.lines?.image) ? ['the lines'] : []),
+      ]
+      overlayNotes.set(
+        id,
+        what.length > 0
+          ? `the GPU budget holds ${what.join(' and ')} only in part, drawn coarser: open with a larger ?budget= (MiB)`
+          : '',
+      )
+    }
     return {
       fit,
       fitIds: new Set(fit.map(brickId)),
       tableKeys: fit.map((k) => this.#tableKey(k.store, k.image, k.time)),
-      cut: new Set(shown.slice(fit.length).map(brickId)),
+      cut,
       now,
+      overlayNotes,
     }
   }
 
@@ -1123,22 +1152,9 @@ export class VoxelEngine {
       this.#wants = { key, ...this.#order(views, ahead) }
       this.#scheduler.want(this.#wants.fit)
       this.#cutIds = this.#wants.cut
-      // what of the flow and the lines the atlas leaves out, by panel: said, not silently missing
-      for (const [id, view] of views) {
+      for (const [id, note] of this.#wants.overlayNotes) {
         const p = this.#panels.get(id)
-        if (!p) continue
-        const names = overlaysOf(view)
-        const left = this.#wanted(view, p.canvas.width, p.canvas.height).keys.filter(
-          (k) => names.includes(k.image) && this.#cutIds.has(brickId(k)),
-        )
-        const what = [
-          ...(left.some((k) => VELOCITY_IMAGES.some((v) => v === k.image)) ? ['the flow'] : []),
-          ...(left.some((k) => k.image === view.lines?.image) ? ['the lines'] : []),
-        ]
-        p.overlayNote =
-          what.length > 0
-            ? `the GPU budget holds ${what.join(' and ')} only in part, drawn coarser: open with a larger ?budget= (MiB)`
-            : ''
+        if (p) p.overlayNote = note
       }
     }
     const { fit, fitIds, tableKeys, now } = this.#wants
@@ -1213,6 +1229,7 @@ export class VoxelEngine {
       const moving = now < p.movingUntil
       if (moving) anyMoving = true
       const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving, playing])
+      if (view.held) continue
       const plan = planPanel(p, {
         unchanged: !p.stale && key === p.last,
         volume: view.view === 'volume',
@@ -1223,6 +1240,7 @@ export class VoxelEngine {
       if (plan !== 'draw') continue
       p.stale = false
       p.last = key
+      p.drawnLog = view.log
       p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
       drew = true
@@ -1458,6 +1476,11 @@ export class VoxelEngine {
       bytes += (p.flowLines?.bytes ?? 0) + (p.arrows?.bytes ?? 0)
     }
     return bytes
+  }
+
+  /** The scale panel `id` last drew in: log, linear (false), or undefined before it drew. */
+  drawnLog(id: number): boolean | undefined {
+    return this.#panels.get(id)?.drawnLog
   }
 
   /** Whether panel `id`'s last frame drew iso-surfaces. */

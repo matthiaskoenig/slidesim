@@ -62,6 +62,11 @@ const STORED_INPUTS = {
 
 let dir: string
 let server: Served
+/**
+ * The same directory, a sample's brick held back (`decades.zarr`'s coarsest at its third time,
+ * 0.8 s) or failing once (`decades-retry.zarr`'s): its range decided after the panel's bricks.
+ */
+let sampled: Served
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-app-'))
@@ -213,16 +218,46 @@ test.beforeAll(async () => {
         : f,
     ),
   })
+  // a field over six decades along x, the most at the third time (where a fresh view opens and
+  // its sample is read): its default range log, once the sample is in
+  const decades = fixture([80, 70, 30])
+  const decadesStore: VoxelFixture = {
+    ...decades,
+    fields: decades.fields.map((f) =>
+      f.name === 'ged'
+        ? {
+            ...f,
+            value: (level, t, x) =>
+              (t + 1) * 1e-6 * 10 ** ((6 * Math.min(x * 2 ** level, 79)) / 79),
+          }
+        : f,
+    ),
+  }
+  await fixtureVoxel(join(dir, 'decades.zarr'), decadesStore)
+  await fixtureVoxel(join(dir, 'decades-retry.zarr'), decadesStore)
   // a store without vessels
   const plain = fixture([80, 70, 30])
   delete plain.vessels
   await fixtureVoxel(join(dir, 'plain.zarr'), plain)
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   server = await serve(dir)
+  let failed = false
+  sampled = await serve(dir, {
+    before: (path) =>
+      path.includes('/decades.zarr/fields/ged/1/c/2/')
+        ? new Promise((done) => setTimeout(done, 800))
+        : Promise.resolve(),
+    status: (path) => {
+      if (failed || !path.includes('/decades-retry.zarr/fields/ged/1/c/2/')) return undefined
+      failed = true
+      return 500
+    },
+  })
 })
 
 test.afterAll(async () => {
   await server.close()
+  await sampled.close()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -1283,6 +1318,134 @@ test('the_flow_and_the_lines_keep_their_bricks_when_the_panels_fill_the_budget',
   await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note').first()).toContainText(
     'budget',
   )
+})
+
+/** Opens `store` of `sampled` at time 0 in a slice of ged; the scales the panel drew in. */
+async function scalesDrawn(page: Page, store: string): Promise<boolean[]> {
+  const params = new URLSearchParams({
+    store: `${sampled.url}${store}`,
+    budget: '64',
+    v: JSON.stringify({
+      stores: [],
+      time: 0,
+      slice: [400, 350, 150],
+      panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+    }),
+  })
+  await page.goto(`/voxel.html?${params.toString()}`)
+  return page.evaluate(async () => {
+    const seen: boolean[] = []
+    const start = performance.now()
+    for (;;) {
+      await new Promise((done) => requestAnimationFrame(done))
+      const log = window.voxelViewer?.drawnLog(0)
+      if (log !== undefined && seen.at(-1) !== log) seen.push(log)
+      const s = window.voxelViewer?.stats()
+      const done = s?.loading === 0 && s.frames > 0 && log !== undefined
+      if ((done && performance.now() - start > 4000) || performance.now() - start > 20_000) break
+    }
+    return seen
+  })
+}
+
+test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', async ({ page }) => {
+  // the sample's brick arrives after the panel's own: the panel waits for it (at most 1.5 s), so
+  // its first picture is in the log range it keeps, not linear and log after it
+  expect(await scalesDrawn(page, 'decades.zarr')).toEqual([true])
+  await expect(page.locator('slidesim-voxel-viewer').locator('.legend').first()).toContainText(
+    '(log)',
+  )
+})
+
+test('a_sample_that_fails_once_is_read_again', async ({ page }) => {
+  // its brick refused once: read again, and the range log as the sample has it
+  const seen = await scalesDrawn(page, 'decades-retry.zarr')
+  expect(seen.at(-1)).toBe(true)
+  errors = errors.filter((e) => !/500|Failed to load resource/.test(e))
+})
+
+test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) => {
+  // the linear default of remote.zarr from 0: log from 0 would draw every voxel at the top, the
+  // panel solid; its low is the sample's 1st percentile instead
+  await open(page, ['remote.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await expect(viewer.locator('.legend').first()).toHaveText('0 to 0.495 mM')
+  await viewer.locator('label.log input').first().check()
+  await expect(viewer.locator('.legend').first()).toContainText('(log)')
+  const range = await page.evaluate(() => window.voxelViewer?.rangeOf(0))
+  expect(range?.[0]).toBeGreaterThan(0.09)
+  expect(range?.[0]).toBeLessThan(0.2)
+})
+
+test('one_panel_s_flow_leaves_another_panel_s_image_its_bricks', async ({ page }) => {
+  // the flow's bricks first among its own panel's, not before another panel's image: the mri
+  // volume of the first panel keeps every brick it wants, the flow of the second is drawn (at a
+  // coarser level whole) and says it is held in part
+  await open(
+    page,
+    ['flow.zarr'],
+    {
+      stores: [],
+      time: 0,
+      slice: [400, 350, 150],
+      panels: [
+        { store: 0, image: 'mri', view: 'volume', axis: 2, colormap: 'grey' },
+        {
+          store: 0,
+          image: 'ged',
+          view: 'slice',
+          axis: 2,
+          colormap: 'grey',
+          flow: { lines: true, arrows: false },
+        },
+      ],
+    },
+    16,
+  )
+  await page.waitForFunction(() => (window.voxelViewer?.stats()?.flow?.vertices ?? 0) > 0, null, {
+    timeout: 30_000,
+  })
+  await settled(page)
+  expect(await page.evaluate(() => window.voxelViewer?.cutOf(0))).toBe(0)
+  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note').nth(1)).toContainText(
+    'the flow',
+  )
+})
+
+test('the_lines_of_a_panel_s_own_image_are_not_said_to_be_held_in_part', async ({ page }) => {
+  // a slice of pressure with the pressure's lines, in an atlas of 2 bricks: its own bricks left
+  // out are its image's, said by its level; the lines are not said to be held in part
+  await open(
+    page,
+    ['flow.zarr'],
+    {
+      stores: [],
+      time: 0,
+      slice: [400, 350, 150],
+      panels: [
+        {
+          store: 0,
+          image: 'pressure',
+          view: 'slice',
+          axis: 2,
+          colormap: 'grey',
+          lines: 'pressure',
+        },
+      ],
+    },
+    2,
+  )
+  await settled(page)
+  expect(await page.evaluate(() => window.voxelViewer?.cutOf(0))).toBeGreaterThan(0)
+  await expect(
+    page.locator('slidesim-voxel-viewer').locator('.panel-note').first(),
+  ).not.toContainText('the lines')
 })
 
 test('a_store_without_velocities_turns_flow_off_with_a_note', async ({ page }) => {

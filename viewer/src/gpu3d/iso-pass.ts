@@ -94,6 +94,20 @@ export function isoNormal(packed: number): [number, number, number] {
   return [x / length, y / length, z / length]
 }
 
+/** The most bytes the iso-surfaces' buffers grow to: the default device's, whatever it allows. */
+export const ISO_BUFFER_BYTES = 128 * 1024 ** 2
+
+/**
+ * The bytes the iso-surfaces' buffers grow to on a device of `limits`: `ISO_BUFFER_BYTES` at
+ * most, not the device's largest buffer (4 GiB on an integrated GPU that shares its memory with
+ * the voxel viewer's atlas, since the device asks for the adapter's largest buffers).
+ */
+export function isoBufferBytes(
+  limits: Pick<GPUSupportedLimits, 'maxBufferSize' | 'maxStorageBufferBindingSize'>,
+): number {
+  return Math.min(ISO_BUFFER_BYTES, limits.maxStorageBufferBindingSize, limits.maxBufferSize)
+}
+
 export class IsoPass {
   /** The vertices of the triangles of the last extraction (see above). */
   vertices!: GPUBuffer
@@ -170,8 +184,7 @@ export class IsoPass {
     const { cells, count } = slicer
     this.cells = cells
     this.count = count
-    const { maxStorageBufferBindingSize, maxBufferSize } = device.limits
-    const bytes = Math.min(maxStorageBufferBindingSize, maxBufferSize)
+    const bytes = isoBufferBytes(device.limits)
     this.limit = Math.min(Math.floor(bytes / TRIANGLE_BYTES), options.maxTriangles ?? Infinity)
     this.tableLimit = floorPow2(Math.min(bytes / 4, options.maxTableEntries ?? Infinity))
     this.capacity = Math.min(

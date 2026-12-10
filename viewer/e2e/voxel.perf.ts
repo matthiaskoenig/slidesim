@@ -20,6 +20,8 @@ const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100
  * piece's colour sampled one by one and every tube made again).
  */
 const TUBES_STEP_MS = 80
+/** A frame of panels at rest: within the display's 16.7 ms and a little. */
+const IDLE_FRAME_MS = 20
 /** Set 10 000 at 200 um: 118 000 of its vessels' pieces drawn as tubes. */
 const STORE_10000 =
   process.env.SLIDESIM_VOXEL_STORE_10000 ?? `${REFERENCE}/bile-set10000-200um/result.zarr`
@@ -531,6 +533,57 @@ test('playback_of_118_000_tubes_steps_within_a_frame', async ({ baseURL }) => {
     )
     if (hardware) expect(most, 'the longest frame while playing').toBeLessThan(TUBES_STEP_MS)
     expect(errors).toEqual([])
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})
+
+test('an_idle_iso_panel_on_its_default_values_keeps_the_frame', async ({ baseURL }) => {
+  // an iso panel of default values at rest: nothing to draw, the frames at the display's rate (the
+  // default values were worked out again, the sample sorted, in every view of every frame: 20 to
+  // 40 ms a frame)
+  test.skip(!existsSync(STORE_200), `no store at ${STORE_200}`)
+  test.setTimeout(300_000)
+  const server: Served = await serve(dirname(STORE_200))
+  const { browser, adapter, hardware } = await launchChromium(
+    `${baseURL ?? ''}/e2e/harness/slice.html`,
+  )
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    const url = `${server.url}${STORE_200.split('/').at(-1) ?? ''}`
+    const v = {
+      stores: [],
+      time: 30,
+      slice: [50_000, 50_000, 10_000],
+      panels: [
+        { store: 0, image: 'ged', view: 'iso', axis: 2, colormap: 'viridis' },
+        { store: 0, image: 'cells.ged', view: 'iso', axis: 2, colormap: 'viridis' },
+      ],
+    }
+    await page.goto(
+      `${baseURL ?? ''}/voxel.html?store=${encodeURIComponent(url)}&budget=${String(ATLAS_MIB)}&v=${encodeURIComponent(JSON.stringify(v))}`,
+    )
+    await until(page, 'ready', 60_000)
+    await until(page, 'loaded', 120_000)
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 2000)))
+    const frames = await page.evaluate(async () => {
+      const out: number[] = []
+      let last = performance.now()
+      const end = last + 2000
+      while (performance.now() < end) {
+        await new Promise((done) => requestAnimationFrame(done))
+        const now = performance.now()
+        out.push(now - last)
+        last = now
+      }
+      return out
+    })
+    const p90 = percentile(frames, 0.9)
+    console.log(
+      `idle iso panels (${adapter ?? 'no adapter'}): frames p50 ${percentile(frames, 0.5).toFixed(1)} ms, p90 ${p90.toFixed(1)} ms of ${String(frames.length)}`,
+    )
+    if (hardware) expect(p90, 'the frames of idle iso panels').toBeLessThan(IDLE_FRAME_MS)
   } finally {
     await browser.close()
     await server.close()

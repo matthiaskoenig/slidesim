@@ -26,7 +26,10 @@ import {
   formatNumber,
   formatTotalRange,
   levelsIn,
+  logLow,
+  valueSample,
   type RangeChoice,
+  type ValueSample,
 } from './ranges'
 import {
   decodeState,
@@ -134,30 +137,63 @@ function sameGrid(a: VoxelMeta | undefined, b: VoxelMeta | undefined): boolean {
 
 /**
  * A sample of each image's values, by `store/image`: its coarsest level at the time a fresh view
- * opens at (`defaultTime`), a few bricks read once; its bulk decides the default scale and iso
- * values (`defaultRange`, `defaultIsoLevels`). Until it is read the range is linear.
+ * opens at (`defaultTime`), a few bricks read once and sorted once (`valueSample`); its bulk
+ * decides the default scale and iso values (`defaultRange`, `defaultIsoLevels`). Until it is
+ * read the range is linear; a read that fails is tried again, `SAMPLE_TRIES` times in all.
  */
-const samples = shallowRef(new Map<string, Float32Array>())
-const sampling = new Set<string>()
+const samples = shallowRef(new Map<string, ValueSample>())
+/** The samples being read: since when (`performance.now`), and whether they failed for good. */
+const sampling = new Map<string, { since: number; failed: boolean }>()
 /** The most bricks of a sample. */
 const SAMPLE_BRICKS = 8
+/** The reads of a sample, the first and its tries again, 0.5 s and 1 s after. */
+const SAMPLE_TRIES = 3
+/**
+ * How long a panel of a default range waits for its image's sample before it draws: one which
+ * arrives meanwhile (as at the first picture, the same coarsest brick) decides the range of the
+ * first picture, not a linear one turned log after it.
+ */
+const SAMPLE_HOLD_MS = 1500
 
-function sampleOf(store: number, image: string): Float32Array | undefined {
+function sampleOf(store: number, image: string): ValueSample | undefined {
   const key = `${String(store)}/${image}`
   const got = samples.value.get(key)
   if (got || sampling.has(key)) return got
-  sampling.add(key)
-  readSample(store, image).then(
-    (sample) => {
-      if (sample) samples.value = new Map(samples.value).set(key, sample)
-    },
-    // no sample: the linear default stays
-    () => undefined,
-  )
+  const read = { since: performance.now(), failed: false }
+  sampling.set(key, read)
+  const attempt = (tries: number): void => {
+    readSample(store, image).then(
+      (sample) => {
+        if (sample) samples.value = new Map(samples.value).set(key, sample)
+        else read.failed = true
+      },
+      () => {
+        if (tries + 1 < SAMPLE_TRIES)
+          setTimeout(
+            () => {
+              attempt(tries + 1)
+            },
+            500 * (tries + 1),
+          )
+        // no sample: the linear default stays
+        else read.failed = true
+      },
+    )
+  }
+  attempt(0)
   return undefined
 }
 
-async function readSample(store: number, image: string): Promise<Float32Array | undefined> {
+/** Whether `panel` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
+function waitsForSample(panel: PanelState): boolean {
+  if (panel.range) return false
+  const key = `${String(panel.store)}/${panel.image}`
+  if (samples.value.has(key)) return false
+  const read = sampling.get(key)
+  return read !== undefined && !read.failed && performance.now() - read.since < SAMPLE_HOLD_MS
+}
+
+async function readSample(store: number, image: string): Promise<ValueSample | undefined> {
   const s = engine.value?.stores[store]
   const img = s && imageOf(s.meta, image)
   const level = img?.levels.at(-1)
@@ -175,7 +211,7 @@ async function readSample(store: number, image: string): Promise<Float32Array | 
     if (data === 'absent') continue
     for (const v of data) if (Number.isFinite(v)) values.push(v)
   }
-  return values.length > 0 ? Float32Array.from(values) : undefined
+  return values.length > 0 ? valueSample(values) : undefined
 }
 
 function rangeOf(panel: PanelState): RangeChoice {
@@ -204,6 +240,7 @@ function viewOf(panel: PanelState): PanelView {
     log: r.log,
     colormap: panel.colormap,
     extinction: m ? defaultExtinction(m.grid) : 0,
+    ...(waitsForSample(panel) ? { held: true } : {}),
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
@@ -272,7 +309,9 @@ function clipOf(panel: PanelState): Pick<PanelView, 'clip'> {
 function linesOf(panel: PanelState, image: string): Pick<PanelView, 'lines'> {
   const m = metas.value[panel.store]
   if (!m || !imageOf(m, image)) return {}
-  return { lines: { image, levels: levelsIn(defaultRange(m, image), LINE_LEVELS) } }
+  // the image's one range, its sample's (the panel's own image too)
+  const range = defaultRange(m, image, sampleOf(panel.store, image))
+  return { lines: { image, levels: levelsIn(range, LINE_LEVELS) } }
 }
 
 /** The slice view's zoom along `axis`, its own per axis. */
@@ -406,6 +445,12 @@ function removePanel(i: number): void {
 }
 
 function changePanel(i: number, panel: PanelState): void {
+  // log asked for on a range from 0 or below: from the bulk's low (at 0 the panel is solid)
+  const range = panel.range
+  if (range?.log && !(range.range[0] > 0)) {
+    const low = logLow(range.range, sampleOf(panel.store, panel.image))
+    panel = { ...panel, range: { ...range, range: [low, range.range[1]] } }
+  }
   state.panels[i] = panel
 }
 
@@ -518,7 +563,7 @@ function drawFrame(e: VoxelEngine): void {
     ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
     : s.failed > 0
       ? `${String(s.failed)} bricks failed to load: ${s.lastFailure}`
-      : ''
+      : e.budgetNote
   if (t !== trouble.value) trouble.value = t
 }
 
@@ -697,6 +742,17 @@ const hook = {
     return id !== undefined && engine.value ? engine.value.isoShown(id) : false
   },
   /** The vertices of panel `i`'s iso-surfaces. */
+  /** The bricks panel `i` wants (its image's and its flow's and lines') that the atlas left out. */
+  cutOf: (i: number) => {
+    const id = ids[i]
+    const view = id === undefined ? undefined : viewsAt(state.time).get(id)
+    return id === undefined || !view || !engine.value ? 0 : engine.value.cut(new Map([[id, view]]))
+  },
+  /** The scale panel `i` last drew in (log, or linear: false); undefined before it drew. */
+  drawnLog: (i: number) => {
+    const id = ids[i]
+    return id === undefined || !engine.value ? undefined : engine.value.drawnLog(id)
+  },
   isoVertices: async (i: number) => {
     const id = ids[i]
     return id === undefined || !engine.value ? 0 : engine.value.isoVertices(id)

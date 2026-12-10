@@ -28,16 +28,30 @@ export function defaultExtinction(grid: VoxelGrid): number {
   return VOLUME_DEPTH / meanEdgeUm
 }
 
+/**
+ * A sample of an image's values (the coarsest level at the time a fresh view opens at): its finite
+ * values sorted, once, where it is read (`valueSample`); the defaults read it by index.
+ */
+export interface ValueSample {
+  readonly sorted: Float64Array
+}
+
+/** `values` as a sample: their finite ones, sorted. */
+export function valueSample(values: Iterable<number>): ValueSample {
+  const finite: number[] = []
+  for (const v of values) if (Number.isFinite(v)) finite.push(v)
+  return { sorted: Float64Array.from(finite).sort() }
+}
+
 /** The default ranges worked out, per store and image, and the sample each was of. */
 const ranges = new WeakMap<
   VoxelMeta,
-  Map<string, { sample: Float32Array | undefined; choice: RangeChoice & { level: number } }>
+  Map<string, { sample: ValueSample | undefined; choice: RangeChoice & { level: number } }>
 >()
 
 /**
  * The default colour range of image `name`: from its stored ranges over all times (of the finest
- * level written at every time), linear; a log scale where `sample` (its values somewhere, the
- * coarsest level at the time a fresh view opens at: `sampleTime`) spans more than three decades
+ * level written at every time), linear; a log scale where `sample` spans more than three decades
  * in its bulk (its positive values' 5th to 95th percentile), its low end their 1st percentile,
  * at most six decades below the high end. The stored ranges alone do not decide it: their lows
  * are the single least voxel of each time, far below the bulk (a voxel of set 100 no vessel
@@ -46,7 +60,7 @@ const ranges = new WeakMap<
 export function defaultRange(
   meta: VoxelMeta,
   name: string,
-  sample?: Float32Array,
+  sample?: ValueSample,
 ): RangeChoice & { level: number } {
   let known = ranges.get(meta)
   if (!known) {
@@ -64,7 +78,7 @@ export function defaultRange(
 function rangeOf(
   meta: VoxelMeta,
   name: string,
-  sample: Float32Array | undefined,
+  sample: ValueSample | undefined,
 ): RangeChoice & { level: number } {
   const image = imageOf(meta, name)
   if (!image) return { range: [0, 1], log: false, level: 0 }
@@ -82,8 +96,8 @@ function rangeOf(
   const low = lo > 0 && lo < hi * 1e-6 ? 0 : lo
   const linear = { range: [low, hi === low ? low + 1 : hi] as [number, number], log: false }
   if (!sample || !(hi > 0)) return { ...linear, level: full.level }
-  const values = sorted(sample)
-  const positive = values.filter((v) => v > 0)
+  const values = sample.sorted
+  const positive = values.subarray(above(values, 0))
   if (positive.length < values.length / 2) return { ...linear, level: full.level }
   const p5 = quantile(positive, 0.05)
   const p95 = quantile(positive, 0.95)
@@ -95,9 +109,28 @@ function rangeOf(
   }
 }
 
-/** The finite values of `sample`, sorted. */
-function sorted(sample: Float32Array): Float64Array {
-  return Float64Array.from(sample.filter((v) => Number.isFinite(v))).sort()
+/** The index of the first of the sorted `values` above `v` (their length where none is). */
+function above(values: Float64Array, v: number): number {
+  let lo = 0
+  let hi = values.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if ((values[mid] ?? Infinity) > v) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
+/** The index of the first of the sorted `values` at or above `v`. */
+function atOrAbove(values: Float64Array, v: number): number {
+  let lo = 0
+  let hi = values.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if ((values[mid] ?? Infinity) >= v) hi = mid
+    else lo = mid + 1
+  }
+  return lo
 }
 
 /** The value at fraction `q` of the sorted `values`, between its neighbours. */
@@ -112,20 +145,38 @@ function quantile(values: ArrayLike<number>, q: number): number {
 }
 
 /**
+ * The low end of a log scale asked for on `range` (the **log** box) where its low is not above
+ * 0: the 1st percentile of the positive values of `sample`, else a thousandth of the high (at
+ * 0 every value of a log scale is its top: the panel solid).
+ */
+export function logLow(range: [number, number], sample: ValueSample | undefined): number {
+  const [lo, hi] = range
+  if (lo > 0) return lo
+  const values = sample?.sorted
+  const positive = values?.subarray(above(values, 0))
+  const p1 = positive && positive.length > 0 ? quantile(positive, 0.01) : NaN
+  return p1 > 0 && p1 < hi ? p1 : hi * 1e-3
+}
+
+/**
  * The default values of `n` iso-surfaces: the quantiles of `sample` (its values at the time a
  * fresh view opens, the quartiles for three) inside `choice`'s range, where the surfaces cut
  * through the field; evenly inside the range without a sample (`levelsIn`), or where its
- * quantiles are not distinct.
+ * quantiles are not distinct. By index into the sorted sample: no sort, a frame calls it for
+ * every view.
  */
 export function defaultIsoLevels(
   choice: RangeChoice,
-  sample: Float32Array | undefined,
+  sample: ValueSample | undefined,
   n: number,
 ): number[] {
   if (!sample) return levelsIn(choice, n)
   const [lo, hi] = choice.range
-  const values = sorted(sample).filter((v) => v > lo && v < hi && (!choice.log || v > 0))
-  const levels = Array.from({ length: n }, (_, k) => quantile(values, (k + 1) / (n + 1)))
+  const values = sample.sorted
+  const from = above(values, choice.log ? Math.max(lo, 0) : lo)
+  const to = atOrAbove(values, hi)
+  const inside = values.subarray(from, Math.max(from, to))
+  const levels = Array.from({ length: n }, (_, k) => quantile(inside, (k + 1) / (n + 1)))
   const distinct = levels.every(
     (v, k) => Number.isFinite(v) && (k === 0 || v > (levels[k - 1] ?? v)),
   )
