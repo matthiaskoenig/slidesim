@@ -87,3 +87,81 @@ pub fn overlapping_wells() -> PerfusionProblem {
     };
     on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap()
 }
+
+/// The centre of the voxel that [`crowded_wells`] crowds: voxel (10, 10, 10).
+pub const CROWDED_VOXEL_UM: [f64; 3] = [1050.0; 3];
+
+/// The terminals of [`crowded_wells`].
+pub const CROWDED_TERMINALS: usize = 40;
+
+/// [`CROWDED_TERMINALS`] terminals within 120 um of the centre of one voxel
+/// ([`CROWDED_VOXEL_UM`]), each with a ball of 300 um, so that every ball holds that voxel whole:
+/// an arterial tree of 30 terminals and a venous one of 10 (every fourth), each a star of thin
+/// vessels from a fork, spread over the sphere's directions (a Fibonacci lattice), in a box of
+/// 2 mm of 100 um voxels; the arterial root at 1000 Pa, the venous at 500 Pa.
+pub fn crowded_wells() -> PerfusionProblem {
+    let around = |i: usize| {
+        let n = CROWDED_TERMINALS as f64;
+        let y = 1.0 - 2.0 * (i as f64 + 0.5) / n;
+        let r = (1.0 - y * y).sqrt();
+        let theta = i as f64 * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+        let dir = [r * theta.cos(), y, r * theta.sin()];
+        std::array::from_fn(|a| CROWDED_VOXEL_UM[a] + 120.0 * dir[a])
+    };
+    let venous = |i: usize| i % 4 == 0;
+    let (a_root, a_fork) = ([1050.0, 1050.0, 150.0], [1050.0, 1050.0, 600.0]);
+    let (v_root, v_fork) = ([1050.0, 1950.0, 1050.0], [1050.0, 1500.0, 1050.0]);
+    let star = |id: TreeId, root: [f64; 3], fork: [f64; 3]| {
+        let mut segments = vec![segment(root, fork, 60.0)];
+        let mut terminals = Vec::new();
+        for i in (0..CROWDED_TERMINALS).filter(|&i| venous(i) == (id == TreeId::V)) {
+            terminals.push(RawTerminal {
+                tree: id,
+                row: segments.len(),
+                at: mm(around(i)),
+                pressure_pa: None,
+                flow_um3_per_s: None,
+                pressure_flow_um3_per_s: None,
+            });
+            segments.push(segment(fork, around(i), 15.0));
+        }
+        let tree = RawTree {
+            id,
+            is_inflow: id != TreeId::V,
+            root: Some(mm(root)),
+            segments,
+        };
+        (tree, terminals)
+    };
+    let (a, mut terminals) = star(TreeId::A, a_root, a_fork);
+    let (v, venous_terminals) = star(TreeId::V, v_root, v_fork);
+    terminals.extend(venous_terminals);
+    let raw = VesselTrees {
+        trees: vec![a, v],
+        terminals,
+        node_pressures_pa: HashMap::new(),
+    };
+    let spec = VoxelSpec {
+        path: Default::default(),
+        bounds_um: [[0.0; 3], [2000.0; 3]],
+        voxel_um: 100.0,
+        terminals: VoxelTerminals::Trees,
+        bead_um: None,
+        terminal_ball_um: Some(300.0),
+        carve_lumen: true,
+    };
+    let perfusion = Perfusion {
+        viscosity: MU,
+        k_along: None,
+        k_across: Coefficient::Constant(107.4),
+        direction: None,
+        terminal_conductance_total_um3_per_s_pa: Default::default(),
+        boundaries: [("A_root", 1000.0), ("V_root", 500.0)]
+            .map(|(tag, pressure)| PressureBoundary {
+                tag: tag.into(),
+                pressure,
+            })
+            .into(),
+    };
+    on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap()
+}
