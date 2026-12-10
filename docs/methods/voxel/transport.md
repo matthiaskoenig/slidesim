@@ -493,7 +493,9 @@ one RTX 4090, the calibrated perfusion; 247 ms before). The walk of a tissue cel
 most of what is left (the cells' integer atomics on the nodes some 25 ms). Walking has a kernel of
 its own in single, so the walk's code and registers do not slow the step of the links stored (set
 10 trees at 200 um 22.2 ms, 24.0 before, 26.1 with one kernel for both; set 10 beads at 100 um 76.5
-ms, 80.4 before). Stored,
+ms, 80.4 before). How the walk was brought from 330 ms a step on set 1000 at 100 um towards the
+table's 112 ms, and where it stands, is in [The wavefront chain](#the-wavefront-chain) (The walk
+at the table's speed). Stored,
 it is a table of 8 bytes per link (an index and the flow) in the order the wells give: each voxel's
 links whose flow runs from the node into it, in the wells' order, and each ball row's links whose
 flow runs from a voxel into its node, per segment of the row (its voxels between two of the grid's
@@ -717,6 +719,54 @@ Warp-aggregated node atomics (`__match_any_sync` on the node's slot, the group's
 three 21-bit parts with `__reduce_add_sync`, one atomic per group) were tried on the walked step
 in Morton order and not kept: 345 ms without, 387 ms with (two rounds each), as the warp's
 collectives on every link cost more than the atomics they save.
+
+**The walk at the table's speed.** The walked step was to reach the stored one (scaling design,
+goal 1: a step of set 1000 trees at 100 um no slower than 112 ms, its chain no slower than
+221 ms), so that the table could go. Measured first on main (RTX 4090, GPU 1 of hu-gpu, single,
+a step the mean of 20 after a warm one, a chain the wavefronts' kernels of one step in an Nsight
+Systems trace with the graph's kernels traced one by one): stored 112.3 ms, chain 100.6 ms;
+walked 330.2 ms, chain 315.0 ms; the walked kernel with its walk stubbed out (no link at all)
+69.4 ms. A walk passed 9.8 balls of its bin for 4.0 links (1.4 into the cell, 2.6 out of it), and
+one tissue cell in ten had more than the 4 links out it kept and walked again. A profile with the
+card's counters (Nsight Compute, set 1000 at 100 um, the build before the levers) puts the walked
+kernel's time in the stalls on its loads (long scoreboard), with 6.4 times the load requests of
+the stored kernel and 3.2 times its instructions on a front of 170 000 cells. The levers, each
+measured alone against the one before, each with the same bits (the CPU's in double, the stored
+links' in single, `SWEEP_TREES_400_FLOAT_BITS` unchanged), the bytes those of the bins' records:
+
+| Lever | Step | Chain | Bins' records |
+| --- | --- | --- | --- |
+| main, walked | 330.2 ms | 315.0 ms | none |
+| 1. each entry of the bins holds what the walk needs of its ball (48 bytes: box, well, node, its slot, `G / W`, the node's pressure pair, the box's first row): one load per ball in place of five | 294.9 ms | 281.6 ms | 1 482 825 entries of 48 bytes, 0.36 bytes per voxel |
+| 2. a bin lists the balls that reach it, not those whose box alone meets it: 6.3 balls a walk | 248.9 ms | 237.9 ms | 934 182 of 48 bytes, 0.22 |
+| 3. a voxel within the radius less the reach of its samples (and 1/64 voxel) is wholly in, one beyond the radius and that reach wholly out, from the distance to the ball's centre in float: the row read only between | 209.7 ms | 200.3 ms | 934 182 of 48 bytes, 0.22 |
+| 4. 16 links out kept (almost no cell walks again) and 16 balls taken at a time (nearly every bin in one round of loads) | 160.6 ms | 153.8 ms | 934 182 of 48 bytes, 0.22 |
+| 5. the record in one sector of 32 bytes (the centre from the bin's corner; the node from the ball as a link out is kept) | 159.8 ms | 152.9 ms | 934 182 of 32 bytes, 0.15 |
+
+Tried and not kept, each against the lever before it: bins of a sixteenth of the widest box
+(211.6 ms at lever 3, more balls listed and no fewer rounds); the loads through the read-only
+cache (207.2 ms at lever 3, 160.3 at lever 4); 8, 12 or 32 balls at a time (170.6, 165.6 and
+290.2 ms, the last spilling its registers); the samples of a voxel near a ball's surface counted
+in float, the row read only where a sample lies within 1/4096 voxel of the radius (162.5 against
+160.3 ms at 16 at a time); blocks of 64 threads held to 64 registers (300.7 ms); the record read
+in two halves, the second only for the balls that hold the voxel (164.2 ms). The pre-walk window
+(Ruling A10e), the walk of a window of fronts ahead of the chain into a buffer on a stream of its
+own (+1 to 2 bytes per voxel), was built as a prototype and measured: the walk of the whole grid alone takes 31.5 ms (45 ms writing
+the links), but the chain reading the links from the window takes 145 ms alone and the step
+190 to 233 ms with the windows walked beside it, so it is no lever here. With the integer atomics
+of the links on the nodes left out (wrong amounts, a bound) the step of lever 4 takes 147.5 ms.
+
+Measured last, three rounds alternating main and the branch on GPU 1: stored on main 112.33,
+112.30 and 112.34 ms (chains 100.71, 100.59 and 100.60 ms), walked on the branch 159.90, 159.80
+and 159.89 ms (chains 153.17, 152.85 and 152.97 ms); the medians 112.33 and 159.89 ms, chains
+100.60 and 152.97 ms. The chain meets its gate (221 ms); the step misses its 112 ms by 47.9 ms
+(43 %), and 1.25 times it (140 ms) as well, so the walk alone does not let the table go. The
+bins' records take 0.15 bytes per voxel: a run of set 1000 at 100 um with its links walked holds
+62.22 bytes per voxel at its peak (62.08 before), within the 64. What is left of the step: the
+kernel's work beside the walk (69.4 ms with no walk, more at the walk's registers), the walk of 6.3
+balls a cell, and the integer atomics of the links out (some 13 ms). The walk now holds 226
+registers a thread (8 warps of a multiprocessor's 48, 24 before), and its time is the latency of
+its rounds of loads.
 
 ## Precision, balance and determinism
 
