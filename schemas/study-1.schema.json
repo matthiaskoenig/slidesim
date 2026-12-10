@@ -233,7 +233,7 @@
           "description": "Solver of the cell models, default `batched`."
         },
         "species": {
-          "description": "Model species exchanged with fields. The voxel engine couples one species to a field\nof the blood phase and at most one to a field of the bile phase, the field's phase\ndeciding the compartment it couples (`volumes.blood`, `volumes.bile`).",
+          "description": "Model species exchanged with fields. The voxel engine couples any number of species\nper phase, at least one to a field of the blood phase, each field and each species in\none link, the field's phase deciding the compartment it couples (`volumes.blood`,\n`volumes.bile`); the fields of the blood phase it links share one porosity.",
           "items": {
             "$ref": "#/$defs/SpeciesLink"
           },
@@ -635,7 +635,7 @@
       "description": "A field as an MRI contrast agent. The field's phase decides its compartments: a field of the\nblood phase is in the blood, the lumen of the trees A, P and V and (the cells' field) the\ncells; a field of the bile phase in the bile and the lumen of the tree B.",
       "properties": {
         "cell_species": {
-          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field of the blood phase the cells couple to (`cells.species`),\nrefused for every other field (a field of the bile phase included) and without `cells`;\na species state in `cells.volumes.cells`, checked when the model loads.",
+          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for each field of the blood phase the cells couple to (`cells.species`),\nrefused for every other field (a field of the bile phase included) and without `cells`;\na species state in `cells.volumes.cells`, checked when the model loads.",
           "type": [
             "string",
             "null"

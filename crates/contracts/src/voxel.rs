@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Bile, CellsSpec, Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion,
-    Phase, Scene, Study, TimeSpec, VESSEL_ARRAYS,
+    Phase, Scene, SpeciesLink, Study, TimeSpec, VESSEL_ARRAYS,
 };
 
 fn invalid(message: String) -> ContractError {
@@ -534,7 +534,7 @@ pub struct MriAgent {
     /// Id of a field of the study.
     pub field: String,
     /// The species of the cell model whose amount in the cells is the agent's concentration
-    /// there: required for the field of the blood phase the cells couple to (`cells.species`),
+    /// there: required for each field of the blood phase the cells couple to (`cells.species`),
     /// refused for every other field (a field of the bile phase included) and without `cells`;
     /// a species state in `cells.volumes.cells`, checked when the model loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -776,17 +776,18 @@ impl VoxelOptions {
                 }
             }
         }
-        // The link of the blood phase, the field whose agent the cells hold.
-        let coupled = cells.and_then(|c| {
+        // The links of the blood phase, the fields whose agents the cells hold.
+        let coupled: Vec<(usize, &str)> = cells.map_or_else(Vec::new, |c| {
             (c.species.iter().enumerate())
-                .find(|(_, l)| phase_of(fields, &l.field) == Some(Phase::Blood))
+                .filter(|(_, l)| phase_of(fields, &l.field) == Some(Phase::Blood))
                 .map(|(i, l)| (i, l.field.as_str()))
+                .collect()
         });
-        let coupled_field = coupled.map(|(_, f)| f);
-        let coupled_key = coupled.map_or_else(
-            || "cells.species[0].field".to_string(),
-            |(i, _)| format!("cells.species[{i}].field"),
-        );
+        let link_of = |field: &str| coupled.iter().find(|&&(_, f)| f == field).map(|&(i, _)| i);
+        let coupled_list = (coupled.iter())
+            .map(|(i, f)| format!("cells.species[{i}].field '{f}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         // The checks of every agent; returns the phase of its field.
         let agent_checks = |key: &str,
                             n: usize,
@@ -814,18 +815,18 @@ impl VoxelOptions {
                 }
                 return Ok(phase);
             }
-            match (cell_species, cells) {
-                (Some(_), None) => Err(invalid(format!(
+            match (cell_species, cells, link_of(field)) {
+                (Some(_), None, _) => Err(invalid(format!(
                     "{at}: cell_species is given but the study has no cells"
                 ))),
-                (None, Some(_)) if coupled_field == Some(field) => Err(invalid(format!(
-                    "{at}: the field is the one the cells take up ({coupled_key}): cell_species \
-                     names the species whose amount in the cells is its concentration there"
+                (None, Some(_), Some(i)) => Err(invalid(format!(
+                    "{at}: the field is one the cells take up (cells.species[{i}].field): \
+                     cell_species names the species whose amount in the cells is its \
+                     concentration there"
                 ))),
-                (Some(_), Some(_)) if coupled_field != Some(field) => Err(invalid(format!(
-                    "{at}: cell_species is given, but only the agent of the field the cells take \
-                     up ({coupled_key} '{}') has one: the cells hold that field's agent alone",
-                    coupled_field.unwrap_or_default()
+                (Some(_), Some(_), None) => Err(invalid(format!(
+                    "{at}: cell_species is given, but only an agent of a field the cells take up \
+                     ({coupled_list}) has one: the cells hold the agents of those fields alone"
                 ))),
                 _ => Ok(phase),
             }
@@ -1199,9 +1200,11 @@ pub fn check_cells_precision(study: &Study, precision: Precision) -> Result<(), 
 }
 
 /// Checks the `cells` section of a voxel study (none: nothing to check): species of the cell model
-/// linked to fields of the study, one to a field of the blood phase, whose porosity is below 1 (the
-/// cells' share of the tissue is `1 - porosity`), and at most one to a field of the bile phase,
-/// whose species lives in `cells.volumes.bile`; `cells.volumes.bile` only with the study's `bile`
+/// linked to fields of the study, any number per phase, each field and each species in one link;
+/// at least one link to a field of the blood phase, the fields of the blood phase it links of one
+/// porosity, below 1 (the cells' blood compartment is that share of the tissue, the cells'
+/// `1 - porosity`); the species of a link to a field of the bile phase lives in
+/// `cells.volumes.bile`; `cells.volumes.bile` only with the study's `bile`
 /// (the bile's volume is its `fraction` of the tissue); no area tags, parameters which are numbers,
 /// a `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
 /// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of `split_step`
@@ -1220,7 +1223,8 @@ pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
         ));
     }
     // The links with their fields, in the order of the study.
-    let mut linked = Vec::with_capacity(cells.species.len());
+    let mut linked: Vec<(usize, &SpeciesLink, &FieldSpec)> =
+        Vec::with_capacity(cells.species.len());
     for (i, link) in cells.species.iter().enumerate() {
         let Some(field) = study.fields.iter().find(|f| f.id == link.field) else {
             let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
@@ -1231,17 +1235,20 @@ pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
                 ids.join(", ")
             )));
         };
-        linked.push((i, link, field));
-    }
-    for phase in [Phase::Blood, Phase::Bile] {
-        let n = linked.iter().filter(|(_, _, f)| f.phase == phase).count();
-        if n > 1 {
+        if let Some((j, other, _)) = linked.iter().find(|(_, l, _)| l.field == link.field) {
             return Err(invalid(format!(
-                "cells.species: the voxel engine couples at most one species per phase, got {n} \
-                 in '{}'",
-                phase.name()
+                "cells.species[{i}]: field '{}' is linked to '{}' already (cells.species[{j}]): \
+                 a field holds one species of the model",
+                link.field, other.species
             )));
         }
+        if let Some((j, _, _)) = linked.iter().find(|(_, l, _)| l.species == link.species) {
+            return Err(invalid(format!(
+                "cells.species[{i}]: species '{}' is linked already (cells.species[{j}])",
+                link.species
+            )));
+        }
+        linked.push((i, link, field));
     }
     let Some(&(i, _, field)) = linked.iter().find(|(_, _, f)| f.phase == Phase::Blood) else {
         return Err(invalid(
@@ -1257,7 +1264,25 @@ pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
             link.species, field.id
         )));
     }
-    // A porosity which is no number [`check_voxels`] refuses for the field.
+    // The cells have one blood compartment, the porosity's share of the tissue: every field of
+    // the blood phase they link gives the same. A porosity which is no number [`check_voxels`]
+    // refuses for the field.
+    let mut blood = (linked.iter())
+        .filter(|(_, _, f)| f.phase == Phase::Blood)
+        .filter_map(|&(_, _, f)| match f.porosity {
+            Coefficient::Constant(porosity) => Some((f, porosity)),
+            _ => None,
+        });
+    if let Some((a, pa)) = blood.next()
+        && let Some((b, pb)) = blood.find(|&(_, p)| p != pa)
+    {
+        return Err(invalid(format!(
+            "cells.species: the cells' blood compartment is one share of the tissue, and the \
+             fields of the blood phase they link give two: '{}' porosity {pa}, '{}' porosity \
+             {pb}",
+            a.id, b.id
+        )));
+    }
     if let Coefficient::Constant(porosity) = field.porosity
         && porosity >= 1.0
     {
