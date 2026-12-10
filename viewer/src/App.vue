@@ -312,6 +312,8 @@ watch(
       return
     }
     phase.value = 'opening'
+    // the start of the store's opening, which the first picture's gate counts from
+    performance.mark('slidesim:open')
     try {
       const opened = await openResult(next)
       if (mine !== generation.value) return

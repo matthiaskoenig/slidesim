@@ -1333,6 +1333,8 @@ export class VoxelEngine {
           if (this.#frameMs.length > 600) this.#frameMs.shift()
           if (resident && this.#firstPicture === undefined) {
             this.#firstPicture = now - this.#made
+            // for the page's gate, which counts from the store's opening (and a trace)
+            performance.mark('voxel:first-picture')
           }
           // the tubes, left out of the first picture; and where none comes (every brick of the
           // time shown absent, a store of vessels only) once nothing more is loading
