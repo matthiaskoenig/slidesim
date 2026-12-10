@@ -122,3 +122,11 @@ test('a_sample_across_a_brick_border_interpolates_its_neighbours', async ({ page
     expect(Math.abs(value - want)).toBeLessThan(1e-5 * Math.abs(want))
   })
 })
+
+test('a_brick_given_back_to_the_workers_is_never_uploaded_again', async ({ page }) => {
+  // the engine moves a brick's buffer back to the decoding workers once uploaded: a read of it
+  // after is an error, not an upload of nothing
+  const t = await open(page)
+  const error = await page.evaluate((t) => window.atlas.uploadMoved(t, 0, [0, 0, 0]), t)
+  expect(error).toMatch(/given back to the decoding workers/)
+})

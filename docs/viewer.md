@@ -259,12 +259,14 @@ images and times):
 | Iso values changed (best of 3) | 200 ms | 26 ms   | 79 ms   |
 | Playback at 2/s, worst step    | 50 ms  | 0.4 ms  | 0.3 ms  |
 
-The decoding workers take the store's metadata from the page instead of each reading it again
+The decoding workers take the store's metadata from the page (without the run's record and the
+images' descriptions) instead of each reading it again
 (a store with the velocities' images had twice the requests before its first picture, 0.58 s
 against 0.43 s), and give each brick's buffer back to a worker once it is uploaded, so the page
 makes no garbage of 1 MiB a brick (which ran its collector every few frames while playing). A
 volume as transparent per um at 100 um as at 1000 um takes every sample of its rays: at rest it
-draws again for arriving bricks at most every 100 ms, at once when the last has arrived.
+draws again for arriving bricks at most every 100 ms, at once when the last has arrived (the
+other panels draw for what arrives, not with it).
 
 Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
 the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's

@@ -2,8 +2,10 @@
 // CI): the grid of 128 x 64 x 8 voxels of 1 um seen from above, orthographically, one pixel per
 // voxel column (harness/voxel-volume.ts): a constant field composites to the analytic opacity of 8
 // voxels, maximum intensity shows the largest value of each column, NaN is transparent, a ray ends
-// at a vessel's tube, and a clip box hides what lies outside it.
+// at a vessel's tube, a clip box hides what lies outside it, and a tube halfway down a grid of
+// 200 um shows through the volume at the default opacity.
 import { expect, test, type Page } from '@playwright/test'
+import { defaultExtinction } from '../voxel/ui/ranges'
 
 type Vec3 = [number, number, number]
 const linear = (p: Vec3): number => 1 + 0.5 * p[0] + 0.25 * p[1] + 0.125 * p[2]
@@ -203,4 +205,47 @@ test('the_volume_at_a_tube_s_outline_over_another_tube_has_no_halo', async ({ pa
       outline++
     }
   expect(outline).toBeGreaterThan(4)
+})
+
+test('a_tube_shows_through_the_volume_of_a_grid_of_200_um_at_the_default_opacity', async ({
+  page,
+}) => {
+  // the bile run's grid at 200 um (500 x 500 x 100 voxels): the default extinction per voxel of
+  // it, over a tube halfway down 100 voxels (44 before it), where the opacity of 0.05 a voxel the
+  // viewer had hid it (its picture almost the volume's alone)
+  await open(page, 'constant')
+  const perVoxel =
+    200 * defaultExtinction({ minUm: [0, 0, 0], voxelUm: 200, dims: [500, 500, 100] })
+  const alone = await page.evaluate(() => window.voxelVolume.throughVolume(0))
+  const shown = await page.evaluate((e) => window.voxelVolume.throughVolume(e), perVoxel)
+  const before = await page.evaluate(
+    (e) => window.voxelVolume.throughVolume(e),
+    -Math.log(1 - 0.05),
+  )
+  /** How far the tube's pixels are from the volume's beside them, the largest channel, 0 to 1. */
+  const contrast = (rgba: number[]): number => {
+    const at = (x: number, y: number, c: number) => rgba[(y * 128 + x) * 4 + c] ?? 0
+    const tube = (x: number, y: number) => alone[(y * 128 + x) * 4 + 3] === 255
+    let sum = 0
+    let n = 0
+    for (let y = 8; y < 56; y++)
+      for (let x = 2; x < 126; x++) {
+        if (!tube(x, y)) continue
+        // the nearest pixel along the row without the tube, the volume's alone
+        let o = x
+        while (o < 127 && alone[(y * 128 + o) * 4 + 3] !== 0) o++
+        if (o >= 127 || at(o, y, 3) === 0) continue
+        sum += Math.max(...[0, 1, 2].map((c) => Math.abs(at(x, y, c) - at(o, y, c)))) / 255
+        n++
+      }
+    expect(n).toBeGreaterThan(50)
+    return sum / n
+  }
+  const now = contrast(shown)
+  const then = contrast(before)
+  console.log(
+    `the tube's contrast: ${now.toFixed(3)} at the default, ${then.toFixed(3)} at 0.05 a voxel`,
+  )
+  expect(now).toBeGreaterThan(0.2)
+  expect(then).toBeLessThan(0.12)
 })

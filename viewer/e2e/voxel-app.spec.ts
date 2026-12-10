@@ -1130,15 +1130,21 @@ test('a_panel_s_header_wraps_by_its_groups_of_controls', async ({ page }) => {
     { image: 'cells.ged', view: 'slice' },
     { image: 'mri', view: 'slice', colormap: 'grey' },
   ]
-  for (const width of [1024, 1280, 1920])
-    for (const n of [1, 2, 3, 4]) {
+  // a page a count of panels, resized to each width (the layout follows the viewport)
+  for (const n of [1, 2, 3, 4]) {
+    await page.setViewportSize({ width: 1920, height: 800 })
+    await open(page, ['bile.zarr'], {
+      stores: [],
+      time: 0,
+      slice: [200, 200, 100],
+      panels: views.slice(0, n).map((v) => ({ store: 0, axis: 2, colormap: 'viridis', ...v })),
+    })
+    for (const width of [1920, 1280, 1024]) {
       await page.setViewportSize({ width, height: 800 })
-      await open(page, ['bile.zarr'], {
-        stores: [],
-        time: 0,
-        slice: [200, 200, 100],
-        panels: views.slice(0, n).map((v) => ({ store: 0, axis: 2, colormap: 'viridis', ...v })),
-      })
+      // the layout of the new width, two frames on
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      )
       const problems = await page.evaluate(() => {
         const found: string[] = []
         const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot ?? document
@@ -1181,10 +1187,21 @@ test('a_panel_s_header_wraps_by_its_groups_of_controls', async ({ page }) => {
           const groups = header.querySelectorAll('[role="group"]').length
           if (groups < 3) found.push(`panel ${String(k)}: ${String(groups)} groups`)
         })
+        // the panels of a row (their tops alike) have their canvases' tops alike: their
+        // headers of one height, their pictures lined up
+        const panels = [...root.querySelectorAll('.panel')].map((panel) => ({
+          top: Math.round(panel.getBoundingClientRect().top),
+          canvas: panel.querySelector('canvas')?.getBoundingClientRect().top ?? NaN,
+        }))
+        for (const a of panels)
+          for (const b of panels)
+            if (a.top === b.top && Math.abs(a.canvas - b.canvas) > 0.5)
+              found.push(`canvases of a row at ${String(a.canvas)} and ${String(b.canvas)}`)
         return found
       })
       expect(problems, `${String(width)} px, ${String(n)} panels`).toEqual([])
     }
+  }
 })
 
 test('a_store_without_velocities_turns_flow_off_with_a_note', async ({ page }) => {

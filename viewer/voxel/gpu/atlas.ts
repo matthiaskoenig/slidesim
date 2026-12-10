@@ -215,6 +215,11 @@ export class Atlas {
       table.set(level, brick, ABSENT)
       return true
     }
+    // the engine gives a brick's buffer back to the decoding workers once uploaded (moved, empty
+    // here after): one read again would upload nothing
+    if (data.byteLength === 0) {
+      throw new Error('a brick given back to the decoding workers is uploaded again')
+    }
     const id = Atlas.id(table, level, brick)
     const { slot, evicted } = this.#slots.acquire(id, frame)
     if (slot < 0) return false

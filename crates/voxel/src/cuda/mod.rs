@@ -289,6 +289,8 @@ impl CudaDevice {
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver cannot tell it.
     pub fn pci_bus_id(&self) -> Result<String, VoxelError> {
+        // an error the context holds from earlier work first, as cudarc's own queries do
+        (self.inner.ctx.check_err()).map_err(|e| cuda_error("the device's PCI bus id", e))?;
         // `domain:bus:device.function`, 13 bytes with its NUL; room for a longer domain
         let mut id = [0 as std::ffi::c_char; 64];
         // SAFETY: the driver writes at most `len` bytes into `id`, a NUL-terminated string; it is

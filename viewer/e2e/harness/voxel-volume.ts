@@ -2,7 +2,8 @@
 // on a grid of 128 x 64 x 8 voxels of 1 um, bricks from a field of the position, and a volume pass
 // (voxel/gpu/volume-pass.ts) seen from above, orthographically, into an offscreen target, read back;
 // and a vessel's tube (voxel/gpu/vessel-tubes.ts) in it, seen from above in perspective, the volume
-// drawn over it in its multisampled target with its depth, as the viewer's volume view draws them.
+// drawn over it in its multisampled target with its depth, as the viewer's volume view draws them;
+// and a tube halfway down a deep grid (`throughVolume`), the volume at a given extinction over it.
 import { acquireDevice } from '../../src/gpu/device'
 import { PITCH_LIMIT, projMatrix, viewMatrix, type Orbit } from '../../src/gpu3d/orbit'
 import type { Box3 } from '../../src/slice/plane'
@@ -38,6 +39,13 @@ export interface VoxelVolumeHarness {
    * tube of tree V under it (radius 2.5 um, from (64, 20, 3) to (64, 44, 3) um), across it.
    */
   overTube(options: { volume: boolean; behind?: boolean }): Promise<number[]>
+  /**
+   * RGBA bytes of a tube of tree A (radius 6 um, along y at x = 64 um, z = 50 um) halfway down a
+   * grid of 128 x 64 x 100 voxels of 1 um, of a constant field at the top of the range, seen from
+   * above, the volume drawn over it at `extinction` per voxel (per um here): the 100 voxels of a
+   * grid's depth at 200 um, the tube under 44 of them.
+   */
+  throughVolume(extinction: number): Promise<number[]>
 }
 
 declare global {
@@ -107,6 +115,85 @@ async function render(
   return out.buffer
 }
 
+/** The deep grid of `throughVolume`, its constant bricks uploaded once. */
+const DEEP: Vec3 = [128, 64, 100]
+let deep: PageTable | undefined
+
+/** The tubes of `tubes` drawn, the volume of `shown` over them, seen by `orbit` (`volume.ts`). */
+async function tubesUnderVolume(
+  gpu: GPUDevice,
+  shownAtlas: Atlas,
+  shown: PageTable,
+  dims: Vec3,
+  vessels: Parameters<VesselTubes['set']>[0],
+  orbit: Orbit,
+  extinction: number | undefined,
+): Promise<number[]> {
+  const grid: Box3 = { min: [0, 0, 0], max: [...dims] }
+  const tubes = new VesselTubes(gpu, 'rgba8unorm')
+  tubes.set(vessels, grid, undefined)
+  const viewProj = multiply(projMatrix(orbit, W / H, grid), viewMatrix(orbit))
+  tubes.prepare({ viewProj, orbit, viewport: [W, H] })
+  const target = (format: GPUTextureFormat) =>
+    gpu.createTexture({
+      size: [W, H],
+      format,
+      sampleCount: ISO_SAMPLES,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    })
+  const volume = extinction !== undefined
+  const colour = target('rgba8unorm')
+  const depth = target(ISO_DEPTH)
+  const pass = new VolumePass(gpu, shownAtlas, 'rgba8unorm', 'colour')
+  const bytes = await render('rgba8unorm', 4, (encoder, view) => {
+    const first = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colour.createView(),
+          // with the volume, resolved after it
+          ...(volume ? {} : { resolveTarget: view }),
+          loadOp: 'clear',
+          storeOp: volume ? 'store' : 'discard',
+          clearValue: [0, 0, 0, 0],
+        },
+      ],
+      depthStencilAttachment: {
+        view: depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    })
+    tubes.encode(first)
+    first.end()
+    if (!volume) return
+    const over = encoder.beginRenderPass({
+      colorAttachments: [
+        { view: colour.createView(), resolveTarget: view, loadOp: 'load', storeOp: 'discard' },
+      ],
+    })
+    pass.draw(over, {
+      table: shown,
+      viewProj,
+      viewport: [W, H],
+      finest: 0,
+      range: [0, 1],
+      log: false,
+      colormap: 'grey',
+      extinction,
+      mode: 'composite',
+      moving: false,
+      depth,
+    })
+    over.end()
+  })
+  colour.destroy()
+  depth.destroy()
+  tubes.destroy()
+  pass.destroy()
+  return [...new Uint8Array(bytes)]
+}
+
 window.voxelVolume = {
   async init(kind) {
     device = await acquireDevice()
@@ -173,11 +260,11 @@ window.voxelVolume = {
   },
   async overTube({ volume, behind = false }) {
     if (!device || !atlas || !table) throw new Error('init first')
-    const gpu = device
-    const shown = table
-    const grid: Box3 = { min: [0, 0, 0], max: [...DIMS] }
-    const tubes = new VesselTubes(gpu, 'rgba8unorm')
-    tubes.set(
+    return tubesUnderVolume(
+      device,
+      atlas,
+      table,
+      DIMS,
       {
         start: Float64Array.of(62, 32, 8, ...(behind ? [64, 20, 3] : [])),
         end: Float64Array.of(66, 32, 8, ...(behind ? [64, 44, 3] : [])),
@@ -185,73 +272,41 @@ window.voxelVolume = {
         tree: Uint32Array.of(0, ...(behind ? [2] : [])),
         trees: ['A', 'P', 'V'],
       },
-      grid,
-      undefined,
+      { target: [64, 32, 4], yaw: -Math.PI / 2, pitch: PITCH_LIMIT, distance: 40 },
+      volume ? extinctionOf(0.3) : undefined,
     )
-    const orbit: Orbit = {
-      target: [64, 32, 4],
-      yaw: -Math.PI / 2,
-      pitch: PITCH_LIMIT,
-      distance: 40,
+  },
+  async throughVolume(extinction) {
+    if (!device || !atlas) throw new Error('init first')
+    if (!deep) {
+      deep = new PageTable(device, 'deep', [{ dims: DEEP }], [0, 0, 0], 1)
+      const ones = new Float32Array(64 ** 3).fill(1)
+      for (const brick of [
+        [0, 0, 0],
+        [1, 0, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+      ] as Vec3[]) {
+        const data = ones.slice()
+        // NaN past the grid's top (z 100 to 127 of the second layer of bricks)
+        if (brick[2] === 1) data.fill(NaN, (DEEP[2] - 64) * 64 * 64)
+        atlas.upload(deep, 0, brick, data, 0)
+      }
     }
-    const viewProj = multiply(projMatrix(orbit, W / H, grid), viewMatrix(orbit))
-    tubes.prepare({ viewProj, orbit, viewport: [W, H] })
-    const target = (format: GPUTextureFormat) =>
-      gpu.createTexture({
-        size: [W, H],
-        format,
-        sampleCount: ISO_SAMPLES,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      })
-    const colour = target('rgba8unorm')
-    const depth = target(ISO_DEPTH)
-    const pass = new VolumePass(gpu, atlas, 'rgba8unorm', 'colour')
-    const bytes = await render('rgba8unorm', 4, (encoder, view) => {
-      const first = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: colour.createView(),
-            // with the volume, resolved after it
-            ...(volume ? {} : { resolveTarget: view }),
-            loadOp: 'clear',
-            storeOp: volume ? 'store' : 'discard',
-            clearValue: [0, 0, 0, 0],
-          },
-        ],
-        depthStencilAttachment: {
-          view: depth.createView(),
-          depthClearValue: 1,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
-      })
-      tubes.encode(first)
-      first.end()
-      if (!volume) return
-      const over = encoder.beginRenderPass({
-        colorAttachments: [
-          { view: colour.createView(), resolveTarget: view, loadOp: 'load', storeOp: 'discard' },
-        ],
-      })
-      pass.draw(over, {
-        table: shown,
-        viewProj,
-        viewport: [W, H],
-        finest: 0,
-        range: [0, 1],
-        log: false,
-        colormap: 'grey',
-        extinction: extinctionOf(0.3),
-        mode: 'composite',
-        moving: false,
-        depth,
-      })
-      over.end()
-    })
-    colour.destroy()
-    depth.destroy()
-    tubes.destroy()
-    pass.destroy()
-    return [...new Uint8Array(bytes)]
+    return tubesUnderVolume(
+      device,
+      atlas,
+      deep,
+      DEEP,
+      {
+        start: Float64Array.of(64, 4, 50),
+        end: Float64Array.of(64, 60, 50),
+        radius: Float64Array.of(6),
+        tree: Uint32Array.of(0),
+        trees: ['A', 'P', 'V'],
+      },
+      { target: [64, 32, 50], yaw: -Math.PI / 2, pitch: PITCH_LIMIT, distance: 150 },
+      extinction,
+    )
   },
 }

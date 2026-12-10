@@ -32,6 +32,7 @@ import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
 import { imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import { openVoxelStore, type VoxelStore } from '../store/open'
+import { planPanel } from './plan'
 
 export interface PanelView {
   store: number
@@ -176,6 +177,8 @@ interface PanelGpu {
   /** When the panel drew last (`performance.now`), ms, and whether it showed a brick then. */
   drawnAt: number
   drewBricks: boolean
+  /** A refinement held (`REFINE_MS`): the panel draws it once due, the others are not dirty. */
+  refine: boolean
   /** While the camera moves (until this time, ms), the volume draws coarser and faster. */
   movingUntil: number
   /** The iso-surfaces, made at the panel's first iso view. */
@@ -218,14 +221,6 @@ const TABLE_FRAMES_KEPT = 120
 
 /** How long after the camera's last change it counts as moving, ms. */
 const MOVING_MS = 250
-/**
- * A volume at rest that shows bricks of its view draws again for what arrived (more bricks, its
- * tubes) at most this often while bricks still arrive, and at once when the last has: its ray
- * march is the frame's costliest part, and a ray through a fine grid as transparent as a coarse
- * one (`defaultExtinction`) takes all its samples. Drawn every frame, it held the uploads and the
- * decoding back (a new time's every brick at 100 um about 0.3 s later).
- */
-const REFINE_MS = 100
 /** The views' wanted bricks kept (`VoxelEngine.#wanted`): the views of a frame and of its times ahead. */
 const WANTED_KEPT = 256
 
@@ -494,6 +489,7 @@ export class VoxelEngine {
       stale: false,
       drawnAt: 0,
       drewBricks: false,
+      refine: false,
       linesWithin: 0,
       drawn: { pieces: 0, tubes: 0 },
       last: '',
@@ -1153,7 +1149,6 @@ export class VoxelEngine {
       }
     }
     const arriving = this.#scheduler.loading > 0 || this.#arrived.length > 0
-    let held = false
     for (const [id, view] of views) {
       const p = this.#panels.get(id)
       if (!p) continue
@@ -1169,27 +1164,21 @@ export class VoxelEngine {
       const moving = now < p.movingUntil
       if (moving) anyMoving = true
       const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving, playing])
-      const unchanged = !p.stale && key === p.last
-      if (!this.#dirty && unchanged) continue
-      // a refinement only: the first bricks of a view are drawn at once
-      if (
-        unchanged &&
-        p.drewBricks &&
-        view.view === 'volume' &&
-        arriving &&
-        now - p.drawnAt < REFINE_MS
-      ) {
-        held = true
-        continue
-      }
+      const plan = planPanel(p, {
+        unchanged: !p.stale && key === p.last,
+        volume: view.view === 'volume',
+        dirty: this.#dirty,
+        arriving,
+        now,
+      })
+      if (plan !== 'draw') continue
       p.stale = false
       p.last = key
-      p.drawnAt = now
       p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
       drew = true
     }
-    this.#dirty = anyMoving || held
+    this.#dirty = anyMoving
     this.#moving = anyMoving
     if (drew) {
       const resident = this.atlas.used > 0
