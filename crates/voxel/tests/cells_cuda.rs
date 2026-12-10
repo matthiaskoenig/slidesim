@@ -5,6 +5,10 @@
 //! runs give the same bits in either precision; in single no concentration goes below 0; a closed
 //! voxel follows sbmlsim-core's engine and keeps its conserved pool over an hour in single; a
 //! failing cell model names its voxel; and the program of a model is compiled once per device.
+//! So do the models of several links: the gadoxetate variant linked to the blood and the bile,
+//! the SPT model linked to two fields of the blood in one law (its product taking the fixed-point
+//! scale of the law's inflow in single), and a species in no law, what the cells gave its field
+//! booked per fixed brick as on the CPU.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -15,12 +19,12 @@ use std::sync::Arc;
 
 use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
 use common::cells::{
-    BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, engine_states, fields,
-    gadoxetate, inner, size, spt_cells, spt_fields, still_bile, still_field, tissue_box,
+    BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, decaying_model, engine_states,
+    fields, gadoxetate, inner, size, spt_cells, spt_fields, still_bile, still_field, tissue_box,
     tissue_box_at, tissue_fractions, two_links,
 };
 use common::reference::{Case, DEFAULT_DT};
-use common::sweep::on_cuda;
+use common::sweep::{fields_on_cuda, on_cuda};
 use common::transport::{plan_at, set_10};
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cells::{CELL_MAX_STEPS, CellModel, Cells};
@@ -97,10 +101,31 @@ impl Perfused {
         })
     }
 
+    /// The transports of `fields` at the default step on the same flows on `dev` in
+    /// `precision`, as a run of several fields builds them.
+    fn gpus_of(
+        &self,
+        fields: &[FieldSpec],
+        dev: &CudaDevice,
+        precision: Precision,
+    ) -> Vec<Transport> {
+        on_threads(THREADS, || {
+            let p = self;
+            fields_on_cuda(
+                &p.problem, &p.flow, fields, &p.options, DEFAULT_DT, dev, precision,
+            )
+        })
+    }
+
     /// The transport at the default step on the CPU's [`THREADS`] threads.
     fn cpu(&self) -> Transport {
+        self.cpu_of(&self.field)
+    }
+
+    /// The transport of `field` at the default step on the CPU's [`THREADS`] threads.
+    fn cpu_of(&self, field: &FieldSpec) -> Transport {
         let plan = on_threads(THREADS, || {
-            TransportPlan::new(&self.problem, &self.flow, &self.field, &self.options)
+            TransportPlan::new(&self.problem, &self.flow, field, &self.options)
                 .unwrap()
                 .with_step(DEFAULT_DT)
                 .unwrap()
@@ -117,9 +142,30 @@ fn split_step(
     t: f64,
     tau: f64,
 ) -> Result<(), VoxelError> {
-    transport.advance(t + tau / 2.0)?;
-    cells.step(&mut [transport], t, t + tau)?;
-    transport.advance(t + tau)
+    split_step_of(&mut [transport], cells, t, tau)
+}
+
+/// One split step of `tau` s from `t` s of the cells linked to the fields of `transports`: each
+/// transport to the half, the cells over the whole step, each transport to its end.
+fn split_step_of(
+    transports: &mut [&mut Transport],
+    cells: &mut Cells,
+    t: f64,
+    tau: f64,
+) -> Result<(), VoxelError> {
+    for transport in transports.iter_mut() {
+        transport.advance(t + tau / 2.0)?;
+    }
+    cells.step(transports, t, t + tau)?;
+    for transport in transports.iter_mut() {
+        transport.advance(t + tau)?;
+    }
+    Ok(())
+}
+
+/// A mutable reference to each of `transports`, in their order.
+fn each(transports: &mut [Transport]) -> Vec<&mut Transport> {
+    transports.iter_mut().collect()
 }
 
 /// The largest difference of `actual` from `expected` over the largest magnitude of `expected`,
@@ -165,11 +211,13 @@ fn float_differences(actual: &[f32], expected: &[f32]) -> (usize, f64) {
 /// states in double, the amounts; and the states as written.
 #[derive(Debug, Default)]
 struct Worst {
-    /// The blood and the lumen ([`Transport::state`]).
+    /// The blood and the lumen of every field ([`Transport::state`]), each over its own largest
+    /// value.
     blood: f64,
     /// The stored states in double ([`Cells::stored`]), each over its own largest value.
     stored: f64,
-    /// The amounts ([`Cells::amounts`]), each over its own magnitude.
+    /// The amounts ([`Cells::amounts`]: the species', the closing fields' and what the cells gave
+    /// each field in no law), each over its own magnitude.
     amounts: f64,
     /// The values of the states as written ([`Cells::states`]) other than the CPU's.
     states_differing: usize,
@@ -178,10 +226,14 @@ struct Worst {
 }
 
 impl Worst {
-    /// The worst of these and the differences of `gpu` from `cpu` now.
-    fn update(&mut self, gpu: (&Transport, &Cells), cpu: (&Transport, &Cells)) {
-        let blood = max_relative_difference(&gpu.0.state().unwrap(), &cpu.0.state().unwrap());
-        self.blood = self.blood.max(blood);
+    /// The worst of these and the differences of `gpu` from `cpu` now: the transports of the
+    /// fields of each in the same order, and the cells.
+    fn update(&mut self, gpu: (&[Transport], &Cells), cpu: (&[Transport], &Cells)) {
+        assert_eq!(gpu.0.len(), cpu.0.len());
+        for (a, e) in gpu.0.iter().zip(cpu.0) {
+            let blood = max_relative_difference(&a.state().unwrap(), &e.state().unwrap());
+            self.blood = self.blood.max(blood);
+        }
         for (a, e) in gpu.1.stored().unwrap().iter().zip(&cpu.1.stored().unwrap()) {
             self.stored = self.stored.max(max_relative_difference(a, e));
         }
@@ -191,8 +243,13 @@ impl Worst {
             self.states_spacings = self.states_spacings.max(spacings);
         }
         let (a, e) = (gpu.1.amounts().unwrap(), cpu.1.amounts().unwrap());
-        assert_eq!(a.states.len(), e.states.len());
-        let pairs = (a.states.iter().zip(&e.states)).chain(a.coupled.iter().zip(&e.coupled));
+        assert_eq!(
+            (a.states.len(), a.coupled.len(), a.exchanged.len()),
+            (e.states.len(), e.coupled.len(), e.exchanged.len())
+        );
+        let pairs = (a.states.iter().zip(&e.states))
+            .chain(a.coupled.iter().zip(&e.coupled))
+            .chain(a.exchanged.iter().zip(&e.exchanged));
         for (&a, &e) in pairs {
             self.amounts = self.amounts.max(max_relative_difference(&[a], &[e]));
         }
@@ -245,7 +302,10 @@ fn double_against_the_cpu(dev: &CudaDevice, model: &Arc<CellModel>, bile: f64, c
         let t = SPLIT * s as f64;
         split_step(&mut cpu, &mut cpu_cells, t, SPLIT).unwrap();
         split_step(&mut gpu, &mut gpu_cells, t, SPLIT).unwrap();
-        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+        worst.update(
+            (std::slice::from_ref(&gpu), &gpu_cells),
+            (std::slice::from_ref(&cpu), &cpu_cells),
+        );
     }
     let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
     let amounts = gpu_cells.amounts().unwrap();
@@ -967,22 +1027,6 @@ fn bile_transports(dev: &CudaDevice, precision: Precision) -> ([Transport; 2], [
     })
 }
 
-/// One split step of `tau` s from `t` s with a bile link: both transports to the half, the cells
-/// over the whole step, both to its end.
-fn two_link_step(
-    blood: &mut Transport,
-    bile: &mut Transport,
-    cells: &mut Cells,
-    t: f64,
-    tau: f64,
-) -> Result<(), VoxelError> {
-    blood.advance(t + tau / 2.0)?;
-    bile.advance(t + tau / 2.0)?;
-    cells.step(&mut [blood, bile], t, t + tau)?;
-    blood.advance(t + tau)?;
-    bile.advance(t + tau)
-}
-
 #[test]
 fn gpu_double_two_links_equal_the_cpu_to_1e_10() {
     // The variant of the bile phase linked to the blood and the bile of set 10 trees at 1000 um,
@@ -1013,9 +1057,12 @@ fn gpu_double_two_links_equal_the_cpu_to_1e_10() {
     let mut bile_worst = 0.0f64;
     for s in 0..(END_S / SPLIT) as usize {
         let t = SPLIT * s as f64;
-        two_link_step(&mut cpu, &mut cpu_bile, &mut cpu_cells, t, SPLIT).unwrap();
-        two_link_step(&mut gpu, &mut gpu_bile, &mut gpu_cells, t, SPLIT).unwrap();
-        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+        split_step_of(&mut [&mut cpu, &mut cpu_bile], &mut cpu_cells, t, SPLIT).unwrap();
+        split_step_of(&mut [&mut gpu, &mut gpu_bile], &mut gpu_cells, t, SPLIT).unwrap();
+        worst.update(
+            (std::slice::from_ref(&gpu), &gpu_cells),
+            (std::slice::from_ref(&cpu), &cpu_cells),
+        );
         let bile = max_relative_difference(&gpu_bile.state().unwrap(), &cpu_bile.state().unwrap());
         bile_worst = bile_worst.max(bile);
     }
@@ -1108,7 +1155,7 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     let bile_start = bile.amounts().unwrap().tissue;
     for s in 0..(3600.0 / BOX_SPLIT) as usize {
         let t = BOX_SPLIT * s as f64;
-        two_link_step(&mut blood, &mut bile, &mut cells, t, BOX_SPLIT).unwrap();
+        split_step_of(&mut [&mut blood, &mut bile], &mut cells, t, BOX_SPLIT).unwrap();
         assert_eq!(
             blood.fixed_balance().unwrap(),
             Some(0),
@@ -1179,47 +1226,258 @@ fn the_cells_refuse_a_bile_on_another_card() {
     );
 }
 
-#[test]
-fn the_cells_on_a_device_refuse_two_links_of_the_blood_until_the_kernel_takes_them() {
-    // The SPT model links S_ext to S and P_ext to P, both of the blood: the kernel couples one
-    // link of the blood (and one of the bile in its law) for now, so the cells on a device refuse
-    // the model naming its links, before they allocate; the CPU runs it.
-    let Some(dev) = cuda_or_skip() else { return };
+/// The case of the SPT runs: set 10 beads at 1000 um with the study's infusion, the setup of the
+/// SPT run of cells_run.rs.
+fn spt_case() -> Case {
+    Case::named("set10_beads_1000um_infusion")
+}
+
+/// The fields `S` and `P` of the SPT model ([`spt_fields`]) as the SPT run of cells_run.rs holds
+/// them: 0 at the start, `S` at 5 mM and `P` at 0 at the inflow tags of `case`.
+fn spt_inflow(case: &Case) -> [FieldSpec; 2] {
+    let held = |id: &str, inflow: f64| FieldSpec {
+        id: id.into(),
+        ..common::transport::field(0.0, true, &case.inflow_tags(), inflow)
+    };
+    [held("S", 5.0), held("P", 0.0)]
+}
+
+/// The SPT model of the lobule studies ([`spt_cells`]): `S_ext` linked to the field `S`, `P_ext`
+/// to `P`, both of the blood and in one law, which `S_ext` closes.
+fn spt_model() -> CellModel {
     let (spec, dir) = spt_cells();
-    let model = Arc::new(CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap());
+    CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap()
+}
+
+#[test]
+fn gpu_double_spt_cells_equal_the_cpu_to_1e_10() {
+    // Set 10 beads at 1000 um with the SPT model (S_ext linked to the field S, held at 5 mM at
+    // the terminals, P_ext to P: two links of the blood in one law, closed by S_ext), the cells
+    // on the device in double against the CPU over 60 split steps of 1 s: the same split steps
+    // and step attempts; both fields, the stored states and the amounts within 1e-10 of the
+    // CPU's after every split step (the cell model's libm on the device differs from the host's
+    // in the last bits); the states as written the CPU's `float`s or the next; the cells made P.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(spt_model());
+    let case = spt_case();
+    let perfused = Perfused::on(&dev, &case);
+    let fields = spt_inflow(&case);
+    let double = Precision::Double;
+    let mut cpu: Vec<Transport> = fields.iter().map(|f| perfused.cpu_of(f)).collect();
+    let mut gpu = perfused.gpus_of(&fields, &dev, double);
+    let new = |transports: &mut [Transport]| {
+        let mut linked = each(transports);
+        Cells::new(Arc::clone(&model), &mut linked, 0.0, THREADS, double).unwrap()
+    };
+    let mut cpu_cells = new(&mut cpu);
+    let mut gpu_cells = new(&mut gpu);
+    assert!(matches!(gpu_cells, Cells::Cuda(_)));
+    let mut worst = Worst::default();
+    for s in 0..(END_S / SPLIT) as usize {
+        let t = SPLIT * s as f64;
+        split_step_of(&mut each(&mut cpu), &mut cpu_cells, t, SPLIT).unwrap();
+        split_step_of(&mut each(&mut gpu), &mut gpu_cells, t, SPLIT).unwrap();
+        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+    }
+    let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
+    let made = gpu[1].amounts().unwrap().tissue;
+    eprintln!(
+        "worst relative differences: the fields {:.3e}, stored {:.3e}, amounts {:.3e}; the \
+         states as written: {} values a float from the CPU's; step attempts accepted {} / {}, \
+         rejected {} / {} (GPU / CPU), projection {:.3e} / {:.3e}; P in the blood {made:.6e} \
+         mM um^3",
+        worst.blood,
+        worst.stored,
+        worst.amounts,
+        worst.states_differing,
+        g.accepted,
+        c.accepted,
+        g.rejected,
+        c.rejected,
+        g.projection,
+        c.projection,
+    );
+    assert!(made > 0.0, "the cells made no P");
+    assert_eq!(
+        (g.split_steps, g.accepted, g.rejected),
+        (c.split_steps, c.accepted, c.rejected),
+        "the GPU's counts and the CPU's"
+    );
+    assert!(
+        g.projection <= 1e-13 && c.projection <= 1e-13,
+        "the GPU's projection {:e} and the CPU's {:e}",
+        g.projection,
+        c.projection
+    );
+    let all = [worst.blood, worst.stored, worst.amounts];
+    assert!(all.iter().all(|&w| w <= 1e-10), "{worst:?}");
+    assert!(worst.states_spacings <= 1.0, "{worst:?}");
+}
+
+#[test]
+fn a_single_precision_spt_run_balances_exactly() {
+    // The SPT model in single precision at rtol 1e-4, split steps of 5 s. P, whose own initial
+    // and inflow concentrations are 0 (the scale of its fixed point for 1 mM), takes the scale of
+    // S's, the largest inflow or initial concentration of its law, when the cells are made; each
+    // field's fixed-point balance is 0 after every split step (the cells write each field back
+    // into its own fixed point and book what they took there). First set 10 beads at 1000 um with
+    // S held at 5 mM at the terminals over 600 s, where P stays below 0.3 mM; then the closed box
+    // (no flow, no diffusion) over an hour, whose cells turn each voxel's S into P, which passes
+    // 1 mM without leaving its fixed point's range. The box starts at S 10 mM: from 5 mM, P levels
+    // off at 0.75 mM, its equilibrium with S in the model (measured over 3 h).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..spt_model()
+    });
+    let single = Precision::Single;
+    let exponent = |t: &Transport| voxel::testing::fixed_amounts(t).unwrap().unwrap().0;
+    let run = |mut transports: Vec<Transport>, what: &str, end: f64| -> f64 {
+        let (s_own, p_own) = (exponent(&transports[0]), exponent(&transports[1]));
+        let mut cells = Cells::new(
+            Arc::clone(&model),
+            &mut each(&mut transports),
+            0.0,
+            THREADS,
+            single,
+        )
+        .unwrap();
+        let (s_fed, p_fed) = (exponent(&transports[0]), exponent(&transports[1]));
+        eprintln!(
+            "{what}: the exponents of the fixed point S {s_own} -> {s_fed}, P {p_own} -> {p_fed} \
+             (units of 2^-e mM um^3)"
+        );
+        assert!(
+            p_own > s_own,
+            "{what}: P's own scale is for 1 mM, S's for more"
+        );
+        assert_eq!((s_fed, p_fed), (s_own, s_own), "{what}: P takes S's scale");
+        let mut p_max = 0.0f64;
+        for s in 0..(end / BOX_SPLIT) as usize {
+            let t = BOX_SPLIT * s as f64;
+            split_step_of(&mut each(&mut transports), &mut cells, t, BOX_SPLIT).unwrap();
+            for (field, transport) in ["S", "P"].iter().zip(transports.iter_mut()) {
+                let fixed = transport.fixed_balance().unwrap();
+                assert_eq!(fixed, Some(0), "{what}: {field} after split step {s}");
+                transport.check_fixed_point().unwrap();
+            }
+            p_max = (transports[1].state().unwrap().into_iter()).fold(p_max, f64::max);
+        }
+        eprintln!(
+            "{what}: {} split steps, both fixed-point balances 0 after each; P at most \
+             {p_max:.4} mM",
+            end / BOX_SPLIT
+        );
+        p_max
+    };
+    let case = spt_case();
+    let perfused = Perfused::on(&dev, &case);
+    let flowing = run(
+        perfused.gpus_of(&spt_inflow(&case), &dev, single),
+        "set 10",
+        600.0,
+    );
+    assert!(flowing > 0.0, "the cells made no P");
     let fractions = tissue_fractions();
     let (problem, flow) = tissue_box(|i| fractions[i]);
-    let options = VoxelOptions::default();
     let still = |id: &str, initial: f64| FieldSpec {
         id: id.into(),
         ..still_field(initial)
     };
+    let fields = [still("S", 10.0), still("P", 0.0)];
+    let options = VoxelOptions::default();
+    let boxed = fields_on_cuda(&problem, &flow, &fields, &options, BOX_SPLIT, &dev, single);
+    let closed = run(boxed, "the closed box", 3600.0);
+    assert!(closed > 1.0, "P stayed below 1 mM: {closed}");
+}
+
+#[test]
+fn gpu_double_cells_with_a_link_in_no_law_equal_the_cpu_to_1e_10() {
+    // The bolus of set 10 trees at 1000 um into ged, linked to a species S which decays in the
+    // blood and is in no conservation law: ged takes what the model leaves in S, and the cells
+    // book per fixed brick what they gave it each split step. On the device in double against
+    // the CPU over 60 split steps of 1 s: the same step attempts; the blood and what the cells
+    // gave ged within 1e-10 of the CPU's after every split step; the cells took agent.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(decaying_model("cells_cuda"));
+    let case = cases().next().unwrap();
+    let perfused = Perfused::on(&dev, &case);
     let double = Precision::Double;
-    let mut s = on_cuda(
-        &problem,
-        &flow,
-        &still("S", 5.0),
-        &options,
-        BOX_SPLIT,
-        &dev,
-        double,
+    let mut cpu = [perfused.cpu()];
+    let mut gpu = [perfused.gpu(&dev, double)];
+    let mut cpu_cells =
+        Cells::new(Arc::clone(&model), &mut each(&mut cpu), 0.0, 1, double).unwrap();
+    let mut gpu_cells =
+        Cells::new(Arc::clone(&model), &mut each(&mut gpu), 0.0, 1, double).unwrap();
+    let mut worst = Worst::default();
+    for s in 0..(END_S / SPLIT) as usize {
+        let t = SPLIT * s as f64;
+        split_step_of(&mut each(&mut cpu), &mut cpu_cells, t, SPLIT).unwrap();
+        split_step_of(&mut each(&mut gpu), &mut gpu_cells, t, SPLIT).unwrap();
+        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+    }
+    let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
+    let (on_cpu, on_gpu) = (cpu_cells.amounts().unwrap(), gpu_cells.amounts().unwrap());
+    eprintln!(
+        "worst relative differences: blood {:.3e}, amounts {:.3e}; step attempts accepted {} / \
+         {} (GPU / CPU); the cells gave ged {:.6e} / {:.6e} mM um^3",
+        worst.blood,
+        worst.amounts,
+        g.accepted,
+        c.accepted,
+        on_gpu.exchanged[0],
+        on_cpu.exchanged[0]
     );
-    let mut p = on_cuda(
-        &problem,
-        &flow,
-        &still("P", 0.0),
-        &options,
-        BOX_SPLIT,
-        &dev,
-        double,
+    assert!(on_cpu.coupled.is_empty() && on_cpu.exchanged.len() == 1);
+    assert!(on_gpu.exchanged[0] < 0.0, "the cells took nothing");
+    assert_eq!(
+        (g.split_steps, g.accepted, g.rejected),
+        (c.split_steps, c.accepted, c.rejected),
+        "the GPU's counts and the CPU's"
     );
-    let error = Cells::new(model, &mut [&mut s, &mut p], 0.0, 1, double).unwrap_err();
-    let message = error.to_string();
-    eprintln!("{message}");
-    assert!(
-        matches!(error, VoxelError::Cells(_))
-            && message
-                .contains("the cells link 'S_ext' (S), 'P_ext' (P): not yet on a CUDA device"),
-        "{message}"
-    );
+    assert!(worst.blood <= 1e-10 && worst.amounts <= 1e-10, "{worst:?}");
+}
+
+#[test]
+fn a_single_precision_run_with_a_link_in_no_law_balances_with_what_the_cells_gave() {
+    // The decaying S of the test above linked to ged in single precision at rtol 1e-4, the bolus
+    // of set 10 trees at 1000 um over 60 split steps of 1 s: the transport's fixed-point balance
+    // is 0 after every split step, and its balance in mM um^3 with what the cells gave it,
+    // `amount - amount(0) - inflow + outflow - continuity - exchanged`, within 1e-12 of
+    // `amount(0) + inflow`, the rounding of double sums: what the cells gave is the units they
+    // wrote back less those they read, the transport's own.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..decaying_model("cells_cuda")
+    });
+    let case = cases().next().unwrap();
+    let perfused = Perfused::on(&dev, &case);
+    let single = Precision::Single;
+    let mut transport = perfused.gpu(&dev, single);
+    let mut cells = Cells::new(model, &mut [&mut transport], 0.0, 1, single).unwrap();
+    let held = |transport: &Transport| {
+        let amounts = transport.amounts().unwrap();
+        amounts.tissue + amounts.lumen
+    };
+    let start = held(&transport);
+    let mut worst = 0.0f64;
+    for s in 0..(END_S / SPLIT) as usize {
+        split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+        assert_eq!(transport.fixed_balance().unwrap(), Some(0), "after {s}");
+        let boundary = transport.boundary().unwrap();
+        let (entered, left): (f64, f64) =
+            (boundary.inflow.iter().sum(), boundary.outflow.iter().sum());
+        let gave = cells.amounts().unwrap().exchanged[0];
+        let balance = held(&transport) - start - entered + left - boundary.continuity - gave;
+        worst = worst.max(balance.abs() / (start + entered));
+    }
+    let gave = cells.amounts().unwrap().exchanged[0];
+    eprintln!("the worst balance with what the cells gave {worst:.3e}; they gave {gave:.6e}");
+    assert!(gave < 0.0, "the cells took nothing");
+    assert!(worst <= 1e-12, "{worst:e}");
 }

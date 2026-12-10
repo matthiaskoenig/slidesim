@@ -63,7 +63,7 @@ use signal::MriConstants;
 /// ([`crate::store::multiscale::coarse_levels`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageWeight {
-    /// By each voxel's blood volume `phi t` (`phi` the porosity of the cells' field): a
+    /// By each voxel's blood volume `phi t` (`phi` the porosity of the cells' fields): a
     /// concentration in the blood.
     Blood,
     /// By each voxel's cell volume `(1 - phi - beta) t` (`beta` the bile's share, 0 without the
@@ -206,9 +206,12 @@ struct ObservedField {
     phase: Phase,
     /// Its phase's share of the tissue: its porosity `phi` (the blood's), or the bile's `beta`.
     porosity: f64,
-    /// Whether the region curves hold its amount in the cells: the field of the first link of
-    /// the blood phase which closes its law.
-    cells: bool,
+    /// Where the region curves hold its amount in the cells, the field of a link of the blood
+    /// phase which closes its law: the species in the hepatocytes (`cells.volumes.cells`) of its
+    /// law, by their place among the stored states, with their coefficients over its closing
+    /// species' (those of a compartment of a fixed size, the bile and the like, are no cells);
+    /// `None` for any other field.
+    cells: Option<Vec<(usize, f64)>>,
 }
 
 /// An agent of a protocol: a field, its species in the cells and a coefficient per compartment of
@@ -262,12 +265,6 @@ struct CellsOf {
     /// The images of their species states: the name, the place among the stored states and the
     /// weight.
     images: Vec<(String, usize, ImageWeight)>,
-    /// The species in the hepatocytes (`cells.volumes.cells`) of the law of the field of the
-    /// region curves' cells ([`ObservedField::cells`]), by their place among the stored states,
-    /// with their coefficients over its closing species': the field's amount in the cells of the
-    /// region curves (those of a compartment of a fixed size, the bile and the like, are no
-    /// cells); empty without such a field.
-    in_cells: Vec<(usize, f64)>,
 }
 
 /// A time course of the curves: its name, units and description.
@@ -326,7 +323,7 @@ impl Observation {
     ///
     /// Errors: [`VoxelError::Contract`] for an agent's cell species that is no species state of
     /// the model in the cells ([`check_cell_species`]), and for what the contract's checks
-    /// refuse: an agent's field or the cells' field not among `fields`, a field whose porosity
+    /// refuse: an agent's field or a cells' field not among `fields`, a field whose porosity
     /// the voxel engine does not take, a field of the bile phase without the bile's problem, a
     /// cell species without a model, a CT agent of a field of the bile phase, and an agent without
     /// its own phase's r1 (blood or bile) or a field strength of the table.
@@ -337,12 +334,19 @@ impl Observation {
         fields: &[FieldSpec],
         model: Option<&CellModel>,
     ) -> Result<Observation, VoxelError> {
-        // The field of the cells' region curves: the first link of the blood phase which closes
+        // The fields of the cells' region curves: each of a link of the blood phase which closes
         // its law, whose amount in the cells its law's species in the hepatocytes hold.
-        let closing = model.and_then(|m| {
-            (m.phase_links(Phase::Blood).find(|&(l, _)| m.closes(l))).map(|(l, link)| (m, l, link))
-        });
-        let coupled = closing.map(|(_, _, link)| link.field.as_str());
+        let in_cells = |id: &str| -> Option<Vec<(usize, f64)>> {
+            let model = model?;
+            let (l, _) = (model.phase_links(Phase::Blood))
+                .find(|&(l, link)| link.field == id && model.closes(l))?;
+            let terms = crate::cells::coupled_terms(model, l).into_iter();
+            Some(
+                terms
+                    .filter(|&(j, _)| model.compartment[model.stored[j]] == CellCompartment::Cells)
+                    .collect(),
+            )
+        };
         let of_bile = bile.and_then(|b| b.bile.as_ref());
         let fields = (fields.iter())
             .map(|f| {
@@ -350,7 +354,7 @@ impl Observation {
                     id: f.id.clone(),
                     phase: f.phase,
                     porosity: voxel_field(f, of_bile)?.porosity,
-                    cells: coupled == Some(f.id.as_str()),
+                    cells: in_cells(&f.id),
                 })
             })
             .collect::<Result<Vec<_>, VoxelError>>()?;
@@ -365,17 +369,9 @@ impl Observation {
                 let (l, blood) = (model.phase_links(Phase::Blood).next())
                     .expect("the cells link a field of the blood phase");
                 let field = field_of(&format!("cells.species[{l}]"), &blood.field)?;
-                let in_cells = closing.map_or(Vec::new(), |(_, l, _)| {
-                    (crate::cells::coupled_terms(model, l).into_iter())
-                        .filter(|&(j, _)| {
-                            model.compartment[model.stored[j]] == CellCompartment::Cells
-                        })
-                        .collect()
-                });
                 Some(CellsOf {
                     porosity: fields[field].porosity,
                     images: cell_images(model),
-                    in_cells,
                 })
             }
             None => None,
@@ -534,7 +530,7 @@ impl Observation {
         self.mri_agents.as_ref().map_or(&[], |(_, agents)| agents)
     }
 
-    /// The phases' shares of the tissue: the blood's that of the cells' field (1 without cells),
+    /// The phases' shares of the tissue: the blood's that of the cells' fields (1 without cells),
     /// the bile's `beta`.
     fn shares(&self) -> PhaseShares {
         PhaseShares {
@@ -544,10 +540,10 @@ impl Observation {
     }
 
     /// The time courses of the curves, per region (`all` first) and field: the amounts in the
-    /// compartments of its phase, for a field of the blood the blood, the lumen and, for the
-    /// field of the cells, the cells, for a field of the bile the bile and the lumen, then the
-    /// mean concentrations in the same compartments; then per region the mean MRI signal and the
-    /// mean attenuation.
+    /// compartments of its phase, for a field of the blood the blood, the lumen and, for a field
+    /// of the cells ([`ObservedField::cells`]), the cells, for a field of the bile the bile and
+    /// the lumen, then the mean concentrations in the same compartments; then per region the mean
+    /// MRI signal and the mean attenuation.
     fn make_columns(&self) -> Vec<Column> {
         let mut columns = Vec::new();
         let column = |name: String, units: &'static str, description: String| Column {
@@ -558,7 +554,7 @@ impl Observation {
         for r in self.regions.ids() {
             for field in &self.fields {
                 let id = &field.id;
-                let compartments: &[&str] = match (field.phase, field.cells) {
+                let compartments: &[&str] = match (field.phase, field.cells.is_some()) {
                     (Phase::Blood, true) => &["blood", "lumen", "cells"],
                     (Phase::Blood, false) => &["blood", "lumen"],
                     (Phase::Bile, _) => &["bile", "lumen"],
@@ -614,7 +610,7 @@ impl Observation {
 
     /// The names of the curves [`Snapshot::curves`] gives, in its order: per region `r`
     /// (`all` first) and field `id` of the blood `region.<r>.<id>.amount.blood`, `.amount.lumen`,
-    /// for the field of the cells `.amount.cells`, of the bile `region.<r>.<id>.amount.bile`,
+    /// for a field of the cells `.amount.cells`, of the bile `region.<r>.<id>.amount.bile`,
     /// `.amount.lumen`, then `region.<r>.<id>.mean.` of the same, and per region
     /// `region.<r>.mri` and `region.<r>.ct` where the study has them. None without regions, MRI
     /// and CT.
@@ -706,12 +702,12 @@ impl Observation {
 
     /// The quantities of each region summed over its voxels: per field the amount and volume in
     /// its phase's share of the tissue (the blood or the bile), the lumen's of its phase, and for
-    /// the cells' field the hepatocytes' (the amount of the law's species in them over the voxel
-    /// volume, and their share of the voxel); then the MRI's sum and count of finite signals, and
-    /// the CT's.
+    /// a field of the cells the hepatocytes' (the amount of its law's species in them over the
+    /// voxel volume, and their share of the voxel); then the MRI's sum and count of finite
+    /// signals, and the CT's.
     fn quantities(&self) -> usize {
         let per_field: usize = (self.fields.iter())
-            .map(|f| if f.cells { 6 } else { 4 })
+            .map(|f| if f.cells.is_some() { 6 } else { 4 })
             .sum();
         per_field + 2 * usize::from(self.mri.is_some()) + 2 * usize::from(self.ct.is_some())
     }
@@ -726,7 +722,7 @@ impl Observation {
         for (field, [amount, volume]) in self.fields.iter().zip(outside) {
             sums[at + 2].merge(*amount);
             sums[at + 3].merge(*volume);
-            at += if field.cells { 6 } else { 4 };
+            at += if field.cells.is_some() { 6 } else { 4 };
         }
         let volume = self.grid.voxel_volume_um3();
         let mean = |amount: f64, volume: f64| {
@@ -742,7 +738,7 @@ impl Observation {
             let mut at = 0;
             for field in &self.fields {
                 let x = &sums[at..];
-                if field.cells {
+                if field.cells.is_some() {
                     let cells = volume * x[4];
                     curves.extend([x[0], x[2], cells]);
                     curves.extend([mean(x[0], x[1]), mean(x[2], x[3]), mean(cells, x[5])]);
@@ -1044,7 +1040,7 @@ impl Snapshot<'_> {
     /// The curves, a value per name of [`Observation::names`] in its order (none without
     /// regions, MRI and CT): each amount a sum over the voxels of the region per fixed brick of
     /// the grid ([`crate::reduce`]), the lumen's over the pieces of each voxel (and for `all`
-    /// then over the pieces outside the box, ascending), the cells' that of the coupled law's
+    /// then over the pieces outside the box, ascending), the cells' of a field that of its law's
     /// species in the hepatocytes (`cells.volumes.cells`, each by its coefficient in the law);
     /// each mean the amount over the compartment's volume (NaN where it is 0); the MRI's and the
     /// CT's the mean over the region's voxels of their finite values. On the threads of the
@@ -1206,7 +1202,6 @@ mod tests {
             cells: Some(CellsOf {
                 porosity,
                 images: Vec::new(),
-                in_cells: Vec::new(),
             }),
             columns: Vec::new(),
             device: OnceLock::new(),

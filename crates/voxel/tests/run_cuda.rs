@@ -5,7 +5,8 @@
 //! cannot hold refused before the perfusion; and the output's levels, made on the device and
 //! copied to the host while it steps on, the bits of the host's. With cells, a run in double
 //! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
-//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel. With the
+//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel; so with the
+//! SPT model's two fields in one law and with a field linked in no law. With the
 //! bile phase, a run in double gives the totals of the CPU's run to 1e-10, and the device memory
 //! it adds is the buffers the engine counts.
 //!
@@ -41,7 +42,7 @@ use zarrs::filesystem::FilesystemStore;
 mod common;
 
 use common::bile::bile_study;
-use common::cells::{bolus, cells_section, cubic, two_links};
+use common::cells::{bolus, cells_section, cubic, decay_study, spt_study, two_links};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
 use common::sweep::{on_cuda, perfused_on_device, random_state};
@@ -777,6 +778,66 @@ fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
 /// perfusions.
 const CELLS_PERFUSION_RTOL: f64 = 1e-12;
 
+/// The largest difference of a total of `on_gpu` from the same total of `on_cpu` (the same
+/// names), each on its own scale (the largest magnitude of the CPU's time course) but two: a
+/// balance residual `<id>.residual` is itself relative, so its difference is taken as it is; the
+/// compensation of the flows' continuity residual `<id>.continuity` is a near-cancelling
+/// difference of flows (each run solves its own perfusion, and what the two solves leave of the
+/// flows' continuity, some 1e-8 of the amounts, differs by some 1e-3 of itself), which enters a
+/// balance beside the amounts, so it is compared on the largest balance's scale, `amount(0) +
+/// inflow` of a field with a balance (the amount at time 0 in every part and what entered since,
+/// at its largest), as the residual is. Returns the difference and the total's name.
+fn worst_total(
+    on_gpu: &BTreeMap<String, Vec<f64>>,
+    on_cpu: &BTreeMap<String, Vec<f64>>,
+) -> (f64, String) {
+    assert_eq!(
+        on_gpu.keys().collect::<Vec<_>>(),
+        on_cpu.keys().collect::<Vec<_>>()
+    );
+    let balanced = (on_cpu.keys()).filter_map(|name| name.strip_suffix(".residual"));
+    let balance = balanced
+        .map(|id| {
+            let of = |what: &str| -> Vec<&Vec<f64>> {
+                (on_cpu.iter())
+                    .filter(|(name, _)| name.starts_with(&format!("{id}.{what}.")))
+                    .map(|(_, values)| values)
+                    .collect()
+            };
+            let start: f64 = of("amount").iter().map(|v| v[0]).sum();
+            let inflows = of("inflow");
+            (0..on_cpu["time"].len())
+                .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+                .fold(0.0f64, f64::max)
+        })
+        .fold(0.0f64, f64::max);
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in on_cpu {
+        let actual = &on_gpu[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = if name.ends_with(".residual") {
+            1.0
+        } else if name.ends_with(".continuity") {
+            balance
+        } else {
+            expected.iter().fold(0.0f64, |m, e| m.max(e.abs()))
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    worst
+}
+
 #[test]
 fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // Set 10 trees at 400 um with the cells and the bolus over 60 s in double, on the device and
@@ -840,55 +901,12 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
         "the split steps and the step attempts accepted and rejected"
     );
     let (on_gpu, on_cpu) = (totals(&gpu_out), totals(&cpu_out));
-    assert_eq!(
-        on_gpu.keys().collect::<Vec<_>>(),
-        on_cpu.keys().collect::<Vec<_>>()
-    );
     assert!(
         on_cpu.contains_key("ged.amount.cells"),
         "{:?}",
         on_cpu.keys()
     );
-    // The balance's scale: the amount at time 0 and what entered since, at its largest.
-    let start: f64 = ["blood", "lumen", "cells"]
-        .map(|part| on_cpu[&format!("ged.amount.{part}")][0])
-        .iter()
-        .sum();
-    let inflows: Vec<&Vec<f64>> = (on_cpu.iter())
-        .filter(|(name, _)| name.starts_with("ged.inflow."))
-        .map(|(_, values)| values)
-        .collect();
-    let balance = (0..on_cpu["time"].len())
-        .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
-        .fold(0.0f64, f64::max);
-    let mut worst = (0.0f64, String::new());
-    for (name, expected) in &on_cpu {
-        let actual = &on_gpu[name];
-        assert_eq!(actual.len(), expected.len(), "{name}");
-        let difference = (actual.iter().zip(expected))
-            .map(|(a, e)| (a - e).abs())
-            .fold(0.0f64, f64::max);
-        // Each total on its own scale but two. The residual is itself relative to the balance's
-        // scale. The continuity compensation is a near-cancelling difference of flows: each run
-        // solves its own perfusion (on the device, on the CPU) to 1e-10, and what the two solves
-        // leave of the flows' continuity, some 1e-8 of the amounts, differs by some 1e-3 of
-        // itself; it enters the balance beside the amounts, so it is compared on the balance's
-        // scale as the residual is.
-        let scale = match name.as_str() {
-            "ged.residual" => 1.0,
-            "ged.continuity" => balance,
-            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
-        };
-        let relative = match (difference, scale) {
-            (0.0, _) => 0.0,
-            (_, 0.0) => f64::INFINITY,
-            _ => difference / scale,
-        };
-        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
-        if relative >= worst.0 {
-            worst = (relative, name.clone());
-        }
-    }
+    let worst = worst_total(&on_gpu, &on_cpu);
     eprintln!(
         "the largest relative difference of a total: {:.3e} ({})",
         worst.0, worst.1
@@ -983,6 +1001,108 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     .unwrap();
     assert_eq!(summary.transport.len(), 2);
     phases_add_up(&summary.phases, "trees in Single with two fields");
+}
+
+/// The runs of `study` on the device and on the CPU into `dir`, each solving its own perfusion to
+/// [`CELLS_PERFUSION_RTOL`], both with the cells: the device's summary and totals, then the
+/// CPU's. Asserts the premise of a comparison, the same perfusion's iterations, and that the
+/// device's split steps and step attempts are the CPU's.
+fn cells_runs(dir: &Path, study: &Path) -> [(VoxelSummary, BTreeMap<String, Vec<f64>>); 2] {
+    let runs = [("cuda", DeviceChoice::Cuda), ("cpu", DeviceChoice::Cpu)].map(|(name, on)| {
+        let out = dir.join(name);
+        let options = RunOptions::new(on, Some(THREADS));
+        let summary = run_with_perfusion_rtol(study, &out, &options, CELLS_PERFUSION_RTOL).unwrap();
+        (summary, totals(&out))
+    });
+    let [(gpu, _), (cpu, _)] = &runs;
+    assert_eq!(
+        gpu.perfusion.iterations, cpu.perfusion.iterations,
+        "the perfusion's iterations on the GPU and on the CPU"
+    );
+    let (g, c) = (gpu.cells.as_ref().unwrap(), cpu.cells.as_ref().unwrap());
+    assert_eq!(
+        (g.split_steps, g.steps_accepted, g.steps_rejected),
+        (c.split_steps, c.steps_accepted, c.steps_rejected),
+        "the split steps and the step attempts accepted and rejected"
+    );
+    runs
+}
+
+#[test]
+fn a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single() {
+    // Set 10 beads at 1000 um with the SPT model (S_ext linked to the field S, held at 5 mM at
+    // the terminals, P_ext to P: one law, closed by S) over 60 s at a step of 1 s and split steps
+    // of 4 s. On the device in double every total within 1e-10 of the CPU run's, each run solving
+    // its own perfusion to CELLS_PERFUSION_RTOL, with the same step attempts; in single on the
+    // device S's balance, the law's with the cells and P, within 1e-12 at every curve time (the
+    // rounding of double sums), and the cells made P.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dir = scratch("cells-spt-double");
+    let study = spt_study(&dir, 60.0, 1.0, 4.0, 4.0, Precision::Double);
+    let [(gpu, on_gpu), (_, on_cpu)] = cells_runs(&dir, &study);
+    assert_eq!(gpu.device.precision, Precision::Double);
+    assert!(on_cpu.contains_key("S.amount.cells") && !on_cpu.contains_key("P.residual"));
+    let worst = worst_total(&on_gpu, &on_cpu);
+    eprintln!(
+        "the largest relative difference of a total in double: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
+    let dir = scratch("cells-spt-single");
+    let study = spt_study(&dir, 60.0, 1.0, 4.0, 4.0, Precision::Single);
+    let out = dir.join("out");
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
+    assert_eq!(summary.device.precision, Precision::Single);
+    let totals = totals(&out);
+    let worst = (totals["S.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+    let made = *totals["P.amount.blood"].last().unwrap();
+    eprintln!(
+        "in single: the worst balance residual of S's law {worst:.3e}; P in the blood {made:.6e}"
+    );
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(made > 0.0, "the cells made no P");
+}
+
+#[test]
+fn a_cuda_run_with_a_link_in_no_law_equals_the_cpu_run_in_double_and_closes_in_single() {
+    // Set 10 beads at 1000 um, its field ged linked to a species S which decays in the blood and
+    // is in no law, over 60 s in split steps of 5 s: the cells on the device book what they gave
+    // ged per fixed brick each split step (`ged.exchanged.cells`). In double every total within
+    // 1e-10 of the CPU run's, that among them; in single ged's balance with it within 1e-12 at
+    // every curve time, and the cells took agent.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dir = scratch("cells-no-law-double");
+    let study = decay_study(&dir, Precision::Double);
+    let [(_, on_gpu), (_, on_cpu)] = cells_runs(&dir, &study);
+    assert!(on_cpu.contains_key("ged.exchanged.cells"));
+    let worst = worst_total(&on_gpu, &on_cpu);
+    eprintln!(
+        "the largest relative difference of a total in double: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
+    let dir = scratch("cells-no-law-single");
+    let study = decay_study(&dir, Precision::Single);
+    let out = dir.join("out");
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
+    let totals = totals(&out);
+    let worst = (totals["ged.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+    let gave = *totals["ged.exchanged.cells"].last().unwrap();
+    eprintln!("in single: the worst balance residual {worst:.3e}; the cells gave {gave:.6e}");
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(gave < 0.0, "the cells took nothing");
 }
 
 /// The time each build of a phase's flows on the device is lengthened by in

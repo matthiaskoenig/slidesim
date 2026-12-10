@@ -1,29 +1,32 @@
-//! The cells on a CUDA device ([`super::Cells::Cuda`]): the cell of each tissue cell of a
-//! transport on its flows, one thread per slot, each step [`super::coupling::couple`] operation
-//! for operation in the precision of the flows (`kernels/cells.cu`).
+//! The cells on a CUDA device ([`super::Cells::Cuda`]): the cell of each tissue cell of the
+//! blood's flows, one thread per slot, each step [`super::coupling::couple`] operation for
+//! operation in the precision of the flows (`kernels/cells.cu`), for any number of links of the
+//! blood and the bile.
 //!
 //! The program of a cell model is its CUDA source ([`CellModel::source`], whose per-point entry
 //! the kernel calls in the same translation unit), the model's constants written after it as
-//! constant arrays and numbers (the laws, the stored states, their starts and compartments, the
-//! parameters, the relative tolerance; each double as the hexadecimal literal of its bits), then
-//! `kernels/reduce.cuh` and `kernels/cells.cu`. It is compiled through [`CudaDevice::module`]
-//! under the name `cells-<the first 16 hexadecimal digits of the SHA-256 of the program and its
-//! defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`,
-//! `-DCELL_LINK=<the coupled state>` and `-DCELL_MAX_STEPS=<CellModel::max_steps>`: one module
-//! per model, its relative tolerance and its budget of step attempts, the same model once per
-//! device. What depends on the run, the shares of the tissue's phases, the voxel's volume and the
-//! integrator's absolute tolerance ([`CellModel::integration_atol`]), the kernels take as
-//! arguments.
+//! constant arrays and numbers (the links, the laws, the stored states, their starts and
+//! compartments, the parameters, the relative tolerance; each double as the hexadecimal literal
+//! of its bits), then `kernels/reduce.cuh` and `kernels/cells.cu`. It is compiled through
+//! [`CudaDevice::module`] under the name `cells-<the first 16 hexadecimal digits of the SHA-256 of
+//! the program and its defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`
+//! and `-DCELL_MAX_STEPS=<CellModel::max_steps>`: one module per model, its links, its relative
+//! tolerance and its budget of step attempts, the same model once per device. What depends on
+//! the run, the shares of the tissue's phases, the voxel's volume and the integrator's absolute
+//! tolerance ([`CellModel::integration_atol`]), the kernels take as arguments, and the fields'
+//! arrays a table of one [`LinkArg`] per link in device memory, written before each split step.
 //!
 //! The cells keep per slot (the nodes' unused) their stored states and their step in `REAL`; a
-//! split step reads and writes the transport's blood ([`DeviceBlood`]) in place, after the steps
+//! split step reads and writes the transports' fields ([`DeviceBlood`]) in place, after the steps
 //! queued on the engine's stream, and reads its counts back: the failure (the least slot that
 //! failed and its status), the step attempts and the largest projection, integers all; CUDA
 //! events around the launches of the split steps and of the amounts time the cells' kernels
-//! alone ([`DeviceCells::device_time`]). The
-//! amounts are summed per fixed brick of the grid on the device and the bricks' sums combined on
-//! the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]): in double the CPU's sums of
-//! the same values.
+//! alone ([`DeviceCells::device_time`]). The fields of the blood phase share the cells' flows, so
+//! a cell reads them at its own slot; those of the bile share the bile's flows, whose slot of each
+//! of the cells' a map holds (4 bytes per cell). The amounts, and what the cells gave each field
+//! in no law in each split step, are summed per fixed brick of the grid on the device and the
+//! bricks' sums combined on the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]): in
+//! double the CPU's sums of the same values.
 
 use std::sync::{Arc, Mutex};
 
@@ -38,7 +41,9 @@ use super::{
     PhaseShares, failure, size,
 };
 use crate::VoxelError;
-use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
+use crate::cuda::memory::{
+    Buffer, CELL_COUNTS, CELL_LINK_WORDS, Released, cells_bytes, cells_part,
+};
 use crate::cuda::{CudaDevice, Module, REDUCE, Real, array, cuda_error, linear, literal};
 use crate::observe::ImageWeight;
 use crate::reduce::{self, Accumulator, LANES, Neumaier, tree_combine};
@@ -69,28 +74,54 @@ struct CellsArg {
     volume: f64,
     span: f64,
     atol: f64,
-    u: u64,
-    amount: u64,
-    scale: f64,
-    exchanged: u64,
+    links: u64,
+    gave: u64,
     word: u64,
     y: u64,
     h: u64,
     counts: u64,
-    bile_u: u64,
-    bile_amount: u64,
-    bile_scale: f64,
-    bile_exchanged: u64,
-    bile_slot: u64,
-    overflow: u64,
-    bile_overflow: u64,
 }
 
-// The kernels' `Cells` holds 21 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<CellsArg>() == 21 * 8);
+// The kernels' `Cells` holds 12 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 12 * 8);
 
 // SAFETY: plain old data of the kernels' `Cells`, field for field.
 unsafe impl DeviceRepr for CellsArg {}
+
+/// The field of a link as the kernels read it: `cells.cu`'s `LinkArgs`, field for field, every
+/// field 8 bytes, the table of one per link held as their words ([`LINK_WORDS`] per link).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct LinkArg {
+    /// The concentrations of the field per slot of its flows.
+    u: u64,
+    /// The fixed-point amounts (single precision).
+    amount: u64,
+    /// The fixed point's scale.
+    scale: f64,
+    /// The transport's slots of the exchange (single precision).
+    exchanged: u64,
+    /// The transport's overflow word (single precision).
+    overflow: u64,
+    /// The field's slot of each of the cells' slots, 0 where its flows are the cells'.
+    slot: u64,
+}
+
+/// The words of a [`LinkArg`] in the table of the links.
+const LINK_WORDS: usize = CELL_LINK_WORDS as usize;
+
+impl LinkArg {
+    /// The words of the table of the links.
+    fn words(&self) -> [u64; LINK_WORDS] {
+        [
+            self.u,
+            self.amount,
+            self.scale.to_bits(),
+            self.exchanged,
+            self.overflow,
+            self.slot,
+        ]
+    }
+}
 
 /// The floating type `REAL` of the cells on a device, `f32` or `f64` alone: the type of their
 /// flows, which it finds among the flows of either precision.
@@ -117,8 +148,12 @@ impl CellsReal for f64 {
     }
 }
 
-/// The cells of a transport on a CUDA device ([`super::Cells::Cuda`]), in the precision of its
-/// flows.
+/// A linked field of the cells on a device as they take it: its transport's field and flows
+/// ([`crate::transport::Transport::device_blood`]).
+pub(crate) type DeviceField<'a> = (DeviceBlood, &'a FlowsIn);
+
+/// The cells of the transports of the linked fields on a CUDA device ([`super::Cells::Cuda`]), in
+/// the precision of their flows.
 #[derive(Debug)]
 pub struct DeviceCells {
     /// The cells in their precision.
@@ -128,20 +163,10 @@ pub struct DeviceCells {
 /// The cells on a device in either precision.
 trait OnDevice: std::fmt::Debug + Send + Sync {
     /// [`DeviceCells::takes`].
-    fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool;
-
-    /// [`DeviceCells::takes_bile`].
-    fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool;
+    fn takes(&self, fields: &[DeviceField<'_>]) -> bool;
 
     /// [`DeviceCells::step`].
-    fn step(
-        &mut self,
-        blood: &DeviceBlood,
-        flows: &FlowsIn,
-        bile: Option<(DeviceBlood, &FlowsIn)>,
-        t0: f64,
-        t1: f64,
-    ) -> Result<(), VoxelError>;
+    fn step(&mut self, fields: &[DeviceField<'_>], t0: f64, t1: f64) -> Result<(), VoxelError>;
 
     /// [`DeviceCells::amounts`].
     fn amounts(&self) -> Result<CellAmounts, VoxelError>;
@@ -177,73 +202,64 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
 }
 
 impl DeviceCells {
-    /// The cells of the tissue cells of the transport whose blood is `blood` on `flows`, with the
-    /// cell model `model`, in the precision of the flows, linked to the bile `bile` of the
-    /// transport of the bile's field on its flows where the model has a bile link: the model's
+    /// The cells of the tissue cells of the transports of the linked fields `fields` (one per
+    /// link of `model`, in their order) with the cell model `model`, in the precision of the
+    /// flows of the first link of the blood phase, whose flows are the cells': the model's
     /// program compiled (or the module of the same program and defines found), the bile's slot
-    /// of each blood's slot, each cell's stored states from [`CellModel::initial`] in its voxel,
-    /// its step 0; the tissue's phases `shares`, the blood's the porosity of the blood's field.
+    /// of each of the cells' slots where the model links fields of the bile, each cell's stored
+    /// states from [`CellModel::initial`] in its voxel, its step 0; the tissue's phases
+    /// `shares`, the blood's the porosity of the fields of the blood phase.
     ///
-    /// Errors: [`VoxelError::Contract`] for a bile on flows of another precision or of other
-    /// tissue cells; [`VoxelError::Memory`] where the cells do not fit the device's free memory
-    /// ([`cells_bytes`]), checked before anything is allocated; [`VoxelError::Cells`] for a
-    /// constant of the model which is not finite; [`VoxelError::Cuda`] where NVRTC or the driver
-    /// fail.
+    /// Errors: [`VoxelError::Contract`] for fields on flows of another precision, a field of the
+    /// blood phase on other flows than the first's, fields of the bile phase on more than one
+    /// flows or on flows of other tissue cells, and fields on another device
+    /// ([`super::other_device`]); [`VoxelError::Memory`] where the cells do not fit the device's
+    /// free memory ([`cells_bytes`]), checked before anything is allocated;
+    /// [`VoxelError::Cells`] for a constant of the model which is not finite;
+    /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    ///
+    /// # Panics
+    ///
+    /// Where `fields` is not one per link of `model`.
     pub(crate) fn new(
         model: Arc<CellModel>,
-        blood: &DeviceBlood,
-        flows: &FlowsIn,
-        bile: Option<(DeviceBlood, &FlowsIn)>,
+        fields: &[DeviceField<'_>],
         shares: PhaseShares,
     ) -> Result<DeviceCells, VoxelError> {
-        let inner: Box<dyn OnDevice> = match flows {
-            FlowsIn::Single(f) => Box::new(GpuCells::<f32>::new(
-                model,
-                blood,
-                Arc::clone(f),
-                bile,
-                shares,
-            )?),
-            FlowsIn::Double(f) => Box::new(GpuCells::<f64>::new(
-                model,
-                blood,
-                Arc::clone(f),
-                bile,
-                shares,
-            )?),
+        assert_eq!(fields.len(), model.links.len(), "a field per link");
+        let (first, _) = (model.phase_links(Phase::Blood).next())
+            .expect("the model links a field of the blood phase");
+        let inner: Box<dyn OnDevice> = match fields[first].1 {
+            FlowsIn::Single(f) => {
+                Box::new(GpuCells::<f32>::new(model, Arc::clone(f), fields, shares)?)
+            }
+            FlowsIn::Double(f) => {
+                Box::new(GpuCells::<f64>::new(model, Arc::clone(f), fields, shares)?)
+            }
         };
         Ok(DeviceCells { inner })
     }
 
-    /// Whether the blood `blood` on `flows` is that of the transport the cells were made for: its
-    /// flows and its amounts.
-    pub(crate) fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool {
-        self.inner.takes(blood, flows)
+    /// Whether the fields `fields` (one per link, in their order) are those of the transports
+    /// the cells were made for: each its flows and its amounts.
+    pub(crate) fn takes(&self, fields: &[DeviceField<'_>]) -> bool {
+        self.inner.takes(fields)
     }
 
-    /// Whether the bile `bile` on its flows is that of the bile's transport the cells were made
-    /// for, none where they have no bile link: its flows and its amounts.
-    pub(crate) fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool {
-        self.inner.takes_bile(bile)
-    }
-
-    /// The split step of every cell from `t0` s to `t1` s with the blood `blood` on `flows` and,
-    /// with a bile link, the bile `bile` on its flows ([`super::Cells::step`]).
+    /// The split step of every cell from `t0` s to `t1` s with the fields `fields` (one per
+    /// link, in their order; [`super::Cells::step`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for the blood of another transport than the cells' (other
-    /// flows, or another field's fixed-point amounts), the bile of another than theirs (or a bile
-    /// without a bile link, none with one); [`VoxelError::CellStep`] naming the voxel of the least
+    /// Errors: [`VoxelError::Contract`] for the fields of other transports than the cells' (other
+    /// flows, or another field's amounts); [`VoxelError::CellStep`] naming the voxel of the least
     /// failing slot (the sweep's order, not the voxels'); [`VoxelError::Solver`] for a status the
     /// integrator does not define; [`VoxelError::Cuda`] where a launch or a copy fails.
     pub(crate) fn step(
         &mut self,
-        blood: &DeviceBlood,
-        flows: &FlowsIn,
-        bile: Option<(DeviceBlood, &FlowsIn)>,
+        fields: &[DeviceField<'_>],
         t0: f64,
         t1: f64,
     ) -> Result<(), VoxelError> {
-        self.inner.step(blood, flows, bile, t0, t1)
+        self.inner.step(fields, t0, t1)
     }
 
     /// The amounts in the cells ([`CellAmounts`]), summed per fixed brick on the device.
@@ -329,6 +345,8 @@ struct Kernels {
     couple: CudaFunction,
     /// The amounts per brick.
     amounts: CudaFunction,
+    /// What the cells gave each field in no law per brick.
+    gave_sums: CudaFunction,
     /// Level 0 of a stored state's image.
     state_level: CudaFunction,
 }
@@ -389,32 +407,50 @@ impl DeviceTime {
     }
 }
 
-/// The bile's field of the cells on a device, linked to its transport.
-struct BileOnDevice<R: CellsReal> {
-    /// The flows of the bile's transport, whose voxels' slots the slots' map was made from.
+/// A linked field of the cells on a device: its transport, as the cells were made for it.
+struct LinkOnDevice<R: CellsReal> {
+    /// The flows of its transport.
     flows: Arc<Flows<R>>,
-    /// The fixed-point amounts of the bile's transport (single precision): with the flows, which
-    /// transport it is.
+    /// The address of its transport's fixed-point amounts: with its exchange's and the flows,
+    /// which transport it is.
     amount: u64,
-    /// The bile's slot of each slot of the blood's flows ([`NONE`] for a node).
-    slot: Buffer<u32>,
+    /// The address of its transport's slots of the exchange.
+    exchanged: u64,
+    /// Its map of slots among the cells' ([`GpuCells::maps`]), `None` where its flows are the
+    /// cells'.
+    map: Option<usize>,
 }
 
-/// The cells of a transport on a CUDA device in the precision of `R`, on its flows.
+/// What the cells gave the fields in no law ([`super::CellLink::law`]) on a device.
+struct Gave {
+    /// Per link in no law and slot what the cell gave its field in the last split step in mM
+    /// um^3, `gave[x * slots + s]` (`cells.cu`'s `gave`).
+    per_slot: Buffer<f64>,
+    /// Per fixed brick and link in no law the compensated sum of the last split step's.
+    partials: Buffer<f64>,
+    /// Per link in no law what the cells gave its field since time 0, the sum of each split
+    /// step's sum ([`CellAmounts::exchanged`]).
+    since: Vec<Neumaier>,
+}
+
+/// The cells of the transports of the linked fields on a CUDA device in the precision of `R`,
+/// on the blood's flows.
 struct GpuCells<R: CellsReal> {
     /// The device.
     device: CudaDevice,
     /// The cell model.
     model: Arc<CellModel>,
-    /// The flows of the transport the cells exchange with, whose words and voxels' slots they
-    /// read.
+    /// The flows of the fields of the blood phase, whose words and voxels' slots the cells read:
+    /// the cells' flows.
     flows: Arc<Flows<R>>,
-    /// The fixed-point amounts of the transport's blood (single precision): with the flows, which
-    /// transport it is.
-    amount: u64,
-    /// The bile's field, where the cells have a bile link.
-    bile: Option<BileOnDevice<R>>,
-    /// The shares of the tissue's phases, the blood's the field's porosity.
+    /// The linked fields, one per link of the model in their order.
+    links: Vec<LinkOnDevice<R>>,
+    /// Per other flows than the cells' (the bile's) its slot of each of the cells' slots
+    /// ([`NONE`] for a node).
+    maps: Vec<Buffer<u32>>,
+    /// The table of the links ([`LinkArg`]), written before each split step.
+    table: Buffer<u64>,
+    /// The shares of the tissue's phases, the blood's the porosity of the fields of the blood.
     shares: PhaseShares,
     /// The volume of a voxel in um^3.
     volume: f64,
@@ -430,6 +466,8 @@ struct GpuCells<R: CellsReal> {
     counts: Buffer<u64>,
     /// The bricks' compensated sums of the amounts.
     partials: Mutex<Buffer<f64>>,
+    /// What the cells gave the fields in no law, where the model links one.
+    gave: Option<Gave>,
     /// The counts of the split steps so far.
     stats: CellStats,
     /// The time of the kernels of the split steps and of the amounts so far.
@@ -444,48 +482,76 @@ impl<R: CellsReal> std::fmt::Debug for GpuCells<R> {
             .field("device", &self.device)
             .field("precision", &R::PRECISION)
             .field("slots", &self.flows.cells)
+            .field("links", &self.links.len())
             .field("stored", &self.model.stored.len())
             .finish()
     }
 }
 
 impl<R: CellsReal> GpuCells<R> {
-    /// [`DeviceCells::new`] on `flows` in the precision of `R`.
+    /// [`DeviceCells::new`] on the cells' flows `flows` (those of the first link of the blood
+    /// phase) in the precision of `R`.
     fn new(
         model: Arc<CellModel>,
-        blood: &DeviceBlood,
         flows: Arc<Flows<R>>,
-        bile: Option<(DeviceBlood, &FlowsIn)>,
+        fields: &[DeviceField<'_>],
         shares: PhaseShares,
     ) -> Result<GpuCells<R>, VoxelError> {
         let device = flows.device.clone();
-        if !on_flows(blood, &flows) {
-            return Err(other_blood());
-        }
-        let bile_flows = match &bile {
-            None => None,
-            Some((bile_blood, bile_flows)) => match R::flows_of(bile_flows) {
-                // The kernel reads the bile's buffers in the blood's context.
-                Some(f) if f.device.ordinal() != device.ordinal() => {
-                    return Err(super::other_device());
-                }
-                Some(f) if on_flows(bile_blood, f) => Some((Arc::clone(f), bile_blood.amount)),
-                Some(_) => {
-                    return Err(super::invalid(
-                        "the cells link the bile of a transport on its own flows, got the bile \
-                         of other flows"
-                            .into(),
-                    ));
-                }
-                None => {
+        // Each link's flows: the cells' for the blood phase, one other flows for the bile.
+        let mut others: Vec<Arc<Flows<R>>> = Vec::new();
+        let mut links = Vec::with_capacity(fields.len());
+        for (link, (field, on)) in model.links.iter().zip(fields) {
+            let Some(theirs) = R::flows_of(on) else {
+                return Err(super::invalid(format!(
+                    "the cells link fields of one precision, {:?}, got the field '{}' in another",
+                    R::PRECISION,
+                    link.field
+                )));
+            };
+            // The kernel reads every field's buffers in the context of the cells' flows.
+            if theirs.device.ordinal() != device.ordinal() {
+                return Err(super::other_device());
+            }
+            let map = match link.phase {
+                Phase::Blood if Arc::ptr_eq(theirs, &flows) => None,
+                Phase::Blood => {
                     return Err(super::invalid(format!(
-                        "the cells link the bile of a transport in the precision of the blood's, \
-                         {:?}, got the bile in another",
-                        R::PRECISION
+                        "the cells link the fields of the blood on one flows, got the field                          '{}' on other flows",
+                        link.field
                     )));
                 }
-            },
-        };
+                Phase::Bile => match others.first() {
+                    None => {
+                        others.push(Arc::clone(theirs));
+                        Some(0)
+                    }
+                    Some(bile) if Arc::ptr_eq(theirs, bile) => Some(0),
+                    Some(_) => {
+                        return Err(super::invalid(format!(
+                            "the cells link the fields of the bile on one flows, got the field                              '{}' on other flows",
+                            link.field
+                        )));
+                    }
+                },
+            };
+            if !on_flows(field, theirs) {
+                return Err(super::invalid(format!(
+                    "the cells link the field of a transport on its own flows, got the field                      '{}' of other flows",
+                    link.field
+                )));
+            }
+            links.push(LinkOnDevice {
+                flows: Arc::clone(theirs),
+                amount: field.amount,
+                exchanged: field.exchanged,
+                map,
+            });
+        }
+        let blood = &fields[(model.phase_links(Phase::Blood).next())
+            .expect("the model links a field of the blood phase")
+            .0]
+            .0;
         let stored = model.stored.len();
         device.ensure_fits(
             &cells_part(&model),
@@ -496,32 +562,36 @@ impl<R: CellsReal> GpuCells<R> {
             start: module.function("start")?,
             couple: module.function("couple")?,
             amounts: module.function("amounts")?,
+            gave_sums: module.function("gave_sums")?,
             state_level: module.function("state_level")?,
         };
         let slots = flows.cells;
         let brick_count = reduce::brick_count(flows.sizes.dims);
-        // The buffers in the order of `cells_buffers`, the bile's slots last.
+        let unlawed = model.links.iter().filter(|l| l.law.is_none()).count();
+        // The buffers in the order of `cells_buffers`.
         let y = Buffer::zeros(&device, slots * stored)?;
         let h = Buffer::zeros(&device, slots)?;
         let counts = Buffer::zeros(&device, CELL_COUNTS)?;
         let partials = Buffer::zeros(&device, 2 * brick_count * model.amount_count())?;
-        let bile = match bile_flows {
-            None => None,
-            Some((bile_flows, amount)) => {
-                let map = bile_slots(&flows, &bile_flows)?;
-                Some(BileOnDevice {
-                    slot: Buffer::from_host(&device, &map)?,
-                    flows: bile_flows,
-                    amount,
-                })
-            }
+        let table = Buffer::zeros(&device, LINK_WORDS * links.len())?;
+        let maps = (others.iter())
+            .map(|other| Buffer::from_host(&device, &slot_map(&flows, other)?))
+            .collect::<Result<Vec<_>, VoxelError>>()?;
+        let gave = match unlawed {
+            0 => None,
+            n => Some(Gave {
+                per_slot: Buffer::zeros(&device, n * slots)?,
+                partials: Buffer::zeros(&device, 2 * brick_count * n)?,
+                since: vec![Neumaier::default(); n],
+            }),
         };
         let cells = GpuCells {
             device: device.clone(),
             model,
             flows,
-            amount: blood.amount,
-            bile,
+            links,
+            maps,
+            table,
             shares,
             volume: blood.volume,
             module,
@@ -530,12 +600,13 @@ impl<R: CellsReal> GpuCells<R> {
             h,
             counts,
             partials: Mutex::new(partials),
+            gave,
             stats: CellStats::default(),
             time: Mutex::new(DeviceTime::new(&device)?),
             _released: Released(device),
         };
         let stream = cells.device.stream();
-        let arg = cells.arg(None, None, 0.0);
+        let arg = cells.arg(0.0);
         let mut builder = stream.launch_builder(&cells.k.start);
         builder.arg(&arg);
         // SAFETY: the argument is the kernel's `Cells`; the stored states hold a value per stored
@@ -546,18 +617,10 @@ impl<R: CellsReal> GpuCells<R> {
         Ok(cells)
     }
 
-    /// The kernels' arguments for the blood `blood` and the bile `bile` (none for a kernel which
-    /// reads no blood, or no bile: 0 for its addresses) and the split step `span` in the model's
-    /// time.
-    fn arg(&self, blood: Option<&DeviceBlood>, bile: Option<&DeviceBlood>, span: f64) -> CellsArg {
+    /// The kernels' arguments for the split step `span` in the model's time (0 for a kernel
+    /// which takes none): the table of the links, which a split step writes before its launch.
+    fn arg(&self, span: f64) -> CellsArg {
         let stream = self.device.stream();
-        let at = |b: Option<&DeviceBlood>| {
-            b.map_or((0, 0, 1.0, 0, 0), |b| {
-                (b.u, b.amount, b.scale, b.exchanged, b.overflow)
-            })
-        };
-        let (u, amount, scale, exchanged, overflow) = at(blood);
-        let (bile_u, bile_amount, bile_scale, bile_exchanged, bile_overflow) = at(bile);
         CellsArg {
             slots: self.flows.cells as u64,
             blood: self.shares.blood,
@@ -565,22 +628,73 @@ impl<R: CellsReal> GpuCells<R> {
             volume: self.volume,
             span,
             atol: self.model.integration_atol(self.shares),
-            u,
-            amount,
-            scale,
-            exchanged,
+            links: address(&self.table, stream),
+            gave: (self.gave.as_ref()).map_or(0, |g| address(&g.per_slot, stream)),
             word: address(&self.flows.word, stream),
             y: address(&self.y, stream),
             h: address(&self.h, stream),
             counts: address(&self.counts, stream),
-            bile_u,
-            bile_amount,
-            bile_scale,
-            bile_exchanged,
-            bile_slot: (self.bile.as_ref()).map_or(0, |b| address(&b.slot, stream)),
-            overflow,
-            bile_overflow,
         }
+    }
+
+    /// Launches `function` of the shape of `amounts` (`cell_brick_sums`: the cells' argument, the
+    /// voxels' slots, the grid's dims and the partials `out`), timed, and returns the compensated
+    /// sum of each of its `count` quantities over the bricks, combined in the CPU's order
+    /// ([`tree_combine`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch or the copy fails.
+    fn brick_sums(
+        &self,
+        function: &CudaFunction,
+        what: &str,
+        out: &Buffer<f64>,
+        count: usize,
+    ) -> Result<Vec<Neumaier>, VoxelError> {
+        let dims = self.flows.sizes.dims;
+        let brick_count = reduce::brick_count(dims);
+        let stream = self.device.stream();
+        let arg = self.arg(0.0);
+        let slot = address(&self.flows.voxel_slots, stream);
+        let [nx, ny, nz] = dims.map(|n| n as u64);
+        let partials = address(out, stream);
+        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
+        time.around(stream, || {
+            let mut builder = stream.launch_builder(function);
+            builder
+                .arg(&arg)
+                .arg(&slot)
+                .arg(&nx)
+                .arg(&ny)
+                .arg(&nz)
+                .arg(&partials);
+            // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
+            // slots hold one per voxel of the grid of `dims`, the stored states one per stored
+            // state and slot, what the cells gave one per link in no law and slot, and the
+            // partials two per brick and quantity.
+            unsafe { builder.launch(linear(LANES * brick_count, AMOUNT_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error(&format!("the kernel {what}"), e))
+        })?;
+        let parts = download(
+            &self.device,
+            out,
+            0..2 * brick_count * count,
+            &format!("the cells' {what} from the device"),
+        )?;
+        time.add()?;
+        drop(time);
+        let pairs = parts.as_chunks::<2>().0;
+        Ok((0..count)
+            .map(|q| {
+                let bricks: Vec<Neumaier> = (0..brick_count)
+                    .map(|b| {
+                        let [sum, c] = pairs[b * count + q];
+                        Neumaier::from_parts(sum, c)
+                    })
+                    .collect();
+                tree_combine(&bricks)
+            })
+            .collect())
     }
 
     /// Per stored state of `states`, `value(j, y, t)` of each voxel's cell (its stored state
@@ -618,53 +732,51 @@ impl<R: CellsReal> GpuCells<R> {
 }
 
 impl<R: CellsReal> OnDevice for GpuCells<R> {
-    fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool {
-        let ours = R::flows_of(flows).is_some_and(|f| Arc::ptr_eq(f, &self.flows));
-        ours && blood.amount == self.amount && on_flows(blood, &self.flows)
+    fn takes(&self, fields: &[DeviceField<'_>]) -> bool {
+        fields.len() == self.links.len()
+            && (fields.iter().zip(&self.links)).all(|((field, on), link)| {
+                R::flows_of(on).is_some_and(|f| Arc::ptr_eq(f, &link.flows))
+                    && field.amount == link.amount
+                    && field.exchanged == link.exchanged
+                    && on_flows(field, &link.flows)
+            })
     }
 
-    fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool {
-        match (bile, &self.bile) {
-            (None, None) => true,
-            (Some((b, f)), Some(theirs)) => {
-                R::flows_of(f).is_some_and(|f| Arc::ptr_eq(f, &theirs.flows))
-                    && b.amount == theirs.amount
-                    && on_flows(b, &theirs.flows)
-            }
-            _ => false,
-        }
-    }
-
-    fn step(
-        &mut self,
-        blood: &DeviceBlood,
-        flows: &FlowsIn,
-        bile: Option<(DeviceBlood, &FlowsIn)>,
-        t0: f64,
-        t1: f64,
-    ) -> Result<(), VoxelError> {
-        if !self.takes(blood, flows) {
+    fn step(&mut self, fields: &[DeviceField<'_>], t0: f64, t1: f64) -> Result<(), VoxelError> {
+        if !self.takes(fields) {
             return Err(other_blood());
         }
-        let bile = bile.as_ref().map(|(b, f)| (b, *f));
-        if !self.takes_bile(bile) {
-            return Err(super::other_transport());
-        }
-        let bile = bile.map(|(b, _)| b);
         let stream = self.device.stream().clone();
         let start = [u64::MAX, 0, 0, 0];
         (stream.memcpy_htod(&start, &mut self.counts.slice))
             .map_err(|e| cuda_error("the cells' counts to the device", e))?;
+        let table: Vec<u64> = (fields.iter().zip(&self.links))
+            .flat_map(|((field, _), link)| {
+                let arg = LinkArg {
+                    u: field.u,
+                    amount: field.amount,
+                    scale: field.scale,
+                    exchanged: field.exchanged,
+                    overflow: field.overflow,
+                    slot: link.map.map_or(0, |m| address(&self.maps[m], &stream)),
+                };
+                arg.words()
+            })
+            .collect();
+        (stream.memcpy_htod(&table, &mut self.table.slice))
+            .map_err(|e| cuda_error("the table of the cells' links to the device", e))?;
         let span = (t1 - t0) / self.model.time_unit_s;
-        let arg = self.arg(Some(blood), bile, span);
+        let arg = self.arg(span);
         let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
         time.around(&stream, || {
             let mut builder = stream.launch_builder(&self.k.couple);
             builder.arg(&arg);
-            // SAFETY: the argument is the kernel's `Cells`: the blood's values and amounts, its
-            // exchange's slots and the words are the transport's of the flows the cells keep
-            // alive, a value per slot (the amounts and slots in single precision, which alone
-            // reads them); the stored states, steps and counts the cells' own, of their sizes.
+            // SAFETY: the argument is the kernel's `Cells`: the table holds the fields of the
+            // transports of the links, written above in the stream's order (their values,
+            // amounts, slots of the exchange and overflow words, of the flows the cells keep
+            // alive; the amounts and slots in single precision, which alone reads them), and the
+            // bile's map of slots one per slot; what the cells gave one per link in no law and
+            // slot; the words, stored states, steps and counts the cells' own, of their sizes.
             unsafe { builder.launch(linear(self.flows.cells, CELL_THREADS)) }
                 .map(|_| ())
                 .map_err(|e| cuda_error("the kernel couple", e))
@@ -685,6 +797,15 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
             let voxel = crate::grid::ijk(self.flows.sizes.dims, v);
             return Err(failure(&self.model, voxel, t0, t1, status));
         }
+        // What the cells gave each field in no law, per fixed brick of the grid.
+        if let Some(gave) = &self.gave {
+            let n = gave.since.len();
+            let sums = self.brick_sums(&self.k.gave_sums, "gave_sums", &gave.partials, n)?;
+            let gave = self.gave.as_mut().expect("what the cells gave");
+            for (since, sum) in gave.since.iter_mut().zip(sums) {
+                since.merge(sum);
+            }
+        }
         let stats = &mut self.stats;
         stats.split_steps += 1;
         stats.accepted += counts[1];
@@ -695,53 +816,21 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
 
     fn amounts(&self) -> Result<CellAmounts, VoxelError> {
         let partials = (self.partials.lock()).unwrap_or_else(|e| e.into_inner());
-        let dims = self.flows.sizes.dims;
-        let brick_count = reduce::brick_count(dims);
         let count = self.model.amount_count();
-        let stream = self.device.stream();
-        let arg = self.arg(None, None, 0.0);
-        let slot = address(&self.flows.voxel_slots, stream);
-        let [nx, ny, nz] = dims.map(|n| n as u64);
-        let out = address(&partials, stream);
-        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
-        time.around(stream, || {
-            let mut builder = stream.launch_builder(&self.k.amounts);
-            builder
-                .arg(&arg)
-                .arg(&slot)
-                .arg(&nx)
-                .arg(&ny)
-                .arg(&nz)
-                .arg(&out);
-            // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
-            // slots hold one per voxel of the grid of `dims`, the stored states one per stored
-            // state and slot, and the partials two per brick and amount.
-            unsafe { builder.launch(linear(LANES * brick_count, AMOUNT_THREADS)) }
-                .map(|_| ())
-                .map_err(|e| cuda_error("the kernel amounts", e))
-        })?;
-        let parts = download(
-            &self.device,
-            &partials,
-            0..2 * brick_count * count,
-            "the cells' amounts from the device",
-        )?;
-        time.add()?;
-        drop(time);
-        let pairs = parts.as_chunks::<2>().0;
-        let sum = |q: usize| {
-            let bricks: Vec<Neumaier> = (0..brick_count)
-                .map(|b| {
-                    let [sum, c] = pairs[b * count + q];
-                    Neumaier::from_parts(sum, c)
-                })
-                .collect();
-            self.volume * tree_combine(&bricks).value()
-        };
+        let sums = self.brick_sums(&self.k.amounts, "amounts", &*partials, count)?;
+        drop(partials);
+        let mut amounts: Vec<f64> = (sums.into_iter())
+            .map(|sum| self.volume * sum.value())
+            .collect();
+        let species = (self.model.stored.iter())
+            .filter(|&&k| self.model.species[k])
+            .count();
+        let coupled = amounts.split_off(species);
         Ok(CellAmounts {
-            states: (0..count - 1).map(sum).collect(),
-            coupled: vec![sum(count - 1)],
-            exchanged: Vec::new(),
+            states: amounts,
+            coupled,
+            exchanged: (self.gave.as_ref())
+                .map_or(Vec::new(), |g| g.since.iter().map(|s| s.value()).collect()),
         })
     }
 
@@ -789,7 +878,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     ) -> Result<PendingLevels, VoxelError> {
         assert!(j < self.model.stored.len(), "a stored state");
         let stream = self.device.stream();
-        let arg = self.arg(None, None, 0.0);
+        let arg = self.arg(0.0);
         let slot = address(&self.flows.voxel_slots, stream);
         let j = j as u64;
         (self.flows.pyramid).image(weight, self.shares, first, |out, chunk| {
@@ -839,72 +928,43 @@ fn on_flows<R: CellsReal>(blood: &DeviceBlood, flows: &Flows<R>) -> bool {
         && blood.single == (R::PRECISION == contracts::Precision::Single)
 }
 
-/// The bile's slot of each slot of the blood's flows `blood` from the voxels' slots of the bile's
-/// flows `bile` ([`NONE`] for a node of the blood's graph): every tissue cell of the blood's is
-/// one of the bile's, and the bile has no other.
+/// The slot of `other` of each slot of the cells' flows `cells` from the voxels' slots of both
+/// ([`NONE`] for a node of the cells' graph): every tissue cell of the cells' flows is one of
+/// `other`'s, and `other` has no other.
 ///
 /// Errors: [`VoxelError::Contract`] where the two flows have other tissue cells.
-fn bile_slots<R: CellsReal>(blood: &Flows<R>, bile: &Flows<R>) -> Result<Vec<u32>, VoxelError> {
-    let other = || {
-        VoxelError::Contract(contracts::ContractError::Invalid(
-            "the cells link the blood and the bile of one tissue: the two fields' flows have \
-             other tissue cells"
+fn slot_map<R: CellsReal>(cells: &Flows<R>, other: &Flows<R>) -> Result<Vec<u32>, VoxelError> {
+    let differ = || {
+        super::invalid(
+            "the cells link the fields of one tissue: the linked fields' flows have other tissue \
+             cells"
                 .into(),
-        ))
+        )
     };
-    if blood.voxel_slot.len() != bile.voxel_slot.len() {
-        return Err(other());
+    if cells.voxel_slot.len() != other.voxel_slot.len() {
+        return Err(differ());
     }
-    let mut map = vec![NONE; blood.cells];
-    for (&ours, &theirs) in blood.voxel_slot.iter().zip(&bile.voxel_slot) {
+    let mut map = vec![NONE; cells.cells];
+    for (&ours, &theirs) in cells.voxel_slot.iter().zip(&other.voxel_slot) {
         match (ours, theirs) {
             (NONE, NONE) => {}
-            (NONE, _) | (_, NONE) => return Err(other()),
+            (NONE, _) | (_, NONE) => return Err(differ()),
             (ours, theirs) => map[ours as usize] = theirs,
         }
     }
     Ok(map)
 }
 
-/// The error of a step with the blood of another transport than the cells'.
+/// The error of a step with the fields of other transports than the cells'.
 fn other_blood() -> VoxelError {
-    VoxelError::Contract(contracts::ContractError::Invalid(
-        "the cells step with the fields of the transports they were made for".into(),
-    ))
-}
-
-/// The links of `model` the kernel couples, by their places among [`CellModel::links`]: the one
-/// link of the blood phase, which closes its law, and at most one link of the bile phase in the
-/// same law, which does not; the cells on a CUDA device couple no other links yet.
-///
-/// Errors: [`VoxelError::Cells`] naming the links for any other.
-pub(crate) fn device_links(model: &CellModel) -> Result<(usize, Option<usize>), VoxelError> {
-    let blood: Vec<usize> = model.phase_links(Phase::Blood).map(|(l, _)| l).collect();
-    let bile: Vec<usize> = model.phase_links(Phase::Bile).map(|(l, _)| l).collect();
-    let fits = match (blood.as_slice(), bile.as_slice()) {
-        ([b], []) => model.closes(*b),
-        ([b], [c]) => model.closes(*b) && model.links[*c].law == model.links[*b].law,
-        _ => false,
-    };
-    if !fits {
-        let links: Vec<String> = (model.links.iter())
-            .map(|l| format!("'{}' ({})", model.source.state_ids[l.state], l.field))
-            .collect();
-        return Err(VoxelError::Cells(format!(
-            "the cells link {}: not yet on a CUDA device, which couples one species of the blood \
-             in a conservation law and at most one of the bile in the same law; run on the CPU",
-            links.join(", ")
-        )));
-    }
-    Ok((blood[0], bile.first().copied()))
+    super::other_transport()
 }
 
 /// The program of the cells of `model`, its name and its defines (see the module documentation).
 ///
-/// Errors: [`VoxelError::Cells`] for links the kernel does not couple ([`device_links`]) and for
-/// a constant of the model which is not finite.
+/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite.
 fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelError> {
-    let ints = |values: &mut dyn Iterator<Item = usize>| -> Vec<String> {
+    let ints = |values: &mut dyn Iterator<Item = i64>| -> Vec<String> {
         values.map(|v| v.to_string()).collect()
     };
     let doubles = |values: &mut dyn Iterator<Item = f64>, what: &str| {
@@ -913,22 +973,39 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
             .collect::<Result<Vec<String>, String>>()
             .map_err(VoxelError::Cells)
     };
-    let (blood, bile) = device_links(model)?;
-    // The law of the blood's link first, the kernel's law 0, which its closing link closes.
-    let first = model.links[blood].law.expect("the closing link's law");
-    let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.laws[first].states)
-        .chain(
-            (model.laws.iter().enumerate())
-                .filter(|&(j, _)| j != first)
-                .map(|(_, l)| &l.states),
-        )
-        .collect();
+    let index = |i: Option<usize>| i.map_or(-1, |i| i as i64);
     let mut law_start = vec![0usize];
-    for law in &laws {
-        law_start.push(law_start.last().unwrap() + law.len());
+    for law in &model.laws {
+        law_start.push(law_start.last().unwrap() + law.states.len());
     }
-    let terms: Vec<(usize, f64)> = laws.iter().flat_map(|l| l.iter().copied()).collect();
-    let coupled = super::coupled_terms(model, blood);
+    let terms: Vec<(usize, f64)> = (model.laws.iter())
+        .flat_map(|l| l.states.iter().copied())
+        .collect();
+    // Per closing link, in the order of the links, the terms of its field's amount in the cells.
+    let closing: Vec<usize> = (0..model.links.len())
+        .filter(|&l| model.closes(l))
+        .collect();
+    let mut coupled_start = vec![0usize];
+    let mut coupled = Vec::new();
+    for &l in &closing {
+        coupled.extend(super::coupled_terms(model, l));
+        coupled_start.push(coupled.len());
+    }
+    // Per link its place among the links in no law.
+    let mut unlawed = 0;
+    let unlawed_of: Vec<i64> = (model.links.iter())
+        .map(|link| match link.law {
+            Some(_) => -1,
+            None => {
+                unlawed += 1;
+                unlawed - 1
+            }
+        })
+        .collect();
+    let mut link_of = vec![-1i64; model.source.state_ids.len()];
+    for (l, link) in model.links.iter().enumerate() {
+        link_of[link.state] = l as i64;
+    }
     let compartment = |k: usize| match model.compartment[k] {
         CellCompartment::None => (0, 0.0),
         CellCompartment::Blood => (1, 0.0),
@@ -941,6 +1018,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         CellInitial::Value(v) => (0, v),
     };
     let stored = &model.stored;
+    let species_amounts = (stored.iter()).filter(|&&k| model.species[k]).count();
     let mut constants = String::from(
         "\n// The cell model's constants (crates/voxel/src/cells/gpu.rs writes them).\n",
     );
@@ -949,32 +1027,70 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         ("CELL_P", model.source.parameter_ids.len()),
         ("CELL_BILE", usize::from(model.bile)),
         ("CELL_FIXED_N", model.fixed.len()),
-        ("CELL_LAWS", laws.len()),
+        ("CELL_LINKS", model.links.len()),
+        ("CELL_UNLAWED", unlawed as usize),
+        ("CELL_LAWS", model.laws.len()),
         ("CELL_AMOUNTS", model.amount_count()),
-        ("CELL_COUPLED_N", coupled.len()),
+        ("CELL_SPECIES_AMOUNTS", species_amounts),
     ] {
         constants += &format!("constexpr int {name} = {value};\n");
     }
-    // The state of the bile's linked species, -1 without a bile link.
-    let bile_link = bile.map_or(-1, |l| model.links[l].state as i64);
-    constants += &format!("constexpr int CELL_BILE_LINK = {bile_link};\n");
     constants += &format!(
         "constexpr double CELL_RTOL = {};\nconstexpr double CELL_LITRES_PER_UM3 = {};\n",
         literal(model.rtol, "the relative tolerance of the cell model")
             .map_err(VoxelError::Cells)?,
         literal(LITRES_PER_UM3, "litres per um^3").map_err(VoxelError::Cells)?
     );
-    constants += &array("int", "CELL_STORED", &ints(&mut stored.iter().copied()));
+    let links = &model.links;
+    constants += &array(
+        "int",
+        "CELL_LINK_STATE",
+        &ints(&mut links.iter().map(|l| l.state as i64)),
+    );
+    let phase = |p: Phase| match p {
+        Phase::Blood => 0,
+        Phase::Bile => 1,
+    };
+    constants += &array(
+        "int",
+        "CELL_LINK_PHASE",
+        &ints(&mut links.iter().map(|l| phase(l.phase))),
+    );
+    constants += &array(
+        "int",
+        "CELL_LINK_CLOSES",
+        &ints(&mut (0..links.len()).map(|l| i64::from(model.closes(l)))),
+    );
+    constants += &array(
+        "int",
+        "CELL_LINK_UNLAWED",
+        &ints(&mut unlawed_of.into_iter()),
+    );
+    constants += &array("int", "CELL_LINK_OF", &ints(&mut link_of.into_iter()));
+    constants += &array(
+        "int",
+        "CELL_LAW_CLOSING",
+        &ints(&mut model.laws.iter().map(|l| index(l.closing))),
+    );
+    constants += &array(
+        "int",
+        "CELL_STORED",
+        &ints(&mut stored.iter().map(|&k| k as i64)),
+    );
     constants += &array(
         "int",
         "CELL_SPECIES",
-        &ints(&mut model.species.iter().map(|&s| usize::from(s))),
+        &ints(&mut model.species.iter().map(|&s| i64::from(s))),
     );
-    constants += &array("int", "CELL_LAW_START", &ints(&mut law_start.into_iter()));
+    constants += &array(
+        "int",
+        "CELL_LAW_START",
+        &ints(&mut law_start.into_iter().map(|i| i as i64)),
+    );
     constants += &array(
         "int",
         "CELL_LAW_STATE",
-        &ints(&mut terms.iter().map(|&(k, _)| k)),
+        &ints(&mut terms.iter().map(|&(k, _)| k as i64)),
     );
     let w = doubles(&mut terms.iter().map(|&(_, w)| w), "a coefficient of a law")?;
     constants += &array("double", "CELL_LAW_W", &w);
@@ -1001,7 +1117,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     constants += &array("double", "CELL_START", &starts);
     let amount_stored = (stored.iter().enumerate())
         .filter(|&(_, &k)| model.species[k])
-        .map(|(j, _)| j);
+        .map(|(j, _)| j as i64);
     constants += &array(
         "int",
         "CELL_AMOUNT_STORED",
@@ -1009,19 +1125,23 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     );
     constants += &array(
         "int",
+        "CELL_COUPLED_START",
+        &ints(&mut coupled_start.into_iter().map(|i| i as i64)),
+    );
+    constants += &array(
+        "int",
         "CELL_COUPLED_STORED",
-        &ints(&mut coupled.iter().map(|&(j, _)| j)),
+        &ints(&mut coupled.iter().map(|&(j, _)| j as i64)),
     );
     let coupled_w = doubles(
         &mut coupled.iter().map(|&(_, w)| w),
-        "a coefficient of the coupled law",
+        "a coefficient of a closing link's law",
     )?;
     constants += &array("double", "CELL_COUPLED_W", &coupled_w);
     let program = format!("{}\n{constants}\n{REDUCE}\n{SOURCE}", model.source.code);
     let defines = vec![
         format!("-DCELL_POINT={}", model.source.point_function),
         format!("-DCELL_N={}", model.source.state_ids.len()),
-        format!("-DCELL_LINK={}", model.links[blood].state),
         format!("-DCELL_MAX_STEPS={}", model.max_steps),
     ];
     let mut hash = Sha256::new();

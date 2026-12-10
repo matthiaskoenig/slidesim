@@ -246,10 +246,16 @@ voxel, \(S u' - S u\), summed per fixed brick of the grid, and its `<id>.residua
 `amount - amount(0) - inflow + outflow - continuity - exchanged` with `<id>.exchanged.cells`
 that amount since time 0 (below 0 where they took; a decaying species: 1.4e-16, where the
 balance without the term is off by 6e-2).
-Each linked field's transport holds its own order of the tissue voxels; on a CUDA device the
-cells keep, per voxel of the blood's field, the slot of the bile's field of the same voxel, 4
-bytes per voxel. The cells on a CUDA device couple one link of the blood which closes its law and
-at most one of the bile in the same law; another model runs on the CPU.
+On a CUDA device the cells read each linked field through a table of its arrays, 48 bytes per
+link: the fields of the blood phase share the cells' flows and so their order of the tissue
+voxels, those of the bile share the bile's flows, whose slot of each voxel the cells keep, 4 bytes
+per voxel for every field of the bile. A field linked in no law adds 8 bytes per voxel, what each
+cell gave it in the split step, which the cells sum per fixed brick as the CPU does (in single
+precision the units the cell wrote back less those it read, over the fixed point's scale, so the
+field's balance in mM um^3 closes as its fixed point does). The cells on a CUDA device couple any
+number of links of either phase, the CPU's model for model: in double within 1e-10 of the CPU
+(the SPT model on set 10 beads at 1000 um, a decaying species in no law on set 10 trees at
+1000 um).
 
 Bead voxels and voxels without tissue hold no cell. On the CPU the step is
 `voxel::cells::coupling::couple`, which the CUDA kernel repeats operation for operation. The stiff
@@ -287,7 +293,9 @@ accepted Rodas3 steps of the voxels (2 % and 1.4 % rejected); the observation 6.
 store of the images of the cells' three species and the MRI 13.9 and 13.3 s more, mostly the
 store's writer finishing the last output time after the steps; the transport's own time is the
 same as without the cells. The model's four stored states and the step add 20.0 and 18.9 bytes
-per voxel to the steps' peak on the device, and the observation's arrays 0.2 and 0.6 (with both
+per voxel to the steps' peak on the device (each stored state 4 bytes per voxel in `float`, each
+link of the bile phase 4 bytes for the bile's slots once, each link in no law 8 bytes; a link of
+the blood in a law adds nothing per voxel), and the observation's arrays 0.2 and 0.6 (with both
 20.2 and 19.5 against the gate's 30; 100.9 and 100.2 in all), which leaves at least 5.0 GB of the
 card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
 largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is

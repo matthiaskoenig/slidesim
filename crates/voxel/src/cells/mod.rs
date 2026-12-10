@@ -10,8 +10,8 @@
 //! which the transports of the fields hold. A split step of the cells ([`Cells::step`]) is
 //! [`coupling::couple`] in every tissue voxel: on the CPU in blocks of cells on a pool of
 //! threads, in double ([`CpuCells`]); on a CUDA device one thread per cell, in the precision of
-//! the transport ([`DeviceCells`]), in double within 1e-10 of the CPU, for one link of the blood
-//! and at most one of the bile in its law (`cells::gpu::device_links`).
+//! the transports ([`DeviceCells`]), in double within 1e-10 of the CPU, for any number of links
+//! of the blood and the bile.
 //!
 //! The model's compartments are the voxel's phases in units of the voxel's volume `h^3`: the
 //! blood `phi t`, the hepatocytes `(1 - phi - beta) t` and the bile `beta t` of the tissue
@@ -83,9 +83,9 @@ pub struct CellAmounts {
     /// Per link in no law ([`CellLink::law`]), in the order of the links, the amount the cells
     /// gave its field since time 0 (below 0 where they took): the sum over the split steps of the
     /// change of the field's amount in each voxel over the cells' step, `S u' - S u`, each split
-    /// step's per fixed brick of the grid. The field's balance counts it: no law of the model
-    /// keeps what the cells take of it. Empty on a CUDA device, whose cells couple no link in no
-    /// law (`cells::gpu::device_links`).
+    /// step's per fixed brick of the grid (on a CUDA device in single precision of the units
+    /// its fixed-point amount took, over its scale). The field's balance counts it: no law of the
+    /// model keeps what the cells take of it.
     pub exchanged: Vec<f64>,
 }
 
@@ -137,13 +137,14 @@ impl Cells {
     /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two
     /// of one field, none of a linked field, fields of the blood phase of different porosities,
     /// one of the bile phase of another porosity than `bile_share`, transports on more than one
-    /// device or precision or of other tissue cells, a bile share which is not finite or not in
+    /// device or precision or of other tissue cells, on a CUDA device the fields of a phase on
+    /// more than one flows (a run builds one per phase), a bile share which is not finite or not in
     /// `[0, 1)`, a bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a
     /// model with a bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on
     /// the CPU, single precision on the CPU (which runs the transport and the cells in double)
     /// and on a CUDA device another precision than the flows'; [`VoxelError::Cells`] where the
-    /// host build of the model fails, and on a device for links its kernel does not couple yet
-    /// (`cells::gpu::device_links`) or a constant of the model which is not finite;
+    /// host build of the model fails, and on a device for a constant of the model which is not
+    /// finite;
     /// [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`] where the
     /// cells do not fit the device's free memory ([`crate::cuda::memory::cells_bytes`]), checked
     /// before they allocate; [`VoxelError::Cuda`] where NVRTC or the driver fail.
@@ -214,12 +215,11 @@ impl Cells {
         if on_cpu.iter().any(Option::is_some) {
             return Err(other_device());
         }
-        let (blood_link, bile_link) = gpu::device_links(&model)?;
-        scale_fed_fields(&model, &order, transports)?;
-        let (blood, flows) = transports[order[blood_link]]
+        let first = order[blood[0]];
+        let (first_field, _) = transports[first]
             .device_blood()
             .expect("a transport on a device");
-        let theirs = if blood.single {
+        let theirs = if first_field.single {
             Precision::Single
         } else {
             Precision::Double
@@ -230,14 +230,15 @@ impl Cells {
                  got {precision:?}"
             )));
         }
-        let bile = bile_link.map(|l| {
-            transports[order[l]]
-                .device_blood()
-                .expect("a transport on a device")
-        });
-        Ok(Cells::Cuda(DeviceCells::new(
-            model, &blood, flows, bile, shares,
-        )?))
+        scale_fed_fields(&model, &order, transports)?;
+        let fields: Vec<gpu::DeviceField<'_>> = (order.iter())
+            .map(|&t| {
+                transports[t]
+                    .device_blood()
+                    .expect("a transport on a device")
+            })
+            .collect();
+        Ok(Cells::Cuda(DeviceCells::new(model, &fields, shares)?))
     }
 
     /// The split step of every cell from `t0` s to `t1` s, exchanging with the fields of
@@ -289,17 +290,18 @@ impl Cells {
                 cells.step(fields.into_iter().flatten().collect(), t0, t1)
             }
             Cells::Cuda(cells) => {
-                let (blood_link, bile_link) = gpu::device_links(cells.model())?;
-                let (blood, flows) = match transports[order[blood_link]].device_blood() {
-                    Some((blood, flows)) if cells.takes(&blood, flows) => (blood, flows.clone()),
-                    _ => return Err(other_transport()),
-                };
-                let theirs = match bile_link.map(|l| transports[order[l]].device_blood()) {
-                    None => None,
-                    Some(Some((blood, flows))) => Some((blood, flows.clone())),
-                    Some(None) => return Err(other_transport()),
-                };
-                if !cells.takes_bile(theirs.as_ref().map(|(b, f)| (b, f))) {
+                let fields = (order.iter())
+                    .map(|&t| {
+                        let (field, flows) = transports[t].device_blood()?;
+                        Some((field, flows.clone()))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(other_transport)?;
+                let fields: Vec<gpu::DeviceField<'_>> = fields
+                    .iter()
+                    .map(|(field, flows)| (*field, flows))
+                    .collect();
+                if !cells.takes(&fields) {
                     return Err(other_transport());
                 }
                 // Once per step of each transport, which folds what the cells exchange; a
@@ -307,8 +309,7 @@ impl Cells {
                 for transport in transports.iter_mut() {
                     transport.open_exchange()?;
                 }
-                let theirs = theirs.as_ref().map(|(b, f)| (*b, f));
-                cells.step(&blood, &flows, theirs, t0, t1)
+                cells.step(&fields, t0, t1)
             }
         }
     }

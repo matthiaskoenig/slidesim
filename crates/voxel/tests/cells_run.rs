@@ -19,7 +19,9 @@ use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
 use common::bile::bile_study;
-use common::cells::{bolus, cells_section, cubic, gadoxetate, spt_cells, study_cells, two_links};
+use common::cells::{
+    bolus, cells_section, cubic, decay_study, gadoxetate, spt_study, study_cells, two_links,
+};
 use common::studies::{scratch, shipped_named_study, shipped_study};
 
 /// The threads of the runs.
@@ -672,28 +674,7 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
 /// and has no amount in the cells of its own; the cells make P, which the blood carries.
 fn an_spt_run_balances(name: &str, end: f64, dt: f64, split: f64, curve: f64) {
     let dir = dir(name);
-    let (spec, study_dir) = spt_cells();
-    let model = study_dir.join(&spec.model).canonicalize().unwrap();
-    let study = shipped_study(&dir, "beads", VOXEL_UM, |study| {
-        let mut cells = serde_json::to_value(&spec).unwrap();
-        cells["model"] = Value::from(model.display().to_string());
-        cells["split_step"] = Value::from(split);
-        study["cells"] = cells;
-        // The shipped field, its blood entering at A_terminal and P_terminal at `inflow` mM.
-        let field = |id: &str, inflow: f64| {
-            let mut field = study["fields"][0].clone();
-            field["id"] = Value::from(id);
-            for boundary in field["boundaries"].as_array_mut().unwrap() {
-                boundary["dirichlet"] = Value::from(inflow);
-            }
-            field
-        };
-        study["fields"] = json!([field("S", 5.0), field("P", 0.0)]);
-        study["time"]["dt"] = Value::from(dt);
-        study["time"]["end"] = Value::from(end);
-        study["time"]["outputs"] = json!([0.0, end]);
-        study["voxel"] = json!({"precision": "double", "curve_dt": curve});
-    });
+    let study = spt_study(&dir, end, dt, split, curve, Precision::Double);
     let out = dir.join("run");
     let summary = run(
         &study,
@@ -742,15 +723,6 @@ fn a_short_spt_run_with_two_fields_balances_to_rounding() {
     an_spt_run_balances("spt_short", 120.0, 1.0, 4.0, 20.0);
 }
 
-/// The SBML of a cell model whose linked species `S` (in `Vb`) decays at `k Vb [S]`, `k` 0.5 per
-/// min, the hepatocytes `Vc` empty: `S` is in no conservation law.
-fn decaying() -> String {
-    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="decay"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies><species id="S" compartment="Vb" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/></listOfSpecies><listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters><listOfReactions><reaction id="decay" reversible="false"><listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>Vb</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#
-    )
-}
-
 #[test]
 fn a_field_linked_in_no_law_balances_with_the_cells_exchange() {
     // Set 10 beads at 1000 um, its field ged linked to a species S which decays in the blood: S
@@ -758,22 +730,7 @@ fn a_field_linked_in_no_law_balances_with_the_cells_exchange() {
     // balance counts the amount the cells gave it (`ged.exchanged.cells`, below 0: they took),
     // and closes to rounding at every curve time; without that term it would not close by far.
     let dir = dir("no_law");
-    std::fs::write(dir.join("decay.xml"), decaying()).unwrap();
-    let model = dir.join("decay.xml");
-    let study = shipped_study(&dir, "beads", VOXEL_UM, |study| {
-        let mut cells = cells_section();
-        cells["model"] = Value::from(model.display().to_string());
-        cells["species"] = json!([{"species": "S", "field": "ged"}]);
-        cells["volumes"] = json!({"blood": "Vb", "cells": "Vc"});
-        cells["parameters"] = json!([]);
-        cells["outputs"] = json!([]);
-        cells["split_step"] = Value::from(5.0);
-        study["cells"] = cells;
-        study["time"]["dt"] = Value::from(0.25);
-        study["time"]["end"] = Value::from(60.0);
-        study["time"]["outputs"] = json!([0.0, 60.0]);
-        study["voxel"] = json!({"precision": "double", "curve_dt": 5.0});
-    });
+    let study = decay_study(&dir, Precision::Double);
     let out = dir.join("run");
     let summary = run(
         &study,

@@ -485,9 +485,8 @@ which they can hold: the run checks it once it knows its device, so a study at t
 linked species of the model sits in the compartment of its field's phase, `cells.volumes.blood`
 or `cells.volumes.bile`, which the run checks as it loads the model; each conservation law of the
 model is closed by one of its links, its first of the blood phase, else its first
-([Cells](methods/voxel/cells.md#coupling-strang-splitting)). On a CUDA device the cells couple one
-link of the blood, which closes its law, and at most one of the bile in the same law; another
-model is refused there before the perfusion, naming its links, and runs on the CPU. The voxel
+([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device
+alike. The voxel
 engine integrates the cells by Rodas3 and writes their totals (their amounts per species and each
 closing field's amount in them, the `totals` of [result/3](#result3)) and its species states per
 voxel at every output time (the
@@ -1098,7 +1097,7 @@ With `voxel.regions`, `voxel.mri` or `voxel.ct`, after every field's totals, per
 | --- | --- |
 | `region.<r>.<id>.amount.blood` | the amount of the field in the blood of the region's voxels; `region.<r>.<id>.amount.bile`, in the bile, for a field of the bile phase |
 | `region.<r>.<id>.amount.lumen` | the amount in the lumen of the vessel pieces of the field's phase (A, P and V, or B) lying in the region's voxels (a voxel's own pieces, those whose midpoint lies in it); for `all` with the pieces outside the box too, which lie in no region |
-| `region.<r>.<id>.amount.cells` | for the field of the first link of the blood phase which closes its law only: the field's amount in the hepatocytes of the region's voxels, the species of that law in `cells.volumes.cells` each weighted by its coefficient over the closing species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
+| `region.<r>.<id>.amount.cells` | for each field of a link of the blood phase which closes its law only: the field's amount in the hepatocytes of the region's voxels, the species of that law in `cells.volumes.cells` each weighted by its coefficient over the closing species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
 | `region.<r>.<id>.mean.blood`, `.mean.lumen`, `.mean.cells` | the amount over the compartment's volume in the region (the blood volume of its voxels, the lumen volume of its pieces, the cell volume `(1 - porosity - bile.fraction) * tissue_fraction` of its voxels with a cell), in mM; NaN where the volume is 0; `.mean.bile` over the bile volume for a field of the bile phase |
 
 and per region, after its fields', `region.<r>.mri` (the mean MRI signal over the region's voxels
