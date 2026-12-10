@@ -35,7 +35,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::Precision;
+use contracts::{Precision, VoxelWellLinks};
 use cudarc::driver::{CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, result};
 use rayon::prelude::*;
 
@@ -49,7 +49,7 @@ use super::{BLOCK as SUM_BLOCK, FaceTerms, PerfusionSolution, Tolerances, Volume
 use crate::cuda::download::download_staged;
 use crate::cuda::memory::{
     Buffer, Released, device_perfusion_bytes, keeps_diagonal, perfusion_beads, solve_bytes_with,
-    solve_part, table_fits,
+    solve_part, well_links_way,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{
@@ -549,14 +549,20 @@ fn compact_links_of(
 }
 
 /// Whether a solve whose wells have the counts `with` reads the voxels' well links from their
-/// compact table, `needed` bytes with it, on a device of `total` bytes of which `free` are free
-/// now (the CUDA context and every other process's memory taken), as a run's solve chooses
-/// ([`WellLinks::Fit`]): where it has links, the table holds its wells
-/// ([`crate::cuda::wells::LINK_WELLS_MAX`]) and a tenth of `total` stays free after the solve
-/// ([`table_fits`]); else the links are found walking the bins of the balls at each use, with the
-/// same bits.
-fn takes_table(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
-    with.links > 0 && table_holds(with.wells) && table_fits(needed, free, total)
+/// compact table, `needed` bytes with it and `without` bytes walking the bins, on a device of
+/// `total` bytes of which `free` are free now (the CUDA context and every other process's memory
+/// taken), as a run's solve chooses ([`WellLinks::Fit`]): the run's rule ([`well_links_way`])
+/// where it has links and the table holds its wells ([`crate::cuda::wells::LINK_WELLS_MAX`]);
+/// else the links are found walking the bins of the balls at each use, with the same bits.
+pub(crate) fn takes_table(
+    with: &WellSizes,
+    needed: u64,
+    without: u64,
+    free: u64,
+    total: u64,
+) -> bool {
+    let can_table = with.links > 0 && table_holds(with.wells);
+    well_links_way(can_table, needed, without, free, total) == VoxelWellLinks::Table
 }
 
 /// Whether the solve of `problem` with the beads `beads` in `precision` on `device` reads the
@@ -576,10 +582,8 @@ fn fitting_wells(
     links: WellLinks,
 ) -> Result<bool, VoxelError> {
     let with = problem.wells.sizes();
-    device.ensure_fits(
-        &solve_part(problem.phase),
-        solve_bytes_with(problem, beads, false, precision),
-    )?;
+    let without = solve_bytes_with(problem, beads, false, precision);
+    device.ensure_fits(&solve_part(problem.phase), without)?;
     if links == WellLinks::Bins || with.links == 0 {
         return Ok(false);
     }
@@ -590,7 +594,7 @@ fn fitting_wells(
         return Ok(true);
     }
     let (free, total) = (device.free_memory()?, device.total_memory());
-    let table = takes_table(&with, needed, free, total);
+    let table = takes_table(&with, needed, without, free, total);
     let way = if table {
         "read from their compact table"
     } else {
@@ -2063,7 +2067,11 @@ pub(crate) fn ball_parts(
 
 #[cfg(test)]
 mod tests {
+    use contracts::{Precision, VoxelWellLinks};
+
     use super::{WellSizes, takes_table};
+    use crate::cuda::memory::{PhaseNeed, ensure_run_fits, run_need, well_links_way};
+    use crate::transport::PlanSizes;
 
     /// Wells of `wells` balls and `links` links.
     fn sizes(wells: u64, links: u64) -> WellSizes {
@@ -2074,43 +2082,133 @@ mod tests {
         }
     }
 
+    /// The bytes of a solve walking the bins: below the table's, whose bytes only add.
+    const WITHOUT: u64 = 10;
+
     #[test]
     fn the_table_is_taken_only_with_a_tenth_of_the_card_free_after() {
         // A card of 1000 bytes, 900 free: a solve of 800 leaves exactly a tenth.
         let (total, free) = (1000, 900);
         let with = sizes(3, 50);
-        assert!(takes_table(&with, 800, free, total));
+        assert!(takes_table(&with, 800, WITHOUT, free, total));
         assert!(
-            !takes_table(&with, 801, free, total),
+            !takes_table(&with, 801, WITHOUT, free, total),
             "a byte into the headroom"
         );
         assert!(
-            !takes_table(&with, 900, free, total),
+            !takes_table(&with, 900, WITHOUT, free, total),
             "fits, but no headroom"
         );
-        assert!(!takes_table(&with, 2000, free, total), "does not fit");
+        assert!(
+            !takes_table(&with, 2000, WITHOUT, free, total),
+            "does not fit"
+        );
         // Set 1000 trees at 100 um on an RTX 4090: the card's total and the memory free at solve
         // time (its context taken) from a run's log on hu-gpu, 24836308992 bytes free of
         // 25250627584. In single the solve takes 61.8 bytes per voxel without the table and 20.7
         // more with it (6.7e8 links on 2e8 voxels): 1.65e10 bytes leave a third of the card.
         let (card, free) = (25_250_627_584, 24_836_308_992);
         let set_1000 = sizes(3003, 672_773_679);
-        assert!(takes_table(&set_1000, 16_500_000_000, free, card));
-        assert!(!takes_table(&set_1000, 22_940_745_728, free, card));
+        let without = 12_360_000_000;
+        assert!(takes_table(&set_1000, 16_500_000_000, without, free, card));
+        assert!(!takes_table(&set_1000, 22_940_745_728, without, free, card));
     }
 
     #[test]
     fn the_table_is_not_taken_where_there_are_no_links_or_its_wells_pass_24_bits() {
         let (total, free) = (1000, 1000);
-        assert!(!takes_table(&sizes(3, 0), 10, free, total), "no links");
-        let most = 1u64 << 24;
-        assert!(takes_table(&sizes(most - 1, 50), 10, free, total));
         assert!(
-            !takes_table(&sizes(most, 50), 10, free, total),
+            !takes_table(&sizes(3, 0), 10, WITHOUT, free, total),
+            "no links"
+        );
+        let most = 1u64 << 24;
+        assert!(takes_table(&sizes(most - 1, 50), 10, WITHOUT, free, total));
+        assert!(
+            !takes_table(&sizes(most, 50), 10, WITHOUT, free, total),
             "a well past 24 bits"
         );
         // The compact table's starts are 64-bit: links past 32 bits are read from it.
         let past = u64::from(u32::MAX) + 1;
-        assert!(takes_table(&sizes(3, past), 10, free, total));
+        assert!(takes_table(&sizes(3, past), 10, WITHOUT, free, total));
+    }
+
+    /// The sizes of a plan of set 10000 trees at 100 um (`tests/device_plan.rs`), its wells'
+    /// counts `wells`.
+    fn plan(wells: WellSizes) -> PlanSizes {
+        PlanSizes {
+            voxels: 200_000_000,
+            dims: [1000, 1000, 200],
+            cells: 180_000_000,
+            nodes: 300_000,
+            faces: 540_000_000,
+            edges: 300_000,
+            well_links: wells.links,
+            wells,
+            boundary_faces: 3,
+            boundaries: 3,
+            source: true,
+            beads: false,
+        }
+    }
+
+    #[test]
+    fn the_run_and_the_solve_choose_the_well_links_by_one_rule() {
+        // The run's early check (`ensure_run_fits`) and the perfusion's solve (`takes_table`)
+        // both go through `well_links_way`: for the same needs with and without the table, on
+        // every card from one that holds only the bins to one with room to spare, they choose
+        // the same way. The plans: set 10000's (the table adds 4 bytes a link), and one of few
+        // links but many entries in the bins, whose table takes less than the bins.
+        let set_10000 = WellSizes {
+            wells: 130_000,
+            rows: 1_000_000_000,
+            segments: 5_000_000_000,
+            samples: 2_000_000_000,
+            bins: 25_000_000,
+            binned: 5_000_000_000,
+            links: 6_700_000_000,
+        };
+        let few_links = WellSizes {
+            links: 1_000,
+            binned: 20_000_000_000,
+            ..set_10000
+        };
+        let fields = ["ged"];
+        for wells in [set_10000, few_links] {
+            let blood = PhaseNeed {
+                sizes: plan(wells),
+                solve: 1 << 30,
+                fields: &fields,
+            };
+            let need = |table| run_need(&blood, None, None, None, Precision::Single, table).1;
+            let (with, without) = (need(true), need(false));
+            let least = with.min(without);
+            let (mut tables, mut bins) = (0, 0);
+            for step in 0..=60u64 {
+                let total = least + step * (least / 20);
+                let free = total;
+                let run = ensure_run_fits(&blood, None, None, None, Precision::Single, free, total)
+                    .unwrap();
+                let rule = well_links_way(true, with, without, free, total);
+                assert_eq!(run, rule, "{wells:?}: the run on {total} bytes");
+                let solve = takes_table(&wells, with, without, free, total);
+                assert_eq!(
+                    solve,
+                    rule == VoxelWellLinks::Table,
+                    "{wells:?}: the solve on {total} bytes"
+                );
+                match rule {
+                    VoxelWellLinks::Table => tables += 1,
+                    VoxelWellLinks::Bins => bins += 1,
+                }
+            }
+            if with <= without {
+                assert_eq!(
+                    bins, 0,
+                    "{wells:?}: a table of no more bytes is always taken"
+                );
+            } else {
+                assert!(tables > 0 && bins > 0, "{wells:?}: both ways met");
+            }
+        }
     }
 }

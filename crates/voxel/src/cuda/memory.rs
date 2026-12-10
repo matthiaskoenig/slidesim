@@ -692,6 +692,27 @@ pub fn table_fits(needed: u64, free: u64, total: u64) -> bool {
     needed.saturating_add(total / TABLE_HEADROOM) <= free
 }
 
+/// The way a run ([`ensure_run_fits`]) or a perfusion solve comes by the well links on a card of
+/// `total` bytes of which `free` are free, the one rule of both: from their compact table where it
+/// can (`can_table`: there are links and the table holds their wells, [`can_table_well_links`])
+/// and the need `with` the table either leaves a tenth of the card free ([`table_fits`]) or is no
+/// more than the need `without` it, walking the bins; else walking the bins of the wells' balls,
+/// with the same bits. A solve's table only adds to its buffers, so there the second clause never
+/// holds and the headroom alone decides.
+pub fn well_links_way(
+    can_table: bool,
+    with: u64,
+    without: u64,
+    free: u64,
+    total: u64,
+) -> VoxelWellLinks {
+    if can_table && (table_fits(with, free, total) || with <= without) {
+        VoxelWellLinks::Table
+    } else {
+        VoxelWellLinks::Bins
+    }
+}
+
 /// The device memory in bytes of the perfusion on the device of a grid of `voxels` voxels
 /// ([`crate::perfusion::DevicePerfusion`]): per voxel its pressure and the conductances of its
 /// three faces in double, 32 bytes.
@@ -1342,8 +1363,8 @@ fn named_fields(fields: &[&str], of: &str) -> String {
 /// bins ([`run_need`]), and the flows of each phase whose table holds its wells
 /// ([`can_table_well_links`]) read the table wherever the need with it leaves a tenth of the card
 /// of `total` bytes free (the rule of [`table_fits`], over the whole run), or the table takes no
-/// more than the bins: returns the way the run's builds take; the need of that way must fit
-/// `free`.
+/// more than the bins ([`well_links_way`], the rule of the perfusion's solve too): returns the way
+/// the run's builds take; the need of that way must fit `free`.
 ///
 /// Errors: [`VoxelError::Memory`] naming the part of the largest need, the cells where the run
 /// has them and the observation where it observes, where that need exceeds `free`.
@@ -1359,14 +1380,14 @@ pub fn ensure_run_fits(
     let can = |phase: &PhaseNeed| !phase.fields.is_empty() && can_table_well_links(&phase.sizes);
     let need = |table| run_need(blood, bile, cells, observe, precision, table);
     let (with, without) = (need(true), need(false));
-    let table = (can(blood) || bile.is_some_and(can))
-        && (table_fits(with.1, free, total) || with.1 <= without.1);
-    let (part, needed) = if table { with } else { without };
+    let can_table = can(blood) || bile.is_some_and(can);
+    let way = well_links_way(can_table, with.1, without.1, free, total);
+    let (part, needed) = match way {
+        VoxelWellLinks::Table => with,
+        VoxelWellLinks::Bins => without,
+    };
     fits(&part, needed, free)?;
-    Ok(match table {
-        true => VoxelWellLinks::Table,
-        false => VoxelWellLinks::Bins,
-    })
+    Ok(way)
 }
 
 /// The part of the largest need of a run ([`ensure_run_fits`]) of the blood's phase `blood` and

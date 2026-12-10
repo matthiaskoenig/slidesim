@@ -280,9 +280,9 @@ GPU:
   100 um, 20.7 bytes per voxel). The solve builds it where a tenth of the card's memory stays free
   after the solve with it, from the memory free when it starts (the CUDA context and other
   processes taken), and where the table holds the wells (fewer than \(2^{24}\)), in either
-  precision, the rule the transport's sweep keeps too ([Transport](transport.md)), but for the
-  sweep's other clause, a table that takes no more than walking the bins: the solve's choice
-  (`takes_table`) has none, as its table only adds to the walk's buffers; else it finds
+  precision, by the one rule of the transport's sweep too (`well_links_way`,
+  [Transport](transport.md)), whose other clause, a table that takes no more than walking the
+  bins, never holds for a solve, as its table only adds to the walk's buffers; else it finds
   the links walking the bins of the balls at each use ([no list of
   links](perfusion.md#trees-mode-terminals-as-wells)), with the same bits, as the room the
   estimate does not count (the modules, the driver's reservations, other processes) is worth more
