@@ -504,3 +504,35 @@ fn the_balance_closes_with_implicit_diffusion() {
         assert_eq!(transport.residual, worst, "{mode}");
     }
 }
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone, SLIDESIM_STUDY and SLIDESIM_OUT set"]
+fn measure_the_host_peak_of_a_study() {
+    // The peak resident memory of the run of the study SLIDESIM_STUDY on the CPU (its threads
+    // SLIDESIM_THREADS, else 32) into SLIDESIM_OUT, in bytes per voxel: what the figures of
+    // `voxel::host` are measured against.
+    let study = PathBuf::from(std::env::var("SLIDESIM_STUDY").expect("SLIDESIM_STUDY"));
+    let out = PathBuf::from(std::env::var("SLIDESIM_OUT").expect("SLIDESIM_OUT"));
+    let threads = std::env::var("SLIDESIM_THREADS").map_or(32, |t| t.parse().unwrap());
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(threads)),
+    )
+    .unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    let hwm: f64 = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<f64>()
+        .unwrap()
+        * 1024.0;
+    let voxels = summary.grid.dims.iter().product::<usize>() as f64;
+    eprintln!(
+        "{}: {voxels:e} voxels, peak {:.1} bytes per voxel",
+        study.display(),
+        hwm / voxels
+    );
+}
