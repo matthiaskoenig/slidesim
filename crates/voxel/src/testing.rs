@@ -931,6 +931,20 @@ pub fn device_grid_dot(
     cuda::tissue_dot(device, dims, a, b)
 }
 
+/// The implicit diffusion of `plan` at the step `dt` in `precision` ([`Diffusion::new`]) with the
+/// preconditioner `preconditioner` in place of the one its diffusion number chooses
+/// ([`crate::transport::KAPPA_VCYCLE`]), for the measures of the preconditioners' costs.
+///
+/// Errors: those of [`Diffusion::new`].
+pub fn diffusion_with(
+    plan: &TransportPlan,
+    dt: f64,
+    precision: Precision,
+    preconditioner: Preconditioner,
+) -> Result<Option<Diffusion>, VoxelError> {
+    Diffusion::build(plan, dt, precision, Some(preconditioner))
+}
+
 #[cfg(test)]
 mod tests {
     use super::process_mib;
@@ -958,18 +972,4 @@ mod tests {
             "{error}"
         );
     }
-}
-
-/// The implicit diffusion of `plan` at the step `dt` in `precision` ([`Diffusion::new`]) with the
-/// preconditioner `preconditioner` in place of the one its diffusion number chooses
-/// ([`crate::transport::KAPPA_VCYCLE`]), for the measures of the preconditioners' costs.
-///
-/// Errors: those of [`Diffusion::new`].
-pub fn diffusion_with(
-    plan: &TransportPlan,
-    dt: f64,
-    precision: Precision,
-    preconditioner: Preconditioner,
-) -> Result<Option<Diffusion>, VoxelError> {
-    Diffusion::build(plan, dt, precision, Some(preconditioner))
 }
