@@ -304,9 +304,10 @@ balance) and the summary [`voxel-summary/2`](contracts.md#voxel-summary2). It pr
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
 with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
 in the trees mode with the way the sweep came by the well links, `(well links from their table)`
-wherever the run with their compact table leaves a tenth of the card free, else `(well links from
-the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower step), the
-Courant number of the step (which the sweep allows at any value) and the balance residual:
+wherever the run with their compact table leaves a tenth of the card free or takes no more than
+with the bins, else `(well links from the bins)`, walking the bins of the wells' balls at each
+use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at
+any value) and the balance residual:
 
 ```text
 transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16
@@ -424,9 +425,10 @@ of a run takes at most 64 bytes per voxel of the card: the perfusion's solve, th
 transport's flows and plan, the steps and the output, the graph of a step included and the CUDA
 context (0.4 GB) aside. The run logs the bytes its buffers held at the build's peak and during the
 steps (`the steps' peak on the device`). The well links of the trees mode are read from their
-compact table where the run with it leaves a tenth of the card free, else found walking the bins
-of the wells' balls at each use, with the same bits; the perfusion's solve chooses so for its own
-table ([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins,
+compact table where the run with it leaves a tenth of the card free or takes no more than with the
+bins, else found walking the bins of the wells' balls at each use, with the same bits; the
+perfusion's solve chooses by the tenth alone for its own table
+([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins,
 the way of a card without room for the table. Measured on an RTX 4090 of hu-gpu
 (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
 `crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one

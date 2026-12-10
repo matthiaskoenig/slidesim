@@ -41,7 +41,7 @@ use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
     BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, TABLE_BALL_BYTES, WALK_BALL_BYTES,
-    WALK_BYTES, output_bytes, plan_build_bytes,
+    WALK_BYTES, ball_tasks, output_bytes, plan_build_bytes, stage_stride,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{CompactLinks, DeviceWells, WellsArg, check_table, wells_source};
@@ -179,27 +179,6 @@ unsafe impl DeviceRepr for BallTaskArg {}
 // SAFETY: zero bits are a valid task.
 unsafe impl cudarc::driver::ValidAsZeroBits for BallTaskArg {}
 
-/// A well's ball's rows as the kernels read them: `sweep.cu`'s `WellRows`, its first segment
-/// 64-bit (the segments grow with the balls), its rows and segments its own box's.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WellRowsArg {
-    /// The box's first segment among the segments of the wells' boxes' rows
-    /// ([`crate::Well`]'s `segments`).
-    pub(crate) first: u64,
-    /// The box's rows ([`crate::Wells::box_rows`]).
-    pub(crate) count: u32,
-    /// The segments of each of its rows ([`crate::wells::segments`]).
-    pub(crate) segments: u32,
-}
-
-const _: () = assert!(std::mem::size_of::<WellRowsArg>() == 16);
-
-// SAFETY: plain old data of the kernels' `WellRows`.
-unsafe impl DeviceRepr for WellRowsArg {}
-// SAFETY: zero bits are a valid box's rows.
-unsafe impl cudarc::driver::ValidAsZeroBits for WellRowsArg {}
-
 /// The arrays of the build and its sizes as the kernels take them: `plan.cu`'s `Plan`, field for
 /// field; an address of 0 for an array the problem has none of, or that is not allocated.
 #[repr(C)]
@@ -248,7 +227,7 @@ struct PlanArg {
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 43 fields of 8 bytes and the wells.
+// The kernels' `Plan`: 42 fields of 8 bytes and the wells.
 const _: () = assert!(std::mem::size_of::<PlanArg>() == 42 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
@@ -723,8 +702,8 @@ pub(crate) struct WalkedLinks {
 pub(crate) struct FlowWells {
     /// What the sweep finds the links with: their compact table, or the bins of the balls.
     pub(crate) links: Box<WalkedLinks>,
-    /// The rows and segments of each well's box.
-    pub(crate) rows: Buffer<WellRowsArg>,
+    /// The rows of each well's box ([`crate::Wells::box_rows`]), its own: 32-bit.
+    pub(crate) rows: Buffer<u32>,
     /// Where each node's wells start, and the end of the last.
     pub(crate) node_start: Buffer<u32>,
     /// The wells of each node.
@@ -1071,8 +1050,8 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
 ///
 /// Every index that grows with the well links, the balls' rows, their segments, the bins'
 /// entries or the balls' tasks is 64-bit and needs no check: a compact table's starts, the starts
-/// of the links into the balls' nodes per row, a well's first segment (`WellRowsArg`), the bins'
-/// offsets and a task's node's first task (`BallTaskArg`), a wavefront's first task. The indices
+/// of the links into the balls' nodes per row, the bins' offsets and a task's node's first task
+/// (`BallTaskArg`), a wavefront's first task. The indices
 /// that stay 32-bit, each checked here or bounded by what is:
 ///
 /// - the slots (the cells) and the voxels inside the card's slab (`one_card_slab`), with the
@@ -1080,6 +1059,9 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
 ///   "none"; the boundary faces below `NONE` too, which a bead record's first indexes;
 /// - the nodes below `BALL` (2^30), the bit of a slot's word above a node's index;
 /// - the voxels' Morton keys, 21 bits an axis (`check_morton`);
+/// - the threads of a wavefront's launch, its cells, a warp per task of its nodes' balls and the
+///   next wavefront's staged cells, bounded by the plan's cells, tasks (a 32nd of the boxes' rows
+///   and one per well, in either precision) and staged cells together;
 /// - per ball, its box's rows and segments of a row, a row's voxels and samples from the ball's
 ///   first (`BallRow`, a 32-bit offset of its sample counts checked as the wells are made), a
 ///   task's chunk of 32 rows and a node's tasks: each relative to one ball or node;
@@ -1106,6 +1088,19 @@ pub fn check_sizes(sizes: &PlanSizes) -> Result<(), VoxelError> {
     if sizes.boundary_faces >= u64::from(NONE) {
         let count = sizes.boundary_faces;
         return Err(too_many("boundary faces", count, u64::from(NONE)));
+    }
+    // A wavefront's launch indexes its threads in 32 bits: its cells, a warp per task of its
+    // nodes' balls and the next wavefront's staged cells, each at most the plan's.
+    let threads = (sizes.cells.next_multiple_of(32))
+        .saturating_add(ball_tasks(sizes).saturating_mul(32))
+        .saturating_add(stage_stride(sizes));
+    if threads > u64::from(u32::MAX) {
+        return Err(too_many(
+            "threads of a wavefront's launch (its cells, 32 per task of its balls, the next \
+             wavefront's staged cells)",
+            threads,
+            u64::from(u32::MAX),
+        ));
     }
     Ok(())
 }
@@ -2106,15 +2101,9 @@ impl<R: Real> Flows<R> {
         };
         let wells = match link_of {
             Some(links) => {
-                let mut rows = Vec::with_capacity(well_count);
-                for (i, well) in problem.wells.wells().iter().enumerate() {
-                    let count = problem.wells.box_rows(i) as u32;
-                    rows.push(WellRowsArg {
-                        first: well.segments,
-                        count,
-                        segments: (well.box_segments() / u64::from(count)) as u32,
-                    });
-                }
+                let rows: Vec<u32> = (0..well_count)
+                    .map(|i| problem.wells.box_rows(i) as u32)
+                    .collect();
                 let (node_well_start, node_wells) = problem.wells.by_node(nodes);
                 Some(FlowWells {
                     links,
@@ -2287,27 +2276,11 @@ mod tests {
     }
 
     #[test]
-    fn the_row_and_task_records_are_64_bit_where_they_grow() {
-        // A well's first segment and a task's node's first task grow with the balls: 64-bit, the
-        // first field of each; a well's rows keep their 16 bytes, and each record is the size
-        // the kernels assert of theirs.
-        assert_eq!(std::mem::offset_of!(WellRowsArg, first), 0);
-        assert_eq!(std::mem::size_of::<WellRowsArg>(), 16);
-        assert_eq!(std::mem::size_of::<WellRowsArg>(), kernel_size("WellRows"));
+    fn the_task_record_is_64_bit_where_it_grows() {
+        // A task's node's first task grows with the balls' rows: 64-bit, its first field, and the
+        // record is the size the kernels assert of theirs.
         assert_eq!(std::mem::offset_of!(BallTaskArg, first), 0);
         assert_eq!(std::mem::size_of::<BallTaskArg>(), kernel_size("BallTask"));
         assert_eq!(std::mem::size_of::<BallTaskArg>() as u64, BALL_TASK_BYTES);
-        let first = WellRowsArg {
-            first: u64::from(u32::MAX) + 1,
-            ..WellRowsArg::default()
-        };
-        assert_eq!(first.first, 1 << 32);
-        let task = Wavefront {
-            start: 0,
-            cells: 0,
-            task_first: u64::from(u32::MAX) + 1,
-            tasks: 0,
-        };
-        assert_eq!(task.task_first, 1 << 32);
     }
 }

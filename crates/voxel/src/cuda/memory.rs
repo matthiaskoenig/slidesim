@@ -478,7 +478,7 @@ fn well_link_buffers(sizes: &PlanSizes, table: bool, precision: Precision) -> Ve
 /// links with at each use (per voxel its pressure, a pair of floats in single, 8 bytes, and in
 /// double a double and its samples in the lumen, 9 bytes; the wells' arrays, and their compact
 /// table by slot or the bins' records, as [`FlowCounts::table_links`] says, `well_link_buffers`);
-/// then per well its box's rows and segments, the wells of each node, and per task of the nodes'
+/// then per well its box's rows, the wells of each node, and per task of the nodes'
 /// balls its description, 32 bytes. With beads per group of [`BEAD_GROUP`] voxels a
 /// record of the directions of their bead links. Per node its storage (in single also as a float,
 /// with the sum of its in-flows), its in-flows and its slot; per boundary face its cell,
@@ -508,7 +508,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
     }
     if s.wells.wells > 0 {
         buffers.extend([
-            bytes(s.wells.wells, 16),
+            bytes(s.wells.wells, 4),
             bytes(s.nodes.saturating_add(1), 4),
             bytes(s.wells.wells, 4),
             bytes(counts.tasks, BALL_TASK_BYTES),

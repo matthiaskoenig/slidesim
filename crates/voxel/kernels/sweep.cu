@@ -61,16 +61,6 @@ constexpr u32 BALL = 0x40000000u;
 // No neighbour, no voxel (`transport::plan::NONE`).
 constexpr u32 NONE = 0xffffffffu;
 
-// A well's ball's rows: the Rust `transport::device_plan::WellRowsArg`. Its first segment is
-// 64-bit, as the segments grow with the balls; its rows and segments are its own box's.
-struct WellRows {
-    u64 first;     // the box's first segment among the segments, its rows along x by y, then z,
-                   // each row's segments left to right
-    u32 count;     // the box's rows
-    u32 segments;  // the segments of each row
-};
-static_assert(sizeof(WellRows) == 16, "the Rust WellRowsArg");
-
 // A task of a wavefront: 32 rows of the box of a well of a node whose balls flow into it, the
 // Rust `transport::device_plan::BallTaskArg`. The tasks grow with the balls' rows: the node's
 // first task is 64-bit; its rows' chunk and its count are the node's own.
@@ -147,7 +137,7 @@ struct Arrays {
     long long* node_even;        // per node in single: the units its in-flows would carry at its
                                  // value at the step's start, with which it would stay as it is
                                  // (see below), 0 between steps; none in double
-    const WellRows* well_rows;   // per well
+    const u32* well_rows;        // per well: its box's rows
     const u32* node_well_start;  // per node and one more: its wells' start
     const u32* node_wells;       // the wells of each node
     const BallTask* tasks;       // the tasks of the wavefronts, each wavefront's after another's
@@ -530,11 +520,11 @@ __device__ void ball_task(const Arrays& a, u64 t, u32 lane, double h, const REAL
                           double* stack, u32* blocks) {
     const BallTask task = a.tasks[t];
     {
-        const WellRows rows = a.well_rows[task.well];
+        const u32 rows = a.well_rows[task.well];
         const u32 r = task.chunk * 32 + lane;
         // A row past the box's last adds nothing to the tree: -0.0, the identity.
         double rq = -0.0, radv = -0.0;
-        if (r < rows.count) walked_row<true>(a, task.well, r, next, rq, radv);
+        if (r < rows) walked_row<true>(a, task.well, r, next, rq, radv);
         lane_tree(lane, rq, radv);
         u32 last = 0;
         if (lane == 0) {
@@ -554,7 +544,7 @@ __device__ void ball_task(const Arrays& a, u64 t, u32 lane, double h, const REAL
     u64 at = task.first;
     const u32 wells_end = a.node_well_start[n + 1];
     for (u32 i = a.node_well_start[n]; i < wells_end; ++i) {
-        const u32 chunks = (a.well_rows[a.node_wells[i]].count + 31) / 32;
+        const u32 chunks = (a.well_rows[a.node_wells[i]] + 31) / 32;
         TreeStack<2> tree{stack, blocks, 0};
         for (u32 c = 0; c < chunks; c += 32) {
             // A chunk past the box's last adds nothing to the tree: -0.0, the identity.
@@ -1661,11 +1651,11 @@ __device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
     for (u32 e = a.node_start[n]; e < a.node_split[n]; ++e) q_in += a.node_flow[e];
     if (w & BALL) {
         for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
-            const WellRows rows = a.well_rows[a.node_wells[i]];
+            const u32 rows = a.well_rows[a.node_wells[i]];
             double stack[32];
             u32 blocks[32];
             TreeStack<1> tree{stack, blocks, 0};
-            for (u32 r = 0; r < rows.count; ++r) {
+            for (u32 r = 0; r < rows; ++r) {
                 double row = -0.0, unused = -0.0;
                 walked_row<false>(a, a.node_wells[i], r, nullptr, row, unused);
                 const double block[1] = {row};
