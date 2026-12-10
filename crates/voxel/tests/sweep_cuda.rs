@@ -1986,6 +1986,11 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     // the graph's; the transport holds the bytes of its buffers counted.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
+    // in a process of its own, this one's other tests off the device meanwhile: a graph captured
+    // before in a process hides the memory of the next
+    if !voxel::testing::own_process("the_sweep_takes_at_most_64_bytes_per_voxel_in_single") {
+        return;
+    }
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
     let problem = on_threads(THREADS, || {

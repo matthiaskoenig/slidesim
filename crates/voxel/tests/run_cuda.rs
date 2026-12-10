@@ -610,6 +610,11 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
     // among them: the output's live bytes counted with the sweep's, not beside them.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
+    // in a process of its own, this one's other tests off the device meanwhile: a graph captured
+    // before in a process hides the memory of the next
+    if !voxel::testing::own_process("the_output_stays_within_64_bytes_per_voxel_with_the_sweep") {
+        return;
+    }
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
     let pool = rayon::ThreadPoolBuilder::new()
