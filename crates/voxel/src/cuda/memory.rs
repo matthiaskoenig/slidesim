@@ -456,8 +456,8 @@ fn bead_records_bytes(sizes: &PlanSizes) -> u64 {
 }
 
 /// The bytes of the argument of the sweep's walk of the wells' balls on the device: six
-/// addresses and the wells' (`sweep.cu`'s `Walk`).
-pub(crate) const WALK_BYTES: u64 = 6 * 8 + 72;
+/// addresses, two squared distances in float and the wells' (`sweep.cu`'s `Walk`).
+pub(crate) const WALK_BYTES: u64 = 7 * 8 + 72;
 
 /// The bytes of a ball of an entry of the bins as the single precision walk reads it
 /// (`wells.cuh`'s `WalkBall`).
