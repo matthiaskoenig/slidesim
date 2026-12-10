@@ -51,10 +51,10 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_double() {
             let mut most = vec![0u32; sweeps.len()];
             for k in 0..STEPS {
                 let t = k as f64 * DT;
-                let (next, one) = whole.step(&state, t, DT).unwrap();
+                let (next, one, _) = whole.step(&state, t, DT).unwrap();
                 assert_eq!(one.passes, 1, "{mode}: one part, step {k}");
                 for (i, sweep) in sweeps.iter().enumerate() {
-                    let (cut, passes) = sweep.step(&state, t, DT).unwrap();
+                    let (cut, passes, _) = sweep.step(&state, t, DT).unwrap();
                     assert!(
                         cut.same_bits(&next),
                         "{mode}: partition {i}, step {k}: not the one card's bits"
@@ -97,8 +97,8 @@ fn settles_on_the_one_card_bits_in_single(steps: usize) {
         let mut most = 0;
         for k in 0..steps {
             let t = k as f64 * DT;
-            let (next, _) = whole.step(&state, t, DT).unwrap();
-            let (cut, passes) = parted.step(&state, t, DT).unwrap();
+            let (next, _, _) = whole.step(&state, t, DT).unwrap();
+            let (cut, passes, _) = parted.step(&state, t, DT).unwrap();
             assert!(cut.same_bits(&next), "step {k}");
             assert!(next.u.iter().all(|&u| u == u as f32 as f64), "float values");
             most = most.max(passes.passes);
@@ -152,7 +152,7 @@ fn the_passes_counted_where_values_differ_are_those_of_the_full_passes() {
                 // The passes count the sweep's, which the one-card sweep's values decide.
                 let (swept, _) = whole.sweep(&state, t, DT).unwrap();
                 for (i, sweep) in sweeps.iter().enumerate() {
-                    let (_, full) = sweep.step(&state, t, DT).unwrap();
+                    let (_, full, _) = sweep.step(&state, t, DT).unwrap();
                     let counted = sweep.passes(&mut scratch, &state, &swept, t, DT).unwrap();
                     assert_eq!(counted, full, "{precision:?}: partition {i}, step {k}");
                     assert!(full.passes > 1, "{precision:?}: partition {i}, step {k}");
@@ -173,4 +173,37 @@ fn a_tolerance_stops_after_the_first_pass_below_it() {
     assert_eq!(passes.within(2f64.powi(-24)), 2);
     assert_eq!(passes.within(1e-13), 4);
     assert_eq!(passes.within(1.0), 1);
+}
+
+#[test]
+fn an_emulated_step_returns_its_diffusion_and_books_it_nowhere() {
+    // The emulated step of set 10 beads at 1000 um with the bolus, in double and in single: a
+    // step taken twice from the same state gives the same state, the same diffusion and the same
+    // held links' amounts (none booked between them), and its amounts are the step's alone.
+    let (problem, flow, field) = common::transport::set_10_flow("beads");
+    let case = *(common::reference::Case::ALL.iter())
+        .find(|c| c.mode == "beads" && c.voxel_um == 1000.0 && c.bolus)
+        .unwrap();
+    let plan = plan_at(&problem, &flow, &field, &case.options(), DT);
+    let whole = Partition::whole(problem.grid.dims);
+    for precision in [Precision::Double, Precision::Single] {
+        let sweep = PartedSweep::new(&plan, &whole, precision).unwrap();
+        let mut state = sweep.initial();
+        for k in 0..4 {
+            state = sweep.step(&state, k as f64 * DT, DT).unwrap().0;
+        }
+        let t = 4.0 * DT;
+        let (first, _, diffused) = sweep.step(&state, t, DT).unwrap();
+        let (second, _, again) = sweep.step(&state, t, DT).unwrap();
+        let diffused = diffused.expect("ged diffuses");
+        assert!(first.same_bits(&second), "{precision:?}");
+        assert_eq!(Some(&diffused), again.as_ref(), "{precision:?}");
+        let moved: f64 = (diffused.totals.inflow.iter())
+            .chain(&diffused.totals.outflow)
+            .sum();
+        assert!(
+            moved > 0.0,
+            "{precision:?}: the beads' links moved nothing: {diffused:?}"
+        );
+    }
 }

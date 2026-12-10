@@ -42,6 +42,7 @@ use rayon::prelude::*;
 
 use super::Partition;
 use crate::VoxelError;
+use crate::transport::DiffusedStep;
 use crate::transport::TransportPlan;
 use crate::transport::diffusion::DiffusionSteps;
 use crate::transport::gpu::{FixedBounds, fixed_scale};
@@ -466,8 +467,11 @@ impl<'a> PartedSweep<'a> {
         if self.single { x as f32 as f64 } else { x }
     }
 
-    /// The state after the step of `h` s from `t` from `state`, and its passes: the sweep
-    /// ([`PartedSweep::sweep`]), then the diffusion on the whole grid.
+    /// The state after the step of `h` s from `t` from `state`, its passes and its diffusion: the
+    /// sweep ([`PartedSweep::sweep`]), then the diffusion on the whole grid, what it took and
+    /// moved returned with the step (`None` where the field does not diffuse) and booked nowhere,
+    /// so a step taken twice gives the same results. The diffusion's vectors are working arrays
+    /// the steps share, one step at a time.
     ///
     /// Errors: those of [`PartedSweep::sweep`] and of the diffusion
     /// ([`crate::transport::Diffusion::step`]).
@@ -476,23 +480,26 @@ impl<'a> PartedSweep<'a> {
         state: &EmulatedState,
         t: f64,
         h: f64,
-    ) -> Result<(EmulatedState, StepPasses), VoxelError> {
+    ) -> Result<(EmulatedState, StepPasses, Option<DiffusedStep>), VoxelError> {
         let (mut next, passes) = self.sweep(state, t, h)?;
-        if let Some(diffusion) = &self.diffusion {
-            let mut diffusion = diffusion.lock().unwrap_or_else(|e| e.into_inner());
-            let tissue = self.plan.tissue_cells;
-            match self.fixed {
-                Some(_) => diffusion.step_fixed(
-                    self.plan,
-                    &mut next.u,
-                    &mut next.amount[..tissue],
-                    t,
-                    h,
-                )?,
-                None => diffusion.step(self.plan, &mut next.u, t, h)?,
+        let diffused = match &self.diffusion {
+            Some(diffusion) => {
+                let mut diffusion = diffusion.lock().unwrap_or_else(|e| e.into_inner());
+                let tissue = self.plan.tissue_cells;
+                Some(match self.fixed {
+                    Some(_) => diffusion.diffuse_fixed(
+                        self.plan,
+                        &mut next.u,
+                        &mut next.amount[..tissue],
+                        t,
+                        h,
+                    )?,
+                    None => diffusion.diffuse(self.plan, &mut next.u, t, h)?,
+                })
             }
-        }
-        Ok((next, passes))
+            None => None,
+        };
+        Ok((next, passes, diffused))
     }
 
     /// The state after the sweep of the step of `h` s from `t` from `state`, without the

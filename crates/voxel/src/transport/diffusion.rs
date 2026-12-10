@@ -964,6 +964,16 @@ fn copy<R: Real>(from: &[R], to: &mut [R]) {
     });
 }
 
+/// The diffusion of one step ([`crate::partition::emulate::PartedSweep::step`]): what its solve
+/// took and what its held links moved through each boundary in the step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffusedStep {
+    /// What the solve took.
+    pub stats: DiffusionStats,
+    /// The amounts the held links moved in the step, per boundary (no continuity).
+    pub totals: BoundaryTotals,
+}
+
 /// The implicit diffusion of a transport's steps so far ([`super::Transport::diffusion`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiffusionTally {
@@ -1063,7 +1073,8 @@ impl DiffusionSteps {
     }
 
     /// The diffusion of the step of `h` s from `t` of `plan`'s cells, their values `u` after the
-    /// sweep: its links' amounts added to the totals, its iterations to the tally.
+    /// sweep: its links' amounts added to the totals since time 0, its iterations and its floor
+    /// to the tally.
     ///
     /// Errors: those of [`Diffusion::new`] and [`Diffusion::step`].
     pub(crate) fn step(
@@ -1073,24 +1084,41 @@ impl DiffusionSteps {
         t: f64,
         h: f64,
     ) -> Result<(), VoxelError> {
-        self.step_with(plan, t, h, |diffusion, end, totals| {
+        let step = self.diffuse(plan, u, t, h)?;
+        self.book(&step);
+        Ok(())
+    }
+
+    /// The diffusion of the step of `h` s from `t` of `plan`'s cells, their values `u` after the
+    /// sweep, and what it took and moved, nothing booked: a step of its own (the emulated sweep's,
+    /// [`crate::partition::emulate::PartedSweep::step`]).
+    ///
+    /// Errors: those of [`DiffusionSteps::step`].
+    pub(crate) fn diffuse(
+        &mut self,
+        plan: &TransportPlan,
+        u: &mut [f64],
+        t: f64,
+        h: f64,
+    ) -> Result<DiffusedStep, VoxelError> {
+        self.diffuse_with(plan, t, h, |diffusion, end, totals| {
             diffusion.step(u, end, totals)
         })
     }
 
-    /// [`DiffusionSteps::step`] of the values `u` and their fixed-point amounts `amounts` in
+    /// [`DiffusionSteps::diffuse`] of the values `u` and their fixed-point amounts `amounts` in
     /// single precision ([`Diffusion::step_fixed`]).
     ///
     /// Errors: those of [`DiffusionSteps::step`].
-    pub(crate) fn step_fixed(
+    pub(crate) fn diffuse_fixed(
         &mut self,
         plan: &TransportPlan,
         u: &mut [f64],
         amounts: &mut [i64],
         t: f64,
         h: f64,
-    ) -> Result<(), VoxelError> {
-        self.step_with(plan, t, h, |diffusion, end, totals| {
+    ) -> Result<DiffusedStep, VoxelError> {
+        self.diffuse_with(plan, t, h, |diffusion, end, totals| {
             diffusion.step_fixed(u, amounts, end, totals)
         })
     }
@@ -1099,7 +1127,7 @@ impl DiffusionSteps {
     /// end and the step's totals.
     ///
     /// Errors: those of [`Diffusion::new`] and of `solve`.
-    fn step_with(
+    fn diffuse_with(
         &mut self,
         plan: &TransportPlan,
         t: f64,
@@ -1109,7 +1137,7 @@ impl DiffusionSteps {
             &[f64],
             &mut BoundaryTotals,
         ) -> Result<DiffusionStats, VoxelError>,
-    ) -> Result<(), VoxelError> {
+    ) -> Result<DiffusedStep, VoxelError> {
         let end: Vec<f64> = plan.boundaries.iter().map(|b| b.inflow.at(t + h)).collect();
         let n = end.len();
         let mut totals = BoundaryTotals {
@@ -1118,18 +1146,23 @@ impl DiffusionSteps {
             continuity: 0.0,
         };
         let stats = solve(self.at(plan, h)?, &end, &mut totals)?;
-        for (sum, x) in self.inflow.iter_mut().zip(&totals.inflow) {
+        Ok(DiffusedStep { stats, totals })
+    }
+
+    /// Books the step `step` into the totals since time 0 and the tally.
+    fn book(&mut self, step: &DiffusedStep) {
+        for (sum, x) in self.inflow.iter_mut().zip(&step.totals.inflow) {
             sum.add(*x);
         }
-        for (sum, x) in self.outflow.iter_mut().zip(&totals.outflow) {
+        for (sum, x) in self.outflow.iter_mut().zip(&step.totals.outflow) {
             sum.add(*x);
         }
+        let stats = &step.stats;
         self.steps += 1;
         self.iterations += u64::from(stats.iterations);
         self.max_iterations = self.max_iterations.max(stats.iterations);
         self.floored += stats.floored;
         self.floored_amount += stats.floored_amount;
-        Ok(())
     }
 
     /// Adds the amounts the held links moved since time 0 to each boundary's `inflow` and
