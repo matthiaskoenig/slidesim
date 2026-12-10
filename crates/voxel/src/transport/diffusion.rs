@@ -446,6 +446,12 @@ impl Diffusion {
             return;
         }
         let kappa = h * self.rate;
+        // The step before's coefficients go first: the step's own are built in their place, so
+        // the two sets never stand side by side.
+        match &mut self.precise {
+            Precise::Double(solver) => solver.clear(),
+            Precise::Single(solver, _) => solver.clear(),
+        }
         let vcycle = match self.forced {
             Some(p) => p == Preconditioner::VCycle,
             None => kappa > KAPPA_VCYCLE,
@@ -800,6 +806,11 @@ impl<R: Real> Solver<R> {
             p: vec![R::ZERO; n],
             q: vec![R::ZERO; n],
         }
+    }
+
+    /// Drops the diagonal, the storages over the step and the multigrid of the step before.
+    fn clear(&mut self) {
+        (self.diag, self.volume, self.multigrid) = (Vec::new(), Vec::new(), None);
     }
 
     /// Sets the diagonal `diag`, the storages over the step `volume` and the multigrid of the
