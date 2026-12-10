@@ -175,6 +175,41 @@ test('a_voxel_store_opens_on_its_slice_at_mid_height', async ({ page }) => {
   await settled(page, 'field:ged@2')
 })
 
+test('four_panels_at_1400_x_900_keep_the_time_course_within_the_side_panel', async ({ page }) => {
+  // four legends, the probe and the time course are taller than the side panel at 1400 x 900:
+  // the side panel scrolls on its own (the page does not), and the time course scrolled to lies
+  // whole within it, the time bar still on the page
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await open(
+    page,
+    '&view=3d&mode=volume&vars=ged,cells.ged,ged_bile,mri',
+    ['field:ged@2', 'cells:ged@2', 'field:ged_bile@2', 'imaging:mri@2'].join(' '),
+  )
+  const course = page.getByRole('region', { name: 'Time course' })
+  await course.scrollIntoViewIfNeeded()
+  const box = await page.evaluate(() => {
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+    const side = root.querySelector('.side')
+    const course = root.querySelector('.course')
+    const slider = root.querySelector('input[aria-label="Time"]')
+    if (!side || !course || !slider) throw new Error('no side panel')
+    const s = side.getBoundingClientRect()
+    return {
+      side: [s.top, s.bottom],
+      course: [course.getBoundingClientRect().top, course.getBoundingClientRect().bottom],
+      slider: slider.getBoundingClientRect().bottom,
+      scrolled: side.scrollTop,
+      page: document.documentElement.scrollHeight,
+    }
+  })
+  expect(box.page).toBeLessThanOrEqual(900)
+  expect(box.scrolled).toBeGreaterThan(0)
+  expect(box.course[0]).toBeGreaterThanOrEqual(box.side[0] ?? 0)
+  expect(box.course[1]).toBeLessThanOrEqual(box.side[1] ?? 0)
+  expect(box.side[1]).toBeLessThanOrEqual(900)
+  expect(box.slider).toBeLessThanOrEqual(900)
+})
+
 test('the_variables_of_a_voxel_store_are_chips_grouped_as_for_fem', async ({ page }) => {
   await open(page)
   await page.getByRole('button', { name: 'Add variable' }).click()

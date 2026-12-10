@@ -450,8 +450,9 @@ function commit(): void {
   margin-top: 2px;
 }
 
+/* the mode's name whole; the numbers give way where the side panel is narrower (its scrollbar) */
 .mode {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   min-width: 0;
 }
 
