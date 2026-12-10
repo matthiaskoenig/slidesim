@@ -14,8 +14,8 @@ use std::time::Instant;
 use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_table_well_links, early_depth, early_need,
-    ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes, sweep_bytes,
-    sweep_graph_bytes, table_fits, transport_buffers, transport_bytes,
+    ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes, solve_bytes,
+    sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -1650,8 +1650,9 @@ fn the_table_is_read_where_it_fits_with_a_tenth_free_and_the_bins_walked_where_n
     // precision: walking the bins takes fewer bytes than the compact table. A run's early check
     // counts both and chooses: on a card of 24 GiB it reads the table where its free memory holds
     // the table's need and a tenth of the card, and one byte less it walks the bins, down to the
-    // bins' need, one byte below which it refuses the run, naming the bins' need. With 2^24 wells,
-    // which no table holds, it walks the bins whatever the free memory.
+    // bins' need, one byte below which it refuses the run, naming the bins' need. Where the table
+    // takes less than the bins, it reads the table wherever the table fits, a tenth free or not.
+    // With 2^24 wells, which no table holds, it walks the bins whatever the free memory.
     let (problem, _) = source_channel(3, 1e4, 0.0);
     let voxels = 1u64 << 24;
     let many = PlanSizes {
@@ -1712,6 +1713,25 @@ fn the_table_is_read_where_it_fits_with_a_tenth_free_and_the_bins_walked_where_n
         panic!("{refused:?}");
     };
     assert_eq!(needed, bins, "the bins' need refused");
+
+    // Few links and bins listing many balls: the table takes less than the bins, and a card
+    // that holds the table but not a tenth beside it reads the table, not refused for the bins.
+    let few = PlanSizes {
+        well_links: voxels / 16,
+        wells: voxel::wells::WellSizes {
+            binned: 4 * voxels,
+            links: voxels / 16,
+            ..many.wells
+        },
+        ..many
+    };
+    let (table, bins) = (need(&few, true), need(&few, false));
+    assert!(table < bins, "the table {table} against the bins {bins}");
+    assert_eq!(
+        fit(&few, table).unwrap(),
+        VoxelWellLinks::Table,
+        "the table in its need, the bins past it"
+    );
 
     let past = PlanSizes {
         wells: voxel::wells::WellSizes {
@@ -2269,13 +2289,16 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
             graph_estimate >= graph,
             "the graph's estimate {graph_estimate} below its {graph}"
         );
-        // The run's early check, before the depth is known, holds what the transport's own check
-        // asks with the build's counts and depth.
+        // The run's early check of the bins' way, before the depth is known, holds what the
+        // transport's own check asks with the build's counts and depth.
         assert!(
             depth <= early_depth(&sizes),
             "the depth {depth} above the early one"
         );
-        let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single);
+        let bins = FlowCounts::room_with(&sizes, false);
+        assert!(!bins.table_links);
+        let early = flows_bytes(&sizes, &bins, Precision::Single)
+            + transport_bytes(&sizes, &bins, early_depth(&sizes), Precision::Single);
         assert!(
             early >= estimate,
             "the early check's {early} below the transport's {estimate}"
@@ -2295,11 +2318,12 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
     // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
     // perfusion, no order: the graph at the depth SLIDESIM_SWEEP_DEPTH, 0 by default), with the
-    // well links read from their compact table and found walking the bins (the run's choice on the
-    // card, `table_fits`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the build of
-    // its flows on the device at its peak: the bytes per voxel and what is left of 24 GB with the
-    // output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep with the
-    // output's images and for its build, and 10 % of the card free for set 1000 trees at 100 um).
+    // well links read from their compact table and found walking the bins (the run's choice on
+    // the card, `ensure_run_fits`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the
+    // build of its flows on the device at its peak: the bytes per voxel and what is left of 24 GB
+    // with the output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep with
+    // the output's images and for its build, and 10 % of the card free for set 1000 trees at 100
+    // um).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -2314,13 +2338,16 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     }
     let depth: u64 = std::env::var("SLIDESIM_SWEEP_DEPTH").map_or(0, |d| d.parse().unwrap());
     let raw = vessels::VesselTrees::load(&spec.path).unwrap();
-    let sizes = on_threads(32, || {
+    let single = Precision::Single;
+    let (sizes, solve) = on_threads(32, || {
         let problem = PerfusionProblem::assemble(&spec, &study.perfusion.unwrap(), &raw).unwrap();
-        PlanSizes::of(&problem)
+        (
+            PlanSizes::of(&problem),
+            solve_bytes(&problem, false, single).unwrap(),
+        )
     });
     // An RTX 4090's memory, 24564 MiB.
     let card = 24564u64 << 20;
-    let single = Precision::Single;
     let need = |table: bool| {
         let room = FlowCounts::room_with(&sizes, table);
         let sweep =
@@ -2335,8 +2362,17 @@ fn the_sweep_of_a_study_fits_its_estimate() {
         if tabled { with } else { without }
     );
     let output = output_bytes(&sizes);
-    // The run's choice on the whole card free, and the leaner way, which the limit bounds.
-    let table = tabled && table_fits(with.max(build_with) + output, card, card);
+    // The run's choice on the whole card free (`ensure_run_fits`, a field's transport after the
+    // solve), and the leaner way, which the limit bounds.
+    let blood = PhaseNeed {
+        sizes,
+        solve,
+        fields: &["field"],
+    };
+    let choice = ensure_run_fits(&blood, None, None, None, single, card, card);
+    let table = choice
+        .as_ref()
+        .is_ok_and(|&way| way == VoxelWellLinks::Table);
     let (bytes, build) = if tabled && with <= without {
         (with, build_with)
     } else {
@@ -2360,10 +2396,11 @@ fn the_sweep_of_a_study_fits_its_estimate() {
         per_voxel(build_with),
         per_voxel(without),
         per_voxel(build_without),
-        match (sizes.wells.wells, table) {
-            (0, _) => "no links",
-            (_, true) => "the table",
-            (_, false) => "the bins",
+        match (sizes.wells.wells, &choice) {
+            (0, _) => "no links".to_string(),
+            (_, Ok(_)) if table => "the table".to_string(),
+            (_, Ok(_)) => "the bins".to_string(),
+            (_, Err(e)) => format!("no way ({e})"),
         },
         per_voxel(output),
         100.0 * free,

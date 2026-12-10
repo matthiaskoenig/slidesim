@@ -270,9 +270,9 @@ pub struct VoxelTransportSummary {
     /// cells solved together after the cells upwind of them.
     pub depth: u64,
     /// How the sweep on a CUDA device came by the well links of the trees mode: from their
-    /// compact table wherever the run with it leaves a tenth of the card free and the table holds
-    /// the wells, else walking the bins of the wells' balls, with the same bits; `None` (`null`)
-    /// on the CPU and without wells (the beads mode).
+    /// compact table where the table holds the wells and the run with it leaves a tenth of the
+    /// card free or takes no more than with the bins, else walking the bins of the wells' balls,
+    /// with the same bits; `None` (`null`) on the CPU and without wells (the beads mode).
     pub well_links: Option<VoxelWellLinks>,
     /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
     /// each: how many times its own blood volume the fastest cell takes in during a step, which

@@ -140,52 +140,57 @@ pub(crate) struct Wavefront {
     pub(crate) start: u32,
     /// The slots, the cells of the wavefront.
     pub(crate) cells: u32,
-    /// The first task.
-    pub(crate) task_first: u32,
+    /// The first task, 64-bit: the tasks grow with the balls' rows.
+    pub(crate) task_first: u64,
     /// The tasks: of each node of the wavefront whose balls flow into it, a task per 32 rows of
     /// each of its wells' boxes.
     pub(crate) tasks: u32,
 }
 
-/// A task of a node whose balls flow into it, as the kernels read it (`sweep.cu`'s `BallTask`).
+/// A task of a node whose balls flow into it, as the kernels read it (`sweep.cu`'s `BallTask`):
+/// the node's first task 64-bit (the tasks grow with the balls' rows), the rest the node's own.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BallTaskArg {
+    /// The node's first task, where its tasks' sums start.
+    pub(crate) first: u64,
     /// The node's slot.
     pub(crate) slot: u32,
     /// The well.
     pub(crate) well: u32,
     /// The rows' first over 32.
     pub(crate) chunk: u32,
-    /// The node's first task, where its tasks' sums start.
-    pub(crate) first: u32,
     /// The node's tasks.
     pub(crate) count: u32,
     /// The node's counter of its tasks finished: the nodes whose balls flow into them, counted
     /// in the order of the slots.
     pub(crate) ball: u32,
+    /// Nothing: the kernels' layout of 32 bytes.
+    pub(crate) unused: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<BallTaskArg>() == 24);
+/// The bytes of a [`BallTaskArg`], the kernels' `BallTask` (its size asserted on both sides).
+pub(crate) const BALL_TASK_BYTES: u64 = 32;
+
+const _: () = assert!(std::mem::size_of::<BallTaskArg>() as u64 == BALL_TASK_BYTES);
 
 // SAFETY: plain old data of the kernels' `BallTask`.
 unsafe impl DeviceRepr for BallTaskArg {}
 // SAFETY: zero bits are a valid task.
 unsafe impl cudarc::driver::ValidAsZeroBits for BallTaskArg {}
 
-/// A well's ball's rows as the kernels read them: `sweep.cu`'s `WellRows`.
+/// A well's ball's rows as the kernels read them: `sweep.cu`'s `WellRows`, its first segment
+/// 64-bit (the segments grow with the balls), its rows and segments its own box's.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct WellRowsArg {
     /// The box's first segment among the segments of the wells' boxes' rows
     /// ([`crate::Well`]'s `segments`).
-    pub(crate) first: u32,
+    pub(crate) first: u64,
     /// The box's rows ([`crate::Wells::box_rows`]).
     pub(crate) count: u32,
     /// The segments of each of its rows ([`crate::wells::segments`]).
     pub(crate) segments: u32,
-    /// Nothing: the kernels' layout of 16 bytes.
-    pub(crate) unused: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<WellRowsArg>() == 16);
@@ -234,7 +239,6 @@ struct PlanArg {
     bound_flow: u64,
     bound_hmean: u64,
     bound_key: u64,
-    segment_first: u64,
     into_node: u64,
     rate: f64,
     volume: f64,
@@ -245,7 +249,7 @@ struct PlanArg {
 }
 
 // The kernels' `Plan`: 43 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 43 * 8 + 72);
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 42 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -863,12 +867,12 @@ impl DeviceFlows {
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite
-    /// positive volume; [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes,
-    /// boundary faces, well links or segments of the wells' boxes' rows in its slab (the whole
-    /// grid on one card) than the device's 32-bit indices inside a slab hold, before anything is
-    /// built; [`VoxelError::Memory`] where the build does not fit the device's free memory;
-    /// [`VoxelError::Cycle`] for a flow against the pressures, naming its cells as the host's
-    /// order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// positive volume; [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes or
+    /// boundary faces in its slab (the whole grid on one card) than the device's 32-bit indices
+    /// inside a slab hold ([`check_sizes`]), before anything is built; [`VoxelError::Memory`]
+    /// where the build does not fit the device's free memory; [`VoxelError::Cycle`] for a flow
+    /// against the pressures, naming its cells as the host's order does; [`VoxelError::Cuda`]
+    /// where NVRTC or the driver fail.
     pub fn build(
         problem: &PerfusionProblem,
         perfusion: DevicePerfusion,
@@ -1054,45 +1058,56 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
             )));
         }
     }
-    one_card_slab(grid.dims)?;
-    // An id per voxel and node, below the sorted positions' NONE.
-    let ids = voxels as u64 + nodes as u64;
-    if ids >= u64::from(NONE) {
-        return Err(too_many("voxels and nodes", ids, u64::from(NONE)));
-    }
-    if nodes as u64 >= u64::from(BALL) {
-        return Err(too_many("transport nodes", nodes as u64, u64::from(BALL)));
-    }
-    // The Morton keys of the voxels, which order each wavefront, take 21 bits of an index.
-    super::order::check_morton(grid.dims)?;
     let sizes = PlanSizes {
         source: perfusion.volume_source.is_some(),
         ..PlanSizes::of(problem)
     };
+    check_sizes(&sizes)?;
+    Ok(sizes)
+}
+
+/// Checks that a plan of `sizes` on one card ([`DeviceFlows::build`]) has its indices within
+/// their widths, from its sizes alone: a run checks it before its perfusion.
+///
+/// Every index that grows with the well links, the balls' rows, their segments, the bins'
+/// entries or the balls' tasks is 64-bit and needs no check: a compact table's starts, the starts
+/// of the links into the balls' nodes per row, a well's first segment (`WellRowsArg`), the bins'
+/// offsets and a task's node's first task (`BallTaskArg`), a wavefront's first task. The indices
+/// that stay 32-bit, each checked here or bounded by what is:
+///
+/// - the slots (the cells) and the voxels inside the card's slab ([`one_card_slab`]), with the
+///   nodes' ids after the voxels below [`NONE`], the sorted positions' and the slots' "none";
+///   the boundary faces below [`NONE`] too, which a bead record's first indexes;
+/// - the nodes below [`BALL`], the bit of a slot's word above a node's index;
+/// - the voxels' Morton keys, 21 bits an axis ([`super::order::check_morton`]);
+/// - per ball, its box's rows and segments of a row, a row's voxels and samples from the ball's
+///   first (`BallRow`, a 32-bit offset of its sample counts checked as the wells are made), a
+///   task's chunk of 32 rows and a node's tasks: each relative to one ball or node;
+/// - the wells and a node's wells, the bins' wells: counted in terminals.
+///
+/// Errors: [`VoxelError::Capacity`] naming card 0's slab where a 32-bit index would not hold.
+pub fn check_sizes(sizes: &PlanSizes) -> Result<(), VoxelError> {
+    one_card_slab(sizes.dims)?;
+    // An id per voxel and node, below the sorted positions' NONE.
+    let ids = sizes.voxels.saturating_add(sizes.nodes);
+    if ids >= u64::from(NONE) {
+        return Err(too_many("voxels and nodes", ids, u64::from(NONE)));
+    }
+    if sizes.cells >= u64::from(NONE) {
+        return Err(too_many("cells", sizes.cells, u64::from(NONE)));
+    }
+    if sizes.nodes >= u64::from(BALL) {
+        return Err(too_many("transport nodes", sizes.nodes, u64::from(BALL)));
+    }
+    // The Morton keys of the voxels, which order each wavefront, take 21 bits of an index.
+    super::order::check_morton(sizes.dims)?;
     // The cells' slots and voxels are below NONE with the ids; the boundary faces' indices, a bead
     // record's first among them, too.
     if sizes.boundary_faces >= u64::from(NONE) {
         let count = sizes.boundary_faces;
         return Err(too_many("boundary faces", count, u64::from(NONE)));
     }
-    if sizes.well_links >= u64::from(u32::MAX) {
-        return Err(too_many(
-            "well links",
-            sizes.well_links,
-            u64::from(u32::MAX),
-        ));
-    }
-    // The sweep indexes the segments of the wells' boxes' rows, up to the last box's end, in
-    // 32 bits.
-    let segments = problem.wells.sizes().segments;
-    if segments > u64::from(u32::MAX) {
-        return Err(too_many(
-            "segments of the wells' boxes' rows",
-            segments,
-            u64::from(u32::MAX),
-        ));
-    }
-    Ok(sizes)
+    Ok(())
 }
 
 impl<'a> Builder<'a> {
@@ -1153,8 +1168,6 @@ struct Inputs {
     root_flow: Buffer<f64>,
     node_well_start: Option<Buffer<u32>>,
     node_wells: Option<Buffer<u32>>,
-    /// The first segment of each well's box ([`crate::Well`]'s `segments`).
-    segment_first: Option<Buffer<u64>>,
 }
 
 /// The order of the sweep: the slot of each voxel (in `index`, [`NONE`] for no cell) and of each
@@ -1257,15 +1270,13 @@ impl Builder<'_> {
         let well_p: Vec<f64> = (problem.wells.wells().iter())
             .map(|w| node_pa[w.node as usize])
             .collect();
-        let (node_well_start, node_wells, segment_first) = if problem.wells.is_empty() {
-            (None, None, None)
+        let (node_well_start, node_wells) = if problem.wells.is_empty() {
+            (None, None)
         } else {
             let (start, wells) = problem.wells.by_node(nodes);
-            let first: Vec<u64> = (problem.wells.wells().iter()).map(|w| w.segments).collect();
             (
                 Some(Buffer::from_host(device, &start)?),
                 Some(Buffer::from_host(device, &wells)?),
-                Some(Buffer::from_host(device, &first)?),
             )
         };
         let inputs = Inputs {
@@ -1281,7 +1292,6 @@ impl Builder<'_> {
             root_flow: Buffer::from_host(device, &rows.root_flow)?,
             node_well_start,
             node_wells,
-            segment_first,
         };
         let opt = |buffer: &Option<Buffer<u32>>| buffer.as_ref().map_or(0, |b| address(b, s));
         a.lumen = address(&inputs.lumen, s);
@@ -1295,7 +1305,6 @@ impl Builder<'_> {
         a.root_flow = address(&inputs.root_flow, s);
         a.node_well_start = opt(&inputs.node_well_start);
         a.node_wells = opt(&inputs.node_wells);
-        a.segment_first = (inputs.segment_first.as_ref()).map_or(0, |b| address(b, s));
         a.wells = (inputs.wells.as_ref()).map_or_else(WellsArg::default, |w| w.arg(s));
         Ok(inputs)
     }
@@ -1304,8 +1313,8 @@ impl Builder<'_> {
     /// descending, each cell's depth in the upwind graph by ticket in that order, the cells by
     /// depth, each wavefront's by the Morton keys of their voxels and then the nodes ascending
     /// (the host's [`super::SweepOrder`]), the slots. The pressures `pressure` and `node_pa` and
-    /// the grid's `dims` name the cells of a flow against the pressures; `wells` and `segments`
-    /// are the problem's wells and the segments of their boxes' rows.
+    /// the grid's `dims` name the cells of a flow against the pressures; `wells` and `rows` are
+    /// the problem's wells and their boxes' rows.
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures; [`VoxelError::Cuda`]
     /// where an allocation, a launch or a copy fails.
@@ -1315,7 +1324,7 @@ impl Builder<'_> {
         pressure: &Buffer<f64>,
         node_pa: &[f64],
         dims: [usize; 3],
-        (wells, segments): (usize, usize),
+        (wells, rows): (usize, usize),
     ) -> Result<Order, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, nodes) = (a.voxels as usize, a.nodes as usize);
@@ -1361,8 +1370,10 @@ impl Builder<'_> {
         let deepening = Instant::now();
         let level = Buffer::<u32>::zeros(device, ids)?;
         a.level = address(&level, s);
+        // Per row of the wells' boxes its links into the node counted, their 64-bit starts
+        // scanned: the links grow with the balls past 32 bits (set 10000 trees at 100 um).
         let (ball_start, ball_voxels) = if wells > 0 {
-            let start = Buffer::<u32>::zeros(device, segments + 1)?;
+            let start = Buffer::<u64>::zeros(device, rows + 1)?;
             let cfg = LaunchConfig {
                 grid_dim: (wells as u32, 1, 1),
                 block_dim: (THREADS, 1, 1),
@@ -1370,17 +1381,25 @@ impl Builder<'_> {
             };
             let st = address(&start, s);
             launch!(s, self.k.row_counts, cfg, &*a, &st)?;
-            self.scan(st, segments as u64 + 1)?;
-            let links = self.read(&start, segments, "the links into the balls' nodes")?;
-            let voxels = Buffer::<u32>::zeros(device, links as usize)?;
+            self.k.scan.run_wide(device, st, rows as u64 + 1)?;
+            let what = "the links into the balls' nodes";
+            let links = download(device, &start, rows..rows + 1, what)?[0];
+            let links = usize::try_from(links).map_err(|_| {
+                VoxelError::Cuda(format!(
+                    "{links} links into the nodes pass the host's words"
+                ))
+            })?;
+            let voxels = Buffer::<u32>::zeros(device, links)?;
             let vo = address(&voxels, s);
             launch!(s, self.k.row_voxels, cfg, &*a, &st, &vo)?;
             (Some(start), Some(voxels))
         } else {
             (None, None)
         };
-        let opt = |buffer: &Option<Buffer<u32>>| buffer.as_ref().map_or(0, |b| address(b, s));
-        let (bs, bv) = (opt(&ball_start), opt(&ball_voxels));
+        let (bs, bv) = (
+            ball_start.as_ref().map_or(0, |b| address(b, s)),
+            ball_voxels.as_ref().map_or(0, |b| address(b, s)),
+        );
         let cycle = Buffer::from_host(device, &[NONE])?;
         let ticket = Buffer::<u32>::zeros(device, 1)?;
         a.cycle = address(&cycle, s);
@@ -1648,19 +1667,12 @@ impl Builder<'_> {
         Ok(rows)
     }
 
-    /// Whether some link of each of the `wells` wells of `a` (with `segments` segments of their
-    /// boxes' rows) flows into its node (phase 3), the links counted per segment: the flags,
-    /// which `a` points at for the nodes' rows.
+    /// Whether some link of each of the `wells` wells of `a` flows into its node (phase 3): the
+    /// flags, which `a` points at for the nodes' rows (`row_counts` without its counts).
     ///
     /// Errors: [`VoxelError::Cuda`] where an allocation or a launch fails.
-    fn flags_into_nodes(
-        &self,
-        a: &mut PlanArg,
-        wells: usize,
-        segments: usize,
-    ) -> Result<Buffer<u32>, VoxelError> {
+    fn flags_into_nodes(&self, a: &mut PlanArg, wells: usize) -> Result<Buffer<u32>, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
-        let counts = Buffer::<u32>::zeros(device, segments + 1)?;
         let into_node = Buffer::<u32>::zeros(device, wells)?;
         a.into_node = address(&into_node, s);
         let cfg = LaunchConfig {
@@ -1668,8 +1680,8 @@ impl Builder<'_> {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let c = address(&counts, s);
-        launch!(s, self.k.row_counts, cfg, &*a, &c)?;
+        let none = 0u64;
+        launch!(s, self.k.row_counts, cfg, &*a, &none)?;
         Ok(into_node)
     }
 
@@ -1748,32 +1760,33 @@ fn wavefronts(
     let (mut next_ball, mut ball) = (0, 0u32);
     for d in 0..depth {
         let (start, end) = (offsets[d], offsets[d + 1]);
-        let task_first = tasks.len() as u32;
+        let task_first = tasks.len();
         while next_ball < ball_nodes.len() && ball_nodes[next_ball].0 < end {
             let (slot, n) = ball_nodes[next_ball];
-            let first = tasks.len() as u32;
+            let first = tasks.len();
             let n = n as usize;
             for &well in &node_wells[node_well_start[n] as usize..node_well_start[n + 1] as usize] {
                 let chunks = problem.wells.box_rows(well as usize).div_ceil(32) as u32;
                 tasks.extend((0..chunks).map(|chunk| BallTaskArg {
+                    first: first as u64,
                     slot,
                     well,
                     chunk,
-                    first,
                     count: 0,
                     ball,
+                    unused: 0,
                 }));
             }
-            let count = tasks.len() as u32 - first;
-            (tasks[first as usize..].iter_mut()).for_each(|t| t.count = count);
+            let count = (tasks.len() - first) as u32;
+            (tasks[first..].iter_mut()).for_each(|t| t.count = count);
             ball += 1;
             next_ball += 1;
         }
         wavefronts.push(Wavefront {
             start,
             cells: end - start,
-            task_first,
-            tasks: tasks.len() as u32 - task_first,
+            task_first: task_first as u64,
+            tasks: (tasks.len() - task_first) as u32,
         });
     }
     (wavefronts, tasks)
@@ -1860,13 +1873,13 @@ impl<R: Real> Flows<R> {
 
         // 1. The order.
         let well_count = problem.wells.len();
-        let segments = problem.wells.sizes().segments as usize;
+        let well_rows = problem.wells.sizes().rows as usize;
         let order = b.order(
             &mut a,
             &pressure,
             &node_pa,
             grid.dims,
-            (well_count, segments),
+            (well_count, well_rows),
         )?;
         let cells = order.cells;
 
@@ -1894,7 +1907,7 @@ impl<R: Real> Flows<R> {
         let tissue_time = rowing.elapsed().as_secs_f64();
         let linking = Instant::now();
         let into_node = match inputs.wells.is_some() {
-            true => Some(b.flags_into_nodes(&mut a, well_count, segments)?),
+            true => Some(b.flags_into_nodes(&mut a, well_count)?),
             false => None,
         };
         // The compact table of the links by slot where the sweep reads it.
@@ -1954,7 +1967,6 @@ impl<R: Real> Flows<R> {
             root_flow: root_flow_d,
             node_well_start,
             node_wells,
-            segment_first,
         } = inputs;
         drop((
             bead,
@@ -1965,7 +1977,7 @@ impl<R: Real> Flows<R> {
             root_start,
             root_flow_d,
         ));
-        drop((node_well_start, node_wells, segment_first));
+        drop((node_well_start, node_wells));
         // No kernel reads the build's arguments after the nodes' rows: their sizes stay, and
         // every address, of an array freed now or of one the flows keep, is 0.
         a = PlanArg {
@@ -2098,10 +2110,9 @@ impl<R: Real> Flows<R> {
                 for (i, well) in problem.wells.wells().iter().enumerate() {
                     let count = problem.wells.box_rows(i) as u32;
                     rows.push(WellRowsArg {
-                        first: well.segments as u32,
+                        first: well.segments,
                         count,
                         segments: (well.box_segments() / u64::from(count)) as u32,
-                        unused: 0,
                     });
                 }
                 let (node_well_start, node_wells) = problem.wells.by_node(nodes);
@@ -2256,5 +2267,47 @@ impl<R: Real> Flows<R> {
             slots.extend_from_slice(&self.node_slot);
             slots
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size `sweep.cu` asserts of its struct `name` (`static_assert(sizeof(name) == N`).
+    fn kernel_size(name: &str) -> usize {
+        let source = include_str!("../../kernels/sweep.cu");
+        let assert = format!("static_assert(sizeof({name}) == ");
+        let at = source.find(&assert).expect("the kernels assert the size") + assert.len();
+        let digits: String = source[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().expect("a size")
+    }
+
+    #[test]
+    fn the_row_and_task_records_are_64_bit_where_they_grow() {
+        // A well's first segment and a task's node's first task grow with the balls: 64-bit, the
+        // first field of each; a well's rows keep their 16 bytes, and each record is the size
+        // the kernels assert of theirs.
+        assert_eq!(std::mem::offset_of!(WellRowsArg, first), 0);
+        assert_eq!(std::mem::size_of::<WellRowsArg>(), 16);
+        assert_eq!(std::mem::size_of::<WellRowsArg>(), kernel_size("WellRows"));
+        assert_eq!(std::mem::offset_of!(BallTaskArg, first), 0);
+        assert_eq!(std::mem::size_of::<BallTaskArg>(), kernel_size("BallTask"));
+        assert_eq!(std::mem::size_of::<BallTaskArg>() as u64, BALL_TASK_BYTES);
+        let first = WellRowsArg {
+            first: u64::from(u32::MAX) + 1,
+            ..WellRowsArg::default()
+        };
+        assert_eq!(first.first, 1 << 32);
+        let task = Wavefront {
+            start: 0,
+            cells: 0,
+            task_first: u64::from(u32::MAX) + 1,
+            tasks: 0,
+        };
+        assert_eq!(task.task_first, 1 << 32);
     }
 }

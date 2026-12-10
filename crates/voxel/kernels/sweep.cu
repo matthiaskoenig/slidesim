@@ -61,27 +61,29 @@ constexpr u32 BALL = 0x40000000u;
 // No neighbour, no voxel (`transport::plan::NONE`).
 constexpr u32 NONE = 0xffffffffu;
 
-// A well's ball's rows: the Rust `transport::device_plan::WellRowsArg`.
+// A well's ball's rows: the Rust `transport::device_plan::WellRowsArg`. Its first segment is
+// 64-bit, as the segments grow with the balls; its rows and segments are its own box's.
 struct WellRows {
-    u32 first;     // the box's first segment among the segments, its rows along x by y, then z,
+    u64 first;     // the box's first segment among the segments, its rows along x by y, then z,
                    // each row's segments left to right
     u32 count;     // the box's rows
     u32 segments;  // the segments of each row
-    u32 unused;
 };
 static_assert(sizeof(WellRows) == 16, "the Rust WellRowsArg");
 
 // A task of a wavefront: 32 rows of the box of a well of a node whose balls flow into it, the
-// Rust `transport::gpu::BallTaskArg`.
+// Rust `transport::device_plan::BallTaskArg`. The tasks grow with the balls' rows: the node's
+// first task is 64-bit; its rows' chunk and its count are the node's own.
 struct BallTask {
+    u64 first;  // the node's first task, where its tasks' sums start
     u32 slot;   // the node's slot
     u32 well;   // the well
     u32 chunk;  // the rows' first over 32
-    u32 first;  // the node's first task, where its tasks' sums start
     u32 count;  // the node's tasks
     u32 ball;   // the node's counter of its tasks finished
+    u32 unused;
 };
-static_assert(sizeof(BallTask) == 24, "the Rust BallTaskArg");
+static_assert(sizeof(BallTask) == 32, "the Rust BallTaskArg");
 
 // What the sweep finds the well links with: the Rust `transport::device_plan::WalkArg`. In single
 // precision the pressures are pairs of floats (`wells.cuh`'s `split_pressure`) and each ball's `G /
@@ -524,7 +526,7 @@ __device__ __forceinline__ void lane_tree(u32 lane, double& q, double& adv) {
 // task's sums; then, by the warp of the node's task that finishes last, the node: its in-flowing
 // edges, each well's tasks' sums in their tree (a 32-row block each, 32 at a time, in a
 // `TreeStack` of `stack` and `blocks`), and its roots, as the CPU's sweep sums them.
-__device__ void ball_task(const Arrays& a, u32 t, u32 lane, double h, const REAL* u, REAL* next,
+__device__ void ball_task(const Arrays& a, u64 t, u32 lane, double h, const REAL* u, REAL* next,
                           double* stack, u32* blocks) {
     const BallTask task = a.tasks[t];
     {
@@ -549,7 +551,7 @@ __device__ void ball_task(const Arrays& a, u32 t, u32 lane, double h, const REAL
     const u64 s = task.slot, n = a.word[s] & ~(NODE | BALL);
     double q_in = 0, adv = 0;
     if (lane == 0) node_inflows(a, n, false, next, q_in, adv);
-    u32 at = task.first;
+    u64 at = task.first;
     const u32 wells_end = a.node_well_start[n + 1];
     for (u32 i = a.node_well_start[n]; i < wells_end; ++i) {
         const u32 chunks = (a.well_rows[a.node_wells[i]].count + 31) / 32;
@@ -792,8 +794,8 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
     // The voxel's centre from the bin's lower corner.
     const float x = (float)(i - bi * e) + 0.5f, y = (float)(j - bj * e) + 0.5f,
                 z = (float)(k - bk * e) + 0.5f;
-    const u32 end = wells.bin_offsets[bin + 1];
-    for (u32 at = wells.bin_offsets[bin]; at < end; at += WALK_BATCH) {
+    const u64 end = wells.bin_offsets[bin + 1];
+    for (u64 at = wells.bin_offsets[bin]; at < end; at += WALK_BATCH) {
         WalkBall b[WALK_BATCH];
         u32 inside[WALK_BATCH];
 #pragma unroll
@@ -1164,7 +1166,7 @@ __device__ long long node_fixed(const Arrays& a, Fixed& x, u64 s, u64 n, const f
 // from the bins or read from the compact table by `LINKS`, each node's amounts its cells'.
 template <int LINKS>
 __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 cells,
-                                                u32 task_first, const u32* stage_in,
+                                                u64 task_first, const u32* stage_in,
                                                 u32* stage_out, u32 stage_stride,
                                                 u32 next_start, u32 next_cells, u32 t,
                                                 u32 task_threads) {
@@ -1198,7 +1200,7 @@ __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 
 }
 
 extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
-    wavefront(const Arrays a, u32 start, u32 cells, u32 task_first, u32 tasks,
+    wavefront(const Arrays a, u32 start, u32 cells, u64 task_first, u32 tasks,
               const u32* stage_in, u32* stage_out, u32 stage_stride, u32 next_start,
               u32 next_cells) {
     constexpr u32 WARPS = WAVEFRONT_THREADS / 32;
@@ -1261,7 +1263,7 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
 // tissue cells book their links into the nodes, which have no tasks. Not launched in double, whose
 // `wavefront` walks them.
 extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
-    wavefront_walked(const Arrays a, u32 start, u32 cells, u32 task_first, u32 tasks,
+    wavefront_walked(const Arrays a, u32 start, u32 cells, u64 task_first, u32 tasks,
                      const u32* stage_in, u32* stage_out, u32 stage_stride, u32 next_start,
                      u32 next_cells) {
     if constexpr (SINGLE) {
@@ -1277,7 +1279,7 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
 // place of 168, and a step on set 1000 trees at 100 um took 112.5 ms in place of 114.6 (single
 // runs of the kernel as built; 112.67 ms the median of three rounds).
 extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS, 1)
-    wavefront_table(const Arrays a, u32 start, u32 cells, u32 task_first, u32 tasks,
+    wavefront_table(const Arrays a, u32 start, u32 cells, u64 task_first, u32 tasks,
                     const u32* stage_in, u32* stage_out, u32 stage_stride, u32 next_start,
                     u32 next_cells) {
     if constexpr (SINGLE) {

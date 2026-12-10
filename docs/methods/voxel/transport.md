@@ -457,11 +457,12 @@ buffer, so one graph serves every step.
 the same bits: from their **compact table** by slot (a 64-bit start per slot, and per link a
 32-bit entry, its well above 8 bits and its voxel's samples inside the ball below: 8 bytes per
 slot and 4 per link, [The compact table](#the-wavefront-chain)), or **walking the bins** of the
-wells' balls (a record of 32 bytes per entry of the bins). Either way the voxels' pressures and
-fractions are kept (9 bytes per voxel) and each flow \(g\,(p_n - p_v)\) is found again from the
-ball and the pressures, the host plan's bits. A run takes the table wherever the run with it
-leaves a tenth of the card free (the rule every card keeps) and the table holds the wells (fewer
-than \(2^{24}\)), else it walks the bins: on set 1000 trees at 100 um a run with the table holds
+wells' balls (a record of 32 bytes per entry of the bins). Either way the voxels' pressures are
+kept (in single a pair of floats, 8 bytes per voxel; in double a double and the voxel's samples
+in the lumen, 9 bytes) and each flow \(g\,(p_n - p_v)\) is found again from the ball and the
+pressures, the host plan's bits. A run takes the table where the table holds the wells (fewer
+than \(2^{24}\)) and the run with it leaves a tenth of the card free (the rule every card keeps)
+or takes no more than walking the bins, else it walks the bins: on set 1000 trees at 100 um a run with the table holds
 81.8 bytes per voxel at its peak and takes a step of 116.9 ms on one RTX 4090, walking the bins
 61.2 bytes per voxel and 163.3 ms. A run chooses in its early check, before the perfusion, which
 counts the need of both (the build of the flows and the arrays held after it, with every field,
