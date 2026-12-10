@@ -391,6 +391,10 @@ fn timed(diffusion: &mut Diffusion, u: &[f64], end: &[f64]) -> String {
     format!("{best:.2} ({iterations})")
 }
 
+/// A case of the measures: its name, its plan, its values after the sweep, its boundaries'
+/// inflow at the step's end and its step.
+type Measured = (String, TransportPlan, Vec<f64>, Vec<f64>, f64);
+
 #[test]
 #[ignore = "a measurement: run with --run-ignored only, alone, on a release build"]
 fn measure_the_preconditioners_cost_by_kappa() {
@@ -418,7 +422,7 @@ fn measure_the_preconditioners_cost_by_kappa() {
         .map(|b| b.inflow.at(20.0))
         .collect();
     let (_, pulse_plan, pulse_u) = pulse(10.0);
-    let mut cases: Vec<(String, TransportPlan, Vec<f64>, Vec<f64>, f64)> = Vec::new();
+    let mut cases: Vec<Measured> = Vec::new();
     for dt in [0.25, 1.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0] {
         cases.push((
             format!("set 10 at 400 um, {dt} s"),
