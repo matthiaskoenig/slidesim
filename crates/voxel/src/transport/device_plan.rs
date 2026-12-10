@@ -39,8 +39,8 @@ use rayon::prelude::*;
 use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
-    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BYTES, can_store_well_links,
-    output_bytes, plan_build_bytes,
+    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BALL_BYTES, WALK_BYTES,
+    can_store_well_links, output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
@@ -48,7 +48,8 @@ use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear}
 use crate::partition::{ONE_CARD, one_card_slab};
 use crate::perfusion::{DevicePerfusion, VolumeSource};
 use crate::reduce::{self, LANES};
-use crate::{PerfusionProblem, VoxelError};
+use crate::wells::split_pressure;
+use crate::{PerfusionProblem, VoxelError, Wells};
 
 mod view;
 
@@ -571,11 +572,69 @@ pub(crate) struct WalkArg {
     node_slots: u64,
     /// In single precision each ball's `G / W` as a float ([`WalkedLinks::gw`]), else 0.
     gw: u64,
+    /// In single precision the balls of the bins' entries ([`WalkedLinks::balls`]), else 0.
+    balls: u64,
     /// The wells' balls, rows, sample counts and bins.
     wells: WellsArg,
 }
 
 const _: () = assert!(std::mem::size_of::<WalkArg>() as u64 == WALK_BYTES);
+
+/// A ball as an entry of the bins lists it for the single precision walk of the sweep
+/// (`wells.cuh`'s `WalkBall`): what a voxel needs of each ball of its bin, in one load.
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct WalkBallArg {
+    /// The box's first voxel along x, y and z ([`crate::Well::origin`]).
+    origin: [u32; 3],
+    /// The box's voxels along y and z ([`crate::Well::size`]; its rows bound it along x).
+    size: [u16; 2],
+    /// The well.
+    ball: u32,
+    /// The well's node ([`crate::Well::node`]).
+    node: u32,
+    /// The node's slot.
+    slot: u32,
+    /// The ball's `G / W` rounded to float once.
+    gw: f32,
+    /// The node's pressure as its pair of floats ([`crate::wells::split_pressure`]).
+    p: [f32; 2],
+    /// The box's first row among the rows ([`crate::Well::rows`]).
+    rows: u64,
+}
+
+const _: () = assert!(std::mem::size_of::<WalkBallArg>() as u64 == WALK_BALL_BYTES);
+const _: () = assert!(std::mem::offset_of!(WalkBallArg, p) == 32);
+const _: () = assert!(std::mem::offset_of!(WalkBallArg, rows) == 40);
+
+// SAFETY: plain old data of the kernels' `WalkBall`.
+unsafe impl DeviceRepr for WalkBallArg {}
+// SAFETY: zero bits are a ball of an empty box.
+unsafe impl cudarc::driver::ValidAsZeroBits for WalkBallArg {}
+
+/// The balls of the entries of the bins of `wells`, in their order, as the single precision
+/// walk reads them ([`WalkBallArg`]): of the nodes' pressures `node_pa` and slots `node_slot`.
+fn walk_balls(wells: &Wells, node_pa: &[f64], node_slot: &[u32]) -> Vec<WalkBallArg> {
+    let all = wells.wells();
+    (wells.bins.wells.iter())
+        .map(|&w| {
+            let well = &all[w as usize];
+            let node = well.node as usize;
+            let (hi, lo) = split_pressure(node_pa[node]);
+            WalkBallArg {
+                origin: well.origin,
+                // A box's voxels along an axis fit 16 bits (`wells::ball_of`).
+                size: [1, 2].map(|a| well.size[a] as u16),
+                ball: w,
+                node: well.node,
+                slot: node_slot[node],
+                gw: (well.conductance / well.weight) as f32,
+                p: [hi, lo],
+                rows: well.rows,
+            }
+        })
+        .collect()
+}
 
 // SAFETY: plain old data of the kernels' `Walk`.
 unsafe impl DeviceRepr for WalkArg {}
@@ -597,6 +656,9 @@ pub(crate) struct WalkedLinks {
     pub(crate) well_p: Buffer<f64>,
     /// In single precision each ball's `G / W` rounded to float once; a single value in double.
     pub(crate) gw: Buffer<f32>,
+    /// In single precision the balls of the bins' entries ([`WalkBallArg`]); a single one in
+    /// double.
+    pub(crate) balls: Buffer<WalkBallArg>,
     /// The first segment of each well's box ([`crate::Well`]'s `segments`).
     pub(crate) segment_first: Buffer<u64>,
     /// The perfusion's pressure of each voxel: a double, in single precision its pair of floats.
@@ -1962,6 +2024,12 @@ impl<R: Real> Flows<R> {
                 } else {
                     Buffer::zeros(device, 1)?
                 };
+                let balls = if single {
+                    let balls = walk_balls(&problem.wells, &node_pa, &order.node_slot);
+                    Buffer::from_host(device, &balls)?
+                } else {
+                    Buffer::zeros(device, 1)?
+                };
                 if single {
                     // The pressures as the single precision walk holds them, in place.
                     for (buffer, n) in [(&pressure, voxels), (&well_p, well_count)] {
@@ -1974,6 +2042,7 @@ impl<R: Real> Flows<R> {
                     lumen,
                     well_p,
                     gw,
+                    balls,
                     segment_first,
                     pressure,
                     walk: Buffer::zeros(device, 1)?,
@@ -2028,6 +2097,7 @@ impl<R: Real> Flows<R> {
                     well_p: address(&walked.well_p, s),
                     node_slots: address(&order.node_slot_d, s),
                     gw: if single { address(&walked.gw, s) } else { 0 },
+                    balls: if single { address(&walked.balls, s) } else { 0 },
                     wells: walked.wells.arg(s),
                 };
                 (s.memcpy_htod(&[walk], &mut walked.walk.slice))
