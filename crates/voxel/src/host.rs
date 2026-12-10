@@ -23,6 +23,10 @@ pub struct HostRun {
     /// Whether the study has the bile phase: the bile's problem beside the blood's, and the bit
     /// set of the voxels that secrete ([`crate::bile`]).
     pub bile: bool,
+    /// The fields whose implicit diffusion surely takes the V-cycle at the run's step, their
+    /// multigrid beside their vectors ([`crate::transport::full_voxel_kappa`] above
+    /// [`crate::transport::KAPPA_VCYCLE`]).
+    pub vcycle: usize,
 }
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
@@ -108,6 +112,9 @@ pub struct HostPhases {
     /// phases there and 2.0 to the plan's on a CUDA device: not counted, the phases' figures
     /// staying 14 % or more below the peaks of the runs with the bile.
     pub bile: u64,
+    /// What the multigrid of each field whose diffusion takes the V-cycle adds to the transport's
+    /// phase ([`HostRun::vcycle`]); none on a CUDA device, whose fields hold their states there.
+    pub vcycle: u64,
 }
 
 impl HostPhases {
@@ -125,11 +132,13 @@ impl HostPhases {
             None => 0,
         };
         let observation = if run.observation { self.observation } else { 0 };
+        let vcycle = self.vcycle.saturating_mul(run.vcycle as u64);
         let bile = if run.bile { self.bile } else { 0 };
         let perfusion = self.perfusion.saturating_add(bile);
         let plan = self.plan.saturating_add(more);
-        let transport =
-            (self.transport.saturating_add(more).saturating_add(cells)).saturating_add(observation);
+        let transport = (self.transport.saturating_add(more).saturating_add(cells))
+            .saturating_add(observation)
+            .saturating_add(vcycle);
         let first = if perfusion > plan { perfusion } else { plan };
         if first > transport { first } else { transport }
     }
@@ -222,6 +231,7 @@ pub const CPU_PHASES: HostPhases = HostPhases {
     cell_index: 4,
     observation: 3,
     bile: 32,
+    vcycle: 0,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -270,6 +280,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     cell_index: 0,
     observation: 6,
     bile: 22,
+    vcycle: 0,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -386,6 +397,7 @@ mod tests {
             cells,
             observation: false,
             bile: false,
+            vcycle: 0,
         }
     }
 
@@ -486,15 +498,16 @@ mod tests {
     fn the_phases_stay_below_the_peaks_measured_with_the_bile() {
         // The lowest of the two peaks of each run measured with the bile phase on set 10 trees at
         // 200 um (CPU_PHASES, CUDA_PHASES; on the CPU with the implicit diffusion), its highest
-        // phase: the phases' figures are at least
-        // 10 % below it, and the bile's term at least 10 % below what it added to the
-        // perfusion's phase (the bile's solve over the blood's solve without the bile).
+        // phase: the phases' figures are at least 10 % below it, and the bile's term at least 10 %
+        // below what it added to the perfusion's phase (the bile's solve over the blood's solve
+        // without the bile).
         let bile = |fields, observation| HostRun {
             voxels: 1,
             fields,
             cells: None,
             observation,
             bile: true,
+            vcycle: 0,
         };
         for (phases, run, peak) in [
             (CPU_PHASES, bile(1, false), 353.9),

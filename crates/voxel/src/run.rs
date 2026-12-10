@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
-    MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord,
-    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    BileTerminalFlow, CellSolverKind, Coefficient, ContractError, FieldRuntime, GridMeta,
+    ImageInfo, MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
+    RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
     VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
@@ -349,12 +349,24 @@ fn run_solving_to(
     }
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
+    let dims = spec.dims()?;
+    let vcycle = (study.fields.iter())
+        .filter(|field| match field.diffusion {
+            Coefficient::Constant(d) => {
+                let kappa =
+                    crate::transport::full_voxel_kappa(d, spec.voxel_um, dims, study.time.dt);
+                kappa > crate::transport::KAPPA_VCYCLE
+            }
+            _ => false,
+        })
+        .count();
     let host_run = HostRun {
         voxels,
         fields: study.fields.len(),
         cells: cell_model.as_ref().map(|model| model.stored.len()),
         observation: cell_model.is_some() || observe::observes(&options),
         bile: study.bile.is_some(),
+        vcycle,
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);

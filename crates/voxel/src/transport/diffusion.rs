@@ -199,6 +199,17 @@ enum Precise {
     Single(Solver<f32>, Fixed),
 }
 
+/// The diffusion number `dt sum_f D_f / S` of a full tissue voxel inside a grid of `dims` voxels
+/// of edge `h` um, for the diffusion coefficient `d` um^2/s at the step `dt` s: `dt 2 a d / h^2`
+/// with the `a` axes of more than one voxel (the porosity cancels). A field's diffusion number
+/// ([`Diffusion::kappa`]) is at least this where the grid has such a voxel (a partial voxel's is
+/// up to twice it): what a run knows of its fields' preconditioners before it builds anything
+/// ([`crate::host::HostRun::vcycle`]).
+pub fn full_voxel_kappa(d: f64, h: f64, dims: [usize; 3], dt: f64) -> f64 {
+    let axes = dims.iter().filter(|&&n| n > 1).count() as f64;
+    dt * 2.0 * axes * d / (h * h)
+}
+
 /// The implicit diffusion of the steps of a transport's field on the CPU ([`Diffusion::new`]),
 /// at its step.
 #[derive(Debug)]
