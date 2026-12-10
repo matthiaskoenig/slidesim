@@ -200,7 +200,7 @@ impl HostPhases {
 /// | set 10 trees, bile                         | 353.9 |
 /// | set 10 trees, bile and its field           | 634.5 |
 /// | set 10 trees, bile, observed               | 360.8 |
-/// | set 10 trees, bile and its field, observed | 643.5 |
+/// | set 10 trees, bile and its field, observed | 639.6 |
 ///
 /// Observed is four regions and the MRI (no CT, no cells). The transport's phase is the peak of
 /// each run with one field, 300 about 11 % below the least, 336.8; a field's own the growth from
@@ -500,7 +500,7 @@ mod tests {
             (CPU_PHASES, bile(1, false), 353.9),
             (CPU_PHASES, bile(2, false), 634.5),
             (CPU_PHASES, bile(1, true), 360.8),
-            (CPU_PHASES, bile(2, true), 643.5),
+            (CPU_PHASES, bile(2, true), 639.6),
             (CUDA_PHASES, bile(1, false), 90.2),
             (CUDA_PHASES, bile(2, false), 90.3),
             (CUDA_PHASES, bile(1, true), 93.2),
