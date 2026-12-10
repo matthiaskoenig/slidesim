@@ -119,16 +119,17 @@ export function wantedForVolume(
   const { minUm, voxelUm } = meta.grid
   const time = img.kind === 'field' ? t : 0
   const pxPerRad = view.heightPx / FOV_Y
-  const centre = (level: number, b: [number, number, number]): Vec3 => {
-    const edge = BRICK * voxelUm * 2 ** level
-    return [0, 1, 2].map((a) => (minUm[a] ?? 0) + ((b[a] ?? 0) + 0.5) * edge) as Vec3
-  }
+  const [ex, ey, ez] = view.eye
+  const [mx, my, mz] = minUm
+  /** The distance from the eye to brick `b`'s box at `level` (0 inside it), um. */
   const distance = (level: number, b: [number, number, number]): number => {
-    const c = centre(level, b)
-    const half = (BRICK * voxelUm * 2 ** level) / 2
-    // the distance from the eye to the brick's box (0 inside it)
-    const d = [0, 1, 2].map((a) => Math.max(0, Math.abs((view.eye[a] ?? 0) - (c[a] ?? 0)) - half))
-    return Math.hypot(d[0] ?? 0, d[1] ?? 0, d[2] ?? 0)
+    const edge = BRICK * voxelUm * 2 ** level
+    const half = edge / 2
+    return Math.hypot(
+      Math.max(0, Math.abs(ex - (mx + (b[0] + 0.5) * edge)) - half),
+      Math.max(0, Math.abs(ey - (my + (b[1] + 0.5) * edge)) - half),
+      Math.max(0, Math.abs(ez - (mz + (b[2] + 0.5) * edge)) - half),
+    )
   }
   const top = img.levels[coarsest]
   if (!top) return []
@@ -140,8 +141,11 @@ export function wantedForVolume(
   const heldSet = new Set(held)
   let level = coarsest
   for (;;) {
-    current.sort((a, b) => distance(level, a) - distance(level, b))
-    for (const b of current) {
+    // each brick's distance worked out once (a turning view asks every frame), nearest first
+    const at = level
+    const ranked = current.map((b) => ({ b, d: distance(at, b) }))
+    ranked.sort((a, b) => a.d - b.d)
+    for (const { b } of ranked) {
       if (out.length >= maxBricks) return out
       out.push({ store: 0, image, level, time, x: b[0], y: b[1], z: b[2] })
     }
@@ -154,8 +158,7 @@ export function wantedForVolume(
     const nf = levelBricks(lv)
     const step = 2 ** (level - finer)
     const next: [number, number, number][] = []
-    for (const b of current) {
-      const d = distance(level, b)
+    for (const { b, d } of ranked) {
       const voxelPx = (voxelUm * 2 ** level * pxPerRad) / Math.max(d, 1e-9)
       if (voxelPx <= 1) continue
       for (let k = 0; k < step; k++)

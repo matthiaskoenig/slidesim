@@ -326,6 +326,8 @@ export class VoxelEngine {
   readonly #vesselValues = new Kept<Read<Float32Array | undefined>>(VESSEL_VALUES_KEPT)
   readonly #format: GPUTextureFormat
   #frames = 0
+  /** The frames that drew whose work the GPU has not done yet. */
+  #inFlight = 0
   readonly #frameMs: number[] = []
   /** How long the last bricks took from their request to their arrival, ms. */
   readonly #brickMs: number[] = []
@@ -494,13 +496,18 @@ export class VoxelEngine {
     const table = this.#tables.get(this.#tableKey(store, image, t))
     if (!table) return 0
     let n = 0
-    for (const [level, l] of table.levels.entries())
+    // the coarsest level first: where `most` is few (whether any is there), its few bricks answer
+    // without a look at each of the finest level's thousands (every frame of every panel asks)
+    for (let level = table.levels.length - 1; level >= 0; level--) {
+      const l = table.levels[level]
+      if (!l) continue
       for (let z = 0; z < l.bricks[2]; z++)
         for (let y = 0; y < l.bricks[1]; y++)
           for (let x = 0; x < l.bricks[0]; x++) {
             if (this.atlas.has(table, level, [x, y, z])) n++
             if (n >= most) return n
           }
+    }
     return n
   }
 
@@ -1301,6 +1308,7 @@ export class VoxelEngine {
         dirty: this.#dirty,
         arriving,
         now,
+        busy: this.#inFlight > 0,
       })
       if (plan !== 'draw') continue
       p.stale = false
@@ -1316,8 +1324,10 @@ export class VoxelEngine {
     if (drew) {
       const resident = this.atlas.used > 0
       this.#firstDrawn ??= this.#frames
+      this.#inFlight++
       this.device.queue.onSubmittedWorkDone().then(
         () => {
+          this.#inFlight--
           const now = performance.now()
           this.#frameMs.push(now - frameStart)
           if (this.#frameMs.length > 600) this.#frameMs.shift()
@@ -1331,6 +1341,7 @@ export class VoxelEngine {
           }
         },
         (error: unknown) => {
+          this.#inFlight--
           this.#lastFailure = `a frame: ${String(error)}`
         },
       )
@@ -1372,13 +1383,16 @@ export class VoxelEngine {
       view.view === 'volume' && table && viewProj ? this.#tubesFor(p, view, viewProj) : undefined
     // a slice, or a volume without tubes, draws nothing multisampled
     if (!tubes) this.#dropTargets(p)
+    // moving, the tubes are resolved into the canvas and the volume drawn over them there, a ray a
+    // pixel (as without tubes); at rest into their multisampled target, a ray over each sample
+    const resolved = moving && tubes !== undefined
     if (tubes && table && viewProj) {
-      const first = this.#beginMultisampled(encoder, p, undefined, true)
+      const first = this.#beginMultisampled(encoder, p, resolved ? canvas : undefined, true)
       tubes.encode(first)
       first.end()
       p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
       const targets = p.targets
-      if (targets) {
+      if (targets && !resolved) {
         const over = encoder.beginRenderPass({
           label: 'voxel volume over the tubes',
           colorAttachments: [
@@ -1436,6 +1450,12 @@ export class VoxelEngine {
             p.drawn.pieces = p.linesWithin
           }
           p.volume.draw(pass, volumeFrame(table, viewProj))
+        } else if (resolved && p.targets) {
+          p.volume.draw(pass, {
+            ...volumeFrame(table, viewProj),
+            depth: p.targets.depth,
+            resolved: true,
+          })
         }
         this.#drawFlow(p, view, pass, viewProj, false)
       }

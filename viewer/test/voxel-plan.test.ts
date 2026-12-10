@@ -45,4 +45,49 @@ describe('a panel in a frame', () => {
       planPanel(shown, { unchanged: false, volume: true, dirty: false, arriving: true, now: 10 }),
     ).toBe('draw')
   })
+
+  test('a_volume_s_refinement_waits_for_the_gpu_to_finish_the_frames_before', () => {
+    // the GPU still on the frames before: what arrived is held (a refinement queued behind a
+    // costly one would hold back the frames of a view that starts to move), drawn once it is done
+    const volume = panel()
+    const at = (now: number, busy: boolean, dirty = true) =>
+      planPanel(volume, { unchanged: true, volume: true, dirty, arriving: false, now, busy })
+    expect(at(200, true)).toBe('hold')
+    expect(at(217, true, false)).toBe('hold')
+    expect(at(233, false, false)).toBe('draw')
+    // a changed view, a view's first bricks and a slice draw whatever the GPU is on
+    const moved = panel()
+    expect(
+      planPanel(moved, {
+        unchanged: false,
+        volume: true,
+        dirty: false,
+        arriving: false,
+        now: 200,
+        busy: true,
+      }),
+    ).toBe('draw')
+    const first = { ...panel(), drewBricks: false }
+    expect(
+      planPanel(first, {
+        unchanged: true,
+        volume: true,
+        dirty: true,
+        arriving: false,
+        now: 200,
+        busy: true,
+      }),
+    ).toBe('draw')
+    const slice = panel()
+    expect(
+      planPanel(slice, {
+        unchanged: true,
+        volume: false,
+        dirty: true,
+        arriving: false,
+        now: 200,
+        busy: true,
+      }),
+    ).toBe('draw')
+  })
 })
