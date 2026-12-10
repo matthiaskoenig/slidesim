@@ -8,9 +8,9 @@
 //! with a sample inside start and end, where those with every sample inside start and end, and
 //! the sample counts of the others, the voxels on the ball's surface, a byte each. A voxel finds
 //! the balls that may reach it in a bin of a coarse grid over the box (`Bins`), which lists the
-//! balls whose boxes meet it in their order. So a well's links run over its ball in the order of
-//! the voxels, and a voxel's over its balls in the order of the terminals: the orders the
-//! explicit links had, whose sums therefore keep their bits.
+//! balls that reach it (not those whose boxes alone meet it) in their order. So a well's links
+//! run over its ball in the order of the voxels, and a voxel's over its balls in the order of the
+//! terminals: the orders the explicit links had, whose sums therefore keep their bits.
 //!
 //! Every sum over a ball's links (the perfusion's flows into the nodes and the magnitudes of the
 //! couplings, the transport's in-flows of a node) has one shape, which does not depend on how a
@@ -227,7 +227,7 @@ impl BallSum {
 }
 
 /// The bins of the wells: a coarse grid of cubes of `edge` voxels over the box, each listing the
-/// wells whose boxes meet it, in their order.
+/// wells whose balls reach it, in their order ([`bins`]).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Bins {
     /// The voxels along an edge of a bin.
@@ -359,7 +359,7 @@ impl Wells {
             links += ball.links;
             wells.push(ball.well);
         }
-        let bins = bins(grid.dims, &wells)?;
+        let bins = bins(grid.dims, &wells, &rows)?;
         Ok(Wells {
             ball_um,
             dims: grid.dims,
@@ -635,7 +635,7 @@ impl Wells {
             links += ball.links;
             wells.push(ball.well);
         }
-        let bins = bins(grid.dims, &wells).expect("bins of a 32-bit count");
+        let bins = bins(grid.dims, &wells, &rows).expect("bins of a 32-bit count");
         Wells {
             ball_um,
             dims: grid.dims,
@@ -835,11 +835,14 @@ impl BallRow {
 /// (balls 9 voxels wide, bins of 2) took 19 % longer.
 pub(crate) const MIN_BIN_EDGE: usize = 2;
 
-/// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box, at
-/// least [`MIN_BIN_EDGE`] voxels, each listing the wells whose boxes meet it, ascending.
+/// The bins of `wells`, the rows of their boxes in `rows`, over a grid of `dims` voxels: cubes of
+/// an eighth of the widest box, at least [`MIN_BIN_EDGE`] voxels, each listing the wells whose
+/// balls meet it (a row of the box with a voxel of a sample inside the ball in the bin),
+/// ascending. A voxel's bin lists every ball that holds a sample of it, and of the others only
+/// those that reach the bin: not the corners of their boxes, which the balls leave empty.
 ///
 /// Errors: [`VoxelError::Capacity`] where the wells listed pass a 32-bit offset.
-fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
+fn bins(dims: [usize; 3], wells: &[Well], rows: &[BallRow]) -> Result<Bins, VoxelError> {
     if wells.is_empty() {
         return Ok(Bins::default());
     }
@@ -850,38 +853,24 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
         .max(1);
     let edge = (widest.div_ceil(8) as usize).max(MIN_BIN_EDGE);
     let nb = dims.map(|n| n.div_ceil(edge).max(1));
-    let span = |w: &Well, a: usize| {
-        let o = w.origin[a] as usize;
-        o / edge..=(o + w.size[a] as usize - 1) / edge
-    };
-    let index = |[i, j, k]: [usize; 3]| i + nb[0] * (j + nb[1] * k);
+    let met: Vec<Vec<usize>> = (wells.par_iter())
+        .map(|w| bins_of_ball(w, rows, edge, nb))
+        .collect();
+    ensure_binned_fits(met.iter().map(|b| b.len() as u64).sum())?;
     let mut offsets = vec![0u32; nb.iter().product::<usize>() + 1];
-    let visit = |w: &Well, f: &mut dyn FnMut(usize)| {
-        for k in span(w, 2) {
-            for j in span(w, 1) {
-                for i in span(w, 0) {
-                    f(index([i, j, k]));
-                }
-            }
-        }
-    };
-    let entries: u64 = (wells.iter())
-        .map(|w| (0..3).map(|a| span(w, a).count() as u64).product::<u64>())
-        .sum();
-    ensure_binned_fits(entries)?;
-    for well in wells {
-        visit(well, &mut |b| offsets[b + 1] += 1);
+    for &b in met.iter().flatten() {
+        offsets[b + 1] += 1;
     }
     for b in 0..offsets.len() - 1 {
         offsets[b + 1] += offsets[b];
     }
     let mut next = offsets.clone();
     let mut listed = vec![0u32; *offsets.last().expect("a bin") as usize];
-    for (w, well) in wells.iter().enumerate() {
-        visit(well, &mut |b| {
+    for (w, bins) in met.iter().enumerate() {
+        for &b in bins {
             listed[next[b] as usize] = w as u32;
             next[b] += 1;
-        });
+        }
     }
     Ok(Bins {
         edge: edge as u32,
@@ -889,6 +878,42 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
         offsets,
         wells: listed,
     })
+}
+
+/// The bins of `edge` voxels, `nb` of them along x, y and z, that the ball of `well` meets (its
+/// rows among `rows`): those that hold a voxel of a row of its box from the row's first voxel
+/// with a sample inside the ball to its last, ascending.
+fn bins_of_ball(well: &Well, rows: &[BallRow], edge: usize, nb: [usize; 3]) -> Vec<usize> {
+    let origin = well.origin.map(|n| n as usize);
+    let size = well.size.map(|n| n as usize);
+    let first = origin.map(|o| o / edge);
+    let span: [usize; 3] = std::array::from_fn(|a| (origin[a] + size[a] - 1) / edge - first[a] + 1);
+    let mut met = vec![false; span.iter().product()];
+    let box_rows = &rows[well.rows as usize..][..size[1] * size[2]];
+    for (at, row) in box_rows.iter().enumerate() {
+        if row.first >= row.end {
+            continue;
+        }
+        let (y, z) = (at % size[1], at / size[1]);
+        let j = (origin[1] + y) / edge - first[1];
+        let k = (origin[2] + z) / edge - first[2];
+        let from = (origin[0] + usize::from(row.first)) / edge - first[0];
+        let to = (origin[0] + usize::from(row.end) - 1) / edge - first[0];
+        for i in from..=to {
+            met[i + span[0] * (j + span[1] * k)] = true;
+        }
+    }
+    let mut bins = Vec::new();
+    for k in 0..span[2] {
+        for j in 0..span[1] {
+            for i in 0..span[0] {
+                if met[i + span[0] * (j + span[1] * k)] {
+                    bins.push(first[0] + i + nb[0] * (first[1] + j + nb[1] * (first[2] + k)));
+                }
+            }
+        }
+    }
+    bins
 }
 
 /// Refuses bins listing `entries` wells in all, which their 32-bit offsets do not hold.
@@ -977,32 +1002,50 @@ mod tests {
         }
     }
 
+    /// A well of a box at `origin` of `size` voxels whose rows start at `rows` among the rows.
+    fn boxed(terminal: usize, origin: [u32; 3], size: [u32; 3], rows: usize) -> Well {
+        Well {
+            terminal: terminal as u32,
+            node: 0,
+            conductance: 1.0,
+            weight: 1.0,
+            total: 1.0,
+            origin,
+            size,
+            rows: rows as u64,
+            segments: 0,
+            samples: 0,
+        }
+    }
+
+    /// A row of `n` voxels with every sample inside from `first` to `end`.
+    fn full_row(first: u16, end: u16) -> BallRow {
+        BallRow {
+            first,
+            inner: first,
+            outer: end,
+            end,
+            samples: 0,
+        }
+    }
+
     #[test]
     fn bins_of_balls_of_a_voxel_take_at_most_one_bin_per_8_voxels() {
-        // Boxes of 1 to 3 voxels, one at every fifth voxel of a grid of 40^3 voxels: the bins
-        // stay at least 2 voxels wide, and each lists the wells whose boxes meet it.
+        // Boxes of 1 to 3 voxels, every voxel inside, one at every fifth voxel of a grid of 40^3
+        // voxels: the bins stay at least 2 voxels wide, and each lists the wells whose balls
+        // meet it.
         let dims = [40usize; 3];
-        let mut wells = Vec::new();
+        let (mut wells, mut rows) = (Vec::new(), Vec::new());
         for k in (0..40).step_by(5) {
             for j in (0..40).step_by(5) {
                 for i in (0..40).step_by(5) {
-                    let size = [1 + (i % 3) as u32, 1 + (j % 3) as u32, 1];
-                    wells.push(Well {
-                        terminal: wells.len() as u32,
-                        node: 0,
-                        conductance: 1.0,
-                        weight: 1.0,
-                        total: 1.0,
-                        origin: [i as u32, j as u32, k as u32],
-                        size,
-                        rows: 0,
-                        segments: 0,
-                        samples: 0,
-                    });
+                    let size = [1 + i % 3, 1 + j % 3, 1];
+                    wells.push(boxed(wells.len(), [i, j, k], size, rows.len()));
+                    rows.extend((0..size[1] * size[2]).map(|_| full_row(0, size[0] as u16)));
                 }
             }
         }
-        let bins = bins(dims, &wells).unwrap();
+        let bins = bins(dims, &wells, &rows).unwrap();
         assert_eq!(bins.edge as usize, MIN_BIN_EDGE);
         let voxels: usize = dims.iter().product();
         let count = bins.offsets.len() - 1;
@@ -1023,6 +1066,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bins_list_a_ball_where_it_meets_them_not_its_boxs_empty_corners() {
+        // A box of 16^3 voxels at (2, 2, 2) on a grid of 24^3 voxels (bins of 2), whose rows hold
+        // samples only within 5 voxels of its centre along y and z and from x 4 to 12 (a rough
+        // ball), and a box of 2^3 voxels in its corner bin, full: each bin lists the first where
+        // one of its voxels is in a row's run from its first voxel to its end, and the second in
+        // the corner bin alone.
+        let dims = [24usize; 3];
+        let (n, edge) = (16usize, 2usize);
+        let near = |c: usize| c.abs_diff(n / 2) <= 5;
+        let rows: Vec<BallRow> = (0..n * n)
+            .map(|at| match near(at % n) && near(at / n) {
+                true => full_row(4, 12),
+                false => BallRow::default(),
+            })
+            .chain((0..4).map(|_| full_row(0, 2)))
+            .collect();
+        let wells = [
+            boxed(0, [2; 3], [n as u32; 3], 0),
+            boxed(1, [2; 3], [2; 3], n * n),
+        ];
+        let bins = bins(dims, &wells, &rows).unwrap();
+        assert_eq!(bins.edge as usize, edge);
+        let nb = dims[0] / edge;
+        for b in 0..bins.offsets.len() - 1 {
+            let [i, j, k] = [b % nb, b / nb % nb, b / (nb * nb)];
+            let voxels = |c: usize| c * edge..(c + 1) * edge;
+            let meets = (voxels(j).any(|y| y >= 2 && y < 2 + n && near(y - 2)))
+                && (voxels(k).any(|z| z >= 2 && z < 2 + n && near(z - 2)))
+                && voxels(i).any(|x| (2 + 4..2 + 12).contains(&x));
+            let mut want = Vec::new();
+            if meets {
+                want.push(0);
+            }
+            if [i, j, k] == [1, 1, 1] {
+                want.push(1);
+            }
+            let listed = &bins.wells[bins.offsets[b] as usize..bins.offsets[b + 1] as usize];
+            assert_eq!(listed, want, "bin {b} ({i}, {j}, {k})");
+        }
+        assert!(
+            bins.wells.len() < 8 * 8 * 8 + 1,
+            "the corners of the box left out"
+        );
     }
 
     #[test]
