@@ -250,13 +250,15 @@ before another panel's), so its image's finest bricks give way first, and the pa
 the flow or the lines are held only in part. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
 camera moves, the volume draws two levels coarser, over the tubes resolved into the canvas, a ray a
-pixel (at rest a ray over each sample of a tube's outline, so that an outline has no halo); at rest
+pixel: a pixel's ray ends at the nearest of its samples, so a tube's outline may show a halo one
+pixel wide while the view moves (at rest a ray over each sample of a tube's outline, so that an
+outline has no halo, as the picture the view comes to rest at shows); at rest
 a volume draws again for what arrived only once the GPU has done the frames before, so a view that
 starts to move never waits behind a queue of refinements. The vessels' tubes join the first
 picture a frame after it (or, where no brick shows, once nothing more is loading), their pipelines
 compiled while the stores open. A new time colours them anew without making them again: the
 pieces' colours through a table of the colormap, written to the GPU alone (118 000 tubes of set
-10 000 at 200 um, 576 000 pieces). The view state is kept in the URL (`?v=`).
+10 000 at 200 um, 576 000 pieces). The view state is kept in the URL.
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project) open the one viewer's page
 on the hepatobiliary runs of set 10 at 200 um, 25 million voxels, and at 100 um, 200 million

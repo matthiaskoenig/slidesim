@@ -331,7 +331,12 @@ export class VoxelEngine {
   readonly #vesselValues = new Kept<Read<Float32Array | undefined>>(VESSEL_VALUES_KEPT)
   readonly #format: GPUTextureFormat
   #frames = 0
-  /** The frames that drew whose work the GPU has not done yet. */
+  /**
+   * The frames that drew whose work the GPU has not done yet: counted up at each frame's submit,
+   * down when its `onSubmittedWorkDone` settles, resolved or rejected (on a lost device it
+   * resolves). A volume's refinement waits while it is above 0 (`planPanel`'s `busy`): were a
+   * frame's promise never to settle, every refinement at rest would wait for good.
+   */
   #inFlight = 0
   readonly #frameMs: number[] = []
   /** How long the last bricks took from their request to their arrival, ms. */

@@ -33,6 +33,10 @@ export function planPanel(
     dirty: boolean
     arriving: boolean
     now: number
+    /**
+     * The GPU has not done the frames before (the engine's frames in flight, counted down as
+     * each frame's `onSubmittedWorkDone` settles: a refinement waits on those promises).
+     */
     busy?: boolean
   },
 ): 'draw' | 'hold' | 'skip' {
