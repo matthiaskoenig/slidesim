@@ -251,7 +251,9 @@ the voxels of the ball's surface), \(G_{\text{eff}}\) and the sum of the unnorma
 in double in this order, the same bits wherever it is computed. A terminal runs over the voxels of
 its box in their order, a voxel over the balls that reach it in the order of the terminals: a grid
 of bins, each of the size of the largest box over 8 and at least 2 voxels wide (a bin per 8
-voxels at most, however small the balls), lists the balls whose box meets it. On set 1000 at
+voxels at most, however small the balls), lists the balls that reach it: a row of the ball's box
+reaches a bin with a voxel from the row's first voxel with a sample inside to its last, so the
+corners of a box, which its ball leaves empty, list no ball. On set 1000 at
 100 um the 3003 balls of 4000 um reach 6.7e8 voxels; a list of their links would hold 6.7e8
 entries, the balls keep 1.7e7 rows and 5.9e7 sample counts. The GPU's solve keeps a compact list
 where the device holds it with room to spare: per link only its ball and the voxel's samples
