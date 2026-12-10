@@ -387,14 +387,20 @@ test('playback_loops_to_the_first_time', async ({ page }) => {
   await expect
     .poll(async () => (await steps(page)).map((s) => s.time).join(','), { timeout: 20_000 })
     .toContain('10,11,0,1')
-  // without the loop it stops at the last time; Play there starts at the first again
+  // without the loop it stops at the last time; Play there shows the first at once, and plays on
+  // from it
   await loop.click()
   await expect(loop).toHaveAttribute('aria-pressed', 'false')
   await expect(play(page)).toBeVisible({ timeout: 20_000 })
   expect(await page.evaluate(() => window.voxelEngine?.playback().playing)).toBe(false)
   await expect(timeSlider(page)).toHaveValue('11')
+  const before = await stepCount(page)
+  await speed(page).selectOption('0.5')
   await play(page).click()
-  await expect.poll(async () => (await steps(page)).at(-1)?.time, { timeout: 20_000 }).toBe(0)
+  await expect(timeSlider(page)).toHaveValue('0')
+  expect(await stepCount(page)).toBe(before)
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThan(before)
+  expect((await steps(page)).at(before)?.time).toBe(1)
 })
 
 test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
@@ -523,6 +529,22 @@ test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   expect(await notesSeen(page)).toEqual([])
 })
 
+test('a_time_let_go_outside_the_slider_plays_on', async ({ page }) => {
+  await openLong(page, 0)
+  await play(page).click()
+  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(1)
+  // pressed on the slider, let go where the slider does not hear it (another element, as a
+  // release outside the window comes): the hold ends all the same
+  await page.evaluate(() => {
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const slider = root?.querySelector('input[aria-label="Time"]')
+    slider?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }))
+    document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true }))
+  })
+  const before = await stepCount(page)
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(before + 2)
+})
+
 test('the_playback_note_moves_nothing', async ({ page }) => {
   // the note over the panels, of no room of its own
   await page.setViewportSize({ width: 1024, height: 700 })
@@ -532,6 +554,10 @@ test('the_playback_note_moves_nothing', async ({ page }) => {
   const note = playNote(page)
   await expect(note).toHaveCount(1)
   await expect(note).toHaveText('')
+  // empty, it stays a live region in the accessibility tree (not display: none), unseen
+  await expect(note).toHaveRole('status')
+  await expect(note).toBeVisible()
+  await expect(note).toHaveCSS('opacity', '0')
   const layout = () =>
     page.evaluate(() => {
       const root = document.querySelector('slidesim-viewer')?.shadowRoot
@@ -578,7 +604,13 @@ test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ p
 })
 
 test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
-  await openLong(page, 0)
+  // two volumes in an atlas of 8 MiB: playback's plan draws a level coarser than at rest
+  await page.goto(
+    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=8` +
+      '&time=0&view=3d&mode=volume&vars=ged,cells.ged',
+  )
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await settled(page, 'field:ged@0 cells:ged@0')
   await speed(page).selectOption('0.5')
   expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBe(0)
   await play(page).click()
@@ -588,6 +620,9 @@ test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
     expect(await stepCount(page)).toBe(0)
     await page.waitForTimeout(200)
   }
+  // from the first step on, at the plan's level
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
+  expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBeGreaterThan(0)
 })
 
 test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {

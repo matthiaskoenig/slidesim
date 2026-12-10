@@ -15,10 +15,11 @@ import type { VoxelSource } from '../source/types'
 import type { BrickKey } from '../../voxel/bricks/key'
 import { gridBox, MOVING_LEVELS, VoxelEngine, type PanelView } from '../../voxel/render/engine'
 import { imageOf, levelBricks } from '../../voxel/store/meta'
-import { defaultExtinction, valueSample, type ValueSample } from '../../voxel/ui/ranges'
+import { defaultExtinction, type ValueSample } from '../../voxel/ui/ranges'
 import { errorSentence } from './notices'
 import type { PlaybackStep } from './shell-playback'
 import type { PanelModel, PlaybackDriver, ShellState } from './types'
+import { SampleGather } from './voxel-sample'
 import { keptBox, type Parsed } from './view3d'
 
 /** The atlas's budget when none is asked for, MiB. */
@@ -149,32 +150,17 @@ export function useVoxelShell(
   }
   const attached = new Set<number>()
 
-  // a sample of each image's values: its coarsest level at the first time whose coarsest bricks
-  // all arrived (the first picture's own bricks: no read of their own)
+  // a sample of each image's values: its coarsest level whole at one time, from the first
+  // pictures' own bricks (no read of their own; voxel-sample.ts)
   const samples = shallowRef(new Map<string, ValueSample>())
-  const gathering = new Map<string, { time: number; bricks: Set<string>; values: number[] }>()
+  const gathering = new SampleGather()
   function gather(k: BrickKey, data: Float32Array | 'absent'): void {
     if (samples.value.has(k.image)) return
     const level = imageOf(source.meta, k.image)?.levels[k.level]
     if (!level) return
-    let got = gathering.get(k.image)
-    // a brick of the time shown starts the sample again at that time (the time moved before the
-    // first one's bricks had all arrived); another time's brick waits
-    if (got && got.time !== k.time) {
-      if (k.time !== shared.t.value) return
-      got = undefined
-    }
-    if (!got) gathering.set(k.image, (got = { time: k.time, bricks: new Set(), values: [] }))
-    const id = `${String(k.x)},${String(k.y)},${String(k.z)}`
-    if (got.bricks.has(id)) return
-    got.bricks.add(id)
-    if (data !== 'absent') for (const v of data) if (Number.isFinite(v)) got.values.push(v)
     const [bx, by, bz] = levelBricks(level)
-    if (got.bricks.size < bx * by * bz) return
-    gathering.delete(k.image)
-    if (got.values.length > 0) {
-      samples.value = new Map(samples.value).set(k.image, valueSample(got.values))
-    }
+    const got = gathering.add(k, data, bx * by * bz, performance.now())
+    if (got) samples.value = new Map(samples.value).set(k.image, got)
   }
   const sample = (key: string) => samples.value.get(source.imageOf(key))
 

@@ -386,11 +386,12 @@ store's `result.zarr` without a server.
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
   after the last written time, the first again; off, playback stops at the last, and **Play**
-  there starts at the first), the speed of 0.5, 1, 2, 5 or 10 output times per second (2 at
+  there shows the first at once), the speed of 0.5, 1, 2, 5 or 10 output times per second (2 at
   first; the loop and the speed stay for the next store), and the time shown with its unit.
-  Playback steps once every panel can show the next time, so where the store cannot keep the
-  speed it slows to what it delivers and says so in a note over the panels' corner; it holds while
-  the slider is dragged and while the page is hidden. Moving the time, or pausing, puts it into
+  Playback steps on its beat once the panels are ready: a voxel store's once the next time's
+  bricks have arrived, a mesh's once the frame of the time shown is drawn. Where the store (or a
+  live run) cannot keep the speed, it slows to what it delivers and says so in a note over the
+  panels' corner; it holds while the slider is dragged and while the page is hidden. Moving the time, or pausing, puts it into
   the URL (`?time=`), so that the view can be linked. A voxel store opens, where the URL names no
   time, at the time its first variable shows the most.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the

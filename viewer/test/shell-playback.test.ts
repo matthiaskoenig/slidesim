@@ -6,7 +6,10 @@ import { effectScope, nextTick, ref } from 'vue'
 import { usePlayback, type PageShown } from '../src/ui/shell-playback'
 import type { PlaybackDriver } from '../src/ui/types'
 
-function setup(written = 5, { loop = true, speed = 2 } = {}) {
+function setup(
+  written = 5,
+  { loop = true, speed = 2, run = false }: { loop?: boolean; speed?: number; run?: boolean } = {},
+) {
   const t = ref(0)
   const playing = ref(false)
   const state: { ready: boolean; hidden: boolean; shown: () => void } = {
@@ -43,6 +46,7 @@ function setup(written = 5, { loop = true, speed = 2 } = {}) {
         return () => (tick = undefined)
       },
       page,
+      what: run ? 'run' : 'store',
     }),
   )
   if (!playback) throw new Error('no playback')
@@ -83,17 +87,21 @@ describe('the shell s playback', () => {
     expect(playback.steps().map((s) => s.time)).toEqual([1])
   })
 
-  test('playback_loops_or_stops_at_the_last_time_and_play_there_starts_at_the_first', async () => {
+  test('playback_loops_or_stops_at_the_last_time', async () => {
     const looping = setup(3)
-    looping.t.value = 2
+    looping.t.value = 1
+    await nextTick()
     looping.playing.value = true
     await nextTick()
+    looping.frame(500)
+    expect(looping.t.value).toBe(2)
     looping.frame(500)
     expect(looping.t.value).toBe(0)
     looping.scope.stop()
 
     const once = setup(3, { loop: false })
     once.t.value = 1
+    await nextTick()
     once.playing.value = true
     await nextTick()
     once.frame(500)
@@ -102,12 +110,57 @@ describe('the shell s playback', () => {
     expect(once.playing.value).toBe(false)
     await nextTick()
     expect(once.ticking()).toBe(false)
-    // Play at the last time: the first is the next
-    once.playing.value = true
+  })
+
+  test('play_at_the_last_time_shows_the_first_at_once_and_the_beat_starts_there', async () => {
+    for (const loop of [true, false]) {
+      const { t, playing, driver, playback, frame, scope } = setup(3, { loop })
+      t.value = 2
+      await nextTick()
+      playing.value = true
+      await nextTick()
+      expect(t.value).toBe(0)
+      expect(driver.plan).toHaveBeenLastCalledWith([1, 2], 2)
+      // no step taken: the first time shown as the beat starts, its next an interval later
+      expect(playback.steps()).toEqual([])
+      expect(driver.show).not.toHaveBeenCalled()
+      frame(400)
+      expect(t.value).toBe(0)
+      frame(100)
+      expect(t.value).toBe(1)
+      scope.stop()
+    }
+  })
+
+  test('a_hold_left_on_ends_with_playback_and_clears_the_note', async () => {
+    const { t, playing, state, playback, frame } = setup(10)
+    playing.value = true
     await nextTick()
-    once.frame(500)
-    expect(once.t.value).toBe(0)
-    expect(once.playing.value).toBe(true)
+    state.ready = false
+    frame(600)
+    expect(playback.note.value).toBe('The store cannot keep 2/s: waiting for the next time.')
+    // held: no word of a store waiting while the user has the time
+    playback.hold(true)
+    expect(playback.note.value).toBe('')
+    frame(600)
+    expect(playback.note.value).toBe('')
+    // its release lost (the pointer let go elsewhere): pause and play end it
+    playing.value = false
+    await nextTick()
+    playing.value = true
+    await nextTick()
+    state.ready = true
+    frame(500)
+    expect(t.value).toBe(1)
+  })
+
+  test('a_live_run_too_slow_for_the_speed_says_the_run_cannot_keep_it', async () => {
+    const { playing, state, playback, frame } = setup(10, { run: true })
+    playing.value = true
+    await nextTick()
+    state.ready = false
+    frame(600)
+    expect(playback.note.value).toBe('The run cannot keep 2/s: waiting for the next time.')
   })
 
   test('playback_holds_while_the_time_is_held_or_the_page_hidden_and_goes_on_on_a_new_beat', async () => {

@@ -1,7 +1,7 @@
 // Playback of the shell (ResultViewer.vue), one for both kinds of store: one output time after the
 // other at the speed (output times per second) on the voxel viewer's clock (PlaybackClock,
 // voxel/ui/playback.ts), a step only once every panel can show its time (`PanelModel.ready`); after
-// the last, the first again while looping, else the end (Play there starts at the first). Where
+// the last, the first again while looping, else the end (Play there shows the first at once). Where
 // the store cannot keep the speed the clock slows to what it delivers, and the note says so. It
 // holds while the user drags the time and while the page is hidden; a time the user chose, a new
 // speed and the return to the page start the beat again from there. What the kind loads ahead,
@@ -22,13 +22,19 @@ export interface PlaybackInputs {
   loop: Ref<boolean>
   /** Output times per second. */
   speed: Ref<number>
-  /** Whether every panel can show time index `t` now. */
+  /**
+   * Whether playback can step to time index `t` now: every panel can (`PanelModel.ready`: a voxel
+   * panel once the bricks of `t` have arrived at the level playing, a mesh panel once its frame of
+   * the time shown is drawn).
+   */
   ready(t: number): boolean
   driver: PlaybackDriver
   /** Calls `fn` before each frame is drawn (`now`, ms) until the returned removal. */
   frames(fn: (now: number) => void): () => void
   /** Whether the page is hidden, and its return (default: the document's). */
   page?: PageShown
+  /** What delivers the times, as the note names it: a store (the default), or a live run. */
+  what?: 'store' | 'run'
 }
 
 /** Whether the page is hidden, and its return. */
@@ -85,12 +91,10 @@ export function animationFrames(fn: (now: number) => void): () => void {
 }
 
 export function usePlayback(inputs: PlaybackInputs): Playback {
-  const { t, written, playing, loop, speed, driver, page = documentShown } = inputs
+  const { t, written, playing, loop, speed, driver, page = documentShown, what = 'store' } = inputs
   const note = ref('')
   /** The playing clock; none while paused. */
   let clock: PlaybackClock | undefined
-  /** Play pressed at the last time without the loop: the first time is the next. */
-  let restart = false
   /** The time playback last stepped to (or started at): another time shown is the user's. */
   let steppedTo = -1
   /** The user drags the time: playback holds until they let go. */
@@ -105,7 +109,7 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
 
   /** The kind's plan for the times after the one shown, as many as a second at the speed. */
   function plan(): void {
-    const next = timesAhead(t.value, written.value, loop.value || restart, aheadAt(speed.value))
+    const next = timesAhead(t.value, written.value, loop.value, aheadAt(speed.value))
     driver.plan(next, speed.value)
   }
 
@@ -116,7 +120,7 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
   function tick(now: number): void {
     const c = clock
     if (!playing.value || !c || holding || page.hidden()) return
-    const next = nextTime(t.value, written.value, loop.value || restart)
+    const next = nextTime(t.value, written.value, loop.value)
     if (next === undefined) {
       playing.value = false
       return
@@ -126,14 +130,13 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
       driver.show(next)
       steppedTo = next
       t.value = next
-      restart = false
       c.stepped(now)
       steps.push({ time: next, at: now })
       if (steps.length > STEPS_LOGGED) steps.shift()
       plan()
     }
     const slower = c.slower()
-    const cannot = `The store cannot keep ${formatNumber(c.speed)}/s`
+    const cannot = `The ${what} cannot keep ${formatNumber(c.speed)}/s`
     const said =
       driver.note() ||
       (slower !== undefined
@@ -157,7 +160,10 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
   watch(playing, (on) => {
     note.value = ''
     onBeat = Infinity
-    restart = on && !loop.value && t.value + 1 >= written.value
+    // a hold whose release was lost (the pointer let go elsewhere) ends with playback
+    holding = false
+    // Play at the last time: the first at once, the beat from there
+    if (on && written.value > 1 && t.value + 1 >= written.value) t.value = 0
     steppedTo = t.value
     clock = on ? new PlaybackClock(speed.value, performance.now()) : undefined
     driver.start(on)
@@ -197,7 +203,9 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
     hold(on) {
       if (holding === on) return
       holding = on
-      if (!on) restartClock()
+      // the user has the time: nothing to say of a store waiting meanwhile
+      if (on) note.value = ''
+      else restartClock()
     },
   }
 }

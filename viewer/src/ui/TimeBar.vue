@@ -3,7 +3,7 @@
   user drags it: `hold`), the time shown and the last written one, and the speed of playback.
 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { formatTime, type TimeUnit } from './format'
 import { SPEEDS } from './playback'
 
@@ -42,6 +42,28 @@ const ghosts = computed(() => {
   return [...forms].flatMap((form) =>
     Array.from({ length: 10 }, (_, d) => form.replaceAll('#', String(d))),
   )
+})
+
+/**
+ * The slider pressed: held until the pointer is let go anywhere (the page hears every release,
+ * the slider only those over it), or the window loses it.
+ */
+function press(): void {
+  emit('hold', true)
+  window.addEventListener('pointerup', release)
+  window.addEventListener('pointercancel', release)
+  window.addEventListener('blur', release)
+}
+function release(): void {
+  window.removeEventListener('pointerup', release)
+  window.removeEventListener('pointercancel', release)
+  window.removeEventListener('blur', release)
+  emit('hold', false)
+}
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', release)
+  window.removeEventListener('pointercancel', release)
+  window.removeEventListener('blur', release)
 })
 
 function onSlider(event: Event): void {
@@ -97,9 +119,7 @@ function onSlider(event: Event): void {
       aria-label="Time"
       :aria-valuetext="now"
       @input="onSlider"
-      @pointerdown="emit('hold', true)"
-      @pointerup="emit('hold', false)"
-      @pointercancel="emit('hold', false)"
+      @pointerdown="press"
       @change="emit('hold', false)"
     />
     <span class="times">

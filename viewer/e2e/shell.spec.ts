@@ -328,6 +328,18 @@ test.describe('the shell on a synthetic store', () => {
     await expect(timeSlider(page)).toHaveValue('4')
   })
 
+  test('a_store_too_slow_for_the_speed_says_so_over_the_panels', async ({ page }) => {
+    await open(page)
+    // the frames of the later times 1 s on their way: 10 a second cannot be kept
+    delay = (path) => (/\/result\.zarr\/fields\/S\/c\/[1-9]/.test(path) ? 1_000 : 0)
+    await page.getByLabel('Speed').selectOption('10')
+    await page.getByRole('button', { name: 'Play' }).click()
+    const note = page.locator('.play-note[role="status"]')
+    await expect(note).toContainText('The store cannot keep 10/s', { timeout: 10_000 })
+    await page.getByRole('button', { name: 'Pause' }).click()
+    await expect(note).toHaveText('')
+  })
+
   test('range_modes', async ({ page }) => {
     const viewer = await open(page)
     const legend = page.locator('.legend')

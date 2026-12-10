@@ -975,6 +975,7 @@ const playback = usePlayback({
   ready: (next) => panels.value.every((p) => p.ready(next)),
   driver: voxelShell?.driver ?? meshPlayback(() => panels.value),
   frames: (fn) => voxelShell?.beforeFrame(fn) ?? animationFrames(fn),
+  what: source.kind === 'live' ? 'run' : 'store',
 })
 
 /** The run ended: every output time is written. */
@@ -1756,8 +1757,9 @@ h1 {
   pointer-events: none;
 }
 
+/* empty, unseen but still a live region: what comes into it is announced */
 .play-note:empty {
-  display: none;
+  opacity: 0;
 }
 
 .stage-messages p {
