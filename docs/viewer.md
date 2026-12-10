@@ -243,21 +243,19 @@ Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the h
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
 machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
 new times: the bricks are fetched and decoded on the CPU, which other processes share. The table
-gives the median of three runs of the gates (2026-12-10, the machine at a load of about 10): at 200
-um on the [reference run](#the-reference-runs) `bile-200um`, at 100 um on the run of the bile study
-of 2026-12-08 (written before the stores held their record and velocities, the same grid, levels,
-images and times):
+gives the median of three runs of the gates (2026-12-10, the machine at a load of 10 to 12) on the
+[reference runs](#the-reference-runs) of set 10: `bile-200um` at 200 um and `bile-100um` at 100 um:
 
 | Gate                           | Budget | 200 um  | 100 um  |
 | ------------------------------ | ------ | ------- | ------- |
-| First picture                  | 1 s    | 0.46 s  | 0.43 s  |
-| Frame while turning            | 16 ms  | 12 ms   | 12 ms   |
-| New time, coarse               | 100 ms | 29 ms   | 31 ms   |
-| New time, every brick wanted   | 1 s    | 0.24 s  | 0.66 s  |
-| Slice move, first frame        | 50 ms  | 8 ms    | 10 ms   |
-| Slice move, every brick wanted | 0.5 s  | 23 ms   | 26 ms   |
-| Iso values changed (best of 3) | 200 ms | 26 ms   | 79 ms   |
-| Playback at 2/s, worst step    | 50 ms  | 0.4 ms  | 0.3 ms  |
+| First picture                  | 1 s    | 0.45 s  | 0.50 s  |
+| Frame while turning            | 16 ms  | 12 ms   | 13 ms   |
+| New time, coarse               | 100 ms | 47 ms   | 49 ms   |
+| New time, every brick wanted   | 1 s    | 0.23 s  | 0.65 s  |
+| Slice move, first frame        | 50 ms  | 11 ms   | 11 ms   |
+| Slice move, every brick wanted | 0.5 s  | 27 ms   | 28 ms   |
+| Iso values changed (best of 3) | 200 ms | 26 ms   | 80 ms   |
+| Playback at 2/s, worst step    | 50 ms  | 5.8 ms  | 0.3 ms  |
 
 The decoding workers take the store's metadata from the page (without the run's record and the
 images' descriptions) instead of each reading it again
@@ -278,7 +276,7 @@ over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and tw
 between steps in the 3 s watched (0 to 1 measured; 0 to 3 before the bricks' buffers went back
 to the workers, when a major collection of the page's heap came every few frames).
 
-Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
+Flow lines from 256 seeds of 256 steps take 19 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s).
 
 ### The reference runs
