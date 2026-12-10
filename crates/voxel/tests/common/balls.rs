@@ -91,8 +91,20 @@ pub fn overlapping_wells() -> PerfusionProblem {
 /// The centre of the voxel that [`crowded_wells`] crowds: voxel (10, 10, 10).
 pub const CROWDED_VOXEL_UM: [f64; 3] = [1050.0; 3];
 
-/// The terminals of [`crowded_wells`].
-pub const CROWDED_TERMINALS: usize = 40;
+/// The terminals of [`crowded_wells`]: every second a venous one, whose links mostly flow out of
+/// the crowded voxel, so twice the most the walk keeps out of a cell and takes at a time
+/// ([`voxel::testing::WALKED_OUT`], [`voxel::testing::WALK_BATCH`], and the compact table's
+/// [`voxel::testing::TABLE_BATCH`]), and 8 more: 40 with 16 each.
+pub const CROWDED_TERMINALS: usize = {
+    let (a, b, c) = (
+        voxel::testing::WALKED_OUT,
+        voxel::testing::WALK_BATCH,
+        voxel::testing::TABLE_BATCH,
+    );
+    let most = if a > b { a } else { b };
+    let most = if most > c { most } else { c };
+    2 * most as usize + 8
+};
 
 /// [`CROWDED_TERMINALS`] terminals within 120 um of the centre of one voxel
 /// ([`CROWDED_VOXEL_UM`]), each with a ball of 300 um, so that every ball holds that voxel whole:

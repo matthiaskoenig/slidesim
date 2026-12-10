@@ -53,17 +53,18 @@
 //! the trees mode the wells' boxes and tasks come on top, and the well links: stored, their rows
 //! (4 bytes per slot, per link its index and flow, 8 bytes in single), wherever the run with them
 //! leaves a tenth of the card free or walking them would take no less ([`stores_well_links`]),
-//! else found from the balls at each use through their compact table by slot (8 bytes per slot, 4
-//! per link, [`compact_link_bytes`]), the voxels' pressures and samples in the lumen and the wells'
-//! arrays kept (9 bytes per voxel), the layout [`BYTES_PER_VOXEL_MAX`] bounds (set 1000 trees at
-//! 100 um holds 82.8 bytes per voxel at its peak with the table, 62.2 with the balls' bins walked
-//! in its place, measured on an RTX 4090). Besides: the nodes' storages, in-flows and slots, the
-//! boundary faces, the blocks' sums and the CUDA graph of a step, a kernel per wavefront
-//! ([`sweep_graph_bytes`]). Estimated so from the sizes of the buffers (the graph at the depth of
-//! a run's early check), set 10 trees at 200 um takes 58.5 bytes per voxel in single precision
-//! with its links stored (63.3 walking the bins), set 10 beads at 100 um 57.2 and set 1000 trees at
-//! 100 um 62.6 walking the bins (105.0 stored, 6.7e8 links, with room for every link out of a
-//! tissue cell, measured 99.4).
+//! else found from the balls at each use, the voxels' pressures and samples in the lumen and the
+//! wells' arrays kept (9 bytes per voxel): read from their compact table by slot where it holds
+//! them (8 bytes per slot and 4 per link, [`compact_link_bytes`], [`FlowCounts::table_links`]),
+//! else walking the balls' bins (their records, 32 bytes per entry of the bins), the layout
+//! [`BYTES_PER_VOXEL_MAX`] bounds. Set 1000 trees at 100 um holds 82.8 bytes per voxel at its peak
+//! with the table and 62.2 walking the bins, measured on an RTX 4090. Besides: the nodes' storages,
+//! in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel
+//! per wavefront ([`sweep_graph_bytes`]). Estimated so from the sizes of the buffers (the graph at
+//! the depth of a run's early check), set 10 trees at 200 um takes 58.5 bytes per voxel in single
+//! precision with its links stored (63.3 walking the bins), set 10 beads at 100 um 57.2 and set
+//! 1000 trees at 100 um 62.6 walking the bins (105.0 stored, 6.7e8 links, with room for every link
+//! out of a tissue cell, measured 99.4).
 //! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.7 bytes per voxel
 //! from the flows' build through ten steps, its graph's 2.2 among them (the estimate at the
 //! depth of the order 61.2, its buffers' 1.6 % above theirs). The run's output comes on top once,
@@ -376,7 +377,7 @@ pub(crate) fn keeps_links(
         }
         Precision::Double => true,
     };
-    with.links > 0 && with.wells < super::wells::LINK_WELLS_MAX && within
+    with.links > 0 && super::wells::table_holds(with.wells) && within
 }
 
 /// The beads of `problem` as [`perfusion_bytes`] counts them: the free voxels beside the beads'
@@ -410,9 +411,12 @@ pub struct FlowCounts {
     pub tasks: u64,
     /// The nodes' in-flows: the edges and the roots whose flow runs into a node.
     pub in_flows: u64,
-    /// Whether the flows store the well links in compressed rows; else the sweep walks the
-    /// wells' balls at each use, from the voxels' pressures (the `trees` mode alone).
+    /// Whether the flows store the well links in compressed rows; else the sweep finds them
+    /// from the wells' balls at each use, from the voxels' pressures (the `trees` mode alone).
     pub stored_links: bool,
+    /// Where the flows do not store the well links, whether the sweep reads them from their
+    /// compact table ([`compact_link_bytes`]); else it walks the balls' bins for them.
+    pub table_links: bool,
     /// Of the stored well links those out of a tissue cell into a ball's node, which in single
     /// precision the flows hold again in the row of the cell they flow from
     /// ([`well_link_buffers`]); room for every well link, as the flows' signs are known only
@@ -433,7 +437,8 @@ impl FlowCounts {
     }
 
     /// [`FlowCounts::room`] with the well links stored where `stored` (and the plan has some),
-    /// else walked.
+    /// else found from the balls as a build finds them: from their compact table where it holds
+    /// them, else walking the bins.
     pub fn room_with(sizes: &PlanSizes, stored: bool) -> FlowCounts {
         let stored = stored && sizes.wells.wells > 0;
         FlowCounts {
@@ -441,6 +446,7 @@ impl FlowCounts {
             tasks: ball_tasks(sizes),
             in_flows: node_entries(sizes.edges, sizes.boundaries),
             stored_links: stored,
+            table_links: !stored && crate::transport::device_plan::reads_table(sizes),
             out_links: if stored { sizes.well_links } else { 0 },
             out_cells: if stored {
                 sizes.cells.min(sizes.well_links)
@@ -477,29 +483,36 @@ pub(crate) const WALK_BALL_BYTES: u64 = 32;
 pub(crate) const TABLE_BALL_BYTES: u64 = 32;
 
 /// The bytes of the buffers of the wells of the flows of a plan of `sizes` in `precision` where
-/// the sweep finds the well links from the balls ([`FlowCounts::stored_links`] false): the
-/// wells' balls, rows, sample counts and bins ([`wells_buffers`]), the compact table of the links
-/// ([`compact_link_buffers`]), per voxel its samples in the lumen (a byte) and its pressure (8
-/// bytes: a double, or in single a pair of floats), per well its node's pressure, in single its
-/// ball's `G / W` as a float, a value of the bins' balls (the table read in place of them) and per
-/// well its ball as the sweep reads it with the table ([`TABLE_BALL_BYTES`]), per well its box's
-/// first segment, the walk's argument.
-fn walked_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
+/// the sweep finds the well links from the balls ([`FlowCounts::stored_links`] false), from their
+/// compact table where `table` ([`FlowCounts::table_links`]), else walking the balls' bins: the
+/// wells' balls, rows, sample counts and bins ([`wells_buffers`]); with the table its starts and
+/// entries (`compact_link_buffers`, 8 bytes per slot and 4 per link); per voxel its samples in
+/// the lumen (a byte) and its pressure (8 bytes: a double, or in single a pair of floats), per
+/// well its node's pressure, in single its ball's `G / W` as a float; in single walking the bins
+/// per entry of the bins its ball as the walk reads it ([`WALK_BALL_BYTES`]), with the table per
+/// well its ball as the table's reader takes it ([`TABLE_BALL_BYTES`]), a value of the other;
+/// per well its box's first segment, the walk's argument.
+fn walked_buffers(sizes: &PlanSizes, table: bool, precision: Precision) -> Vec<u64> {
     let mut buffers = wells_buffers(&sizes.wells);
-    buffers.extend(compact_link_buffers(sizes.cells, sizes.well_links, false));
+    if table {
+        buffers.extend(compact_link_buffers(sizes.cells, sizes.well_links, false));
+    }
     let wells = sizes.wells.wells.max(1);
-    let (gw, table_balls) = match precision {
-        Precision::Single => (
-            wells.saturating_mul(4),
-            wells.saturating_mul(TABLE_BALL_BYTES),
+    let single = precision == Precision::Single;
+    let gw = if single { wells.saturating_mul(4) } else { 4 };
+    let (bins, table_balls) = match (single, table) {
+        (true, true) => (WALK_BALL_BYTES, wells.saturating_mul(TABLE_BALL_BYTES)),
+        (true, false) => (
+            (sizes.wells.binned.max(1)).saturating_mul(WALK_BALL_BYTES),
+            TABLE_BALL_BYTES,
         ),
-        Precision::Double => (4, TABLE_BALL_BYTES),
+        (false, _) => (WALK_BALL_BYTES, TABLE_BALL_BYTES),
     };
     buffers.extend([
         sizes.voxels.max(1),
         wells.saturating_mul(8),
         gw,
-        WALK_BALL_BYTES,
+        bins,
         table_balls,
         wells.saturating_mul(8),
         sizes.voxels.max(1).saturating_mul(8),
@@ -519,11 +532,12 @@ fn walked_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
 /// which the sweep finds each cell's source. In the `trees` mode either the stored well links (per
 /// link its index and flow in `REAL`, 8 bytes in single, and the starts of each cell's and each
 /// segment of the wells' boxes' rows' links, [`well_link_buffers`]) or what the sweep finds them
-/// from the balls with (their compact table by slot, a byte and a pressure in double per voxel, 9
-/// bytes, and the wells' arrays, `walked_buffers`); then per
-/// well its box's rows and segments, the wells of each node, and per task of the nodes' balls its
-/// description. With beads per group of [`BEAD_GROUP`] voxels a record of the directions of their
-/// bead links. Per node its storage (in single also as a float, with the sum of its in-flows),
+/// from the balls with (a byte and a pressure in double per voxel, 9 bytes, the wells' arrays, and
+/// their compact table by slot or the bins' records, as [`FlowCounts::table_links`] says,
+/// `walked_buffers`); then per well its box's rows and segments, the wells of each node, and per
+/// task of the nodes' balls its description. With beads per group of [`BEAD_GROUP`] voxels a record
+/// of the directions of their bead links. Per node its storage (in single also as a float, with the
+/// sum of its in-flows),
 /// its in-flows and its slot; per boundary face its cell,
 /// boundary, flow and the harmonic mean of its voxels' tissue fractions; per brick of the grid its
 /// first cell in the residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which
@@ -540,7 +554,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         if counts.stored_links {
             buffers.extend(well_link_buffers(s, counts, precision));
         } else {
-            buffers.extend(walked_buffers(s, precision));
+            buffers.extend(walked_buffers(s, counts.table_links, precision));
         }
     }
     buffers.extend([
@@ -755,10 +769,11 @@ const LINKS_HEADROOM: u64 = 10;
 /// which `free` are free, where a run needs `stored` bytes with the links stored and `walked`
 /// with them walked from the balls: wherever it can store them ([`can_store_well_links`]) and
 /// the stored need leaves a tenth of the card free (`LINKS_HEADROOM`), or walking would take no
-/// less. Stored, a step is faster (set 1000 trees at 100 um in single on an RTX 4090: 112 ms
-/// against 330 walking the bins, 112.5 reading the compact table); found from the balls, the flows
-/// take their compact table (8 bytes per cell and 4 per link), a byte and a pressure per voxel in
-/// place of 4 bytes per cell and 8 per link, the layout [`BYTES_PER_VOXEL_MAX`] bounds. Set 10
+/// less. Stored, a step is faster (set 1000 trees at 100 um in single on an RTX 4090: 112.4 ms
+/// against 112.7 reading the compact table and 159.9 walking the bins); found from the balls, the
+/// flows take a byte and a pressure per voxel and their compact table (8 bytes per cell and 4 per
+/// link) or the bins' records in place of 4 bytes per cell and 8 per link, the layout
+/// [`BYTES_PER_VOXEL_MAX`] bounds. Set 10
 /// trees at 200 um stores them on any card (8.2e5 links on 2.5e7 voxels, walking takes more), set
 /// 1000 trees at 100 um (6.7e8 links on 2e8 voxels) on a card of 24 GB, and at 50 um on five such
 /// cards walks them. The headroom keeps the room the estimates do not count (the modules, the
@@ -951,7 +966,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
 
     // The compact table of the well links built where the sweep finds them from the balls, the
     // rows' arrays held, the links into the nodes given back.
-    let table = match wells && !counts.stored_links {
+    let table = match wells && counts.table_links {
         true => phase(&[
             &inputs,
             &[pressure, index, node_slot, flow],

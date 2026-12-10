@@ -807,15 +807,16 @@ fn the_device_refuses_a_step_exactly_where_the_sweeps_denominator_is_not_above_0
 
 #[test]
 fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
-    // Set 10 trees at 400 um in single, the well links stored, and walked with no link out of a
-    // tissue cell kept (every cell with one walks its balls again once its value is known, the
-    // branch of a cell with more than the kept): the same values and fixed-point amounts bit for
+    // Set 10 trees at 400 um in single, the well links stored, and found from the balls with no
+    // link out of a tissue cell kept (every cell with one reads its links again once its value is
+    // known, the branch of a cell with more than the kept), from their compact table (which keeps
+    // none anyway) and walking the balls' bins: the same values and fixed-point amounts bit for
     // bit after each of 20 steps, and the balance 0.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     let p = &perfused;
-    let run = |links: VoxelWellLinks| {
+    let run = |links: VoxelWellLinks, way: &str| {
         let perfusion = DevicePerfusion::upload(&p.problem, &p.flow, &dev)
             .unwrap()
             .with_precision(Precision::Single);
@@ -823,7 +824,7 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
             DeviceFlows::build(&p.problem, perfusion, &dev, links)
         })
         .unwrap();
-        assert_eq!(flows.stores_well_links(), links == VoxelWellLinks::Stored);
+        assert_eq!(testing::well_links_way(&flows), way);
         let mut transport = Transport::on_device(
             &flows,
             &p.problem,
@@ -846,25 +847,30 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
         }
         steps
     };
-    let stored = run(VoxelWellLinks::Stored);
-    let walked = {
-        let _rewalk = testing::rewalk_every_out_link();
-        run(VoxelWellLinks::Walked)
-    };
-    for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
-        assert!(s.0 == w.0, "step {}: the values", k + 1);
-        assert!(s.1 == w.1, "step {}: the amounts", k + 1);
+    let stored = run(VoxelWellLinks::Stored, "stored");
+    for way in ["table", "bins"] {
+        let walked = {
+            let _rewalk = testing::rewalk_every_out_link();
+            let _bins = (way == "bins").then(testing::walk_the_bins);
+            run(VoxelWellLinks::Walked, way)
+        };
+        for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
+            assert!(s.0 == w.0, "{way}, step {}: the values", k + 1);
+            assert!(s.1 == w.1, "{way}, step {}: the amounts", k + 1);
+        }
     }
 }
 
 #[test]
 fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
-    // A voxel inside the balls of 40 terminals (`crowded_wells`), all its links in its bin: more
-    // than the single precision walk takes at a time (`WALK_BATCH`, 16) and more links out of the
-    // cell than it keeps (`WALKED_OUT`, 16), so the cell walks its balls again. With the bolus, 20
-    // steps: in double the device walking the balls gives the CPU's concentrations, amounts and
-    // boundary totals bit for bit; in single walking gives the values and fixed-point amounts of
-    // the stored links bit for bit, and the balance 0 after every step.
+    // A voxel inside the balls of `CROWDED_TERMINALS` terminals (`crowded_wells`), all its links in
+    // its bin: more than the single precision walk of the bins and the compact table take at a
+    // time (`WALK_BATCH`, `TABLE_BATCH`) and more links out of the cell than the walk keeps
+    // (`WALKED_OUT`; the table keeps none), so the cell takes its links in several rounds and
+    // finds them again once its value is known. With the bolus, 20 steps, the links read from
+    // their compact table and walked from the bins: in double the device gives the CPU's
+    // concentrations, amounts and boundary totals bit for bit; in single the values and
+    // fixed-point amounts of the stored links bit for bit, and the balance 0 after every step.
     const STEPS: u32 = 20;
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
@@ -895,9 +901,19 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
         nodes.len()
     );
     assert_eq!(nodes.len(), CROWDED_TERMINALS, "a link from every ball");
-    // More links than the walk takes at a time (`WALK_BATCH`), more out of the cell than it
-    // keeps (`WALKED_OUT`), 16 each.
-    assert!(nodes.len() > 16 && out > 16, "{out} links out of the voxel");
+    // More links than the walk and the table take at a time, more out of the cell than the walk
+    // keeps.
+    let (batch, table, kept) = (
+        testing::WALK_BATCH as usize,
+        testing::TABLE_BATCH as usize,
+        testing::WALKED_OUT as usize,
+    );
+    assert!(
+        nodes.len() > batch && nodes.len() > table,
+        "{} links of the voxel",
+        nodes.len()
+    );
+    assert!(out > kept, "{out} links out of the voxel");
     let field = field(0.0, true, &["A_root"], 0.5);
     let options = VoxelOptions {
         inflow: vec![Inflow {
@@ -907,7 +923,8 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
         }],
         ..VoxelOptions::default()
     };
-    let device = |links: VoxelWellLinks, precision: Precision| {
+    let device = |links: VoxelWellLinks, way: &str, precision: Precision| {
+        let _bins = (way == "bins").then(testing::walk_the_bins);
         let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
             .unwrap()
             .with_precision(precision);
@@ -915,7 +932,7 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
             DeviceFlows::build(&problem, perfusion, &dev, links)
         })
         .unwrap();
-        assert_eq!(flows.stores_well_links(), links == VoxelWellLinks::Stored);
+        assert_eq!(testing::well_links_way(&flows), way, "{precision:?}");
         Transport::on_device(&flows, &problem, &field, &options, DEFAULT_DT, precision).unwrap()
     };
     // In double: the device walking the balls and the CPU.
@@ -925,8 +942,6 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
             .with_step(DEFAULT_DT)
             .unwrap()
     });
-    let mut cpu = Transport::new(plan.clone(), THREADS).unwrap();
-    let mut gpu = device(VoxelWellLinks::Walked, Precision::Double);
     let sums = |transport: &Transport| {
         let amounts = transport.amounts().unwrap();
         let totals = transport.boundary().unwrap();
@@ -935,25 +950,32 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
         sums.push(totals.continuity);
         bits(&sums)
     };
-    for k in 1..=STEPS {
-        let t = f64::from(k) * DEFAULT_DT;
-        cpu.advance(t).unwrap();
-        gpu.advance(t).unwrap();
-        let (c, g) = (cpu.state().unwrap(), gpu.state().unwrap());
-        assert!(bits(&g) == bits(&c), "double, step {k}: the concentrations");
-        assert_eq!(
-            sums(&gpu),
-            sums(&cpu),
-            "double, step {k}: the amounts and totals"
+    for way in ["table", "bins"] {
+        let mut cpu = Transport::new(plan.clone(), THREADS).unwrap();
+        let mut gpu = device(VoxelWellLinks::Walked, way, Precision::Double);
+        for k in 1..=STEPS {
+            let t = f64::from(k) * DEFAULT_DT;
+            cpu.advance(t).unwrap();
+            gpu.advance(t).unwrap();
+            let (c, g) = (cpu.state().unwrap(), gpu.state().unwrap());
+            assert!(
+                bits(&g) == bits(&c),
+                "double, {way}, step {k}: the concentrations"
+            );
+            assert_eq!(
+                sums(&gpu),
+                sums(&cpu),
+                "double, {way}, step {k}: the amounts and totals"
+            );
+        }
+        assert!(
+            cpu.state().unwrap()[plan.cell_of_voxel(crowded as usize).unwrap()] > 0.0,
+            "the bolus reaches the crowded voxel"
         );
     }
-    assert!(
-        cpu.state().unwrap()[plan.cell_of_voxel(crowded as usize).unwrap()] > 0.0,
-        "the bolus reaches the crowded voxel"
-    );
     // In single: walking the balls and the stored links.
-    let run = |links: VoxelWellLinks| {
-        let mut transport = device(links, Precision::Single);
+    let run = |links: VoxelWellLinks, way: &str| {
+        let mut transport = device(links, way, Precision::Single);
         let mut steps = Vec::new();
         for k in 1..=STEPS {
             transport.advance(f64::from(k) * DEFAULT_DT).unwrap();
@@ -967,11 +989,34 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
         }
         steps
     };
-    let stored = run(VoxelWellLinks::Stored);
-    let walked = run(VoxelWellLinks::Walked);
-    for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
-        assert!(s.0 == w.0, "single, step {}: the values", k + 1);
-        assert!(s.1 == w.1, "single, step {}: the amounts", k + 1);
+    let stored = run(VoxelWellLinks::Stored, "stored");
+    for way in ["table", "bins"] {
+        let walked = run(VoxelWellLinks::Walked, way);
+        for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
+            assert!(s.0 == w.0, "single, {way}, step {}: the values", k + 1);
+            assert!(s.1 == w.1, "single, {way}, step {}: the amounts", k + 1);
+        }
+    }
+}
+
+#[test]
+fn the_kernels_of_the_found_links_keep_their_registers_without_spilling() {
+    // The single precision kernels that find the well links from the balls, as a sweep compiles
+    // them: reading the compact table (`wavefront_table`) the thread keeps no link out and takes
+    // no local memory; walking the bins (`wavefront_walked`) only its lists of the links out it
+    // keeps (four values of 4 bytes each per one of `WALKED_OUT`, indexed at run time: 256 bytes),
+    // no spill; both within the 255 registers a thread may hold.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let lists = 4 * 4 * testing::WALKED_OUT;
+    for (name, most) in [("wavefront_table", 0), ("wavefront_walked", lists)] {
+        let (regs, local) = testing::sweep_kernel_resources(&dev, Precision::Single, name).unwrap();
+        eprintln!("{name}: {regs} registers, {local} bytes of local memory");
+        assert!(regs <= 255, "{name}: {regs} registers");
+        assert!(
+            local <= most,
+            "{name}: {local} bytes of local memory, at most {most}"
+        );
     }
 }
 

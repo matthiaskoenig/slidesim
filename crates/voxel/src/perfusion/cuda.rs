@@ -53,7 +53,7 @@ use crate::cuda::memory::{
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{
-    CompactLinks, DeviceWells, LINK_WELLS_MAX, WellLinks, WellsArg, wells_source,
+    CompactLinks, DeviceWells, WellLinks, WellsArg, check_table, table_holds, wells_source,
 };
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
@@ -458,7 +458,8 @@ impl Wells {
 /// already): each voxel's count, their 64-bit scan into the starts, each voxel's links' entries in
 /// the order of the wells.
 ///
-/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+/// Errors: [`VoxelError::Capacity`] for more wells than a table holds ([`check_table`]);
+/// [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
 pub(crate) fn compact_links(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -470,9 +471,27 @@ pub(crate) fn compact_links(
     compact_links_of(problem, device, &module, wells, lumen)
 }
 
+/// The exclusive scan of the 64-bit `counts` on `device` with the scans of the perfusion's module
+/// in double ([`Scan::run_wide`]): each count's start, and the total after the last, for the
+/// tests ([`crate::testing::scan_wide`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn scan_wide(device: &CudaDevice, counts: &[u64]) -> Result<Vec<u64>, VoxelError> {
+    let module = perfusion_module(device, Precision::Double)?;
+    let mut values = counts.to_vec();
+    values.push(0);
+    let data = Buffer::from_host(device, &values)?;
+    Scan::of(&module)?.run_wide(device, address(&data, device), values.len() as u64)?;
+    (device.stream().memcpy_dtoh(&data.slice, &mut values))
+        .map_err(|e| cuda_error("the scanned counts", e))?;
+    device.synchronize()?;
+    Ok(values)
+}
+
 /// [`compact_links`] with the kernels of `module`.
 ///
-/// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
+/// Errors: [`VoxelError::Capacity`] for more wells than a table holds ([`check_table`]);
+/// [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
 fn compact_links_of(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -480,6 +499,7 @@ fn compact_links_of(
     wells: &DeviceWells,
     lumen: &Buffer<u8>,
 ) -> Result<CompactLinks, VoxelError> {
+    check_table(problem.wells.len() as u64)?;
     let dims = problem.grid.dims;
     let voxels = problem.grid.len();
     let [nx, ny, nz] = dims32(dims);
@@ -532,17 +552,16 @@ fn compact_links_of(
 /// well links ([`stores_links`]): a tenth.
 const LINKS_HEADROOM: u64 = 10;
 
-/// Whether a solve whose wells have the counts `with` stores the voxels' well links, `needed`
-/// bytes with them, on a device of `total` bytes of which `free` are free now (the CUDA context
-/// and every other process's memory taken): where it has links, its wells fit the table's entries
-/// ([`LINK_WELLS_MAX`]) and at least a tenth of `total` stays free after the solve
-/// ([`LINKS_HEADROOM`]); else the
-/// links are found from the balls at each use, with the same bits. The headroom keeps the room
-/// the solve's estimate does not count (its modules, the driver's reservations at the first
-/// launches, other processes) for the balls' path, which needs less.
+/// Whether a solve whose wells have the counts `with` stores the voxels' well links, `needed` bytes
+/// with them, on a device of `total` bytes of which `free` are free now (the CUDA context and every
+/// other process's memory taken): where it has links, its wells fit the table's entries
+/// ([`crate::cuda::wells::LINK_WELLS_MAX`]) and at least a tenth of `total` stays free after the
+/// solve ([`LINKS_HEADROOM`]); else the links are found from the balls at each use, with the same
+/// bits. The headroom keeps the room the solve's estimate does not count (its modules, the driver's
+/// reservations at the first launches, other processes) for the balls' path, which needs less.
 fn stores_links(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
     with.links > 0
-        && with.wells < LINK_WELLS_MAX
+        && table_holds(with.wells)
         && needed.saturating_add(total / LINKS_HEADROOM) <= free
 }
 
@@ -554,6 +573,11 @@ fn stores_links(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
 /// Errors: [`VoxelError::Memory`] where the solve does not fit even without the links, or with
 /// them where `links` is [`WellLinks::Stored`]; [`VoxelError::Cuda`] where the driver cannot
 /// tell the free memory.
+///
+/// # Panics
+///
+/// Where `links` is [`WellLinks::Stored`] and the wells pass what a table holds
+/// ([`crate::cuda::wells::LINK_WELLS_MAX`]).
 fn fitting_wells(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -571,6 +595,10 @@ fn fitting_wells(
     }
     let needed = solve_bytes_with(problem, beads, true, precision);
     if links == WellLinks::Stored {
+        assert!(
+            table_holds(with.wells),
+            "the wells pass a table's 24 bits: {with:?}"
+        );
         device.ensure_fits(&solve_part(problem.phase), needed)?;
         return Ok(true);
     }
