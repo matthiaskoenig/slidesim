@@ -1276,8 +1276,8 @@ fn spt_case() -> Case {
     Case::named("set10_beads_1000um_infusion")
 }
 
-/// The fields `S` and `P` of the SPT model (`common::cells::spt_fields`) as the SPT run of cells_run.rs holds
-/// them: 0 at the start, `S` at 5 mM and `P` at 0 at the inflow tags of `case`.
+/// The fields `S` and `P` of the SPT model (`common::cells::spt_fields`) as the SPT run of
+/// cells_run.rs holds them: 0 at the start, `S` at 5 mM and `P` at 0 at the inflow tags of `case`.
 fn spt_inflow(case: &Case) -> [FieldSpec; 2] {
     let held = |id: &str, inflow: f64| FieldSpec {
         id: id.into(),
