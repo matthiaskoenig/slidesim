@@ -455,26 +455,35 @@ fn bead_records_bytes(sizes: &PlanSizes) -> u64 {
     (sizes.voxels.div_ceil(BEAD_GROUP).max(1)).saturating_mul(BEAD_RECORD_BYTES)
 }
 
-/// The bytes of the argument of the sweep's walk of the wells' balls on the device: four
+/// The bytes of the argument of the sweep's walk of the wells' balls on the device: six
 /// addresses and the wells' (`sweep.cu`'s `Walk`).
-pub(crate) const WALK_BYTES: u64 = 5 * 8 + 72;
+pub(crate) const WALK_BYTES: u64 = 6 * 8 + 72;
+
+/// The bytes of a ball of an entry of the bins as the single precision walk reads it
+/// (`wells.cuh`'s `WalkBall`).
+pub(crate) const WALK_BALL_BYTES: u64 = 48;
 
 /// The bytes of the buffers of the wells of the flows of a plan of `sizes` in `precision` where
 /// the sweep walks the balls ([`FlowCounts::stored_links`] false): the wells' balls, rows, sample
 /// counts and bins ([`wells_buffers`]), per voxel its samples in the lumen (a byte) and its
 /// pressure (8 bytes: a double, or in single a pair of floats), per well its node's pressure, in
-/// single its ball's `G / W` as a float, and its box's first segment, the walk's argument.
+/// single its ball's `G / W` as a float and per entry of the bins its ball as the walk reads it
+/// ([`WALK_BALL_BYTES`]), per well its box's first segment, the walk's argument.
 fn walked_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
     let mut buffers = wells_buffers(&sizes.wells);
     let wells = sizes.wells.wells.max(1);
-    let gw = match precision {
-        Precision::Single => wells.saturating_mul(4),
-        Precision::Double => 4,
+    let (gw, balls) = match precision {
+        Precision::Single => (
+            wells.saturating_mul(4),
+            (sizes.wells.binned.max(1)).saturating_mul(WALK_BALL_BYTES),
+        ),
+        Precision::Double => (4, WALK_BALL_BYTES),
     };
     buffers.extend([
         sizes.voxels.max(1),
         wells.saturating_mul(8),
         gw,
+        balls,
         wells.saturating_mul(8),
         sizes.voxels.max(1).saturating_mul(8),
         WALK_BYTES,

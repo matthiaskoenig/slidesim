@@ -96,9 +96,10 @@ struct Walk {
     const void* well_p;            // per well: its node's pressure (double, or float2)
     const u32* node_slots;         // per node: its slot
     const float* gw;               // per well in single: its ball's `G / W` in float
+    const WalkBall* balls;         // per entry of the bins in single: its ball (wells.cuh)
     Wells wells;                   // the wells' balls, rows, sample counts and bins
 };
-static_assert(sizeof(Walk) == 5 * 8 + 72, "the Rust WalkArg");
+static_assert(sizeof(Walk) == 6 * 8 + 72, "the Rust WalkArg");
 
 // The arrays of a sweep and its constants, the same for every launch: the Rust
 // `transport::gpu::ArraysArg`, field for field, every field 8 bytes (the grid's dims two).
@@ -803,11 +804,11 @@ constexpr int WALKED_OUT = 4;
 // the other's (the walk's time is the latency of its chain of loads).
 constexpr u32 WALK_BATCH = 4;
 
-// Calls `f(w, n, slot, inside, ql)` with the well, its node, the node's slot, the voxel's samples
-// inside its ball and the flow of the link from the node into the voxel (i, j, k) of the tissue
-// fraction `t` and the pressure `pv` of each link of the voxel in single precision
-// (`link_flow_single`; 0 left out), the wells in their order (`for_each_covering_inside`),
-// WALK_BATCH wells of the bin at a time.
+// Calls `f(n, slot, ql)` with the node, the node's slot and the flow of the link from the node
+// into the voxel (i, j, k) of the tissue fraction `t` and the pressure `pv` of each link of the
+// voxel in single precision (`link_flow_single`; 0 left out), the wells in their order
+// (`for_each_covering_inside`), WALK_BATCH balls of the bin at a time, each read from the bins'
+// own copy (`Walk::balls`) in one load.
 template <typename F>
 __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 k, float t,
                                               float2 pv, F f) {
@@ -816,30 +817,21 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
     const u64 bin = bin_of(wells, i, j, k);
     const u32 end = wells.bin_offsets[bin + 1];
     for (u32 at = wells.bin_offsets[bin]; at < end; at += WALK_BATCH) {
-        u32 w[WALK_BATCH], inside[WALK_BATCH], node[WALK_BATCH];
-        float gw[WALK_BATCH];
-        float2 pn[WALK_BATCH];
-#pragma unroll
-        for (u32 q = 0; q < WALK_BATCH; ++q) w[q] = at + q < end ? wells.bin_wells[at + q] : 0u;
+        WalkBall b[WALK_BATCH];
+        u32 inside[WALK_BATCH];
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
-            inside[q] = 0;
-            node[q] = 0;
-            gw[q] = 0.0f;
-            pn[q] = make_float2(0.0f, 0.0f);
-            if (at + q < end) {
-                const Ball b = wells.balls[w[q]];
-                inside[q] = ball_inside(wells, b, i, j, k);
-                node[q] = b.node;
-                gw[q] = wk.gw[w[q]];
-                pn[q] = ((const float2*)wk.well_p)[w[q]];
-            }
+            if (at + q < end) b[q] = wk.balls[at + q];
+        }
+#pragma unroll
+        for (u32 q = 0; q < WALK_BATCH; ++q) {
+            inside[q] = at + q < end ? walk_inside(wells, b[q], i, j, k) : 0u;
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
             if (inside[q] == 0) continue;
-            const float ql = link_flow_single(gw[q], inside[q], t, pn[q], pv);
-            if (ql != 0.0f) f(w[q], node[q], wk.node_slots[node[q]], inside[q], ql);
+            const float ql = link_flow_single(b[q].gw, inside[q], t, b[q].p, pv);
+            if (ql != 0.0f) f(b[q].node, b[q].slot, ql);
         }
     }
 }
@@ -972,7 +964,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
         voxel_ijk(a, v, ijk);
         pv = ((const float2*)wk.p)[v];
         walk_covering(wk, ijk[0], ijk[1], ijk[2], ts, pv,
-                      [&](u32, u32 n, u32 slot, u32, float ql) {
+                      [&](u32 n, u32 slot, float ql) {
                           if (ql > 0.0f) {
                               q_in += ql;
                               const float f = ql * next[slot];
@@ -1029,7 +1021,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
             // More links out of the cell than kept: all of them walked again.
             const Walk& wk = *a.walk;
             walk_covering(wk, ijk[0], ijk[1], ijk[2], ts, pv,
-                          [&](u32, u32 n, u32 slot, u32, float ql) {
+                          [&](u32 n, u32 slot, float ql) {
                               if (ql < 0.0f) {
                                   out += book_link_out(a, x, -ql, value, n, slot, u[slot]);
                               }
@@ -1771,7 +1763,7 @@ __device__ __forceinline__ float sink_fixed(const Arrays& a, u64 s, u32 v, float
         u32 ijk[3];
         voxel_ijk(a, v, ijk);
         const float2 pv = ((const float2*)a.walk->p)[v];
-        walk_covering(*a.walk, ijk[0], ijk[1], ijk[2], ts, pv, [&](u32, u32, u32, u32, float ql) {
+        walk_covering(*a.walk, ijk[0], ijk[1], ijk[2], ts, pv, [&](u32, u32, float ql) {
             if (ql > 0.0f) q_in += ql;
         });
     }
