@@ -362,6 +362,12 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     )
   })
 
+  /**
+   * Playback can step on once the frame of the time shown is on the screen: the next one loads when
+   * stepped to (the look-ahead's, `prefetch`, already there).
+   */
+  const ready = () => drawn.value === frameKey(layer, t.value)
+
   /** On the screen: the values of `k` in the range `r` (`lo,hi`) on the slice `s` (`z:150`). */
   function onDrawn(k: string, r: string, s: string): void {
     drawn.value = k
@@ -415,6 +421,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       drawnRange,
       drawnSlice,
       current,
+      ready,
       onDrawn,
       prefetch,
       stopAhead,

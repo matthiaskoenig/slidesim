@@ -225,7 +225,10 @@ export type RunRecord =
   | {
       kind: 'voxel'
       provenance: Partial<Provenance>
-      /** Where the stored input at `path` (`inputs/<name>`) is fetched from; undefined without a URL. */
+      /**
+       * Where the stored input at `path` (`inputs/<name>`) is fetched from; undefined without a
+       * URL.
+       */
       inputUrl(path: string): string | undefined
       /** The bytes of the stored input at `path`; rejects naming it where the store has none. */
       input(path: string): Promise<Blob>

@@ -16,7 +16,9 @@
   mode `mode` (a mesh: `cutaway`, `iso`, the iso-surfaces of each panel's variable at its levels,
   `iso`, iso.ts, or `volume`; a voxel store: `volume` or `iso`); the probe and new pins are the
   points of the surface under the pointer. The time of `time` (s, as the URL holds it: `900`) is
-  the output time nearest it, shown once it is written. A result with a perfusion offers its
+  the output time nearest it, shown once it is written; without one a mesh opens at its first
+  time, a voxel store where its first image shows the most. Playback is one for both kinds
+  (shell-playback.ts), at the session's speed and loop. A result with a perfusion offers its
   steady pressure as a variable (the same at every time: the time bar does not change it), and the
   probe shows the perfusion at its point; a result with fixed properties offers each as a variable
   the same way (properties.ts). A result with vessel trees shows them in the 3D view as tubes (the
@@ -59,14 +61,14 @@ import { useFlowView, type FlowParam } from './flow-view'
 import { flowLegends } from './flow-arrows'
 import { isAbort } from './frames'
 import { panelGrid } from './layout'
-import { useMeshShell } from './mesh-shell'
+import { meshPlayback, useMeshShell } from './mesh-shell'
 import { placementOf } from './properties'
 import RunAbout from './RunAbout.vue'
 import TotalsPlot from './TotalsPlot.vue'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
-import { frameKey, type Panel } from './panel'
+import type { Panel } from './panel'
 import {
   addPin,
   formatPins,
@@ -80,9 +82,10 @@ import {
   type Pin,
   type Point,
 } from './pins'
-import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
+import { formatTimeParam, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
 import { useSession } from './session'
+import { animationFrames, usePlayback } from './shell-playback'
 import SliceBar from './SliceBar.vue'
 import { throttle } from './throttle'
 import TimeBar from './TimeBar.vue'
@@ -106,6 +109,7 @@ import {
   parseMode,
   parseSide,
   parseView,
+  boxCentre,
   camNote,
   keptBox,
   scene3d,
@@ -114,7 +118,8 @@ import {
   type View,
 } from './view3d'
 import { createVoxelPanel, isSteadyKey, voxelDrawnKey, type VoxelPanel } from './voxel-panel'
-import { DEFAULT_BUDGET, useVoxelShell } from './voxel-shell'
+import { parseBudget, useVoxelShell } from './voxel-shell'
+import { defaultTime } from '../../voxel/ui/ranges'
 import VoxelView from './VoxelView.vue'
 
 const props = defineProps<{
@@ -249,14 +254,9 @@ const kept = () =>
  * part (mesh-shell.ts); of a voxel store, to the kept part of its grid's box.
  */
 function defaultView(aspect: number): Orbit {
-  if (meshShell) return meshShell.defaultView(aspect)
-  const b = kept() ?? box ?? source.box
-  const centre: Orbit['target'] = [
-    (b.min[0] + b.max[0]) / 2,
-    (b.min[1] + b.max[1]) / 2,
-    (b.min[2] + b.max[2]) / 2,
-  ]
-  return fitOrbit(centre, corners(b).flat(), aspect)
+  const b = kept() ?? source.box
+  if (meshShell) return meshShell.defaultView(b, aspect)
+  return fitOrbit(boxCentre(b), corners(b).flat(), aspect)
 }
 const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
@@ -507,6 +507,12 @@ watch(playing, (on) => {
   else emit('time', timeText())
 })
 askTime(props.time)
+// a voxel store whose URL names no time: where its first image shows the most (a dose's agent is
+// nowhere at the first time); a mesh's first time
+if (voxelSource && parseTime(props.time) === undefined && selected.value[0] !== undefined) {
+  const image = voxelSource.imageOf(selected.value[0])
+  t.value = Math.min(defaultTime(voxelSource.meta, image), Math.max(written.value - 1, 0))
+}
 watch(
   () => props.time,
   (text) => {
@@ -514,7 +520,7 @@ watch(
   },
 )
 const loop = toRef(session, 'loop')
-const speed = ref(2)
+const speed = toRef(session, 'speed')
 const camera = new CameraLink()
 /** A load of the store's values failed (cleared by the next which succeeds). */
 const frameError = ref('')
@@ -563,16 +569,24 @@ const meshShell = meshSource
       loaded: () => {
         frameError.value = ''
       },
-      panelCount: () => panels.value.length,
+      panelKeys: () => panels.value.map((p) => p.key),
       opacity,
+      is3d,
     })
   : undefined
-const budget = Number(props.budget ?? DEFAULT_BUDGET)
+/** The atlas's budget of a voxel store, MiB, and what to say of a `budget` which is none. */
+const budget = parseBudget(props.budget)
 const voxelShell = voxelSource
   ? useVoxelShell(voxelSource, shared, {
-      budget: Number.isFinite(budget) && budget > 0 ? budget : DEFAULT_BUDGET,
+      budget: budget.value,
       panels: () => panels.value,
       iso: (p) => isoOf(p),
+      played: () => ({
+        speed: speed.value,
+        loop: loop.value,
+        note: playback.note.value,
+        steps: playback.steps(),
+      }),
     })
   : undefined
 const voxelContext = voxelSource &&
@@ -582,6 +596,7 @@ const voxelContext = voxelSource &&
     scales: session.scales,
     sample: (key: string) => voxelShell.sample(key),
     slice: sceneText,
+    ready: (p: PanelModel, time: number) => voxelShell.ready(p, time),
   }
 
 /** A point is the result's: of the mesh, or within the voxel grid's box. */
@@ -916,6 +931,11 @@ const labelOf = (key: string) => {
   return option?.label ?? option?.id ?? ''
 }
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
+/** The label over a panel of several: its variable and units (`S (mM)`). */
+const panelLabel = (key: string) => {
+  const units = unitsOf(key)
+  return units ? `${labelOf(key)} (${displayUnits(units)})` : labelOf(key)
+}
 
 // the layout of the panels: by their number, and the width of their room
 const stage = ref<HTMLDivElement>()
@@ -943,47 +963,19 @@ const slideDisplay = computed(() => ({
   opacity: slideOpacity.value,
 }))
 
-/** What panel `p`'s canvas shows once it shows the time shown (`field:S@3`). */
-function drawnKeyOf(p: PanelModel): string {
-  if (voxelShell) return voxelDrawnKey(p.key, t.value)
-  return frameKey((p as Panel).layer, t.value)
-}
-/** Every panel shows the frame of the time shown. */
-const allDrawn = computed(() => panels.value.every((p) => p.drawn === drawnKeyOf(p)))
-
-// playback: one output time after the other, each once every panel shows it; after the last, the
-// first again while looping
-let timer: ReturnType<typeof setTimeout> | undefined
-let lastStep = 0
-watch(playing, (on) => {
-  for (const p of panels.value) p.stopAhead()
-  if (!on) return
-  if (t.value >= written.value - 1) t.value = 0
-  lastStep = performance.now()
+// playback: one output time after the other at the session's speed, each once every panel can
+// show it; after the last, the first again while looping (shell-playback.ts). The voxel engine
+// steps it before each of its frames, by its plan; a mesh's panels on the animation frames.
+const playback = usePlayback({
+  t,
+  written,
+  playing,
+  loop,
+  speed,
+  ready: (next) => panels.value.every((p) => p.ready(next)),
+  driver: voxelShell?.driver ?? meshPlayback(() => panels.value),
+  frames: (fn) => voxelShell?.beforeFrame(fn) ?? animationFrames(fn),
 })
-watch([playing, allDrawn, speed, t, written, loop], step)
-
-function step(): void {
-  clearTimeout(timer)
-  timer = undefined
-  if (!playing.value) return
-  const next = nextTime(t.value, written.value, loop.value)
-  if (next === undefined) {
-    playing.value = false
-    return
-  }
-  if (!allDrawn.value) return
-  // the next frames ahead, so that they are there in time
-  const after = nextTime(next, written.value, loop.value)
-  for (const p of panels.value) p.prefetch(after === undefined ? [next] : [next, after])
-  const wait = Math.max(0, lastStep + 1000 / speed.value - performance.now())
-  timer = setTimeout(() => {
-    lastStep = performance.now()
-    const to = nextTime(t.value, written.value, loop.value)
-    if (to === undefined) playing.value = false
-    else t.value = to
-  }, wait)
-}
 
 /** The run ended: every output time is written. */
 const complete = computed(() =>
@@ -1035,7 +1027,6 @@ poll()
 
 onBeforeUnmount(() => {
   alive = false
-  clearTimeout(timer)
   clearTimeout(polling)
   stageObserver?.disconnect()
   for (const p of panels.value) p.dispose()
@@ -1132,12 +1123,15 @@ const flowLegendsShown = computed(() => {
 })
 /**
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
- * draw, what the voxel engine says of its budget.
+ * draw, the budget asked for where it is none, what the voxel engine says of its budget.
  */
 const stageNotices = computed(() =>
-  [...Object.values(urlNotes.value), ...panelNotices.value, voxelShell?.note.value ?? ''].filter(
-    Boolean,
-  ),
+  [
+    ...Object.values(urlNotes.value),
+    ...panelNotices.value,
+    voxelShell ? budget.note : '',
+    voxelShell?.note.value ?? '',
+  ].filter(Boolean),
 )
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
@@ -1371,6 +1365,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
       :slide-note="meshShell?.slideNote.value"
       :flow="flowShown"
       :trees="is3d ? treeChoices : []"
+      :voxel="voxelSource !== undefined"
       @fit="fitView"
     />
     <div
@@ -1469,12 +1464,9 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               @drawn="p.onDrawn"
               @error="(message) => emit('error', message)"
             />
-            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true"
-              >{{ labelOf(p.key)
-              }}<template v-if="unitsOf(p.key)">
-                ({{ displayUnits(unitsOf(p.key)) }})</template
-              ></span
-            >
+            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
+              panelLabel(p.key)
+            }}</span>
           </div>
         </template>
         <template v-else-if="voxelShell">
@@ -1499,12 +1491,9 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :description="describe(p)"
               @drawn="p.onDrawn"
             />
-            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true"
-              >{{ labelOf(p.key)
-              }}<template v-if="unitsOf(p.key)">
-                ({{ displayUnits(unitsOf(p.key)) }})</template
-              ></span
-            >
+            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
+              panelLabel(p.key)
+            }}</span>
           </div>
         </template>
         <div v-for="k in spare" :key="`spare${String(k)}`" class="view-panel-spare"></div>
@@ -1530,6 +1519,8 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
         </div>
       </div>
+      <!-- what playback has to say, over the panels' bottom right corner: of no room of its own -->
+      <p class="play-note" role="status">{{ playback.note.value }}</p>
     </div>
     <SliceBar
       v-if="plane && box"
@@ -1557,6 +1548,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
       :written="written"
       :unit="unit"
       @update:t="moveTime"
+      @hold="playback.hold"
     />
     <aside class="side">
       <div class="legends">
@@ -1746,6 +1738,26 @@ h1 {
 
 .stage-errors {
   color: var(--_error);
+}
+
+/* playback's note: over the panels' bottom right corner, of no room of its own */
+.play-note {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  color: var(--_fg-soft);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.play-note:empty {
+  display: none;
 }
 
 .stage-messages p {

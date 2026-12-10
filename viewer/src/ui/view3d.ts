@@ -29,6 +29,11 @@ const MODE_WORDS: Record<Mode3d, string> = {
   volume: 'the volume',
 }
 
+/** `text` with its first letter capitalised. */
+function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
 /** A value of the URL as the view takes it, and what to say when it is not one it knows. */
 export interface Parsed<T> {
   value: T
@@ -53,10 +58,15 @@ export function parseMode(
   const known = modes.find((m) => m === text)
   if (known) return { value: known, note: '' }
   const value = modes[0] ?? 'cutaway'
-  return {
-    value,
-    note: text ? `The 3D mode ${text} is not known: ${MODE_WORDS[value]} is shown.` : '',
-  }
+  const shown = MODE_WORDS[value]
+  // a mode of a mesh's that a voxel store does not offer
+  const other = MODES_3D.find((m) => m === text)
+  const note = other
+    ? `${capitalised(MODE_WORDS[other])} is not offered for a voxel store yet: ${shown} is shown.`
+    : text
+      ? `The 3D mode ${text} is not known: ${shown} is shown.`
+      : ''
+  return { value, note }
 }
 
 /** The clip of `clip=`: `on` or `off`; else on. */
@@ -96,6 +106,11 @@ export function keptBox(box: Box3, plane: SlicePlane, clip: boolean, side: Side)
     else min[a] = p
   }
   return { min, max }
+}
+
+/** The centre of box `b`. */
+export function boxCentre(b: Box3): Vec3 {
+  return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]
 }
 
 /**

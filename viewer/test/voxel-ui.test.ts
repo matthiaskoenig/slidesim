@@ -10,6 +10,7 @@ import { ref } from 'vue'
 import { fixtureVoxel } from '../scripts/fixture-voxel'
 import { openVoxelSource } from '../src/source/voxel'
 import { createVoxelPanel } from '../src/ui/voxel-panel'
+import { DEFAULT_BUDGET, parseBudget } from '../src/ui/voxel-shell'
 import {
   provenanceOf,
   type DeviceRecord,
@@ -555,6 +556,22 @@ describe('the machine of a run', () => {
   })
 })
 
+describe('the budget of the atlas', () => {
+  test('a_budget_which_is_no_number_of_mib_above_0_is_said_and_the_default_used', () => {
+    expect(DEFAULT_BUDGET).toBe(256)
+    expect(parseBudget(undefined)).toEqual({ value: 256, note: '' })
+    expect(parseBudget('')).toEqual({ value: 256, note: '' })
+    expect(parseBudget('512')).toEqual({ value: 512, note: '' })
+    expect(parseBudget('64.5')).toEqual({ value: 64.5, note: '' })
+    for (const text of ['abc', '-5', '0', 'Infinity']) {
+      expect(parseBudget(text)).toEqual({
+        value: 256,
+        note: `The budget ${text} is not a number of MiB above 0: 256 MiB are used.`,
+      })
+    }
+  })
+})
+
 describe('the panel of a voxel store', () => {
   test('a_voxel_panel_s_default_range_is_all_times_of_the_finest_level_written_everywhere', async () => {
     // level 0 of ged written at the first time only: level 1 is the finest written at every time
@@ -575,6 +592,7 @@ describe('the panel of a voxel store', () => {
         scales: {},
         sample: () => undefined,
         slice: ref('z:40'),
+        ready: () => false,
       })
       expect(panel.rangeMode).toBe('all')
       expect(panel.log).toBe(false)

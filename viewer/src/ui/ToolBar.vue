@@ -3,13 +3,14 @@
   store's imaging and, where the run has them, its steady pressure and its fixed properties, each
   with its description as its hint): a chip's list switches its panel to another variable in
   place, its button removes it (not the last one), and the Add menu adds a panel (a menu button:
-  moving through its items adds nothing, choosing one adds it). Then the opacity of the mesh's colours (the tissue's) and the
-  lines over it (edges, the outlines of the tags; with a perfusion, `flow`, the pressure lines and
-  the flow arrows, and the arrows' opacity), the same in every panel, where the view shows vessel
-  trees the trees shown (a check box with its swatch each), whether whole, and their opacity, a fit
-  of the view, and, under a result with a slide, the slide (its name, shown or not, its brightness,
-  contrast and opacity) on a row of its own. The colormap and the range of each panel are in its
-  legend.
+  moving through its items adds nothing, choosing one adds it). Then the opacity of the mesh's
+  colours (the tissue's) and the lines over it (edges, the outlines of the tags; with a
+  perfusion, `flow`, the pressure lines and the flow arrows, and the arrows' opacity), the same in
+  every panel (a voxel store has no edges or tissue opacity of its own yet), where the view shows
+  vessel trees the trees shown (a check box with its swatch each), whether whole, and their
+  opacity, a fit of the view, and, under a result with a slide, the slide (its name, shown or not,
+  its brightness, contrast and opacity) on a row of its own. The colormap and the range of each
+  panel are in its legend.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
@@ -29,7 +30,11 @@ const props = defineProps<{
   flow?: boolean
   /** The vessel trees of the view, their names and swatches (CSS): none, no controls of them. */
   trees?: { name: string; label: string; colour: string }[] | undefined
+  /** A voxel store: no edges and no tissue opacity (they are a mesh's for now). */
+  voxel?: boolean
 }>()
+/** The lines over the values the view offers: the edges, the tags, the perfusion's. */
+const hasLines = computed(() => !props.voxel || props.tagNames.length > 0 || props.flow)
 const hasSlide = computed(() => props.slideName !== undefined)
 
 /** The keys of the variables shown, in the order of their panels. */
@@ -314,10 +319,10 @@ function toggleTag(name: string, on: boolean): void {
         </span>
       </div>
     </div>
-    <div class="control control-lines">
+    <div v-if="hasLines" class="control control-lines">
       <span class="label">Lines</span>
       <div class="checks">
-        <label class="check">
+        <label v-if="!voxel" class="check">
           <input v-model="edges" type="checkbox" />
           <span>Edges</span>
         </label>
@@ -372,7 +377,7 @@ function toggleTag(name: string, on: boolean): void {
     </div>
     <!-- how the picture looks: wraps as one, so that no slider is left on a row alone -->
     <div class="control-look">
-      <label class="control control-opacity">
+      <label v-if="!voxel" class="control control-opacity">
         <span class="label">Tissue</span>
         <span class="slider-body">
           <input

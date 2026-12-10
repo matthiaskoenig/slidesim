@@ -131,12 +131,34 @@ export interface PanelModel {
   drawnSlice: string
   /** The canvas shows the time shown, in the range and on the slice asked for. */
   current: boolean
+  /**
+   * Whether playback can step to time index `t` now: a voxel panel once the bricks of `t` it wants
+   * at the level playing have arrived (`VoxelEngine.ready`); a mesh panel once its frame of the
+   * time shown is drawn (its frame of `t` loads when stepped to, ahead of it the look-ahead's).
+   */
+  ready(t: number): boolean
   /** Loads the frames of `times` ahead of playback. */
   prefetch(times: number[]): void
   /** Playback stopped: its look-ahead is given up. */
   stopAhead(): void
   /** The panel went: its watchers stop, its loads are cancelled. */
   dispose(): void
+}
+
+/**
+ * How the panels of a kind of store play (shell-playback.ts steps the time on its clock): what
+ * they load ahead and at which level, and what they have to say of it. A mesh's panels load the
+ * next frames; the voxel engine plans its levels and the times ahead (`VoxelEngine.playback`).
+ */
+export interface PlaybackDriver {
+  /** Playback started (the time shown stays as drawn until the first step) or stopped. */
+  start(on: boolean): void
+  /** The times after the one shown, nearest first, to load ahead at `speed` (times a second). */
+  plan(next: number[], speed: number): void
+  /** The time shown is about to be `t` (a step, or a time the user chose while playing). */
+  show(t: number): void
+  /** What the plan has to say (the atlas holds the next times only in part); else empty. */
+  note(): string
 }
 
 /**

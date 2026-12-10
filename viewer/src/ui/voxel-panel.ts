@@ -23,6 +23,8 @@ export interface VoxelPanelContext {
   sample(key: string): ValueSample | undefined
   /** The slice shown (`z:40`, or in 3D `3d:z:40:below`): what a canvas reports it drew. */
   slice: Ref<string>
+  /** Whether the bricks panel `p` wants of time `t` have arrived, at the level it plays at. */
+  ready(p: PanelModel, t: number): boolean
 }
 
 /** A variable the same at every time: the perfusion's and the other properties. */
@@ -49,13 +51,15 @@ export function createVoxelPanel(key: string, ctx: VoxelPanelContext): VoxelPane
   const scope = effectScope(true)
   const panel = scope.run(() => panelState(key, ctx))
   if (!panel) throw new Error('the panel was not made')
-  return reactive({
+  const model: VoxelPanel = reactive({
     ...panel.state,
+    ready: (time: number) => ctx.ready(model, time),
     dispose: () => {
       panel.stop()
       scope.stop()
     },
   })
+  return model
 }
 
 function panelState(key: string, ctx: VoxelPanelContext) {

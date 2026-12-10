@@ -3,7 +3,9 @@
 // voxel store opens as a 3D FEM result does, on its slice at mid-height, its images the chips of
 // the FEM viewer's variables; its panels draw through the one voxel engine of the page in the 2D
 // slice and in the 3D volume and iso modes, share the time and the camera, and restore from the
-// URL alone; a z slice is the FEM picture (y downwards); a brick that fails is said.
+// URL alone; a z slice is the FEM picture (y downwards); a brick that fails is said. The play bar
+// plays a voxel store as an FEM result, on the voxel engine's clock and plan: at its speed, in a
+// loop, a step only once its time has arrived, slower where the store cannot keep up, said.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,9 +29,9 @@ const BOX: Box3 = {
 }
 
 /** The images of a run of the gadoxetate model with its perfusion, a zonation and vessel trees. */
-function fixture(): VoxelFixture {
+function fixture(dims: [number, number, number] = DIMS): VoxelFixture {
   return {
-    grid: { minUm: [0, 0, 0], voxelUm: VOXEL_UM, dims: DIMS },
+    grid: { minUm: [0, 0, 0], voxelUm: VOXEL_UM, dims },
     times: [0, 60, 120],
     fields: [
       { name: 'ged', levels: 2, value, units: 'mM' },
@@ -70,6 +72,22 @@ test.beforeAll(async () => {
   // a store whose coarse chunk of the first time does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture())
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
+  // 12 times 10 s apart on a small grid: quick frames on SwiftShader
+  const small: [number, number, number] = [80, 70, 30]
+  await fixtureVoxel(join(dir, 'long.zarr'), {
+    ...fixture(small),
+    times: Array.from({ length: 12 }, (_, t) => 10 * t),
+  })
+  // a dose: nothing at the first time, the most at the third, less after it
+  const dose = fixture(small)
+  const peak = [0, 2, 5, 1]
+  await fixtureVoxel(join(dir, 'dose.zarr'), {
+    ...dose,
+    times: [0, 60, 120, 180],
+    fields: dose.fields.map((f) =>
+      f.name === 'ged' ? { ...f, value: (_level, t, x) => (peak[t] ?? 0) * (1 + 0.01 * x) } : f,
+    ),
+  })
   server = await serve(dir)
 })
 
@@ -97,7 +115,7 @@ const viewer = (page: Page): Locator => page.locator('.viewer')
 async function open(
   page: Page,
   query = '',
-  drawn = 'field:ged@0',
+  drawn = 'field:ged@2',
   store = 'a.zarr',
 ): Promise<void> {
   await page.goto(`/?result=${encodeURIComponent(`${server.url}${store}`)}&budget=64${query}`)
@@ -133,7 +151,7 @@ test('a_voxel_store_opens_on_its_slice_at_mid_height', async ({ page }) => {
   await page.getByRole('radio', { name: '3D view' }).click()
   await expect(page.getByLabel('3D mode').locator('option')).toHaveText(['Iso-surfaces', 'Volume'])
   await expect(page.getByLabel('3D mode')).toHaveValue('volume')
-  await settled(page, 'field:ged@0')
+  await settled(page, 'field:ged@2')
 })
 
 test('the_variables_of_a_voxel_store_are_chips_grouped_as_for_fem', async ({ page }) => {
@@ -160,7 +178,7 @@ test('the_variables_of_a_voxel_store_are_chips_grouped_as_for_fem', async ({ pag
   ])
   await expect(items('Properties')).toHaveText(['zonation'])
   await items('Imaging').getByText('mri').click()
-  await settled(page, 'field:ged@0 imaging:mri@0')
+  await settled(page, 'field:ged@2 imaging:mri@2')
   expect(new URL(page.url()).searchParams.get('vars')).toBe('ged,mri')
   await expect(page.locator(CANVAS)).toHaveCount(2)
 })
@@ -183,7 +201,7 @@ test('the_viewer_shows_a_store_in_a_volume_panel', async ({ page }) => {
 })
 
 test('panels_share_the_time', async ({ page }) => {
-  await open(page, '&vars=ged,cells.ged', 'field:ged@0 cells:ged@0')
+  await open(page, '&vars=ged,cells.ged&time=0', 'field:ged@0 cells:ged@0')
   await timeSlider(page).focus()
   await page.keyboard.press('ArrowRight')
   await settled(page, 'field:ged@1 cells:ged@1')
@@ -192,7 +210,7 @@ test('panels_share_the_time', async ({ page }) => {
 })
 
 test('a_z_slice_is_drawn_as_the_fem_picture_with_y_down', async ({ page }) => {
-  await open(page, '&slice=z:45&time=0')
+  await open(page, '&slice=z:45&time=0', 'field:ged@0')
   await expect(viewer(page)).toHaveAttribute('data-drawn-slice', 'z:45')
   await page.getByLabel('Range of ged', { exact: true }).selectOption('fixed')
   await page.getByLabel('Range minimum of ged').fill('0')
@@ -244,7 +262,7 @@ test('fit_view_fits_the_grid', async ({ page }) => {
 
   // the 3D view: a pan, then Fit view goes back to the camera it opened with
   await page.getByRole('radio', { name: '3D view' }).click()
-  await settled(page, 'field:ged@0')
+  await settled(page, 'field:ged@2')
   const panels = page.locator('.view-panels')
   await expect(panels).toHaveAttribute('data-cam', /./)
   const opened = await panels.getAttribute('data-cam')
@@ -277,12 +295,344 @@ test('the_cutaway_of_a_voxel_store_falls_back_to_the_volume', async ({ page }) =
   await open(page, '&view=3d&mode=cutaway')
   await expect(page.getByLabel('3D mode')).toHaveValue('volume')
   await expect(page.locator('.stage-notice')).toHaveText([
-    'The 3D mode cutaway is not known: the volume is shown.',
+    'The cutaway is not offered for a voxel store yet: the volume is shown.',
   ])
   expect(new URL(page.url()).searchParams.get('mode')).toBe('volume')
+})
+
+test('a_budget_which_is_none_is_said_and_the_default_used', async ({ page }) => {
+  for (const budget of ['abc', '-5']) {
+    await page.goto(`/?result=${encodeURIComponent(`${server.url}a.zarr`)}&budget=${budget}`)
+    await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+    await settled(page, 'field:ged@2')
+    await expect(page.locator('.stage-notice')).toHaveText([
+      `The budget ${budget} is not a number of MiB above 0: 256 MiB are used.`,
+    ])
+  }
+})
+
+test('the_tool_bar_offers_no_edges_or_tissue_opacity_of_a_voxel_store', async ({ page }) => {
+  await open(page)
+  await expect(page.getByRole('checkbox', { name: 'Edges' })).toHaveCount(0)
+  await expect(page.getByLabel('Tissue opacity')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Fit view' })).toBeVisible()
 })
 
 test('a_failed_brick_is_shown_to_the_user', async ({ page }) => {
   await page.goto(`/?result=${encodeURIComponent(`${server.url}broken.zarr`)}&budget=64&time=0`)
   await expect(page.locator('.stage-errors')).toContainText('failed to load', { timeout: 30_000 })
+})
+
+// playback: the play bar of the FEM viewer on the voxel engine's clock and plan
+
+const play = (page: Page): Locator => page.getByRole('button', { name: 'Play' })
+const pause = (page: Page): Locator => page.getByRole('button', { name: 'Pause' })
+const speed = (page: Page): Locator => page.getByLabel('Speed')
+const playNote = (page: Page): Locator => page.locator('.play-note[role="status"]')
+/** The time index the slider shows. */
+const shownTime = async (page: Page): Promise<number> => Number(await timeSlider(page).inputValue())
+/** Playback's steps so far: the time stepped to and when (ms). */
+const steps = (page: Page) => page.evaluate(() => window.voxelEngine?.playback().steps ?? [])
+const stepCount = async (page: Page): Promise<number> => (await steps(page)).length
+
+/** Opens `long.zarr` (12 times, 10 s apart) at time index `time`, its 2D slice. */
+async function openLong(page: Page, time: number, vars = ''): Promise<void> {
+  const drawn = (vars ? vars.split(',') : ['ged'])
+    .map((name) => `${name === 'mri' ? 'imaging' : 'field'}:${name}@${String(time)}`)
+    .join(' ')
+  await open(page, `&time=${String(10 * time)}${vars ? `&vars=${vars}` : ''}`, drawn, 'long.zarr')
+}
+
+/** Every chunk of `long.zarr`'s fields 3 s on its way: a few bricks a second. */
+async function slowStore(page: Page): Promise<void> {
+  await page.route(/long\.zarr\/fields\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 3000))
+    await route.continue()
+  })
+}
+
+test('playback_advances_the_time', async ({ page }) => {
+  await open(page, '&time=0&view=3d&mode=volume', 'field:ged@0')
+  await play(page).click()
+  await expect.poll(() => shownTime(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
+})
+
+test('a_fresh_view_opens_where_its_first_image_shows_the_most', async ({ page }) => {
+  // no time in the URL: the dose's largest values, at 120 s, not its first time's zeros
+  await open(page, '', 'field:ged@2', 'dose.zarr')
+  await expect(timeSlider(page)).toHaveValue('2')
+  await expect(page.locator('.time-now')).toHaveText('120 s')
+  // a time the URL names is kept, the first one too
+  await open(page, '&time=0', 'field:ged@0', 'dose.zarr')
+  await expect(timeSlider(page)).toHaveValue('0')
+})
+
+test('a_store_opened_later_opens_where_its_image_shows_the_most', async ({ page }) => {
+  await page.goto('/?budget=64')
+  await page.getByLabel('Result URL').fill(`${server.url}dose.zarr`)
+  await page.getByRole('button', { name: 'Open', exact: true }).click()
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await settled(page, 'field:ged@2')
+  await expect(timeSlider(page)).toHaveValue('2')
+})
+
+test('playback_loops_to_the_first_time', async ({ page }) => {
+  await openLong(page, 9)
+  const loop = page.getByRole('button', { name: 'Loop' })
+  // looping, as an FEM result plays
+  await expect(loop).toHaveAttribute('aria-pressed', 'true')
+  await speed(page).selectOption('10')
+  await play(page).click()
+  // past the last time (11) to the first, and on
+  await expect
+    .poll(async () => (await steps(page)).map((s) => s.time).join(','), { timeout: 20_000 })
+    .toContain('10,11,0,1')
+  // without the loop it stops at the last time; Play there starts at the first again
+  await loop.click()
+  await expect(loop).toHaveAttribute('aria-pressed', 'false')
+  await expect(play(page)).toBeVisible({ timeout: 20_000 })
+  expect(await page.evaluate(() => window.voxelEngine?.playback().playing)).toBe(false)
+  await expect(timeSlider(page)).toHaveValue('11')
+  await play(page).click()
+  await expect.poll(async () => (await steps(page)).at(-1)?.time, { timeout: 20_000 }).toBe(0)
+})
+
+test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
+  await openLong(page, 0)
+  // 2 a second at first, as an FEM result plays
+  await expect(speed(page)).toHaveValue('2')
+  await expect(speed(page).locator('option')).toHaveText(['0.5/s', '1/s', '2/s', '5/s', '10/s'])
+  await speed(page).selectOption('5')
+  expect(await page.evaluate(() => window.voxelEngine?.playback().speed)).toBe(5)
+  await play(page).click()
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(7)
+  const taken = await steps(page)
+  expect(taken.slice(0, 7).map((s) => s.time)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  // on the beat: the six intervals' mean within 5 % of 200 ms, each within 20 % (a slow frame
+  // of SwiftShader shifts a step, not the beat)
+  const intervals = taken.slice(1, 7).map((s, k) => s.at - (taken[k]?.at ?? 0))
+  const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length
+  expect(Math.abs(mean - 200), `${intervals.join(', ')} ms`).toBeLessThan(10)
+  for (const ms of intervals)
+    expect(Math.abs(ms - 200), `${intervals.join(', ')} ms`).toBeLessThan(40)
+  // each step's time had arrived when it was drawn, and no note: the store keeps 5/s
+  expect(
+    await page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Time"]')
+      return window.voxelEngine?.readyAt(Number(slider?.value))
+    }),
+  ).toBe(true)
+  await expect(playNote(page)).toHaveText('')
+})
+
+test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page }) => {
+  // every chunk 3 s on its way: a few bricks a second, too few for 10 times a second of two
+  // images even at their coarsest
+  await slowStore(page)
+  await openLong(page, 0, 'ged,mri')
+  await speed(page).selectOption('10')
+  await play(page).click()
+  // waiting first, then the rate of the last steps
+  await expect(playNote(page)).toContainText('The store cannot keep 10/s', { timeout: 20_000 })
+  await expect.poll(() => stepCount(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(5)
+  await expect(playNote(page)).toContainText('The store cannot keep 10/s: playing at')
+  const taken = await steps(page)
+  const gaps = taken.slice(1).map((s, k) => s.at - (taken[k]?.at ?? 0))
+  // slower than the speed's 100 ms, yet every step's time there when it was drawn
+  expect(gaps.reduce((a, b) => a + b, 0) / gaps.length).toBeGreaterThan(110)
+  expect(
+    await page.evaluate(() => {
+      const steps = window.voxelEngine?.playback().steps ?? []
+      return window.voxelEngine?.readyAt(steps.at(-1)?.time ?? -1)
+    }),
+  ).toBe(true)
+  await pause(page).click()
+  await expect(playNote(page)).toHaveText('')
+})
+
+/** Watches the playback note in the page each frame: every text it shows, until `notesSeen`. */
+async function watchNote(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = []
+    const w = window as unknown as { notesSeen: string[]; stopNotes: boolean }
+    w.notesSeen = seen
+    w.stopNotes = false
+    const look = () => {
+      const note = window.voxelEngine?.playback().note ?? ''
+      if (note && !seen.includes(note)) seen.push(note)
+      if (!w.stopNotes) requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+}
+
+async function notesSeen(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as { notesSeen: string[]; stopNotes: boolean }
+    w.stopNotes = true
+    return w.notesSeen
+  })
+}
+
+test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
+  await openLong(page, 0)
+  await watchNote(page)
+  await play(page).click()
+  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(2)
+  // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
+  const hide = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      Object.defineProperty(document, 'visibilityState', {
+        value: hidden ? 'hidden' : 'visible',
+        configurable: true,
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+  await hide(true)
+  const before = await stepCount(page)
+  await page.waitForTimeout(3000)
+  expect(await stepCount(page)).toBe(before)
+  await hide(false)
+  // on the beat again from the return, with no word of a slow store
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(before + 5)
+  expect(await notesSeen(page)).toEqual([])
+})
+
+test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
+  await openLong(page, 0)
+  await watchNote(page)
+  await play(page).click()
+  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(1)
+  const box = await timeSlider(page).boundingBox()
+  if (!box) throw new Error('no time slider')
+  // held for 2 s on the middle of the times
+  await page.mouse.move(box.x + 4, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 })
+  const held = await shownTime(page)
+  const before = await stepCount(page)
+  await page.waitForTimeout(2000)
+  expect(await stepCount(page)).toBe(before)
+  expect(await shownTime(page)).toBe(held)
+  await page.mouse.up()
+  // played on from where it was let go, with no word of a slow store
+  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(before + 3)
+  expect((await steps(page)).at(before)?.time).toBe(held + 1)
+  expect(await notesSeen(page)).toEqual([])
+})
+
+test('the_playback_note_moves_nothing', async ({ page }) => {
+  // the note over the panels, of no room of its own
+  await page.setViewportSize({ width: 1024, height: 700 })
+  await slowStore(page)
+  await openLong(page, 0)
+  await speed(page).selectOption('10')
+  const note = playNote(page)
+  await expect(note).toHaveCount(1)
+  await expect(note).toHaveText('')
+  const layout = () =>
+    page.evaluate(() => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const size = (e: Element | null | undefined) => {
+        const r = e?.getBoundingClientRect()
+        return [r?.x, r?.y, r?.width, r?.height]
+      }
+      return {
+        bar: size(root?.querySelector('.time-bar')),
+        canvases: [...(root?.querySelectorAll('canvas') ?? [])].map(size),
+      }
+    })
+  const still = await layout()
+  await play(page).click()
+  await expect(note).toContainText('The store cannot keep 10/s', { timeout: 20_000 })
+  expect(await layout()).toEqual(still)
+})
+
+test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ page }) => {
+  // the volumes of two images in the 3D view (the flow and the lines over them come with the
+  // Lines bar): at 3 MiB the time shown takes most of the atlas, the next time no longer fits
+  // beside it even at its coarsest; at 32 MiB it does
+  for (const [budget, partial] of [
+    ['32', false],
+    ['3', true],
+  ] as const) {
+    await page.goto(
+      `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=${budget}` +
+        '&time=0&view=3d&mode=volume&vars=ged,cells.ged',
+    )
+    await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+    await expect
+      .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.loading ?? 1), {
+        timeout: 30_000,
+      })
+      .toBe(0)
+    await play(page).click()
+    await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(4)
+    const note = await page.evaluate(() => window.voxelEngine?.playback().note ?? '')
+    // (a loaded machine may slow it, and that note is a true one: not the atlas's)
+    if (partial) expect(note).toContain('The GPU budget holds the next times only in part')
+    else expect(note).not.toContain('GPU budget')
+  }
+})
+
+test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
+  await openLong(page, 0)
+  await speed(page).selectOption('0.5')
+  expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBe(0)
+  await play(page).click()
+  // the first step 2 s away: the time shown drawn as at rest meanwhile
+  for (let k = 0; k < 5; k++) {
+    expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBe(0)
+    expect(await stepCount(page)).toBe(0)
+    await page.waitForTimeout(200)
+  }
+})
+
+test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
+  await openLong(page, 0)
+  // the new panel's image 3 s on its way
+  await page.route(/long\.zarr\/fields\/mri\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 3000))
+    await route.continue()
+  })
+  await play(page).click()
+  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(1)
+  await page.getByRole('button', { name: 'Add variable' }).click()
+  await page.getByRole('menuitem', { name: 'mri' }).click()
+  await expect(page.locator(CANVAS)).toHaveCount(2)
+  // the next time is not there for the panel just added: playback waits for it
+  const at = await shownTime(page)
+  expect(await page.evaluate((t) => window.voxelEngine?.readyAt(t + 1), at)).toBe(false)
+  const before = await stepCount(page)
+  await page.waitForTimeout(1500)
+  expect(await stepCount(page)).toBeLessThanOrEqual(before + 1)
+  // and plays on once it has arrived
+  await expect.poll(() => stepCount(page), { timeout: 30_000 }).toBeGreaterThan(before + 2)
+})
+
+test('the_time_bar_reads_as_it_shows', async ({ page }) => {
+  await openLong(page, 3)
+  // Play's state is its name alone (no pressed state beside it); the slider reads in seconds
+  await expect(play(page)).not.toHaveAttribute('aria-pressed')
+  await expect(timeSlider(page)).toHaveAttribute('aria-valuetext', '30 s')
+  await play(page).click()
+  await expect(pause(page)).not.toHaveAttribute('aria-pressed')
+})
+
+test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) => {
+  await openLong(page, 0)
+  for (let t = 1; t < 12; t++) {
+    await page.evaluate((t) => window.voxelEngine?.setTime(t), t)
+    await expect
+      .poll(() => page.evaluate((t) => window.voxelEngine?.shownAt(t), t), { timeout: 30_000 })
+      .toBe(true)
+  }
+  // the tables of the times no longer shown are dropped after about 2 s of frames
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.tables ?? 99), {
+      timeout: 30_000,
+    })
+    .toBeLessThanOrEqual(3)
 })

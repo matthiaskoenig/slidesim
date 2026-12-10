@@ -1,0 +1,203 @@
+// Playback of the shell (ResultViewer.vue), one for both kinds of store: one output time after the
+// other at the speed (output times per second) on the voxel viewer's clock (PlaybackClock,
+// voxel/ui/playback.ts), a step only once every panel can show its time (`PanelModel.ready`); after
+// the last, the first again while looping, else the end (Play there starts at the first). Where
+// the store cannot keep the speed the clock slows to what it delivers, and the note says so. It
+// holds while the user drags the time and while the page is hidden; a time the user chose, a new
+// speed and the return to the page start the beat again from there. What the kind loads ahead,
+// and at which level, is its driver's (`PlaybackDriver`): a mesh's next frames, the voxel
+// engine's plan.
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { aheadAt, PlaybackClock, timesAhead } from '../../voxel/ui/playback'
+import { formatNumber } from '../../voxel/ui/ranges'
+import { nextTime } from './playback'
+import type { PlaybackDriver } from './types'
+
+export interface PlaybackInputs {
+  /** The time index shown. */
+  t: Ref<number>
+  /** The output times written. */
+  written: Ref<number>
+  playing: Ref<boolean>
+  loop: Ref<boolean>
+  /** Output times per second. */
+  speed: Ref<number>
+  /** Whether every panel can show time index `t` now. */
+  ready(t: number): boolean
+  driver: PlaybackDriver
+  /** Calls `fn` before each frame is drawn (`now`, ms) until the returned removal. */
+  frames(fn: (now: number) => void): () => void
+  /** Whether the page is hidden, and its return (default: the document's). */
+  page?: PageShown
+}
+
+/** Whether the page is hidden, and its return. */
+export interface PageShown {
+  hidden(): boolean
+  /** Calls `fn` when the page is shown again; returns its removal. */
+  onShown(fn: () => void): () => void
+}
+
+/** The document's visibility. */
+const documentShown: PageShown = {
+  hidden: () => document.hidden,
+  onShown(fn) {
+    const listener = () => {
+      if (!document.hidden) fn()
+    }
+    document.addEventListener('visibilitychange', listener)
+    return () => {
+      document.removeEventListener('visibilitychange', listener)
+    }
+  },
+}
+
+/** A step of playback: the time index stepped to, and when (ms). */
+export interface PlaybackStep {
+  time: number
+  at: number
+}
+
+export interface Playback {
+  /** What playback has to say: slower than its speed, waiting, the next times in part. */
+  note: Readonly<Ref<string>>
+  /** The last steps, for the timing gates. */
+  steps(): PlaybackStep[]
+  /** The user holds the time slider (true) and lets it go. */
+  hold(on: boolean): void
+}
+
+/** The steps on the beat after one that waited which end the note of a waiting store. */
+const STEPS_TOLD = 4
+
+/** The steps kept for the timing gates. */
+const STEPS_LOGGED = 64
+
+/** The animation frames while they are wanted: `fn` before each, until the returned removal. */
+export function animationFrames(fn: (now: number) => void): () => void {
+  let raf = requestAnimationFrame(function frame() {
+    fn(performance.now())
+    raf = requestAnimationFrame(frame)
+  })
+  return () => {
+    cancelAnimationFrame(raf)
+  }
+}
+
+export function usePlayback(inputs: PlaybackInputs): Playback {
+  const { t, written, playing, loop, speed, driver, page = documentShown } = inputs
+  const note = ref('')
+  /** The playing clock; none while paused. */
+  let clock: PlaybackClock | undefined
+  /** Play pressed at the last time without the loop: the first time is the next. */
+  let restart = false
+  /** The time playback last stepped to (or started at): another time shown is the user's. */
+  let steppedTo = -1
+  /** The user drags the time: playback holds until they let go. */
+  let holding = false
+  /**
+   * The steps on their beat since the last that waited past it: the note of a waiting store stays
+   * until as many as tell the rate have kept the beat (a burst of steps after a wait does not).
+   */
+  let onBeat = Infinity
+  const steps: PlaybackStep[] = []
+  let offFrames: (() => void) | undefined
+
+  /** The kind's plan for the times after the one shown, as many as a second at the speed. */
+  function plan(): void {
+    const next = timesAhead(t.value, written.value, loop.value || restart, aheadAt(speed.value))
+    driver.plan(next, speed.value)
+  }
+
+  /**
+   * Playback at `now` (ms): a step to the next time where one is due and every panel can show it,
+   * the plan made again after it; at the last time without the loop it stops.
+   */
+  function tick(now: number): void {
+    const c = clock
+    if (!playing.value || !c || holding || page.hidden()) return
+    const next = nextTime(t.value, written.value, loop.value || restart)
+    if (next === undefined) {
+      playing.value = false
+      return
+    }
+    if (c.due(now) && inputs.ready(next)) {
+      onBeat = c.waiting(now) ? 0 : onBeat + 1
+      driver.show(next)
+      steppedTo = next
+      t.value = next
+      restart = false
+      c.stepped(now)
+      steps.push({ time: next, at: now })
+      if (steps.length > STEPS_LOGGED) steps.shift()
+      plan()
+    }
+    const slower = c.slower()
+    const cannot = `The store cannot keep ${formatNumber(c.speed)}/s`
+    const said =
+      driver.note() ||
+      (slower !== undefined
+        ? `${cannot}: playing at ${formatNumber(Number(slower.toPrecision(2)))}/s.`
+        : c.waiting(now) || onBeat < STEPS_TOLD
+          ? `${cannot}: waiting for the next time.`
+          : '')
+    if (said !== note.value) note.value = said
+  }
+
+  /** The beat started again from now: after a hold, a time the user chose, a new speed. */
+  function restartClock(): void {
+    if (!playing.value || !clock) return
+    clock.restart(performance.now())
+    steppedTo = t.value
+    onBeat = Infinity
+    note.value = ''
+    plan()
+  }
+
+  watch(playing, (on) => {
+    note.value = ''
+    onBeat = Infinity
+    restart = on && !loop.value && t.value + 1 >= written.value
+    steppedTo = t.value
+    clock = on ? new PlaybackClock(speed.value, performance.now()) : undefined
+    driver.start(on)
+    offFrames?.()
+    offFrames = undefined
+    if (!on) return
+    plan()
+    offFrames = inputs.frames(tick)
+  })
+  watch(speed, (s) => {
+    if (!playing.value) return
+    clock = new PlaybackClock(s, performance.now())
+    restartClock()
+  })
+  // the loop on or off: other times ahead
+  watch(loop, () => {
+    if (playing.value) plan()
+  })
+  // a time the user chose while playing (the slider's keys, a link): the beat from it on
+  watch(t, (time) => {
+    if (!playing.value || time === steppedTo) return
+    driver.show(time)
+    restartClock()
+  })
+
+  // back from a hidden page: the time it was hidden is not the store's
+  const offShown = page.onShown(restartClock)
+
+  onScopeDispose(() => {
+    offFrames?.()
+    offShown()
+  })
+
+  return {
+    note,
+    steps: () => [...steps],
+    hold(on) {
+      if (holding === on) return
+      holding = on
+      if (!on) restartClock()
+    },
+  }
+}

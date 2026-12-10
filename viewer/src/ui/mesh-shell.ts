@@ -15,7 +15,7 @@ import { corners, fitOrbit, type Orbit } from '../gpu3d/orbit'
 import { findSurface } from '../gpu3d/shared-surface'
 import { tagColour, tagNamesOf } from '../gpu/style'
 import { tetLocator } from '../slice/locate3d'
-import { box3, formatSlice } from '../slice/plane'
+import { formatSlice, type Box3 } from '../slice/plane'
 import { cutsTet, planeRule } from '../slice/slice'
 import {
   openSlide,
@@ -34,8 +34,8 @@ import { createPanel, layerOf, type Panel, type PinnedHit } from './panel'
 import { pinKey, type Pin, type Point } from './pins'
 import { pressureLinesOf } from './pressure-lines'
 import type { Scale } from './session'
-import type { ShellState } from './types'
-import { keptBox, keptPoints } from './view3d'
+import type { PanelModel, PlaybackDriver, ShellState } from './types'
+import { boxCentre, keptPoints } from './view3d'
 
 /** What the mesh part takes of the shell besides its shared state. */
 export interface MeshShellInputs {
@@ -57,10 +57,12 @@ export interface MeshShellInputs {
   fail: (error: unknown) => void
   /** A frame loaded: a failure shown before is over. */
   loaded: () => void
-  /** The panels there are: they share the bytes of the slide's tiles. */
-  panelCount: () => number
+  /** The keys of the panels there are: they share the bytes of the slide's tiles. */
+  panelKeys: () => readonly string[]
   /** The mesh's opacity: lowered once a slide is under it, which shows through. */
   opacity: Ref<number>
+  /** The 3D view of a 3D result is shown. */
+  is3d: Readonly<Ref<boolean>>
 }
 
 /** The mesh's opacity once a slide is under it: the slide shows through. */
@@ -71,33 +73,25 @@ export function useMeshShell(source: MeshSource, shared: ShellState, inputs: Mes
   const dimension = mesh.dimension
   const loader = new FrameLoader(source)
   const cellIndex = cellIndexOfTriangles(mesh.element, source.cellElement)
-  const box = dimension === 3 ? box3(mesh.vertices) : undefined
+  const box = dimension === 3 ? source.box : undefined
   const { plane, clip, side } = shared
-  const is3d = computed(() => shared.view.value === '3d' && !!plane.value)
+  const { is3d } = inputs
 
   // the default view of the 3D view: of the part of the mesh the clip keeps
-  /** The kept part of the mesh, which the default view of the 3D view fits. */
-  const kept = () =>
-    box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
   /** The boundary surface of the mesh (shared with the renderers), once found for the 3D view. */
   let surface: Surface | undefined
   /** The points of the kept part which its default view fits, of the clip they were found for. */
   let keptAt: { key: string; points: Float64Array } | undefined
   /**
-   * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
-   * geometry (`keptPoints` of the boundary surface, found again only when the clip changed since);
-   * to its box until the surface is found, which fits it again (before its first frame, which
-   * waits for the surface too).
+   * The default view at `aspect` of the kept part, of box `kept`: about the centre of its box,
+   * fitted to its geometry (`keptPoints` of the boundary surface, found again only when the clip
+   * changed since); to its box until the surface is found, which fits it again (before its first
+   * frame, which waits for the surface too).
    */
-  function defaultView(aspect: number): Orbit {
+  function defaultView(kept: Box3, aspect: number): Orbit {
     const at = plane.value
-    const b = kept() ?? box ?? { min: [0, 0, 0], max: [0, 0, 0] }
-    const centre: Orbit['target'] = [
-      (b.min[0] + b.max[0]) / 2,
-      (b.min[1] + b.max[1]) / 2,
-      (b.min[2] + b.max[2]) / 2,
-    ]
-    if (!at || !surface) return fitOrbit(centre, corners(b).flat(), aspect)
+    const centre = boxCentre(kept)
+    if (!at || !surface) return fitOrbit(centre, corners(kept).flat(), aspect)
     const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
     if (keptAt?.key !== key) {
       const { segments } = surface.edges
@@ -200,7 +194,7 @@ export function useMeshShell(source: MeshSource, shared: ShellState, inputs: Mes
   /** The loading of the slide's tiles, by panel. */
   const slideStates = ref<Record<string, SlideState>>({})
   /** The panels share the bytes of the tiles on the GPU: each shows its part of the room. */
-  const slideCache = computed(() => SLIDE_CACHE_BYTES / Math.max(inputs.panelCount(), 1))
+  const slideCache = computed(() => SLIDE_CACHE_BYTES / Math.max(inputs.panelKeys().length, 1))
   let slideRequest = 0
   watch(
     inputs.slide,
@@ -238,7 +232,13 @@ export function useMeshShell(source: MeshSource, shared: ShellState, inputs: Mes
   function onSlide(key: string, state: SlideState): void {
     slideStates.value = { ...slideStates.value, [key]: state }
   }
-  const slideStateList = computed(() => Object.values(slideStates.value))
+  /** The loading of the slide's tiles of the panels there are. */
+  const slideStateList = computed(() =>
+    inputs.panelKeys().flatMap((key) => {
+      const state = slideStates.value[key]
+      return state ? [state] : []
+    }),
+  )
   /** What a slide resampled onto the result's frame is, beside its name; none for its own slide. */
   const slideNote = computed(() =>
     slideSource.value ? registeredNote(slideSource.value) : undefined,
@@ -350,3 +350,20 @@ export function useMeshShell(source: MeshSource, shared: ShellState, inputs: Mes
 }
 
 export type MeshShell = ReturnType<typeof useMeshShell>
+
+/**
+ * How the panels of a result on a mesh play: each loads the frames of the next two times ahead,
+ * given up when playback stops; nothing to say.
+ */
+export function meshPlayback(panels: () => readonly PanelModel[]): PlaybackDriver {
+  return {
+    start() {
+      for (const p of panels()) p.stopAhead()
+    },
+    plan(next) {
+      for (const p of panels()) p.prefetch(next.slice(0, 2))
+    },
+    show: () => undefined,
+    note: () => '',
+  }
+}

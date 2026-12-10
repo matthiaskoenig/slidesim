@@ -82,13 +82,14 @@ function resize(): void {
   if (is3d() && w > 0 && h > 0) props.orbit?.resize(w / h, self)
 }
 
-/** Tells `drawn` once the engine shows the view whole, and each time that changes. */
+/**
+ * Tells `drawn` once the engine shows the view whole, and each time that changes: after every
+ * frame, the engine asked only when there is something new to tell.
+ */
 function report(): void {
-  const e = props.voxel.engine.value
-  if (!e?.shows(props.id, view.value)) return
   const range = `${String(props.range[0])},${String(props.range[1])}`
   const now = `${props.drawnKey} ${range} ${props.slice}`
-  if (now === told) return
+  if (now === told || !props.voxel.engine.value?.shows(props.id, view.value)) return
   told = now
   emit('drawn', props.drawnKey, range, props.slice)
 }

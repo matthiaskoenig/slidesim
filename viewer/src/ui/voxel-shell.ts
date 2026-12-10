@@ -1,12 +1,14 @@
 // The voxel part of the shell (ResultViewer.vue) for a voxel store: the one voxel engine of the
 // page (voxel/render/engine.ts), made on the store's opening with an atlas of `budget` MiB, which
-// reads the bricks through the source's opened store; the frame loop, which hands the engine the panels'
-// views each animation frame (the next output time's coarse bricks loaded ahead); the samples of
-// the images' values from the coarsest bricks of the first picture (`onCoarseBrick`); and each
-// panel's view of the engine (`PanelView`) from the shell's state: the 2D slice of the slice bar
-// under the shared camera, or in the 3D view the volume or the iso-surfaces under the shared orbit,
-// cut by the slice's plane, with the vessel trees as tubes. The engine's test hook is
-// `window.voxelEngine`.
+// reads the bricks through the source's opened store; the frame loop, which hands the engine the
+// panels' views each animation frame (at rest the next output time's coarse bricks loaded ahead;
+// playing, the times of playback's plan at its levels); the samples of the images' values from the
+// coarsest bricks of the first picture (`onCoarseBrick`); playback's plan (`VoxelEngine.playback`:
+// the levels coarser than at rest the next times load at, how many load ahead, whether the atlas
+// holds them); and each panel's view of the engine (`PanelView`) from the shell's state: the 2D
+// slice of the slice bar under the shared camera, or in the 3D view the volume or the
+// iso-surfaces under the shared orbit, cut by the slice's plane, with the vessel trees as tubes.
+// The engine's test hook is `window.voxelEngine`.
 import { computed, onBeforeUnmount, ref, shallowRef, type Ref, type ShallowRef } from 'vue'
 import type { Vec3 } from '../gpu3d/orbit'
 import type { VoxelSource } from '../source/types'
@@ -15,11 +17,32 @@ import { gridBox, MOVING_LEVELS, VoxelEngine, type PanelView } from '../../voxel
 import { imageOf, levelBricks } from '../../voxel/store/meta'
 import { defaultExtinction, valueSample, type ValueSample } from '../../voxel/ui/ranges'
 import { errorSentence } from './notices'
-import type { PanelModel, ShellState } from './types'
-import { keptBox } from './view3d'
+import type { PlaybackStep } from './shell-playback'
+import type { PanelModel, PlaybackDriver, ShellState } from './types'
+import { keptBox, type Parsed } from './view3d'
 
 /** The atlas's budget when none is asked for, MiB. */
 export const DEFAULT_BUDGET = 256
+
+/** The atlas's budget of `budget=` (MiB): a number above 0; none the default, another said. */
+export function parseBudget(text: string | undefined): Parsed<number> {
+  if (!text) return { value: DEFAULT_BUDGET, note: '' }
+  const mib = Number(text)
+  if (Number.isFinite(mib) && mib > 0) return { value: mib, note: '' }
+  const used = String(DEFAULT_BUDGET)
+  return {
+    value: DEFAULT_BUDGET,
+    note: `The budget ${text} is not a number of MiB above 0: ${used} MiB are used.`,
+  }
+}
+
+/** What the shell's playback tells of itself, for the test hook. */
+export interface PlayedState {
+  speed: number
+  loop: boolean
+  note: string
+  steps: PlaybackStep[]
+}
 
 export interface VoxelShellOptions {
   /** The GPU atlas's budget, MiB. */
@@ -28,6 +51,8 @@ export interface VoxelShellOptions {
   panels: () => readonly PanelModel[]
   /** The levels of the iso-surfaces of panel `p` (the shell's, of its colour range). */
   iso: (p: PanelModel) => number[]
+  /** The shell's playback, as the test hook tells it. */
+  played: () => PlayedState
 }
 
 /** The voxel shell: the engine, the panels' views and canvases, what goes wrong. */
@@ -36,8 +61,17 @@ export interface VoxelShell {
   engine: ShallowRef<VoxelEngine | undefined>
   /** The engine's id of panel `p`'s canvas: the same for the panel's life. */
   idOf(p: PanelModel): number
-  /** Panel `p`'s view at the time shown (or `time`), `coarser` levels coarser than at rest. */
-  viewOf(p: PanelModel, time?: number, coarser?: number): PanelView
+  /**
+   * Panel `p`'s view at the time shown (or `time`), `level` levels coarser than at rest (by
+   * default those it is drawn or loaded at: while playing, playback's).
+   */
+  viewOf(p: PanelModel, time?: number, level?: number): PanelView
+  /** Whether the bricks panel `p` wants of time `t` have arrived, at the level it plays at. */
+  ready(p: PanelModel, t: number): boolean
+  /** Playback's plan: the levels and the times ahead the engine loads while playing. */
+  driver: PlaybackDriver
+  /** Calls `fn` before every frame (`now`, ms); returns its removal. */
+  beforeFrame(fn: (now: number) => void): () => void
   /** The canvas of panel `id` joins the frames, and leaves them. */
   attach(id: number, canvas: HTMLCanvasElement): void
   detach(id: number): void
@@ -63,7 +97,8 @@ export interface VoxelEngineHook {
   shownAt(t: number): boolean
   /** Every brick the panels want of time `t` has arrived. */
   readyAt(t: number): boolean
-  playback(): { playing: boolean; coarser: number; ahead: number; note: string }
+  /** Playback: whether it plays, its speed and loop, the level drawn, the times ahead, its note. */
+  playback(): PlayedState & { playing: boolean; coarser: number; ahead: number }
   /** Panel `i`'s bricks the atlas left out. */
   cutOf(i: number): number
   drawnLog(i: number): boolean | undefined
@@ -123,8 +158,13 @@ export function useVoxelShell(
     const level = imageOf(source.meta, k.image)?.levels[k.level]
     if (!level) return
     let got = gathering.get(k.image)
+    // a brick of the time shown starts the sample again at that time (the time moved before the
+    // first one's bricks had all arrived); another time's brick waits
+    if (got && got.time !== k.time) {
+      if (k.time !== shared.t.value) return
+      got = undefined
+    }
     if (!got) gathering.set(k.image, (got = { time: k.time, bricks: new Set(), values: [] }))
-    if (got.time !== k.time) return
     const id = `${String(k.x)},${String(k.y)},${String(k.z)}`
     if (got.bricks.has(id)) return
     got.bricks.add(id)
@@ -138,7 +178,24 @@ export function useVoxelShell(
   }
   const sample = (key: string) => samples.value.get(source.imageOf(key))
 
-  function viewOf(p: PanelModel, time = shared.t.value, coarser = 0): PanelView {
+  // playback's plan: the levels coarser than at rest the time shown is drawn at and the next times
+  // load at (each time queued no finer than it was queued at: a time loaded at one level is not
+  // waited for at a finer one), the times loaded ahead, and whether the atlas holds them
+  /** The levels coarser than at rest the time shown is drawn at while playing. */
+  const shownCoarser = ref(0)
+  let coarser = 0
+  const queued = new Map<number, number>()
+  let ahead: number[] = []
+  let fits = true
+  /** The time last stepped to is held in the atlas only in part. */
+  let partial = false
+  /** The levels coarser than at rest of time `time`: drawn, or loaded ahead while playing. */
+  function levelAt(time: number): number {
+    if (!shared.playing.value) return 0
+    return time === shared.t.value ? shownCoarser.value : (queued.get(time) ?? coarser)
+  }
+
+  function viewOf(p: PanelModel, time = shared.t.value, level = levelAt(time)): PanelView {
     const image = source.imageOf(p.key)
     const plane = shared.plane.value
     const is3d = shared.view.value === '3d' && plane !== undefined
@@ -164,20 +221,73 @@ export function useVoxelShell(
       ...(kept ? { clip: { min: kept.min, max: kept.max } } : {}),
       // the vessel trees as tubes coloured by their lumen, until the Lines bar chooses
       ...(is3d && source.caps.vessels ? { vessels: { style: 'tubes', colour: 'lumen' } } : {}),
-      ...(coarser > 0 ? { coarser } : {}),
+      ...(level > 0 ? { coarser: level } : {}),
     }
   }
 
-  /** The panels whose canvases are attached, by their ids, at `time`, `coarser` levels coarser. */
-  function viewsAt(time: number, coarser = 0): Map<number, PanelView> {
+  /** The panels whose canvases are attached, by their ids, at `time`, `level` levels coarser. */
+  function viewsAt(time: number, level = levelAt(time)): Map<number, PanelView> {
     const views = new Map<number, PanelView>()
     for (const p of options.panels()) {
       const id = idOf(p)
-      if (attached.has(id)) views.set(id, viewOf(p, time, coarser))
+      if (attached.has(id)) views.set(id, viewOf(p, time, level))
     }
     return views
   }
 
+  /** A panel not attached yet has nothing drawn: not ready. */
+  function ready(p: PanelModel, time: number): boolean {
+    const id = idOf(p)
+    const e = engine.value
+    return e !== undefined && attached.has(id) && e.ready(new Map([[id, viewOf(p, time)]]))
+  }
+
+  const driver: PlaybackDriver = {
+    start() {
+      // the time shown stays as it is drawn until the first step
+      shownCoarser.value = 0
+      coarser = 0
+      queued.clear()
+      ahead = []
+      fits = true
+      partial = false
+    },
+    plan(next, speed) {
+      const e = engine.value
+      // no engine yet: the next time at rest's level, planned at the first step
+      if (!e) {
+        ahead = next.slice(0, 1)
+        return
+      }
+      const t = shared.t.value
+      const p = e.playback(
+        viewsAt(t),
+        next.map((n) => viewsAt(n, 0)),
+        speed,
+        coarser,
+        next.length,
+      )
+      coarser = p.coarser
+      fits = p.fits
+      ahead = next.slice(0, p.ahead)
+      // a time queued keeps its level unless the plan's is coarser (its bricks are a part of those)
+      const kept = new Set(ahead)
+      for (const n of [...queued.keys()]) if (!kept.has(n)) queued.delete(n)
+      for (const n of ahead) queued.set(n, Math.max(queued.get(n) ?? coarser, coarser))
+    },
+    show(time) {
+      const level = queued.get(time) ?? coarser
+      const e = engine.value
+      partial = e !== undefined && e.cut(viewsAt(time, level)) > 0
+      shownCoarser.value = level
+    },
+    note: () =>
+      partial || !fits
+        ? 'The GPU budget holds the next times only in part: open with a larger budget (MiB).'
+        : '',
+  }
+
+  const beforeListeners = new Set<(now: number) => void>()
   const frameListeners = new Set<() => void>()
   let raf = 0
   function frame(): void {
@@ -194,11 +304,20 @@ export function useVoxelShell(
     raf = requestAnimationFrame(frame)
   }
   function drawFrame(e: VoxelEngine): void {
+    // playback steps first: the frame draws the time it stepped to
+    const now = performance.now()
+    for (const fn of [...beforeListeners]) fn(now)
     const t = shared.t.value
+    const playing = shared.playing.value
     const views = viewsAt(t)
-    // the next time's coarse bricks, loaded after those of the time shown
-    const next = t + 1 < source.written() ? [viewsAt(t + 1, MOVING_LEVELS)] : []
-    e.frame(views, next, { playing: shared.playing.value })
+    // playing: the plan's times ahead at their levels; at rest the next time's coarse bricks,
+    // loaded after those of the time shown
+    const next = playing
+      ? ahead.map((n) => viewsAt(n))
+      : t + 1 < source.written()
+        ? [viewsAt(t + 1, MOVING_LEVELS)]
+        : []
+    e.frame(views, next, { playing })
     for (const fn of [...frameListeners]) fn()
     const s = e.stats()
     const failed =
@@ -227,8 +346,13 @@ export function useVoxelShell(
       options
         .panels()
         .every((p) => (engine.value?.residentAt(p.store, source.imageOf(p.key), t) ?? 0) > 0),
-    readyAt: (t) => engine.value?.ready(viewsAt(t)) ?? false,
-    playback: () => ({ playing: shared.playing.value, coarser: 0, ahead: 1, note: '' }),
+    readyAt: (t) => options.panels().every((p) => ready(p, t)),
+    playback: () => ({
+      ...options.played(),
+      playing: shared.playing.value,
+      coarser: levelAt(shared.t.value),
+      ahead: ahead.length,
+    }),
     cutOf(i) {
       const p = options.panels()[i]
       const e = engine.value
@@ -288,6 +412,7 @@ export function useVoxelShell(
     offCamera()
     offOrbit?.()
     frameListeners.clear()
+    beforeListeners.clear()
     if (window.voxelEngine === hook) delete window.voxelEngine
     engine.value?.destroy()
     engine.value = undefined
@@ -297,6 +422,12 @@ export function useVoxelShell(
     engine,
     idOf,
     viewOf,
+    ready,
+    driver,
+    beforeFrame(fn) {
+      beforeListeners.add(fn)
+      return () => beforeListeners.delete(fn)
+    },
     attach(id, canvas) {
       engine.value?.attach(id, canvas)
       attached.add(id)

@@ -13,7 +13,9 @@ import {
   type Vessels,
 } from './types'
 
-/** The variables: the fields, the cell values, the steady pressure of a perfusion, the properties. */
+/**
+ * The variables: the fields, the cell values, the steady pressure of a perfusion, the properties.
+ */
 export function meshLayers(
   meta: ResultMeta,
   flow: Flow | undefined,
