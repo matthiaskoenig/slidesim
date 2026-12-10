@@ -1,7 +1,9 @@
 // The voxel viewer's playback clock: steps at the speed's interval (output times per second) on a
 // fixed beat, a step only taken once the next time has something to draw (the viewer asks before
-// each step); a step that waited starts the beat again from itself, so the clock slows to what
-// the store delivers instead of catching up in a burst, and says by how much.
+// each step); a step that waited for its time starts the beat again from itself, so the clock
+// slows to what the store delivers instead of catching up in a burst, and says by how much. A step
+// only a slow frame made late (its time was there; the frames come too far apart to be on the
+// beat) keeps the beat, unless it is a whole interval late.
 
 /** The most output times loaded ahead of the playhead. */
 export const MOST_AHEAD = 8
@@ -64,15 +66,19 @@ export class PlaybackClock {
   }
 
   /**
-   * A step taken at `now` (ms): the next one due on the beat, or an interval after `now` where this
-   * one was late (it waited for its time's bricks).
+   * A step taken at `now` (ms), `waited`: a frame found it due before its time had arrived. The
+   * next one is due on the beat, or an interval after `now` where this one waited past the late
+   * margin for its time's bricks, or came a whole interval late (no burst to catch up). Returns
+   * whether it waited past the margin: the store was late, not the frame.
    */
-  stepped(now: number): void {
+  stepped(now: number, waited: boolean): boolean {
     this.#intervals.push(now - this.#last)
     if (this.#intervals.length > STEPS_KEPT) this.#intervals.shift()
     this.#last = now
-    const late = now - this.#due > LATE * this.interval
-    this.#due = late ? now + this.interval : this.#due + this.interval
+    const behind = now - this.#due
+    const store = waited && behind > LATE * this.interval
+    this.#due = store || behind > this.interval ? now + this.interval : this.#due + this.interval
+    return store
   }
 
   /** The beat started again at `now` (ms), the steps before forgotten: after a hold or a jump. */

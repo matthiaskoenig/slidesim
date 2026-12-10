@@ -98,6 +98,8 @@ let restart = false
 let steppedTo = -1
 /** The user drags the time: playback holds until they let go. */
 let scrubbing = false
+/** A frame found the next step due before its time had arrived (the clock's `stepped`). */
+let waited = false
 /**
  * What playback has to say: that it runs slower than its speed (the rate of the last steps), that
  * it waits, or that the atlas holds the next times only in part; changed only when that changes.
@@ -571,10 +573,13 @@ function play(e: VoxelEngine, c: PlaybackClock, now: number, count: number): voi
       state.time = next
       shownCoarser = level
       restart = false
-      c.stepped(now)
+      c.stepped(now, waited)
+      waited = false
       steps.push({ time: next, at: now })
       if (steps.length > STEPS_LOGGED) steps.shift()
       plan(e)
+    } else {
+      waited = true
     }
   }
   const slower = c.slower()
@@ -615,6 +620,7 @@ function restartClock(): void {
   if (!playing.value || !clock || !e) return
   clock.restart(performance.now())
   steppedTo = state.time
+  waited = false
   playNote.value = ''
   plan(e)
 }
@@ -622,6 +628,7 @@ function restartClock(): void {
 watch(playing, (on) => {
   const e = engine.value
   playNote.value = ''
+  waited = false
   restart = on && !loop.value && state.time + 1 >= times.value.length
   coarser = 0
   // the time shown stays as it is drawn until the first step

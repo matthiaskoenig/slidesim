@@ -823,10 +823,29 @@ async function notesSeen(page: Page): Promise<string[]> {
 const stepCount = (page: Page) =>
   page.evaluate(() => window.voxelViewer?.playback().steps.length ?? 0)
 
+/**
+ * Every frame of the page made `ms` slower, as on SwiftShader with one CPU (CI): a step comes on
+ * the first frame past its beat, late by up to a frame, its time there all along.
+ */
+async function slowFrames(page: Page, ms: number): Promise<void> {
+  await page.evaluate((ms) => {
+    const slow = () => {
+      const until = performance.now() + ms
+      while (performance.now() < until) {
+        // the frame's work
+      }
+      requestAnimationFrame(slow)
+    }
+    requestAnimationFrame(slow)
+  }, ms)
+}
+
 test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 2 }))
   await settled(page)
   await watchNote(page)
+  // slow frames: no step is late for want of its time, and no word of a slow store
+  await slowFrames(page, 120)
   await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
   await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 2)
   // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
@@ -859,6 +878,8 @@ test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 2 }))
   await settled(page)
   await watchNote(page)
+  // slow frames: no step is late for want of its time, and no word of a slow store
+  await slowFrames(page, 120)
   const viewer = page.locator('slidesim-voxel-viewer')
   await viewer.locator('button[name="play"]').click()
   await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 1)

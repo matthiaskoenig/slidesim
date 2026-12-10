@@ -436,17 +436,17 @@ describe('playback', () => {
     expect(clock.due(400)).toBe(false)
     expect(clock.due(495)).toBe(true)
     // on the beat: a frame after it does not shift the next
-    for (const at of [510, 1000, 1505, 2000]) clock.stepped(at)
+    for (const at of [510, 1000, 1505, 2000]) clock.stepped(at, false)
     expect(clock.due(2490)).toBe(false)
     expect(clock.due(2495)).toBe(true)
     expect(clock.slower()).toBeUndefined()
     expect(clock.waiting(2495)).toBe(false)
     // a step waiting for its bricks: waiting past the margin, the beat from it on after
     expect(clock.waiting(2700)).toBe(true)
-    clock.stepped(3300)
+    clock.stepped(3300, true)
     expect(clock.due(3700)).toBe(false)
     expect(clock.due(3795)).toBe(true)
-    for (const at of [4300, 5100, 5900]) clock.stepped(at)
+    for (const at of [4300, 5100, 5900]) clock.stepped(at, true)
     // the last four intervals: 1300, 1000, 800, 800 ms
     expect(clock.slower()).toBeCloseTo(1000 / 975)
   })
@@ -454,13 +454,30 @@ describe('playback', () => {
   test('the_clock_started_again_forgets_a_hold', () => {
     // steps on time, then a minute hidden (or held by the user): the hold is no slow store
     const clock = new PlaybackClock(2, 0)
-    for (const at of [500, 1000, 1500, 2000]) clock.stepped(at)
+    for (const at of [500, 1000, 1500, 2000]) clock.stepped(at, false)
     clock.restart(62_000)
     expect(clock.waiting(62_100)).toBe(false)
     expect(clock.due(62_400)).toBe(false)
     expect(clock.due(62_500)).toBe(true)
-    for (const at of [62_500, 63_000, 63_500, 64_000]) clock.stepped(at)
+    for (const at of [62_500, 63_000, 63_500, 64_000]) clock.stepped(at, false)
     expect(clock.slower()).toBeUndefined()
+  })
+
+  test('a_step_a_slow_frame_made_late_keeps_the_beat', () => {
+    // frames about 100 ms apart (SwiftShader on one CPU): each step on the first frame past its
+    // beat, 80 ms late, its time there all along; no slower rate, the beat kept
+    const clock = new PlaybackClock(2, 0)
+    for (const at of [580, 1080, 1570, 2090, 2580]) {
+      expect(clock.due(at)).toBe(true)
+      clock.stepped(at, false)
+    }
+    expect(clock.due(2991)).toBe(false)
+    expect(clock.due(2992)).toBe(true)
+    expect(clock.slower()).toBeUndefined()
+    // a frame later than a whole beat: the beat from it on, no burst to catch up
+    clock.stepped(3600, false)
+    expect(clock.due(3600)).toBe(false)
+    expect(clock.due(4092)).toBe(true)
   })
 })
 
