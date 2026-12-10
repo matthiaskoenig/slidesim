@@ -52,7 +52,7 @@ use crate::partition::{ONE_CARD, one_card_slab};
 use crate::perfusion::{DevicePerfusion, VolumeSource};
 use crate::reduce::{self, LANES};
 use crate::wells::split_pressure;
-use crate::{PerfusionProblem, VoxelError};
+use crate::{Grid, PerfusionProblem, VoxelError, Wells};
 
 mod view;
 
@@ -538,8 +538,8 @@ const _: () = assert!(std::mem::size_of::<WalkArg>() as u64 == WALK_BYTES);
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct WalkBallArg {
-    /// The ball's centre, its terminal's point, from the lower corner of the bin, in voxels,
-    /// rounded to float.
+    /// The ball's centre, its well's ([`crate::wells::Well::centre_um`]), from the lower corner of
+    /// the bin, in voxels, rounded to float.
     centre: [f32; 3],
     /// The well.
     ball: u32,
@@ -609,11 +609,11 @@ fn table_balls(
         .collect()
 }
 
-/// The balls of the entries of the bins of the wells of `problem`, in their order, as the single
+/// The balls of the entries of the bins of `wells` on `grid`, in their order, as the single
 /// precision walk reads them ([`WalkBallArg`]): of the nodes' pressures `node_pa` and slots
-/// `node_slot`.
-fn walk_balls(problem: &PerfusionProblem, node_pa: &[f64], node_slot: &[u32]) -> Vec<WalkBallArg> {
-    let (grid, wells) = (&problem.grid, &problem.wells);
+/// `node_slot`, each centre the well's own ([`crate::wells::Well::centre_um`]), the point its
+/// rows and sample counts were found from.
+fn walk_balls(grid: &Grid, wells: &Wells, node_pa: &[f64], node_slot: &[u32]) -> Vec<WalkBallArg> {
     let (all, bins) = (wells.wells(), &wells.bins);
     let edge = f64::from(bins.edge);
     let [nx, ny, _] = bins.dims.map(|n| n as usize);
@@ -624,10 +624,9 @@ fn walk_balls(problem: &PerfusionProblem, node_pa: &[f64], node_slot: &[u32]) ->
             let well = &all[w as usize];
             let node = well.node as usize;
             let (hi, lo) = split_pressure(node_pa[node]);
-            let at = problem.graph.terminals[well.terminal as usize].at_um;
             balls.push(WalkBallArg {
                 centre: std::array::from_fn(|a| {
-                    let voxels = (at[a] - grid.min_um[a]) / grid.voxel_um;
+                    let voxels = (well.centre_um[a] - grid.min_um[a]) / grid.voxel_um;
                     (voxels - corner[a]) as f32
                 }),
                 ball: w,
@@ -2001,7 +2000,8 @@ impl<R: Real> Flows<R> {
                     Buffer::zeros(device, 1)?
                 };
                 let balls = if single && table.is_none() {
-                    let balls = walk_balls(problem, &node_pa, &order.node_slot);
+                    let balls =
+                        walk_balls(&problem.grid, &problem.wells, &node_pa, &order.node_slot);
                     Buffer::from_host(device, &balls)?
                 } else {
                     Buffer::zeros(device, 1)?
@@ -2267,6 +2267,42 @@ impl<R: Real> Flows<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Fractions;
+
+    #[test]
+    fn the_walk_takes_each_balls_centre_from_its_well() {
+        // Two balls of 60 um on voxels of 10 um, their wells' centres off the voxels' centres:
+        // each entry of the bins holds its well's centre in voxels from its bin's corner, the
+        // point the ball's rows and samples were found from, whatever graph the problem has.
+        let grid = Grid::new([[0.0; 3], [400.0, 300.0, 300.0]], 10.0).unwrap();
+        let tissue = Fractions::from_lumen_samples(vec![0; grid.len()]).unwrap();
+        let points = [[155.0, 150.0, 143.0], [281.5, 97.25, 200.0]];
+        let wells = Wells::of_balls(
+            &grid,
+            &tissue,
+            60.0,
+            &[(0, points[0], 1.0), (1, points[1], 2.0)],
+        );
+        let balls = walk_balls(&grid, &wells, &[0.0, 0.0], &[7, 9]);
+        assert_eq!(balls.len(), wells.bins.wells.len());
+        let edge = f64::from(wells.bins.edge);
+        let [nx, ny, _] = wells.bins.dims.map(|n| n as usize);
+        let mut at = 0;
+        for (b, range) in wells.bins.offsets.windows(2).enumerate() {
+            let corner = [b % nx, b / nx % ny, b / (nx * ny)].map(|n| n as f64 * edge);
+            for &w in &wells.bins.wells[range[0] as usize..range[1] as usize] {
+                let ball = &balls[at];
+                assert_eq!(ball.ball, w);
+                let centre = wells.wells()[w as usize].centre_um;
+                assert_eq!(centre, points[w as usize]);
+                let want: [f32; 3] =
+                    std::array::from_fn(|a| (centre[a] / grid.voxel_um - corner[a]) as f32);
+                assert_eq!(ball.centre, want, "bin {b}, ball {w}");
+                at += 1;
+            }
+        }
+        assert!(at >= 2, "both balls binned");
+    }
 
     /// The size `sweep.cu` asserts of its struct `name` (`static_assert(sizeof(name) == N`).
     fn kernel_size(name: &str) -> usize {

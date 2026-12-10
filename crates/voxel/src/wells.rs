@@ -67,6 +67,9 @@ pub struct Well {
     pub terminal: u32,
     /// The terminal's node, by its index in [`VesselGraph::nodes`].
     pub node: u32,
+    /// The ball's centre in um, the terminal's point: the walk of the bins finds the ball's
+    /// voxels from it, as the ball's rows and sample counts were found.
+    pub centre_um: [f64; 3],
     /// The conductance `G` of the terminal in um^3/(s Pa), the well's in series with the tree's
     /// terminal conductance where the study gives one.
     pub conductance: f64,
@@ -772,6 +775,7 @@ fn ball_of(
         well: Well {
             terminal: t,
             node,
+            centre_um: at_um,
             conductance,
             weight,
             total,
@@ -976,6 +980,7 @@ mod tests {
         Well {
             terminal: terminal as u32,
             node: 0,
+            centre_um: [0.0; 3],
             conductance: 1.0,
             weight: 1.0,
             total: 1.0,
