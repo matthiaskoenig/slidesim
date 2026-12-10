@@ -2838,7 +2838,7 @@ fn voxel_run_writes_fields_at_every_output_time() {
         diffusion.preconditioner,
         contracts::VoxelPreconditioner::Jacobi
     );
-    assert!(diffusion.kappa < 0.01, "{diffusion:?}");
+    assert!(diffusion.kappa < 1.0, "{diffusion:?}");
     assert!(diffusion.iterations_max <= 3, "{diffusion:?}");
     assert!(summary.phases.transport > 0.0);
 }

@@ -120,30 +120,80 @@ impl Operator {
 /// The multigrid of an [`Operator`] on the voxels of a grid ([`Multigrid::of_operator`]), the
 /// perfusion's tissue block among them ([`Multigrid::new`]).
 #[derive(Debug, Clone)]
-pub struct Multigrid {
+pub struct Multigrid<R: Real = f64> {
     /// The levels from the finest, the problem's grid, to the coarsest.
-    levels: Vec<Level>,
+    levels: Vec<Level<R>>,
 }
 
 /// One level of the multigrid.
 #[derive(Debug, Clone)]
-struct Level {
+struct Level<R: Real> {
     /// The cells along each axis.
     dims: [usize; 3],
     /// The diagonal of each cell, 0 for a cell that is no unknown.
-    diag: Vec<f64>,
+    diag: Vec<R>,
     /// The conductance between each cell and its neighbour along `+d`, 0 where either is no
     /// unknown and on the upper faces.
-    face: [Vec<f64>; 3],
+    face: [Vec<R>; 3],
     /// The iterate.
-    x: Vec<f64>,
+    x: Vec<R>,
     /// The right-hand side.
-    b: Vec<f64>,
+    b: Vec<R>,
     /// The residual, and the new values of a half sweep.
-    scratch: Vec<f64>,
+    scratch: Vec<R>,
 }
 
-impl Multigrid {
+/// The precision of a multigrid's levels and cycles: `f64`, or `f32` for single precision
+/// ([`Multigrid::to_single`]).
+pub trait Real:
+    Copy
+    + Default
+    + PartialOrd
+    + Send
+    + Sync
+    + std::fmt::Debug
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Mul<Output = Self>
+    + std::ops::Div<Output = Self>
+    + std::ops::AddAssign
+    + 'static
+{
+    /// 0.
+    const ZERO: Self;
+
+    /// `x` rounded to the precision.
+    fn of(x: f64) -> Self;
+
+    /// The value in double, exact.
+    fn wide(self) -> f64;
+}
+
+impl Real for f64 {
+    const ZERO: f64 = 0.0;
+
+    fn of(x: f64) -> f64 {
+        x
+    }
+
+    fn wide(self) -> f64 {
+        self
+    }
+}
+
+impl Real for f32 {
+    const ZERO: f32 = 0.0;
+
+    fn of(x: f64) -> f32 {
+        x as f32
+    }
+
+    fn wide(self) -> f64 {
+        f64::from(self)
+    }
+}
+
+impl Multigrid<f64> {
     /// The multigrid of the tissue block of `problem`, built on the threads of the rayon pool it
     /// is called in.
     pub fn new(problem: &PerfusionProblem) -> Multigrid {
@@ -212,12 +262,33 @@ impl Multigrid {
         Multigrid { levels }
     }
 
+    /// The multigrid in single precision: every level's coefficients rounded to `float` from the
+    /// double build, its cycles' arithmetic in `float` (the implicit diffusion's single
+    /// precision, [`crate::transport::Diffusion`], which a device repeats).
+    pub fn to_single(&self) -> Multigrid<f32> {
+        let single = |v: &[f64]| -> Vec<f32> { v.par_iter().map(|&x| x as f32).collect() };
+        Multigrid {
+            levels: (self.levels.iter())
+                .map(|l| Level {
+                    dims: l.dims,
+                    diag: single(&l.diag),
+                    face: std::array::from_fn(|d| single(&l.face[d])),
+                    x: vec![0.0; l.len()],
+                    b: vec![0.0; l.len()],
+                    scratch: vec![0.0; l.len()],
+                })
+                .collect(),
+        }
+    }
+}
+
+impl<R: Real> Multigrid<R> {
     /// One V-cycle on `A x = rhs` from the iterate `x`, both a value per voxel of the operator's
     /// grid in the order of [`crate::Grid::index`]: `A` the operator, `x` updated in place
     /// where the voxel is an unknown. Runs on the threads of the rayon pool it is called in.
     ///
     /// Panics if `rhs` or `x` is not a value per voxel.
-    pub fn vcycle(&mut self, rhs: &[f64], x: &mut [f64]) {
+    pub fn vcycle(&mut self, rhs: &[R], x: &mut [R]) {
         self.levels[0].load(rhs, x);
         Multigrid::cycle(&mut self.levels);
         x.par_chunks_mut(BLOCK)
@@ -229,7 +300,7 @@ impl Multigrid {
     /// voxel of the operator's grid.
     ///
     /// Panics if `rhs` or `x` is not a value per voxel.
-    pub fn residual(&self, rhs: &[f64], x: &[f64]) -> Vec<f64> {
+    pub fn residual(&self, rhs: &[R], x: &[R]) -> Vec<R> {
         let mut level = self.levels[0].clone();
         level.load(rhs, x);
         level.residual();
@@ -238,7 +309,7 @@ impl Multigrid {
 
     /// The V-cycle of the first of `levels` on its right-hand side from its iterate, the coarser
     /// levels below it.
-    fn cycle(levels: &mut [Level]) {
+    fn cycle(levels: &mut [Level<R>]) {
         let (level, coarser) = levels.split_first_mut().expect("a level");
         let Some(coarse) = coarser.first_mut() else {
             for half in 0..COARSEST_HALF_SWEEPS {
@@ -251,7 +322,7 @@ impl Multigrid {
         }
         level.residual();
         level.restrict(coarse);
-        coarse.x.fill(0.0);
+        coarse.x.fill(R::ZERO);
         Multigrid::cycle(coarser);
         level.prolong(&coarser[0]);
         for _ in 0..SMOOTHING_SWEEPS {
@@ -273,17 +344,17 @@ pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
     levels
 }
 
-impl Level {
+impl<R: Real> Level<R> {
     /// A level of `dims` cells, every value 0.
-    fn zero(dims: [usize; 3]) -> Level {
+    fn zero(dims: [usize; 3]) -> Level<R> {
         let n = dims.iter().product();
         Level {
             dims,
-            diag: vec![0.0; n],
-            face: std::array::from_fn(|_| vec![0.0; n]),
-            x: vec![0.0; n],
-            b: vec![0.0; n],
-            scratch: vec![0.0; n],
+            diag: vec![R::ZERO; n],
+            face: std::array::from_fn(|_| vec![R::ZERO; n]),
+            x: vec![R::ZERO; n],
+            b: vec![R::ZERO; n],
+            scratch: vec![R::ZERO; n],
         }
     }
 
@@ -300,7 +371,7 @@ impl Level {
     /// The right-hand side and the iterate from `rhs` and `x`, a value per cell.
     ///
     /// Panics if `rhs` or `x` is not a value per cell.
-    fn load(&mut self, rhs: &[f64], x: &[f64]) {
+    fn load(&mut self, rhs: &[R], x: &[R]) {
         assert_eq!(
             rhs.len(),
             self.x.len(),
@@ -318,12 +389,12 @@ impl Level {
 
     /// The sum of the conductances times the iterate of the neighbours of cell `(i, j, k)` at
     /// index `at`, in the order `-x, +x, -y, +y, -z, +z`.
-    fn off_diagonal(&self, [i, j, k]: [usize; 3], at: usize) -> f64 {
+    fn off_diagonal(&self, [i, j, k]: [usize; 3], at: usize) -> R {
         let [nx, ny, nz] = self.dims;
         let stride = [1, nx, nx * ny];
         let ijk = [i, j, k];
         let n = [nx, ny, nz];
-        let mut sum = 0.0;
+        let mut sum = R::ZERO;
         for d in 0..3 {
             if ijk[d] > 0 {
                 let below = at - stride[d];
@@ -360,7 +431,7 @@ impl Level {
                     for i in (first..nx).step_by(2) {
                         let at = i + nx * j + layer * k;
                         let diag = this.diag[at];
-                        if diag > 0.0 {
+                        if diag > R::ZERO {
                             fresh[i + nx * j] =
                                 (this.b[at] + this.off_diagonal([i, j, k], at)) / diag;
                         }
@@ -375,7 +446,7 @@ impl Level {
                 for j in 0..ny {
                     let first = (colour + j + k) % 2;
                     for i in (first..nx).step_by(2) {
-                        if diag[i + nx * j + layer * k] > 0.0 {
+                        if diag[i + nx * j + layer * k] > R::ZERO {
                             x[i + nx * j] = fresh[i + nx * j];
                         }
                     }
@@ -395,10 +466,10 @@ impl Level {
                 for i in 0..nx {
                     let at = i + nx * j + layer * k;
                     let diag = this.diag[at];
-                    r[i + nx * j] = if diag > 0.0 {
+                    r[i + nx * j] = if diag > R::ZERO {
                         this.b[at] - (diag * this.x[at] - this.off_diagonal([i, j, k], at))
                     } else {
-                        0.0
+                        R::ZERO
                     };
                 }
             }
@@ -408,11 +479,17 @@ impl Level {
 
     /// The residual in `scratch` summed over the children of each cell of `coarse` into its
     /// right-hand side, a child outside this level 0: the transpose of [`Level::prolong`].
-    fn restrict(&self, coarse: &mut Level) {
+    fn restrict(&self, coarse: &mut Level<R>) {
         let [nx, ny, nz] = self.dims;
         let [cx, cy, _] = coarse.dims;
         let layer = self.layer();
-        let r = |i: usize, row: usize| if i < nx { self.scratch[row + i] } else { 0.0 };
+        let r = |i: usize, row: usize| {
+            if i < nx {
+                self.scratch[row + i]
+            } else {
+                R::ZERO
+            }
+        };
         coarse
             .b
             .par_chunks_mut(cx * cy)
@@ -420,7 +497,7 @@ impl Level {
             .for_each(|(kc, b)| {
                 for jc in 0..cy {
                     for ic in 0..cx {
-                        let mut sum = 0.0;
+                        let mut sum = R::ZERO;
                         for c in 0..2 {
                             for bb in 0..2 {
                                 let (j, k) = (2 * jc + bb, 2 * kc + c);
@@ -437,7 +514,7 @@ impl Level {
     }
 
     /// The iterate of `coarse` added to each of its cells' children that is an unknown.
-    fn prolong(&mut self, coarse: &Level) {
+    fn prolong(&mut self, coarse: &Level<R>) {
         let [nx, ny, _] = self.dims;
         let [cx, cy, _] = coarse.dims;
         let layer = self.layer();
@@ -445,19 +522,26 @@ impl Level {
         self.x.par_chunks_mut(layer).enumerate().for_each(|(k, x)| {
             for j in 0..ny {
                 for i in 0..nx {
-                    if diag[i + nx * j + layer * k] > 0.0 {
+                    if diag[i + nx * j + layer * k] > R::ZERO {
                         x[i + nx * j] += coarse.x[i / 2 + cx * (j / 2 + cy * (k / 2))];
                     }
                 }
             }
         });
     }
+}
 
+impl Level<f64> {
     /// The next coarser level, its faces' conductances half the sum of the fine faces on each
     /// (up to 4), and its diagonal terms outside the faces: the held faces `held` (to held
     /// voxels) as the sum of the children's times `held_scale`, the volume terms `well` (empty
     /// for none) as their sum.
-    fn coarsen(&self, held: &[f64], held_scale: f64, well: &[f64]) -> (Level, Vec<f64>, Vec<f64>) {
+    fn coarsen(
+        &self,
+        held: &[f64],
+        held_scale: f64,
+        well: &[f64],
+    ) -> (Level<f64>, Vec<f64>, Vec<f64>) {
         let [nx, ny, nz] = self.dims;
         let cdims = self.dims.map(|n| n.div_ceil(2));
         let [cx, cy, _] = cdims;

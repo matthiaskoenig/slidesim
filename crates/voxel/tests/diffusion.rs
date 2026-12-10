@@ -230,8 +230,8 @@ fn a_field_without_diffusion_skips_the_solve() {
 
 #[test]
 fn a_tiny_kappa_converges_by_jacobi_in_3_iterations() {
-    // Set 10 beads at 1000 um, the shipped step, the bolus for 60 s: kappa about 1e-5, Jacobi,
-    // at most 3 iterations a step, the balance closed.
+    // Set 10 beads at 1000 um, the shipped step, the bolus for 60 s: kappa 4.5e-4, Jacobi, at
+    // most 3 iterations a step, the balance closed.
     let case = *(Case::ALL.iter())
         .find(|c| c.mode == "beads" && c.voxel_um == 1000.0 && c.bolus)
         .unwrap();
@@ -248,6 +248,38 @@ fn a_tiny_kappa_converges_by_jacobi_in_3_iterations() {
     assert!(tally.max_iterations <= 3, "{tally:?}");
     let residual = balance(&transport, start.tissue + start.lumen);
     assert!(residual.abs() <= 1e-13, "{residual:e}");
+}
+
+#[test]
+fn the_single_diffusion_runs_in_float_near_the_double() {
+    // The pulse at kappa 1680 and at 1.68, one step in each precision: the single path's values
+    // are floats, at least 0, within 1e-5 of the pulse of the double's at 1.68 and 1e-4 at 1680,
+    // where float values hold the solution only to about `eps_f kappa` (measured 6.4e-5); its
+    // solve stops on the recurrence's residual at 1e-6.
+    for (dt, within) in [(10.0, 1e-4), (0.01, 1e-5)] {
+        let (_, plan, u) = pulse(dt);
+        let run = |precision| {
+            let mut diffusion = on_one_thread(|| Diffusion::new(&plan, dt, precision))
+                .unwrap()
+                .unwrap();
+            let mut next = u.clone();
+            let stats = on_one_thread(|| diffusion.step(&mut next, &[], &mut no_totals())).unwrap();
+            (next, stats)
+        };
+        let (double, _) = run(Precision::Double);
+        let (single, stats) = run(Precision::Single);
+        eprintln!("the pulse at {dt} s in single: {stats:?}");
+        assert!(
+            stats.residual <= voxel::transport::DIFFUSION_RTOL_SINGLE,
+            "{stats:?}"
+        );
+        assert!(single.iter().all(|&x| x >= 0.0 && x == x as f32 as f64));
+        let worst = (single.iter().zip(&double))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!("the pulse at {dt} s: single within {worst:e} of double");
+        assert!(worst <= within, "{dt} s: {worst:e}");
+    }
 }
 
 /// The values of the channel of [`source_channel`] (40 voxels of 100 um, an in-flow of 1e4
@@ -334,5 +366,86 @@ fn the_diffusion_is_bitwise_alike_on_one_and_four_threads() {
             one == four,
             "{what}: the bits differ on one and four threads"
         );
+    }
+}
+
+/// The milliseconds and iterations of one step of `diffusion` from the values `u`, the least of
+/// five runs, or what kept it from converging.
+fn timed(diffusion: &mut Diffusion, u: &[f64], end: &[f64]) -> String {
+    let mut best = f64::INFINITY;
+    let mut iterations = 0;
+    for _ in 0..5 {
+        let mut next = u.to_vec();
+        let mut totals = BoundaryTotals {
+            inflow: vec![0.0; end.len()],
+            outflow: vec![0.0; end.len()],
+            continuity: 0.0,
+        };
+        let start = std::time::Instant::now();
+        match diffusion.step(&mut next, end, &mut totals) {
+            Ok(stats) => iterations = stats.iterations,
+            Err(e) => return format!("{e}"),
+        }
+        best = best.min(start.elapsed().as_secs_f64() * 1e3);
+    }
+    format!("{best:.2} ({iterations})")
+}
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone, on a release build"]
+fn measure_the_preconditioners_cost_by_kappa() {
+    // One diffusion step's cost with Jacobi and with the V-cycle, by the diffusion number: set 10
+    // trees at 400 um after 20 s of the bolus (the front entering the tissue) at steps that give
+    // the kappas of the vessel sets (set 1000 at 100 um 0.045 and set 10 at 200 um 0.011 at the
+    // shipped step, kappa scaling with dt / h^2), and the SPT pulse of 32^3 voxels of 5 um (the
+    // lobule's kappa 1680 at 10 s); in double and in single, on 4 threads.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let case = *(Case::ALL.iter())
+        .find(|c| c.mode == "trees" && c.voxel_um == 400.0 && c.bolus)
+        .unwrap();
+    let (problem, flow, field) = common::transport::set_10_flow_at("trees", 400.0);
+    let options = case.options();
+    let plan = pool.install(|| plan_at(&problem, &flow, &field, &options, DEFAULT_DT));
+    let mut transport = Transport::new(plan.clone(), 4).unwrap();
+    transport.advance(20.0).unwrap();
+    let u = transport.state().unwrap();
+    let end: Vec<f64> = plan
+        .boundaries()
+        .iter()
+        .map(|b| b.inflow.at(20.0))
+        .collect();
+    let (_, pulse_plan, pulse_u) = pulse(10.0);
+    let mut cases: Vec<(String, TransportPlan, Vec<f64>, Vec<f64>, f64)> = Vec::new();
+    for dt in [0.25, 1.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0] {
+        cases.push((
+            format!("set 10 at 400 um, {dt} s"),
+            plan.clone(),
+            u.clone(),
+            end.clone(),
+            dt,
+        ));
+    }
+    for dt in [0.01, 0.1, 1.0, 10.0] {
+        let name = format!("pulse at 5 um, {dt} s");
+        cases.push((name, pulse_plan.clone(), pulse_u.clone(), Vec::new(), dt));
+    }
+    eprintln!("| case | precision | kappa | Jacobi ms (its.) | V-cycle ms (its.) |");
+    for (name, plan, u, end, dt) in &cases {
+        for precision in [Precision::Double, Precision::Single] {
+            let build = |p| {
+                pool.install(|| Diffusion::with_preconditioner(plan, *dt, precision, p))
+                    .unwrap()
+                    .unwrap()
+            };
+            let (mut jacobi, mut vcycle) =
+                (build(Preconditioner::Jacobi), build(Preconditioner::VCycle));
+            let kappa = jacobi.kappa();
+            let j = pool.install(|| timed(&mut jacobi, u, end));
+            let v = pool.install(|| timed(&mut vcycle, u, end));
+            eprintln!("| {name} | {precision:?} | {kappa:.3e} | {j} | {v} |");
+        }
     }
 }

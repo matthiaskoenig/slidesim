@@ -311,11 +311,11 @@ pub struct VoxelTransportSummary {
 pub struct VoxelDiffusionSummary {
     /// The diffusion number of the step, `dt max D / S` over the cells with a cell's blood volume
     /// `S` and the sum `D` of the diffusive conductances of its faces: how far a step spreads a
-    /// cell into its neighbours (about 1e-5 for the vessel sets at their step, hundreds in a
-    /// lobule at 5 um).
+    /// cell into its neighbours (0.045 or less for the vessel sets at their shipped step, about
+    /// 1680 in a lobule at 5 um and 10 s).
     pub kappa: f64,
     /// The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where
-    /// `kappa` is above 0.01, else the diagonal.
+    /// `kappa` is above 1, else the diagonal (the cheaper per step on either side, measured).
     pub preconditioner: VoxelPreconditioner,
     /// The most iterations of a step.
     pub iterations_max: u32,
