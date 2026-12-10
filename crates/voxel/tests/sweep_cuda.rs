@@ -1826,14 +1826,17 @@ fn gpu_sweep_timings_on_set_10() {
     // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms. SLIDESIM_TIMINGS_CASES (`beads:100`
     // or a study's `path.study.json:100`, say) runs other cases (set 10's perfusion on the CPU's
     // 32 threads below 200 um, on CUDA from 200 um; a study's on CUDA). SLIDESIM_TIMINGS_LINKS
-    // `walked` walks the well links, else they are stored.
+    // `walked` reads the well links from their compact table, `bins` walks the balls' bins for
+    // them, else they are stored.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
-    let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
-        Ok("walked") => VoxelWellLinks::Walked,
+    let way = std::env::var("SLIDESIM_TIMINGS_LINKS");
+    let links = match way.as_deref() {
+        Ok("walked" | "bins") => VoxelWellLinks::Walked,
         _ => VoxelWellLinks::Stored,
     };
+    let _bins = (way.as_deref() == Ok("bins")).then(voxel::testing::walk_the_bins);
     for (mode, voxel_um) in timing_cases() {
         let start = Instant::now();
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
