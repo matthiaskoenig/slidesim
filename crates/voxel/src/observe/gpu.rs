@@ -702,15 +702,20 @@ fn program(of: &Observation) -> Result<(String, String), VoxelError> {
     let mut c = String::from(
         "\n// The observation's constants (crates/voxel/src/observe/gpu.rs writes them).\n",
     );
-    let cells_field = (of.fields.iter()).position(|f| f.cells);
-    let (cells_porosity, in_cells) = match &of.cells {
-        Some(cells) => (cells.porosity, cells.in_cells.clone()),
-        None => (0.0, Vec::new()),
-    };
+    let cells_porosity = of.cells.as_ref().map_or(0.0, |cells| cells.porosity);
+    // Per field whether the region curves hold its amount in the cells, its first quantity, and
+    // the terms of its amount in the cells in compressed rows.
+    let (mut first, mut in_cells_start) = (vec![0i64], vec![0i64]);
+    let mut in_cells: Vec<(usize, f64)> = Vec::new();
+    for field in &of.fields {
+        let terms = field.cells.as_deref().unwrap_or_default();
+        in_cells.extend_from_slice(terms);
+        in_cells_start.push(in_cells.len() as i64);
+        let count = if field.cells.is_some() { 6 } else { 4 };
+        first.push(first.last().unwrap() + count);
+    }
     for (name, value) in [
         ("OBS_FIELDS", of.fields.len() as i64),
-        ("OBS_CELLS_FIELD", cells_field.map_or(-1, |f| f as i64)),
-        ("OBS_IN_CELLS_N", in_cells.len() as i64),
         ("OBS_REGIONS", of.regions.len() as i64),
         ("OBS_Q", of.quantities() as i64),
         ("OBS_TREES", i64::from(of.beads.is_empty())),
@@ -747,6 +752,17 @@ fn program(of: &Observation) -> Result<(String, String), VoxelError> {
         let n = phases.iter().filter(|&&q| q == p).count();
         c += &format!("constexpr int {name} = {n};\n");
     }
+    c += &array(
+        "int",
+        "OBS_FIELD_CELLS",
+        &ints(&mut of.fields.iter().map(|f| i64::from(f.cells.is_some()))),
+    );
+    c += &array("int", "OBS_FIELD_FIRST", &ints(&mut first.into_iter()));
+    c += &array(
+        "int",
+        "OBS_IN_CELLS_START",
+        &ints(&mut in_cells_start.into_iter()),
+    );
     c += &array(
         "int",
         "OBS_IN_CELLS_J",

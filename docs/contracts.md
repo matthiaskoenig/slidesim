@@ -6,7 +6,7 @@ and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` a
 `schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
 `summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
 (`schemas/result-3.schema.json`, its images' descriptions `schemas/image-info.schema.json`) and
-`voxel-summary/1` (`schemas/voxel-summary-1.schema.json`) of a run of the voxel engine (a scene of
+`voxel-summary/2` (`schemas/voxel-summary-2.schema.json`) of a run of the voxel engine (a scene of
 `mesh.format` `voxels`). slideviz writes `scene/1` and `polygons/1` against a copy of the schema,
 which its tests validate the files against. Unknown keys are errors in all of them.
 
@@ -438,12 +438,12 @@ The options of the engine, `voxel`, all optional:
 | `images` | the images of the result written at each output time and the level each is written from, `[{"images", "times", "level"}]`: `images` a list of at least one of the run's images (a field id, `mri` where `mri` is given, `ct` where `ct` is, `cells.<state>` with `cells`, the state one the cells store; absent, every image), `times` at least one output time, each one of `time.outputs`, strictly increasing (absent, every output time), `level` the finest level written (default 0, at most the coarsest level of the grid). Image `i` at output time `t` is written from the least `level` of the entries that hold both to the coarsest level; no entry holds them, it is not written at `t` (NaN, its ranges `null`). `mri` and `ct` from at most `mri.level`. Empty (default): every image at every output time from level 0 |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 | `regions` | boxes of the grid whose time courses a run reports besides the whole grid's (`all`, implicit): `[{"id", "min_um", "max_um"}]`; a voxel belongs to a region where its centre lies in `[min_um, max_um)` on every axis. The `id` is non-empty, not `all`, holds neither `/` nor `.` and is given once; `min_um < max_um` on every axis, finite, and the box holds a voxel centre of the grid. At most 1000 regions (`REGIONS_LIMIT`): on a CUDA device the box of each region and of `all` is a constant of the observation's program, 24 bytes each, within the 64 KiB of constant memory a program has beside the fields' and the agents' constants (about 100 bytes per field) |
-| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves out the r1 of its phase), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's, given to one agent of the protocol at most (two would add their terms); `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field of the blood phase `cells.species` couples, refused for every other field (a field of the bile phase included) and without `cells`; `r1` and `r2s` give each compartment of the field's phase in 1/(mM s): `blood`, `lumen` (of A, P and V) and `cells` for a field of the blood phase, `bile` and `lumen` (of B) for a field of the bile phase, each key of the other phase refused. Defaults, gadoxetate's for every agent (a study of another agent gives its own `r1.blood` and `r1.bile`): `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` gadoxetate's r1 in rat blood and `r1.bile` its r1 in rat bile, each at 37 C at `field_t`, from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2; blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T; bile: 5.6 at 1.41, 1.5 and 3 T, not measured at 4.7 T, where a field of the bile phase gives its own `r1.bile`, 4.3 at 7 T), `r1.lumen` the blood's or the bile's, and every `r2s` 0 (the model fixes T2*) |
+| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves out the r1 of its phase), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's, given to one agent of the protocol at most (two would add their terms); `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for each field of the blood phase `cells.species` couples, refused for every other field (a field of the bile phase included) and without `cells`; `r1` and `r2s` give each compartment of the field's phase in 1/(mM s): `blood`, `lumen` (of A, P and V) and `cells` for a field of the blood phase, `bile` and `lumen` (of B) for a field of the bile phase, each key of the other phase refused. Defaults, gadoxetate's for every agent (a study of another agent gives its own `r1.blood` and `r1.bile`): `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` gadoxetate's r1 in rat blood and `r1.bile` its r1 in rat bile, each at 37 C at `field_t`, from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2; blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T; bile: 5.6 at 1.41, 1.5 and 3 T, not measured at 4.7 T, where a field of the bile phase gives its own `r1.bile`, 4.3 at 7 T), `r1.lumen` the blood's or the bile's, and every `r2s` 0 (the model fixes T2*) |
 | `ct` | the CT protocol: `hu0` (the attenuation in HU of the tissue without agent) and `agents`, `[{"field", "cell_species", "k"}]` with `k` the HU per mM in the blood, the lumen and the cells, all required and finite; `field` and `cell_species` as for `mri`, the field of the blood phase (`k` holds no share in bile, so an agent of a field of the bile phase is refused) |
 
 The engine solves the steady perfusion, transports every field of the study through it together from
 time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel to the
-blood of its field, and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)): of
+fields of its species, and writes both ([result/3](#result3), [voxel-summary/2](#voxel-summary2)): of
 the study it runs the scene, the perfusion, the fields, the cells, `time.end` and `time.outputs`
 (the store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport
 is first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
@@ -468,27 +468,29 @@ coefficients are constants (no table over a map), with a diffusion coefficient >
 the cell models), an `initial` concentration >= 0 and `dirichlet` boundaries alone; a study of
 another is refused before the vessel set is read. A field of the bile phase lives in the bile alone,
 `bile.fraction` of the tissue, with no `porosity` of its own and no boundary. A `cells` section is
-checked with the study and holds one `species` link to a field of the blood phase, whose `porosity`
-is below 1 (the cells hold the rest of the tissue, `1 - porosity`, with bile `1 - porosity -
-bile.fraction`), and at most one to a field of the bile phase, whose species lives in
-`cells.volumes.bile` (required with such a link, refused without the study's `bile`), no `areas` (a
+checked with the study: the voxel engine couples any number of species per phase, each field and
+each species in one `species` link, at least one to a field of the blood phase; the fields of the
+blood phase it links share one `porosity` (the cells' blood compartment is one share of the tissue),
+below 1 (the cells hold the rest of the tissue, `1 - porosity`, with bile `1 - porosity -
+bile.fraction`); the species of a link to a field of the bile phase lives in `cells.volumes.bile`
+(required with such a link, refused without the study's `bile`), no `areas` (a
 voxel grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
 table over a map, no `replace`), a `split_step` of `2 k time.dt` for an integer k >= 1 (the cells
 run between two halves of whole transport steps), a curve step (`voxel.curve_dt`, by default the
 split step) of a whole multiple of the split step; `rtol` and `atol` are above 0. Where the cells
 run in single precision, on a CUDA device with `voxel.precision` single, `rtol` is at least 1e-4,
 which they can hold: the run checks it once it knows its device, so a study at the default `rtol` of
-1e-6 runs on the CPU, which computes in double, and is refused on a CUDA device in single. The cell
-model's coupled species sits in the blood compartment (`cells.volumes.blood`), which the run checks
-as it loads the model. The engine does not run the bile phase whole yet: after these checks a run
-refuses a link of the cells to a field of the bile phase and `voxel.regions`, `voxel.mri` or
-`voxel.ct` beside a field of the bile phase, naming what is missing; the bile's solve, the fields
-of the bile phase and the summary of the bile run. The voxel engine integrates the
-cells by Rodas3 and writes their totals (their amounts per species and the field's amount in them,
-the `totals` of [result/3](#result3)) and its species states per voxel at every output time (the
-images `cells.<state>`); the model's other outputs do not come. So `cells.solver` where it is
-`engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
-elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
+1e-6 runs on the CPU, which computes in double, and is refused on a CUDA device in single. Each
+linked species of the model sits in the compartment of its field's phase, `cells.volumes.blood` or
+`cells.volumes.bile`, which the run checks as it loads the model; each conservation law of the model
+is closed by one of its links, its first of the blood phase, else its first
+([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device alike.
+The voxel engine integrates the cells by Rodas3 and writes their totals (their amounts per species
+and each closing field's amount in them, the `totals` of [result/3](#result3)) and its species
+states per voxel at every output time (the images `cells.<state>`); the model's other outputs do not
+come. So `cells.solver` where it is `engine` and a non-empty `cells.outputs` are not run, as are
+`result.raster` and the finite elements' `solver` and `mesh` options: a run lists those its study
+names in one line on stderr.
 
 ### The bile phase
 
@@ -516,7 +518,7 @@ of the bile phase and `cells.volumes.bile`.
 A field of `phase` `bile` (`{"id": "ged_bile", "diffusion": 300, "advection": true, "phase":
 "bile"}`) lives in the bile: its share of the tissue is `fraction`, so it gives no `porosity`, and
 it takes no `boundaries` and no `voxel.inflow` table, the bile having no inflow. With cells, its
-species is linked as the blood field's is (`cells.species`, at most one link per phase) and lives in
+species is linked as a blood field's is (`cells.species`, any number of links per phase) and lives in
 the model's bile compartment, `cells.volumes.bile`. In `voxel.mri` its agent gives `r1` and `r2s` of
 the `bile` and the `lumen` (of B), `r1.bile` by default gadoxetate's r1 in rat bile at `field_t`
 (5.6 at 1.41, 1.5 and 3 T, 4.3 at 7 T; Ziemian et al. 2021, NMR Biomed 34:e4401,
@@ -554,7 +556,7 @@ field of the blood phase. `voxel.ct` takes agents of the blood phase alone.
 | `solver` | `batched` (default) or `engine` |
 | `time_unit_s` | seconds per time unit of the model (> 0) |
 | `areas` | the area tags of the mesh which hold cells (default all) |
-| `species` | the model species exchanged with fields: `{"species": <model id>, "field": <field id>}`; the voxel engine takes one link to a field of the blood phase and at most one to a field of the bile phase, the field's phase deciding the compartment the species lives in |
+| `species` | the model species exchanged with fields: `{"species": <model id>, "field": <field id>}`; the voxel engine takes any number of links per phase, at least one to a field of the blood phase, each field and each species in one link, the field's phase deciding the compartment the species lives in; the fields of the blood phase it links share one porosity |
 | `volumes` | the compartments of the model: the finite elements set per element `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters to the species of these two; a species of another compartment, such as the bile, keeps the model's default size of its compartment); `bile` (optional, the voxel engine alone, with the study's `bile`), the model's bile compartment, to `bile.fraction`, required where a species is linked to a field of the bile phase. The voxel engine gives the model its compartments in units of the voxel's volume `h^3` (blood `phi t`, cells `(1 - phi - beta) t`, bile `beta t` of the tissue fraction `t`, another compartment its default litres over the voxel's `h^3 1e-15` L), which give the concentrations of the compartments in litres because it refuses a model whose rates are not homogeneous of degree 1 in its compartments' sizes and amounts |
 | `parameters` | model parameters set per element: `id` and `value` (a coefficient, averaged over the element's tissue); `replace` sets `value` of the replacement where the element mean of `map` is above `above` |
 | `split_step` | the split step of the coupling (s, > 0, at least `time.dt`) |
@@ -1066,13 +1068,24 @@ field `<id>`, in this order (amounts in mM um^3):
 | `<id>.amount.lumen` | the amount in the lumen of the trees of the field's phase, A, P and V or B (0 with beads) |
 | `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the field's phase, the amount that entered and left through it since time 0: of the blood the tags of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), of the bile `B_root`, whose inflow is 0 and whose outflow is the excreted amount; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
-| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the field's phase, the lumen and, for the field of the cells, the cells (`<id>.amount.cells`, at time 0 too), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s), growing with the voxels and the steps |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the field's phase, the lumen and, for a field whose link closes a law of the cell model, the cells (`<id>.amount.cells`, at time 0 too) and every other linked field of the law (its amounts, inflow, outflow and continuity times the ratio of their coefficients in the law), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s, 1.4e-16 with the SPT model's two fields over 600 s), growing with the voxels and the steps; less, for a field whose linked species is in no law, the amount the cells gave it (`<id>.exchanged.cells`); none for a linked field whose link does not close its law (its closing field's counts it) |
 
-With cells, after the totals of their field `<id>`:
+With cells, after the totals of each field `<id>` whose link closes a law of the model:
 
 | Name | Meaning |
 | --- | --- |
-| `<id>.amount.cells` | the field's amount in the cells: over the tissue voxels, the states of the conservation law of the coupled species but that species, each weighted by its coefficient over the coupled species' |
+| `<id>.amount.cells` | the field's amount in the cells: over the tissue voxels, the states of the law its link closes but the linked species, each weighted by its coefficient over the closing species' |
+
+after the totals of each field `<id>` whose linked species is in no law of the model:
+
+| Name | Meaning |
+| --- | --- |
+| `<id>.exchanged.cells` | the amount the cells gave the field since time 0, below 0 where they took: each split step the change of the field's amount in each voxel over the cells' step, summed per fixed brick of the grid; the field's `<id>.residual` counts it |
+
+and after the totals of the field of the first closing link (else of the first link):
+
+| Name | Meaning |
+| --- | --- |
 | `cells.<state>.amount` | per species state the cells store, in the order of the model's states: its amount in the cells over the tissue voxels |
 
 With `voxel.regions`, `voxel.mri` or `voxel.ct`, after every field's totals, per region `<r>`
@@ -1082,7 +1095,7 @@ With `voxel.regions`, `voxel.mri` or `voxel.ct`, after every field's totals, per
 | --- | --- |
 | `region.<r>.<id>.amount.blood` | the amount of the field in the blood of the region's voxels; `region.<r>.<id>.amount.bile`, in the bile, for a field of the bile phase |
 | `region.<r>.<id>.amount.lumen` | the amount in the lumen of the vessel pieces of the field's phase (A, P and V, or B) lying in the region's voxels (a voxel's own pieces, those whose midpoint lies in it); for `all` with the pieces outside the box too, which lie in no region |
-| `region.<r>.<id>.amount.cells` | for the field of the cells only: the field's amount in the hepatocytes of the region's voxels, the species of the coupled species' conservation law in `cells.volumes.cells` each weighted by its coefficient over the coupled species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
+| `region.<r>.<id>.amount.cells` | for each field of a link of the blood phase which closes its law only: the field's amount in the hepatocytes of the region's voxels, the species of that law in `cells.volumes.cells` each weighted by its coefficient over the closing species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
 | `region.<r>.<id>.mean.blood`, `.mean.lumen`, `.mean.cells` | the amount over the compartment's volume in the region (the blood volume of its voxels, the lumen volume of its pieces, the cell volume `(1 - porosity - bile.fraction) * tissue_fraction` of its voxels with a cell), in mM; NaN where the volume is 0; `.mean.bile` over the bile volume for a field of the bile phase |
 
 and per region, after its fields', `region.<r>.mri` (the mean MRI signal over the region's voxels
@@ -1097,13 +1110,13 @@ two runs give the same bits. Its images are made on the device as the fields' ar
 `cell_species` that is no species state of the cell model in `cells.volumes.cells` is refused as
 the model loads, before the run touches its outputs.
 
-## voxel-summary/1
+## voxel-summary/2
 
 The summary of a run of the voxel engine: `<out>/summary.json` of `slidesim run` of a voxel study.
 One Rust definition, `contracts::VoxelSummary` (its documentation has every key), and the schema
-`schemas/voxel-summary-1.schema.json`; unknown keys are not part of it.
+`schemas/voxel-summary-2.schema.json`; unknown keys are not part of it.
 
-- `version`: `voxel-summary/1`.
+- `version`: `voxel-summary/2`.
 - `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
   the one the run ran on (`used`: `cpu` or `cuda`; `auto` runs on CUDA device 0 where it opens,
   and falls back to the CPU only where none opens, saying why on stderr: an error of the solve
@@ -1154,12 +1167,13 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   waited for its output at the output times: the field's levels made, on a CUDA device only queued
   there, and they and its lumen concentrations handed to the store's writer, which writes them on
   threads of its own while the steps go on).
-- `cells`: `null` for a study without cells; else the SBML `model` as the study names it, the
-  `field` of the blood the cells exchange with and the model's coupled `species`, the
-  `bile_field` and `bile_species` of a link to a field of the bile phase (`null` without one),
-  the ids of the `states` each tissue voxel stores (every state of the model but the linked
-  species, which the fields hold) and of the `law`, the conservation law holding the linked
-  species, the configured
+- `cells`: `null` for a study without cells; else the SBML `model` as the study names it, its
+  `links` in the order of `cells.species`, each the `field` the cells exchange with, the model's
+  `species` that is the field in the voxel's phase, its `phase` (`blood` or `bile`) and whether
+  it `closes` its conservation law (its field takes what the law leaves, and its totals count
+  the cells and the law's other fields), the ids of the `states` each tissue voxel stores (every
+  state of the model but the linked species, which the fields hold) and of the `laws`, the
+  states of each conservation law of the model, the configured
   `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
   early, so they can be more than `time.end / split_step`), the integration's `rtol` and
   `atol` (`cells.atol`, a concentration), its `steps_accepted` and `steps_rejected` over the

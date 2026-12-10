@@ -123,10 +123,25 @@ pub fn size(model: &CellModel, k: usize, t: f64) -> f64 {
 
 /// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
 /// `ged`, written into the directory `name` of the test binary `binary` under the target's
+/// temporary directory ([`inline_model_linking`]).
+pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
+    inline_model_linking(binary, name, sbml, &[("S", "ged")], &fields(), None)
+}
+
+/// The cell model of `sbml`, its blood `Vb`, its cells `Vc` and its bile the compartment `bile`
+/// where given, coupling each species of `links` to its field (a species and the id of one of
+/// `fields`), written into the directory `name` of the test binary `binary` under the target's
 /// temporary directory. Several tests (one process each under nextest, or threads of one) load
 /// the same model at once: the file is named by its content and written whole by a rename, never
 /// removed, so no test sees another's half-written or removed file.
-pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
+pub fn inline_model_linking(
+    binary: &str,
+    name: &str,
+    sbml: &str,
+    links: &[(&str, &str)],
+    fields: &[FieldSpec],
+    bile: Option<&str>,
+) -> CellModel {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-{binary}-{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     let mut hasher = DefaultHasher::new();
@@ -143,20 +158,221 @@ pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
     let (study, _) = study_cells();
     let spec = CellsSpec {
         model: file.into(),
-        species: vec![SpeciesLink {
-            species: "S".into(),
-            field: "ged".into(),
-        }],
+        species: (links.iter())
+            .map(|&(species, field)| SpeciesLink {
+                species: species.into(),
+                field: field.into(),
+            })
+            .collect(),
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
-            bile: None,
+            bile: bile.map(String::from),
         },
         parameters: Vec::new(),
         outputs: Vec::new(),
         ..study
     };
-    CellModel::load(&spec, &fields(), &dir).unwrap()
+    CellModel::load(&spec, fields, &dir).unwrap()
+}
+
+/// The SBML of a cell model whose linked species `S` (in `Vb`) decays at `k Vb [S]`, `k` 0.5 per
+/// min, the hepatocytes `Vc` empty: `S` is in no conservation law.
+pub fn decaying() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="decay"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies><species id="S" compartment="Vb" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/></listOfSpecies><listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters><listOfReactions><reaction id="decay" reversible="false"><listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>Vb</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#
+    )
+}
+
+/// The SBML of a cell model of two independent conservation laws: its species `S` and `Q` of the
+/// blood (`Vb`) go into the cells (`Vc`) as `Sc` at `k Vb [S]` and as `Qc` at `2 k Vb [Q]`, `k` 1
+/// per min, so `S + Sc` and `Q + Qc` are conserved, each closed by its blood's link
+/// ([`independent_laws`]).
+pub fn two_laws() -> String {
+    independent_laws(&["S", "Q"])
+}
+
+/// The SBML of a cell model of one independent conservation law per id of `ids`: its species
+/// `<id>` of the blood (`Vb`) goes into the cells (`Vc`) as `<id>c` at `(i + 1) k Vb [<id>]` for
+/// the i-th id, `k` 1 per min, so each `<id> + <id>c` is conserved, closed by its blood's link.
+pub fn independent_laws(ids: &[&str]) -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reaction = |id: &str, k: &str| {
+        format!(
+            r#"<reaction id="{id}_in" reversible="false"><listOfReactants><speciesReference species="{id}" stoichiometry="1" constant="true"/></listOfReactants><listOfProducts><speciesReference species="{id}c" stoichiometry="1" constant="true"/></listOfProducts><kineticLaw><math {math}><apply><times/><ci>{k}</ci><ci>Vb</ci><ci>{id}</ci></apply></math></kineticLaw></reaction>"#
+        )
+    };
+    let mut all_species = String::new();
+    let mut parameters = String::new();
+    let mut reactions = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        all_species += &species(id, "Vb");
+        all_species += &species(&format!("{id}c"), "Vc");
+        let k = if i == 0 {
+            "k".to_string()
+        } else {
+            format!("k{}", i + 1)
+        };
+        parameters += &format!(r#"<parameter id="{k}" value="{}" constant="true"/>"#, i + 1);
+        reactions += &reaction(id, &k);
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="independent_laws"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{all_species}</listOfSpecies><listOfParameters>{parameters}</listOfParameters><listOfReactions>{reactions}</listOfReactions></model></sbml>"#
+    )
+}
+
+/// The cell model [`independent_laws`] of `ids` of the test binary `binary`, each species linked
+/// to the field of its id, of the blood (porosity 0.15).
+pub fn independent_laws_model(binary: &str, ids: &[&str]) -> CellModel {
+    let named = |id: &str| FieldSpec {
+        id: id.into(),
+        ..field(0.0, false, &[], 0.0)
+    };
+    let fields: Vec<FieldSpec> = ids.iter().map(|id| named(id)).collect();
+    let links: Vec<(&str, &str)> = ids.iter().map(|&id| (id, id)).collect();
+    let name = format!("laws_{}", ids.join("_"));
+    inline_model_linking(binary, &name, &independent_laws(ids), &links, &fields, None)
+}
+
+/// The SBML of a cell model of two species of the bile (`Vbi`): the blood's `S` (`Vb`) goes into
+/// the bile as `B1` at `k Vb [S]`, so `S + B1` is a law closed by the blood's link, and `B2` decays
+/// at `k Vbi [B2]`, in no law; `k` 1 per min, the cells `Vc` empty.
+pub fn two_biles() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
+    };
+    let rate = |c: &str, id: &str| {
+        format!(
+            r#"<kineticLaw><math {math}><apply><times/><ci>k</ci><ci>{c}</ci><ci>{id}</ci></apply></math></kineticLaw>"#
+        )
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="two_biles"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/><compartment id="Vbi" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/></listOfParameters><listOfReactions><reaction id="excretion" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts>{}</reaction><reaction id="decay" reversible="false"><listOfReactants>{}</listOfReactants>{}</reaction></listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("B1", "Vbi"),
+        species("B2", "Vbi"),
+        reference("S"),
+        reference("B1"),
+        rate("Vb", "S"),
+        reference("B2"),
+        rate("Vbi", "B2"),
+    )
+}
+
+/// The bile's fields `B1` and `B2` of [`two_biles`] ([`super::bile::bile_field`] of these ids) at
+/// `initial` mM which neither flow nor diffuse.
+pub fn two_bile_fields(initial: f64) -> [FieldSpec; 2] {
+    ["B1", "B2"].map(|id| FieldSpec {
+        id: id.into(),
+        ..still_bile(initial)
+    })
+}
+
+/// The cell model [`two_biles`] of the test binary `binary`: `S` linked to the blood's field
+/// `ged`, `B1` and `B2` to the bile's fields of their ids ([`two_bile_fields`]), its bile `Vbi`.
+pub fn two_biles_model(binary: &str) -> CellModel {
+    let mut fields = vec![field(0.0, false, &[], 0.0)];
+    fields.extend(two_bile_fields(0.0));
+    let links = [("S", "ged"), ("B1", "B1"), ("B2", "B2")];
+    inline_model_linking(
+        binary,
+        "two_biles",
+        &two_biles(),
+        &links,
+        &fields,
+        Some("Vbi"),
+    )
+}
+
+/// The fields of [`two_laws`]'s links: `S` and `Q` of the blood phase, the blood's field of the
+/// study of set 10 ([`field`], porosity 0.15) of these ids at `s` and `q` mM.
+pub fn two_law_fields(s: f64, q: f64) -> Vec<FieldSpec> {
+    let named = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..field(initial, false, &[], 0.0)
+    };
+    vec![named("S", s), named("Q", q)]
+}
+
+/// The cell model [`two_laws`] of the test binary `binary`, `S` linked to the field `S` and `Q`
+/// to `Q` ([`two_law_fields`]).
+pub fn two_laws_model(binary: &str) -> CellModel {
+    let fields = two_law_fields(0.0, 0.0);
+    inline_model_linking(
+        binary,
+        "two_laws",
+        &two_laws(),
+        &[("S", "S"), ("Q", "Q")],
+        &fields,
+        None,
+    )
+}
+
+/// The SBML of a cell model of the law `2 S + 2 Sc + P`: the blood's `S` (`Vb`) goes into the
+/// cells (`Vc`) as `Sc` at `k Vb [S]`, which the cells turn into two `P` of the blood at
+/// `k Vc [Sc]`, `k` 1 per min; the law is closed by `S`'s link, `P` holds twice its amount.
+pub fn doubling() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str, n: u32| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="{n}" constant="true"/>"#)
+    };
+    let rate = |c: &str, id: &str| {
+        format!(
+            r#"<kineticLaw><math {math}><apply><times/><ci>k</ci><ci>{c}</ci><ci>{id}</ci></apply></math></kineticLaw>"#
+        )
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="doubling"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/></listOfParameters><listOfReactions><reaction id="uptake" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts>{}</reaction><reaction id="split" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts>{}</reaction></listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("Sc", "Vc"),
+        species("P", "Vb"),
+        reference("S", 1),
+        reference("Sc", 1),
+        rate("Vb", "S"),
+        reference("Sc", 1),
+        reference("P", 2),
+        rate("Vc", "Sc"),
+    )
+}
+
+/// The cell model [`doubling`] of the test binary `binary`, `S` linked to the field `S` and `P`
+/// to `P`, fields of the blood (porosity 0.15).
+pub fn doubling_model(binary: &str) -> CellModel {
+    let named = |id: &str| FieldSpec {
+        id: id.into(),
+        ..field(0.0, false, &[], 0.0)
+    };
+    inline_model_linking(
+        binary,
+        "doubling",
+        &doubling(),
+        &[("S", "S"), ("P", "P")],
+        &[named("S"), named("P")],
+        None,
+    )
+}
+
+/// The cell model [`decaying`] of the test binary `binary`, `S` linked to the field `ged`: a link
+/// in no law.
+pub fn decaying_model(binary: &str) -> CellModel {
+    inline_model(binary, "decaying", &decaying())
 }
 
 /// The cell model [`cubic`] at `c = 1e-6` of the test binary `binary`: its state `y` grows
@@ -193,6 +409,61 @@ pub fn two_links() -> (CellsSpec, PathBuf) {
     (CellsSpec { species, ..spec }, dir)
 }
 
+/// The fields of the SPT model's links: `S` and `P` of the blood phase, the blood's field of the
+/// study of set 10 ([`field`], porosity 0.15) of these ids at `s` and `p` mM.
+pub fn spt_fields(s: f64, p: f64) -> Vec<FieldSpec> {
+    let named = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..field(initial, false, &[], 0.0)
+    };
+    vec![named("S", s), named("P", p)]
+}
+
+/// The cells section of the study of set 10 with the SPT model of the lobule studies
+/// (`testdata/models/spt_liver_cell.xml`): `S_ext` linked to the field `S` and `P_ext` to `P`
+/// ([`spt_fields`]), the plasma `Vext` the voxel's blood and the liver `Vli` its hepatocytes,
+/// `pattern` 7 and `protein_ext` 1; and the study's directory.
+pub fn spt_cells() -> (CellsSpec, PathBuf) {
+    let (spec, dir) = study_cells();
+    let link = |species: &str, field: &str| SpeciesLink {
+        species: species.into(),
+        field: field.into(),
+    };
+    let parameter = |id: &str, value: f64| contracts::CellParameter {
+        id: id.into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    };
+    let spec = CellsSpec {
+        model: PathBuf::from("../../models/spt_liver_cell.xml"),
+        species: vec![link("S_ext", "S"), link("P_ext", "P")],
+        volumes: VolumeLink {
+            blood: "Vext".into(),
+            cells: "Vli".into(),
+            bile: None,
+        },
+        parameters: vec![parameter("pattern", 7.0), parameter("protein_ext", 1.0)],
+        outputs: Vec::new(),
+        ..spec
+    };
+    (spec, dir)
+}
+
+/// The SPT model of the lobule studies ([`spt_cells`]) with the model's constants `set` (id,
+/// value) set by the study: `S_ext` linked to the field `S`, `P_ext` to `P`, both of the blood
+/// and in one law, which `S_ext` closes.
+pub fn spt_model_with(set: &[(&str, f64)]) -> CellModel {
+    let (mut spec, dir) = spt_cells();
+    for &(id, value) in set {
+        spec.parameters.push(contracts::CellParameter {
+            id: id.into(),
+            value: Coefficient::Constant(value),
+            replace: None,
+        });
+    }
+    CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap()
+}
+
 /// The cells section of the gadoxetate study of set 10 and the study's directory.
 pub fn study_cells() -> (CellsSpec, PathBuf) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -215,6 +486,74 @@ pub fn bile_cells() -> (CellsSpec, PathBuf) {
         ..spec
     };
     (spec, dir)
+}
+
+/// The shipped study of set 10 in `mode` at 1000 um with the SPT cells of the lobule studies
+/// ([`spt_cells`]) in split steps of `split` s, its fields `S` and `P` the shipped field's, their
+/// blood entering at its inflow tags (A_terminal and P_terminal with beads, A_root and P_root
+/// with trees) at 5 and 0 mM, from 0 to `end` s at the step `dt` s with outputs at 0 and `end`,
+/// curves every `curve` s, in `precision` (the cells at rtol 1e-4 in single, the least single
+/// precision takes), written into `dir`.
+pub fn spt_study(
+    dir: &Path,
+    mode: &str,
+    end: f64,
+    dt: f64,
+    split: f64,
+    curve: f64,
+    precision: Precision,
+) -> PathBuf {
+    let (spec, study_dir) = spt_cells();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    super::studies::shipped_study(dir, mode, 1000.0, |study| {
+        let mut cells = serde_json::to_value(&spec).unwrap();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["split_step"] = Value::from(split);
+        if precision == Precision::Single {
+            cells["rtol"] = Value::from(1e-4);
+        }
+        study["cells"] = cells;
+        // The shipped field, its blood entering at A_terminal and P_terminal at `inflow` mM.
+        let field = |id: &str, inflow: f64| {
+            let mut field = study["fields"][0].clone();
+            field["id"] = Value::from(id);
+            for boundary in field["boundaries"].as_array_mut().unwrap() {
+                boundary["dirichlet"] = Value::from(inflow);
+            }
+            field
+        };
+        study["fields"] = json!([field("S", 5.0), field("P", 0.0)]);
+        study["time"]["dt"] = Value::from(dt);
+        study["time"]["end"] = Value::from(end);
+        study["time"]["outputs"] = json!([0.0, end]);
+        study["voxel"] = json!({"precision": precision, "curve_dt": curve});
+    })
+}
+
+/// The shipped study of set 10 beads at 1000 um, its field `ged` linked to the species `S` of
+/// [`decaying`] (written into `dir` as `decay.xml`), which decays in the blood and is in no law,
+/// in split steps of 5 s, from 0 to 60 s at the step 0.25 s with outputs at 0 and 60 s, curves
+/// every 5 s, in `precision` (the cells at rtol 1e-4 in single), written into `dir`.
+pub fn decay_study(dir: &Path, precision: Precision) -> PathBuf {
+    std::fs::write(dir.join("decay.xml"), decaying()).unwrap();
+    let model = dir.join("decay.xml");
+    super::studies::shipped_study(dir, "beads", 1000.0, |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = json!([{"species": "S", "field": "ged"}]);
+        cells["volumes"] = json!({"blood": "Vb", "cells": "Vc"});
+        cells["parameters"] = json!([]);
+        cells["outputs"] = json!([]);
+        cells["split_step"] = Value::from(5.0);
+        if precision == Precision::Single {
+            cells["rtol"] = Value::from(1e-4);
+        }
+        study["cells"] = cells;
+        study["time"]["dt"] = Value::from(0.25);
+        study["time"]["end"] = Value::from(60.0);
+        study["time"]["outputs"] = json!([0.0, 60.0]);
+        study["voxel"] = json!({"precision": precision, "curve_dt": 5.0});
+    })
 }
 
 /// The cells section of the study of set 10 of the finite elements as a study's JSON, its model
@@ -277,7 +616,7 @@ pub fn engine_states(
         .iter()
         .map(|id| description.states.iter().position(|s| &s.id == id).unwrap())
         .collect();
-    let linked = &model.source.state_ids[model.blood_link().state];
+    let linked = &model.source.state_ids[model.links[0].state];
     let end = end_s / model.time_unit_s;
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
     for &t in tissue {

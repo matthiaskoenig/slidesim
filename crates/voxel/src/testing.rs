@@ -520,6 +520,39 @@ pub fn bound_concentrations(transport: &mut Transport, c_max: f64) -> Result<(),
     transport.bound_concentrations(c_max)
 }
 
+/// The cells of `model` on a CUDA device with the bile's share `bile`, each link's field the
+/// field of the first transport of its pair in `fields` (one pair per link, in their order) on
+/// the flows of the second, as [`crate::cells::Cells::new`] never takes them (it takes each
+/// transport's field on its own flows): a field on other flows than its own is refused.
+///
+/// Errors: those of [`crate::cells::Cells::new`] on a CUDA device.
+///
+/// # Panics
+///
+/// Where a transport is not on a CUDA device, or `fields` is not one pair per link.
+pub fn device_cells_of(
+    model: std::sync::Arc<crate::cells::CellModel>,
+    fields: &[(&Transport, &Transport)],
+    bile: f64,
+) -> Result<crate::cells::DeviceCells, VoxelError> {
+    let fields: Vec<_> = (fields.iter())
+        .map(|(field, flows)| {
+            let (field, _) = field.device_blood().expect("a transport on a device");
+            let (_, flows) = flows.device_blood().expect("a transport on a device");
+            (field, flows)
+        })
+        .collect();
+    let first = (model.phase_links(contracts::Phase::Blood).next())
+        .expect("the model links a field of the blood phase")
+        .0;
+    let shares = crate::cells::PhaseShares {
+        blood: fields[first].0.porosity,
+        bile,
+    };
+    let checked = crate::cells::DeviceCells::check(&model, &fields)?;
+    crate::cells::DeviceCells::new(model, &fields, shares, checked)
+}
+
 /// On a CUDA device the value of the first tissue cell of `transport` set to NaN, its amount
 /// kept, past the checks of [`Transport::set_state`], as a value gone wrong in a step would be:
 /// the next step's checks of the fixed point's range see it. Nothing on the CPU.
@@ -605,7 +638,7 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
 /// with it (the concentrations of its tissue cells in mM); nothing on a CUDA device.
 pub fn change_blood(transport: &mut Transport, f: impl FnOnce(&mut [f64])) {
-    if let crate::transport::Blood::Cpu { u, .. } = transport.blood() {
+    if let Some(u) = transport.tissue_mut() {
         f(u);
     }
 }

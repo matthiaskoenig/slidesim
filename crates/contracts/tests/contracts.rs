@@ -238,7 +238,7 @@ fn schemas_are_current() {
         ("result-3.schema.json", contracts::schema_result3()),
         ("image-info.schema.json", contracts::schema_image_info()),
         (
-            "voxel-summary-1.schema.json",
+            "voxel-summary-2.schema.json",
             contracts::schema_voxel_summary(),
         ),
     ] {
@@ -251,7 +251,7 @@ fn schemas_are_current() {
     }
 }
 
-/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells` and the
+/// A `voxel-summary/2` of a run of one field on the CPU in `phases` with the cells `cells` and the
 /// observation `observation`.
 fn voxel_summary(
     phases: contracts::VoxelPhases,
@@ -309,7 +309,7 @@ fn voxel_summary(
     }
 }
 
-/// The schema of `voxel-summary/1` has the cells of a run, `null` without them, every key of
+/// The schema of `voxel-summary/2` has the cells of a run, `null` without them, every key of
 /// theirs required, and the wall time of the phase `cells`, required: a summary with cells and
 /// one without validate, one without the phase does not.
 #[test]
@@ -329,10 +329,9 @@ fn the_voxel_summary_schema_has_the_cells() {
         required(&defs["VoxelCellsSummary"]),
         [
             "model",
-            "field",
-            "species",
+            "links",
             "states",
-            "law",
+            "laws",
             "split_step",
             "split_steps",
             "rtol",
@@ -344,7 +343,11 @@ fn the_voxel_summary_schema_has_the_cells() {
         ]
     );
     assert_eq!(required(&defs["VoxelCellsTimings"]), ["setup", "steps"]);
-    for def in ["VoxelCellsSummary", "VoxelCellsTimings"] {
+    assert_eq!(
+        required(&defs["VoxelCellLink"]),
+        ["field", "species", "phase", "closes"]
+    );
+    for def in ["VoxelCellsSummary", "VoxelCellsTimings", "VoxelCellLink"] {
         assert_eq!(defs[def]["additionalProperties"], false, "{def}");
     }
 
@@ -361,12 +364,17 @@ fn the_voxel_summary_schema_has_the_cells() {
     };
     let cells = contracts::VoxelCellsSummary {
         model: "../../models/gdeobdtpa_liver.xml".into(),
-        field: "ged".into(),
-        species: "ged_ext".into(),
-        bile_field: None,
-        bile_species: None,
+        links: vec![contracts::VoxelCellLink {
+            field: "ged".into(),
+            species: "ged_ext".into(),
+            phase: contracts::Phase::Blood,
+            closes: true,
+        }],
         states: vec!["ged".into(), "ged_lumen".into(), "ged_bi".into()],
-        law: vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+        laws: vec![
+            vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+            vec!["ged_bi".into()],
+        ],
         split_step: 5.0,
         split_steps: 12,
         rtol: 1e-6,
@@ -398,7 +406,91 @@ fn the_voxel_summary_schema_has_the_cells() {
     );
 }
 
-/// The schema of `voxel-summary/1` has the bile's solve and the fluid balance of a run with the
+/// A `voxel-summary/2` of a run of the SPT model with two links of the blood, S_ext to S (which
+/// closes the law S_ext + S + P + P_ext) and P_ext to P (which does not), and a link of the bile in
+/// no law: it validates against the schema and reads back as it was written; the version is
+/// `voxel-summary/2`, and a summary of the version before, with the cells' one `field`, is
+/// refused.
+#[test]
+fn a_voxel_summary_2_round_trips_with_its_links() {
+    assert_eq!(contracts::VOXEL_SUMMARY_VERSION, "voxel-summary/2");
+    let schema = contracts::schema_voxel_summary();
+    assert_eq!(
+        schema["properties"]["version"]["const"],
+        serde_json::json!("voxel-summary/2")
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        bile: 0.5,
+        transport: 2.0,
+        cells: 3.0,
+        observation: 0.0,
+        output: 0.25,
+        total: 7.25,
+    };
+    let link = |field: &str, species: &str, phase, closes| contracts::VoxelCellLink {
+        field: field.into(),
+        species: species.into(),
+        phase,
+        closes,
+    };
+    let cells = contracts::VoxelCellsSummary {
+        model: "../../models/spt_liver_cell.xml".into(),
+        links: vec![
+            link("S", "S_ext", contracts::Phase::Blood, true),
+            link("P", "P_ext", contracts::Phase::Blood, false),
+            link("B", "B_bi", contracts::Phase::Bile, false),
+        ],
+        states: vec![
+            "tsim".into(),
+            "necrosis".into(),
+            "S".into(),
+            "P".into(),
+            "T".into(),
+        ],
+        laws: vec![vec!["S_ext".into(), "P_ext".into(), "S".into(), "P".into()]],
+        split_step: 5.0,
+        split_steps: 120,
+        rtol: 1e-6,
+        atol: 1e-9,
+        steps_accepted: 5000,
+        steps_rejected: 2,
+        projection: 1e-12,
+        timings: contracts::VoxelCellsTimings {
+            setup: 1.5,
+            steps: 1.5,
+        },
+    };
+    let summary = voxel_summary(phases, Some(cells), None);
+    let text = serde_json::to_string_pretty(&summary).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{doc}");
+    assert_eq!(doc["version"], "voxel-summary/2");
+    assert_eq!(
+        doc["cells"]["links"][1],
+        serde_json::json!({"field": "P", "species": "P_ext", "phase": "blood", "closes": false})
+    );
+    let read: contracts::VoxelSummary = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, summary);
+    // The cells of `voxel-summary/1`: one field of the blood and one of the bile, one law.
+    let mut old = doc.clone();
+    old["version"] = serde_json::json!("voxel-summary/1");
+    assert!(!validator.is_valid(&old), "the version before");
+    let cells = old["cells"].as_object_mut().unwrap();
+    cells.remove("links");
+    cells.remove("laws");
+    cells.insert("field".into(), serde_json::json!("S"));
+    cells.insert("species".into(), serde_json::json!("S_ext"));
+    cells.insert("law".into(), serde_json::json!(["S_ext", "S"]));
+    old["version"] = serde_json::json!("voxel-summary/2");
+    assert!(!validator.is_valid(&old), "the cells of the version before");
+    assert!(serde_json::from_value::<contracts::VoxelSummary>(old).is_err());
+}
+
+/// The schema of `voxel-summary/2` has the bile's solve and the fluid balance of a run with the
 /// bile phase, each `null` without it, every key of theirs required, the phase of each field's
 /// transport and the wall time of the bile's solve, required: a summary with the bile and one
 /// without validate and read back, one without the phase `bile` or a field's `phase` does not.
@@ -511,7 +603,7 @@ fn the_voxel_summary_schema_has_the_bile_and_the_fluid_balance() {
     );
 }
 
-/// The schema of `voxel-summary/1` has the observation of a run, `null` without regions, MRI or
+/// The schema of `voxel-summary/2` has the observation of a run, `null` without regions, MRI or
 /// CT, every key of its required but the MRI's level (`null` without MRI), and the wall time of
 /// the phase `observation`, required: a summary with an observation and one without validate,
 /// one without the phase does not.
@@ -3096,13 +3188,12 @@ fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec)) -> String {
 }
 
 #[test]
-fn a_voxel_study_without_bile_couples_exactly_one_species() {
+fn a_voxel_study_without_bile_needs_a_blood_link() {
     let study = voxel_cells_study();
     assert_eq!(study.time.dt, 0.25);
     contracts::check_voxel_cells(&study).unwrap();
     let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
     check_voxels(&study, &scene).unwrap();
-    let link = study.cells.as_ref().unwrap().species[0].clone();
     let none = voxel_cells_err(|c| c.species.clear());
     assert!(
         none.ends_with(
@@ -3110,14 +3201,140 @@ fn a_voxel_study_without_bile_couples_exactly_one_species() {
         ),
         "{none}"
     );
-    let two = voxel_cells_err(|c| c.species = vec![link.clone(), link.clone()]);
+    // Links to fields of the bile phase alone do not do.
+    let link = |species: &str, field: &str| serde_json::json!({"species": species, "field": field});
+    let error = bile_err(|v| v["cells"]["species"] = serde_json::json!([link("S_bi", "ged_bile")]));
     assert!(
-        two.ends_with(
-            "cells.species: the voxel engine couples at most one species per phase, got 2 in \
-             'blood'"
+        error.ends_with(
+            "cells.species: the cells need a species linked to a field of the blood phase"
         ),
-        "{two}"
+        "{error}"
     );
+}
+
+/// The trees study of set 10 as JSON with two fields of the blood phase, `S` and `P` (the
+/// study's `ged`, its boundaries kept), of porosity 0.15 each, and cells linking the model's
+/// `S_ext` to `S` and `P_ext` to `P`.
+fn two_blood_links_json() -> (serde_json::Value, Scene) {
+    let (mut value, scene) = trees_study_json();
+    let mut s = value["fields"][0].clone();
+    s["id"] = "S".into();
+    let mut p = s.clone();
+    p["id"] = "P".into();
+    value["fields"] = serde_json::json!([s, p]);
+    let mut cells = cells_json();
+    cells["species"] = serde_json::json!([
+        {"species": "S_ext", "field": "S"},
+        {"species": "P_ext", "field": "P"}
+    ]);
+    cells["parameters"] = serde_json::json!([{"id": "k", "value": 2.0}]);
+    cells["split_step"] = 0.5.into();
+    cells["rtol"] = 1e-4.into();
+    cells.as_object_mut().unwrap().remove("areas");
+    value["cells"] = cells;
+    (value, scene)
+}
+
+/// `check_voxel_cells` of the study `value`, as `Study::from_value` loads it.
+fn check_voxel_cells_json(value: serde_json::Value) -> Result<(), ContractError> {
+    let study = Study::from_value(value, &voxels_dir().join("x.study.json"))?;
+    contracts::check_voxel_cells(&study)
+}
+
+#[test]
+fn cells_link_any_number_of_species_per_phase() {
+    // Two species in the blood, each in a field of its own.
+    let (value, scene) = two_blood_links_json();
+    assert_eq!(value["fields"][0]["porosity"], 0.15);
+    assert_eq!(value["fields"][1]["porosity"], 0.15);
+    check_voxel_cells_json(value.clone()).unwrap();
+    check_voxels_json(value.clone(), &scene).unwrap();
+    // And two in the bile beside them.
+    let mut bile = value;
+    bile["bile"] = serde_json::json!({"k": 1.0});
+    for id in ["S_bile", "P_bile"] {
+        bile["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": id, "diffusion": 300.0, "advection": true, "phase": "bile"
+            }));
+    }
+    let species = bile["cells"]["species"].as_array_mut().unwrap();
+    species.push(serde_json::json!({"species": "S_bi", "field": "S_bile"}));
+    species.push(serde_json::json!({"species": "P_bi", "field": "P_bile"}));
+    bile["cells"]["volumes"]["bile"] = "Vbi".into();
+    check_voxel_cells_json(bile.clone()).unwrap();
+    check_voxels_json(bile, &scene).unwrap();
+}
+
+#[test]
+fn a_field_linked_twice_is_refused_naming_both_links() {
+    let error = voxel_cells_err(|c| {
+        let mut second = c.species[0].clone();
+        second.species = "T".into();
+        c.species.push(second);
+    });
+    assert!(
+        error.ends_with(
+            "cells.species[1]: field 'ged' is linked to 'S' already (cells.species[0]): a field \
+             holds one species of the model"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_species_linked_twice_is_refused() {
+    let (mut value, _) = two_blood_links_json();
+    value["cells"]["species"][1]["species"] = "S_ext".into();
+    let error = check_voxel_cells_json(value).unwrap_err().to_string();
+    assert!(
+        error.ends_with("cells.species[1]: species 'S_ext' is linked already (cells.species[0])"),
+        "{error}"
+    );
+}
+
+#[test]
+fn blood_links_of_different_porosities_are_refused_naming_both_fields() {
+    let (mut value, scene) = two_blood_links_json();
+    value["fields"][1]["porosity"] = 0.2.into();
+    let error = check_voxel_cells_json(value.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.ends_with(
+            "cells.species: the cells' blood compartment is one share of the tissue, and the \
+             fields of the blood phase they link give two: 'S' porosity 0.15, 'P' porosity 0.2"
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        check_voxels_json(value, &scene).unwrap_err().to_string(),
+        error
+    );
+}
+
+#[test]
+fn a_bile_link_of_another_porosity_than_the_blood_links_is_accepted() {
+    // The blood links' porosities must be one; a link of the bile phase lives in bile.fraction of
+    // the tissue, 0.005 here against the blood's 0.15, and is not held to theirs.
+    let (mut value, scene) = two_blood_links_json();
+    value["bile"] = serde_json::json!({"k": 1.0});
+    (value["fields"].as_array_mut().unwrap()).push(serde_json::json!({
+        "id": "S_bile", "diffusion": 300.0, "advection": true, "phase": "bile"
+    }));
+    (value["cells"]["species"].as_array_mut().unwrap())
+        .push(serde_json::json!({"species": "S_bi", "field": "S_bile"}));
+    value["cells"]["volumes"]["bile"] = "Vbi".into();
+    let study = Study::from_value(value.clone(), &voxels_dir().join("x.study.json")).unwrap();
+    let bile = study.bile.as_ref();
+    let porosities: Vec<f64> = (study.fields.iter())
+        .map(|f| voxel_field(f, bile).unwrap().porosity)
+        .collect();
+    assert_eq!(porosities, [0.15, 0.15, 0.005]);
+    check_voxel_cells_json(value.clone()).unwrap();
+    check_voxels_json(value, &scene).unwrap();
 }
 
 #[test]
@@ -3532,6 +3749,37 @@ fn cell_species_is_refused_on_an_agent_of_another_field() {
         agents[1].as_object_mut().unwrap().remove("cell_species");
         check_voxels_json(study, &scene).unwrap();
     }
+}
+
+/// With several links to fields of the blood phase, the agent of each linked field names the
+/// species whose amount in the cells is its concentration there.
+#[test]
+fn cell_species_is_required_on_the_agent_of_every_linked_blood_field() {
+    let (value, scene) = two_blood_links_json();
+    let with = |agents: serde_json::Value| {
+        let mut study = value.clone();
+        study["voxel"] = serde_json::json!({"mri": {"field_t": 3.0, "agents": agents}});
+        check_voxels_json(study, &scene)
+    };
+    with(serde_json::json!([
+        {"field": "S", "cell_species": "S_ext"},
+        {"field": "P", "cell_species": "P_ext"},
+    ]))
+    .unwrap();
+    let error = with(serde_json::json!([
+        {"field": "S", "cell_species": "S_ext"},
+        {"field": "P"},
+    ]))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.ends_with(
+            "voxel.mri.agents[1] (field 'P'): the field is one the cells take up \
+             (cells.species[1].field): cell_species names the species whose amount in the cells \
+             is its concentration there"
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -3987,43 +4235,6 @@ fn voxel_field_of_a_bile_field_takes_the_bile_fraction() {
         error.ends_with("field 'ged_bile': phase 'bile' needs the study's bile section"),
         "{error}"
     );
-}
-
-#[test]
-fn cells_link_at_most_one_species_per_phase() {
-    let link = |species: &str, field: &str| serde_json::json!({"species": species, "field": field});
-    // The bile study links one species per phase; a second one of either is refused.
-    for (phase, second) in [
-        ("blood", link("T", "ged")),
-        ("bile", link("T_bi", "ged_bile")),
-    ] {
-        let error = bile_err(|v| {
-            let species = v["cells"]["species"].as_array_mut().unwrap();
-            species.push(second);
-        });
-        assert!(
-            error.ends_with(&format!(
-                "cells.species: the voxel engine couples at most one species per phase, got 2 \
-                 in '{phase}'"
-            )),
-            "{error}"
-        );
-    }
-    for species in [
-        serde_json::json!([]),
-        serde_json::json!([link("S_bi", "ged_bile")]),
-    ] {
-        let error = bile_err(|v| v["cells"]["species"] = species.clone());
-        assert!(
-            error.ends_with(
-                "cells.species: the cells need a species linked to a field of the blood phase"
-            ),
-            "{species}: {error}"
-        );
-    }
-    // A study without bile links one species, in the blood.
-    let study = voxel_cells_study();
-    contracts::check_voxel_cells(&study).unwrap();
 }
 
 #[test]

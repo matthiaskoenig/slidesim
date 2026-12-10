@@ -123,8 +123,9 @@ impl<'a> View<'a> {
             if field.phase == Phase::Bile {
                 return (terms, 2);
             }
-            // Only the agent of the cells' field has a cell species (the study's check): the
-            // hepatocytes' share is that of its field's porosity and the bile's.
+            // Only an agent of a field of the blood the cells link has a cell species (the
+            // study's check): the hepatocytes' share is that of its field's porosity and the
+            // bile's.
             let cells = (1.0 - p - of.bile_share) * t;
             let in_cells = match (a.cell, self.cells.and_then(|cells| cells.stored(v as u64))) {
                 (Some(j), Some(y)) => y[j] / cells,
@@ -192,10 +193,10 @@ impl<'a> View<'a> {
             x[q + 2] = group.map(|(amount, _)| amount);
             x[q + 3] = group.map(|(_, volume)| volume);
             q += 4;
-            if field.cells {
+            if let Some(in_cells) = &field.cells {
                 let of_cells = of.cells.as_ref().expect("the cells of the field");
                 let t = f64::from(of.fractions.tissue(vi));
-                x[q] = cell.map(|y| coupled(&of_cells.in_cells, y));
+                x[q] = cell.map(|y| coupled(in_cells, y));
                 let share = 1.0 - of_cells.porosity - of.bile_share;
                 x[q + 1] = cell.map(|_| share * t * volume);
                 q += 2;

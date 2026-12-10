@@ -30,9 +30,9 @@ use zarrs::filesystem::FilesystemStore;
 use common::bile;
 use common::cells::{
     BILE, POROSITY, bile_of, fields as link_fields, gadoxetate, still_bile, still_field,
-    tissue_box, two_links,
+    tissue_box, two_laws_model, two_links,
 };
-use common::observe::{HU0, K, R2S, mri, observed_study, options};
+use common::observe::{HU0, K, R2S, four_regions, mri, observed_study, options};
 use common::studies::scratch;
 use common::sweep::random_state;
 use common::transport::{ONE, plan_at, set_10_flow_at, tube, tube_in};
@@ -86,8 +86,7 @@ impl Observed {
         let cells = (model.as_ref()).map(|model| {
             Cells::new(
                 Arc::clone(model),
-                &mut transport,
-                None,
+                &mut [&mut transport],
                 0.0,
                 1,
                 Precision::Double,
@@ -576,7 +575,7 @@ fn the_regions_sum_to_the_domain() {
         .map(|y| volume * y)
         .sum();
     assert!(close(all("cells"), ged, 1e-12), "{} {ged}", all("cells"));
-    assert!(all("cells") < cells.amounts().unwrap().coupled);
+    assert!(all("cells") < cells.amounts().unwrap().coupled[0]);
     let blood_volume: f64 = storage[..tissue_cells].iter().sum();
     let mean = curve(&curves, "region.all.ged.mean.blood");
     assert!(close(mean, amounts.tissue / blood_volume, 1e-12), "{mean}");
@@ -910,6 +909,73 @@ fn the_mean_in_the_cells_is_the_hepatocytes_amount_over_their_volume() {
     }
 }
 
+/// A cell model of two independent laws, `S + Sc` and `Q + Qc` ([`two_laws_model`]), `S` linked
+/// to the field `S` and `Q` to `Q`, both of the blood: each field closes its own law, so each
+/// has its amount in the hepatocytes per region, `region.<r>.S.amount.cells` of `Sc` and
+/// `region.<r>.Q.amount.cells` of `Qc`, with their means; in `all` each the cells' amount of its
+/// field ([`voxel::cells::CellAmounts::coupled`]).
+#[test]
+fn every_closing_field_of_the_blood_has_its_amount_in_the_cells_per_region() {
+    one_thread();
+    let (problem, flow, field) = set_10_flow_at("trees", 1000.0);
+    let fields = ["S", "Q"].map(|id| FieldSpec {
+        id: id.into(),
+        ..field.clone()
+    });
+    let options = VoxelOptions {
+        regions: four_regions(),
+        ..VoxelOptions::default()
+    };
+    let model = Arc::new(two_laws_model("observe"));
+    let mut transports: Vec<Transport> = (fields.iter())
+        .map(|f| Transport::new(plan_at(&problem, &flow, f, &options, DT), 1).unwrap())
+        .collect();
+    let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+    let mut cells = Cells::new(Arc::clone(&model), &mut linked, 0.0, 1, Precision::Double).unwrap();
+    // Sc at 1 + c and Qc at 3 + c' mM in each voxel's hepatocytes, `(1 - porosity) t` of it.
+    let voxels = problem.grid.len();
+    let (c, d) = (random_state(voxels, 41), random_state(voxels, 42));
+    let tissue = problem.fractions.tissue_values();
+    let mut stored = cells.stored().unwrap();
+    for (j, values) in stored.iter_mut().enumerate() {
+        let id = &model.source.state_ids[model.stored[j]];
+        for (v, value) in values.iter_mut().enumerate() {
+            if !value.is_nan() {
+                let concentration = match id.as_str() {
+                    "Sc" => 1.0 + c[v],
+                    "Qc" => 3.0 + d[v],
+                    other => panic!("a stored state {other}"),
+                };
+                *value = concentration * (1.0 - POROSITY) * f64::from(tissue[v]);
+            }
+        }
+    }
+    cells.set_stored(&stored).unwrap();
+    let observation = Observation::new(&problem, None, &options, &fields, Some(&model)).unwrap();
+    let names = observation.names();
+    let now = (observation.at(&[&transports[0], &transports[1]], Some(&cells))).unwrap();
+    let curves: Vec<(String, f64)> = names.into_iter().zip(now.curves().unwrap()).collect();
+    let amounts = cells.amounts().unwrap();
+    assert_eq!(amounts.coupled.len(), 2, "two closing links");
+    for (i, id) in ["S", "Q"].iter().enumerate() {
+        for r in ["all", "q00", "q10", "q01", "core"] {
+            for what in ["amount", "mean"] {
+                let name = format!("region.{r}.{id}.{what}.cells");
+                assert!(curves.iter().any(|(n, _)| *n == name), "no {name}");
+            }
+        }
+        let all = curve(&curves, &format!("region.all.{id}.amount.cells"));
+        let mean = curve(&curves, &format!("region.all.{id}.mean.cells"));
+        eprintln!(
+            "{id}: the cells' amount {all:.6e} mM um^3 (theirs {:.6e}), mean {mean:.4} mM",
+            amounts.coupled[i]
+        );
+        assert!(close(all, amounts.coupled[i], 1e-12), "{id}");
+        let (least, most) = if i == 0 { (1.0, 2.0) } else { (3.0, 4.0) };
+        assert!(least < mean && mean < most, "{id}: {mean}");
+    }
+}
+
 /// The total `name` of the store in `out`.
 fn total(out: &Path, name: &str) -> Vec<f64> {
     let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
@@ -1143,8 +1209,7 @@ impl WithBile {
             let [blood, bile] = &mut transports;
             Cells::new(
                 Arc::clone(model),
-                blood,
-                Some(bile),
+                &mut [blood, bile],
                 BILE,
                 1,
                 Precision::Double,

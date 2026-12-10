@@ -14,9 +14,12 @@
 //   the bile's); OBS_BILE, the bile's share of the tissue (0 without the bile); OBS_VOLUME, the
 //   volume of a voxel in um^3; OBS_TREES, whether the lumen is transported (the trees mode, no
 //   beads);
-// - OBS_CELLS_FIELD, the field the cells couple to (-1: no cells); OBS_CELLS_POROSITY, its
-//   porosity; OBS_IN_CELLS_N terms OBS_IN_CELLS_J[i] (a stored state) and OBS_IN_CELLS_W[i] (its
-//   coefficient), the coupled law's species in the hepatocytes;
+// - OBS_FIELD_CELLS[f], whether the region curves hold field f's amount in the cells (a field of
+//   the blood whose link closes its law), and OBS_FIELD_FIRST[f], its first quantity (4 per
+//   field, 6 with the cells); OBS_CELLS_POROSITY, the porosity of the fields of the blood the
+//   cells link; per field f the terms OBS_IN_CELLS_START[f] to OBS_IN_CELLS_START[f + 1] of its
+//   amount in the cells, OBS_IN_CELLS_J[i] (a stored state) and OBS_IN_CELLS_W[i] (its
+//   coefficient), its law's species in the hepatocytes;
 // - OBS_REGIONS, the regions (`all` first); OBS_BOX[6 r], region r's voxel indices from (x, y, z)
 //   to (x, y, z) exclusive; OBS_Q, the quantities summed per region;
 // - OBS_MRI (0 or 1), OBS_MRI_N agents, OBS_MRI_FIELD[i], OBS_MRI_CELL[i] (a stored state, -1
@@ -290,7 +293,7 @@ __device__ __forceinline__ double voxel_signal(const Observe& a, u64 v, bool mri
     return agent_rate(a, x, OBS_HU0, OBS_CT_N, OBS_CT_FIELD, OBS_CT_CELL, OBS_CT_K);
 }
 
-// The parts of the quantities a launch of `sums` sums at once: per field its own (4, or 6 for the
+// The parts of the quantities a launch of `sums` sums at once: per field its own (4, or 6 for a
 // field of the cells), then the MRI's and the CT's (2 each); at most OBS_PART_Q quantities, so a
 // thread's sums take as many registers whatever the fields.
 constexpr int OBS_PARTS = OBS_FIELDS + OBS_MRI + OBS_CT;
@@ -299,8 +302,8 @@ constexpr int OBS_PART_Q = 6;
 // The first quantity of the part p and its count.
 __device__ __forceinline__ void part_range(int p, int* first, int* count) {
     if (p < OBS_FIELDS) {
-        *first = 4 * p + (OBS_CELLS_FIELD >= 0 && p > OBS_CELLS_FIELD ? 2 : 0);
-        *count = p == OBS_CELLS_FIELD ? 6 : 4;
+        *first = OBS_FIELD_FIRST[p];
+        *count = OBS_FIELD_CELLS[p] ? 6 : 4;
     } else {
         // The MRI's, then the CT's, last.
         *first = OBS_Q - 2 * (OBS_PARTS - p);
@@ -312,9 +315,9 @@ __device__ __forceinline__ void part_range(int p, int* first, int* count) {
 // `present[k]`, k from 0 in the part, of a part of a field (`SIGNAL` false, p the field) or of a
 // signal (`SIGNAL` true, p the MRI's or the CT's part): of a field f the amount and volume in its
 // phase's share of the tissue (the blood or the bile), the lumen's of the pieces of its phase the
-// voxel holds, and for the cells' field the hepatocytes' amount over the voxel volume and their
-// share of the voxel; of the MRI its signal and a count of 1 where it is finite, and of the CT the
-// same.
+// voxel holds, and for a field of the cells the hepatocytes' amount over the voxel volume and
+// their share of the voxel; of the MRI its signal and a count of 1 where it is finite, and of the
+// CT the same.
 template <bool SIGNAL>
 __device__ __forceinline__ void part_quantities(const Observe& a, u64 v, int p, double* x,
                                                 bool* present) {
@@ -345,9 +348,9 @@ __device__ __forceinline__ void part_quantities(const Observe& a, u64 v, int p, 
             x[3] = g[1];
             present[2] = present[3] = true;
         }
-        if (f == OBS_CELLS_FIELD && slot != OBS_NONE && a.y != nullptr) {
+        if (OBS_FIELD_CELLS[f] && slot != OBS_NONE && a.y != nullptr) {
             double sum = 0.0;
-            for (int i = 0; i < OBS_IN_CELLS_N; i++) {
+            for (int i = OBS_IN_CELLS_START[f]; i < OBS_IN_CELLS_START[f + 1]; i++) {
                 sum += OBS_IN_CELLS_W[i] * (double)a.y[(u64)OBS_IN_CELLS_J[i] * b.slots + slot];
             }
             x[4] = sum;

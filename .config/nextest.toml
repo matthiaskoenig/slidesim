@@ -96,14 +96,24 @@ filter = """
                                 | test(=a_failed_cell_model_on_the_gpu_leaves_no_store) \
                                 | test(=a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double) \
                                 | test(=a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double) \
-                                | test(=the_bile_phase_counts_what_it_adds))) \
+                                | test(=the_bile_phase_counts_what_it_adds) \
+                                | test(=a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single) \
+                                | test(=a_cuda_run_with_a_link_in_no_law_equals_the_cpu_run_in_double_and_closes_in_single) \
+                                | test(=a_cuda_spt_run_in_the_trees_mode_builds_one_flows_per_phase_for_its_two_fields))) \
 | (binary_id(voxel::store) & test(=the_store_does_not_depend_on_the_writer_threads)) \
 | (binary_id(voxel::cells_cuda) & (test(=gpu_double_cells_equal_the_cpu_to_1e_10) \
                                   | test(=two_gpu_runs_of_the_cells_give_the_same_bits) \
                                   | test(=a_single_precision_run_with_cells_balances_exactly) \
                                   | test(=no_concentration_goes_negative_on_the_gpu) \
                                   | test(=gpu_double_bile_cells_equal_the_cpu_to_1e_10) \
-                                  | test(=gpu_double_two_links_equal_the_cpu_to_1e_10)))\
+                                  | test(=gpu_double_two_links_equal_the_cpu_to_1e_10) \
+                                  | test(=gpu_double_spt_cells_equal_the_cpu_to_1e_10) \
+                                  | test(=a_single_precision_spt_run_balances_exactly) \
+                                  | test(=gpu_double_cells_with_a_link_in_no_law_equal_the_cpu_to_1e_10) \
+                                  | test(=a_single_precision_run_with_a_link_in_no_law_balances_with_what_the_cells_gave) \
+                                  | test(=a_single_precision_run_of_two_closing_laws_balances_exactly_and_repeats_its_bits) \
+                                  | test(=a_drained_closing_link_keeps_the_law_on_the_gpu) \
+                                  | test(=a_field_twice_its_closing_fields_pool_takes_a_scale_for_it_and_balances_exactly)))\
 | (binary_id(voxel::observe_cuda) & (test(=gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double) \
                                     | test(=gpu_region_sums_of_two_and_three_fields_equal_the_cpu_bit_for_bit_in_double) \
                                     | test(=gpu_mri_within_1e_13_of_the_cpu_in_double) \
@@ -111,6 +121,7 @@ filter = """
                                     | test(=the_device_images_equal_the_host_images_bit_for_bit) \
                                     | test(=two_gpu_observations_give_the_same_bits) \
                                     | test(=observation_with_cells_follows_the_cpu_to_1e_10) \
+                                    | test(=gpu_region_curves_of_every_closing_field_follow_the_cpu) \
                                     | test(=a_cuda_run_observes_the_regions_the_mri_and_the_ct) \
                                     | test(=the_observation_kernels_take_no_local_memory) \
                                     | test(=a_mix_of_states_on_the_cpu_and_on_the_device_is_refused) \
@@ -191,7 +202,10 @@ filter = """
                                  | test(=a_failed_cell_model_leaves_no_store) \
                                  | test(=the_summary_of_a_run_with_cells_reads_back) \
                                  | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um) \
-                                 | test(=a_bile_study_with_cells_balances_to_1e_12))) \
+                                 | test(=a_bile_study_with_cells_balances_to_1e_12) \
+                                 | test(=an_spt_run_with_two_fields_balances_to_rounding) \
+                                 | test(=a_short_spt_run_with_two_fields_balances_to_rounding) \
+                                 | test(=a_field_linked_in_no_law_balances_with_the_cells_exchange))) \
 | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                | test(=a_run_writes_the_region_curves_and_the_images) \
                                | test(=a_bile_field_has_region_curves_and_images))) \
@@ -374,6 +388,9 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 #   partitioned CPU sweep of set 10 cut 8 ways against the whole sweep (165 s locally; its twin
 #   of 2 cuts and 3 steps, 10 s, stays), and with volume sources cut 2 ways (29 s locally; its
 #   twin on the box with a part without tissue stays).
+# - the run of the SPT model's two fields on set 10 at 1000 um over 600 s on the CPU (173 s
+#   locally on 4 threads; its twin of 120 s at a step of 1 s stays, and the coupling of its two
+#   links in one voxel, the closing link at 0 among them, in voxel's cells tests).
 # - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
@@ -426,6 +443,7 @@ not (
       | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
   | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
       | test(=a_partitioned_sweep_with_a_volume_source_equals_the_whole_bit_for_bit)))
+  | (binary_id(voxel::cells_run) & test(=an_spt_run_with_two_fields_balances_to_rounding))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
                                      | test(/^three_d_/)))
@@ -508,14 +526,24 @@ filter = """
                                    | test(=a_failed_cell_model_on_the_gpu_leaves_no_store) \
                                    | test(=a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double) \
                                    | test(=a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double) \
-                                   | test(=the_bile_phase_counts_what_it_adds))) \
+                                   | test(=the_bile_phase_counts_what_it_adds) \
+                                   | test(=a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single) \
+                                   | test(=a_cuda_run_with_a_link_in_no_law_equals_the_cpu_run_in_double_and_closes_in_single) \
+                                   | test(=a_cuda_spt_run_in_the_trees_mode_builds_one_flows_per_phase_for_its_two_fields))) \
    | (binary_id(voxel::store) & test(=the_store_does_not_depend_on_the_writer_threads)) \
    | (binary_id(voxel::cells_cuda) & (test(=gpu_double_cells_equal_the_cpu_to_1e_10) \
                                      | test(=two_gpu_runs_of_the_cells_give_the_same_bits) \
                                      | test(=a_single_precision_run_with_cells_balances_exactly) \
                                      | test(=no_concentration_goes_negative_on_the_gpu) \
                                      | test(=gpu_double_bile_cells_equal_the_cpu_to_1e_10) \
-                                     | test(=gpu_double_two_links_equal_the_cpu_to_1e_10))) \
+                                     | test(=gpu_double_two_links_equal_the_cpu_to_1e_10) \
+                                     | test(=gpu_double_spt_cells_equal_the_cpu_to_1e_10) \
+                                     | test(=a_single_precision_spt_run_balances_exactly) \
+                                     | test(=gpu_double_cells_with_a_link_in_no_law_equal_the_cpu_to_1e_10) \
+                                     | test(=a_single_precision_run_with_a_link_in_no_law_balances_with_what_the_cells_gave) \
+                                     | test(=a_single_precision_run_of_two_closing_laws_balances_exactly_and_repeats_its_bits) \
+                                     | test(=a_drained_closing_link_keeps_the_law_on_the_gpu) \
+                                     | test(=a_field_twice_its_closing_fields_pool_takes_a_scale_for_it_and_balances_exactly))) \
    | (binary_id(voxel::observe_cuda) & (test(=gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double) \
                                        | test(=gpu_region_sums_of_two_and_three_fields_equal_the_cpu_bit_for_bit_in_double) \
                                        | test(=gpu_mri_within_1e_13_of_the_cpu_in_double) \
@@ -523,6 +551,7 @@ filter = """
                                        | test(=the_device_images_equal_the_host_images_bit_for_bit) \
                                        | test(=two_gpu_observations_give_the_same_bits) \
                                        | test(=observation_with_cells_follows_the_cpu_to_1e_10) \
+                                       | test(=gpu_region_curves_of_every_closing_field_follow_the_cpu) \
                                        | test(=a_cuda_run_observes_the_regions_the_mri_and_the_ct) \
                                        | test(=the_observation_kernels_take_no_local_memory) \
                                        | test(=a_mix_of_states_on_the_cpu_and_on_the_device_is_refused) \
@@ -581,7 +610,10 @@ filter = """
                                     | test(=a_failed_cell_model_leaves_no_store) \
                                     | test(=the_summary_of_a_run_with_cells_reads_back) \
                                     | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um) \
-                                    | test(=a_bile_study_with_cells_balances_to_1e_12))) \
+                                    | test(=a_bile_study_with_cells_balances_to_1e_12) \
+                                    | test(=an_spt_run_with_two_fields_balances_to_rounding) \
+                                    | test(=a_short_spt_run_with_two_fields_balances_to_rounding) \
+                                    | test(=a_field_linked_in_no_law_balances_with_the_cells_exchange))) \
    | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                   | test(=a_run_writes_the_region_curves_and_the_images) \
                                   | test(=a_bile_field_has_region_curves_and_images))) \

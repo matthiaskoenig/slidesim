@@ -210,51 +210,75 @@ fn wall(seconds: f64) -> String {
     }
 }
 
-/// The time courses of the amounts in the cells coupled to a field, a value per curve time.
+/// The time courses of the amounts in the cells a field's totals hold, a value per curve time:
+/// the field's amount in the cells where its link closes a law, what the cells gave the field
+/// where its link is in no law, and the amounts of the cells' species where the field's totals
+/// carry them.
 pub(super) struct CellCurves {
+    /// The field's amount in the cells ([`CellAmounts::coupled`]), with its place among them;
+    /// `None` for a field whose link closes no law.
+    coupled: Option<(usize, Vec<f64>)>,
+    /// The amount the cells gave the field since time 0 ([`CellAmounts::exchanged`]), with its
+    /// place among them; `None` for a field whose link is in a law.
+    exchanged: Option<(usize, Vec<f64>)>,
     /// The ids of the species states the cells store, in the order of their amounts
-    /// ([`CellAmounts::states`]).
+    /// ([`CellAmounts::states`]); empty where the field's totals do not carry them.
     species: Vec<String>,
-    /// The field's amount in the cells ([`CellAmounts::coupled`]).
-    coupled: Vec<f64>,
     /// The amount of each species state of `species`.
     amounts: Vec<Vec<f64>>,
 }
 
 impl CellCurves {
-    /// No values yet, of the cells of `model`.
-    pub(super) fn new(model: &CellModel) -> CellCurves {
-        let species: Vec<String> = (model.stored.iter())
-            .filter(|&&k| model.species[k])
-            .map(|&k| model.source.state_ids[k].clone())
-            .collect();
+    /// No values yet, of the cells of `model`, of the field of the link `link` (its place among
+    /// [`CellModel::links`]): its amount in the cells where the link closes a law, and with
+    /// `species` the amounts of the cells' species states.
+    pub(super) fn new(model: &CellModel, link: usize, species: bool) -> CellCurves {
+        let coupled = model.closes(link).then(|| {
+            let place = (0..link).filter(|&l| model.closes(l)).count();
+            (place, Vec::new())
+        });
+        let exchanged = model.links[link].law.is_none().then(|| {
+            let place = (model.links[..link].iter())
+                .filter(|l| l.law.is_none())
+                .count();
+            (place, Vec::new())
+        });
+        let species: Vec<String> = match species {
+            true => (model.stored.iter())
+                .filter(|&&k| model.species[k])
+                .map(|&k| model.source.state_ids[k].clone())
+                .collect(),
+            false => Vec::new(),
+        };
         CellCurves {
+            coupled,
+            exchanged,
             amounts: vec![Vec::new(); species.len()],
             species,
-            coupled: Vec::new(),
         }
     }
 }
 
-/// Which balance a field's totals close: its own, its own with the bile's field the cells link
-/// to it, or none of its own where it is that bile's field.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which balance a field's totals close: its own, the law its link closes, or none of its own.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Balance {
-    /// The field's own: its amounts, those of the cells coupled to it, its boundaries.
+    /// The field's own: its amounts and its boundaries, and where its link is in no law of the
+    /// cell model what the cells gave it ([`CellCurves`]).
     Own,
-    /// The field's own with the bile's field of this id, which the cells link to it: the law of
-    /// the links over both fields and the cells ([`Curves::take`]).
-    WithBile(String),
-    /// None of its own: the field is the bile's field of the cells, whose balance the blood's
-    /// field closes.
-    InBlood,
+    /// The law of the cell model whose link the field's closes, with the other linked fields of
+    /// the law by their ids: the field's amounts, the cells' and the other fields' in the units
+    /// of this one, all of their boundaries ([`Curves::take`]).
+    Law(Vec<String>),
+    /// None of its own: the field's link does not close its law, whose closing field's balance
+    /// counts it.
+    Linked,
 }
 
 /// What a field holds at a curve time, as its balance counts it: its amount (in the tissue's
-/// share of its phase, the lumen and the cells coupled to it) and the amounts that entered and
-/// left through its boundaries and that the compensation of the continuity residual added since
-/// time 0.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// share of its phase, the lumen and the cells where its link closes a law) and the amounts that
+/// entered and left through its boundaries and that the compensation of the continuity residual
+/// added since time 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Held {
     /// The amount.
     pub(super) amount: f64,
@@ -268,13 +292,23 @@ pub(super) struct Held {
 
 impl Held {
     /// Each amount times `w`: in the units of another field of a conservation law, `w` the
-    /// ratio of their coefficients ([`CellModel::bile_weight`]).
+    /// ratio of their coefficients ([`CellModel::link_weight`]).
     pub(super) fn times(self, w: f64) -> Held {
         Held {
             amount: w * self.amount,
             entered: w * self.entered,
             left: w * self.left,
             continuity: w * self.continuity,
+        }
+    }
+
+    /// Each amount and that of `other` together.
+    pub(super) fn plus(self, other: Held) -> Held {
+        Held {
+            amount: self.amount + other.amount,
+            entered: self.entered + other.entered,
+            left: self.left + other.left,
+            continuity: self.continuity + other.continuity,
         }
     }
 }
@@ -302,13 +336,13 @@ pub(super) struct Curves {
     residual: Vec<f64>,
     /// The amount at time 0, the first taken: in the tissue, the lumen and the cells.
     start: Option<f64>,
-    /// The amounts in the cells coupled to the field.
+    /// The amounts in the cells the field's totals hold, where it is linked.
     cells: Option<CellCurves>,
 }
 
 impl Curves {
     /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
-    /// with the cells `cells` where they are coupled to the field, closing `balance`.
+    /// with the curves of the cells `cells` where the field is linked, closing `balance`.
     pub(super) fn new(
         terminals: VoxelTerminals,
         phase: Phase,
@@ -332,23 +366,26 @@ impl Curves {
     }
 
     /// Takes the totals of `transport` now, its boundaries summed per tag in their order, 0 for a
-    /// tag without a boundary, and of the cells coupled to it, whose amounts are `cells`: the
-    /// field's amount is that in the tissue's share of its phase, the lumen and the cells. With
-    /// [`Balance::WithBile`] the residual counts `bile` too, what the bile's field holds in the
-    /// units of this one ([`Held::times`]): `amount - amount(0) - inflow + outflow - continuity`
-    /// of the two fields and the cells together. Returns what the field holds.
+    /// tag without a boundary, and of the cells, whose amounts are `cells`: the field's amount
+    /// is that in the tissue's share of its phase, the lumen and, where its link closes a law,
+    /// the cells. With [`Balance::Law`] the residual counts `linked` too, what the other linked
+    /// fields of the law hold in the units of this one ([`Held::times`], [`Held::plus`]):
+    /// `amount - amount(0) - inflow + outflow - continuity` of the fields and the cells together;
+    /// for a field whose link is in no law it counts what the cells gave it,
+    /// `amount - amount(0) - inflow + outflow - continuity - exchanged`, relative to `amount(0) +
+    /// inflow` and what the cells gave where above 0. Returns what the field holds.
     ///
     /// Errors: those of [`Transport::amounts`] and [`Transport::boundary`].
     ///
     /// # Panics
     ///
     /// Where `cells` is given for curves without cells, or not given for curves with them, and
-    /// where `bile` is given for other than [`Balance::WithBile`], or not given for it.
+    /// where `linked` is given for other than [`Balance::Law`], or not given for it.
     pub(super) fn take(
         &mut self,
         transport: &Transport,
         cells: Option<&CellAmounts>,
-        bile: Option<Held>,
+        linked: Option<Held>,
     ) -> Result<Held, VoxelError> {
         let amounts = transport.amounts()?;
         let boundary = transport.boundary()?;
@@ -361,17 +398,32 @@ impl Curves {
             inflow[tag] += boundary.inflow[b];
             outflow[tag] += boundary.outflow[b];
         }
-        let in_cells = match (&mut self.cells, cells) {
-            (None, None) => 0.0,
+        let (in_cells, gave) = match (&mut self.cells, cells) {
+            (None, None) => (0.0, 0.0),
             (Some(curves), Some(cells)) => {
-                curves.coupled.push(cells.coupled);
-                assert_eq!(cells.states.len(), curves.species.len(), "the species");
-                for (values, &amount) in curves.amounts.iter_mut().zip(&cells.states) {
-                    values.push(amount);
+                if !curves.species.is_empty() {
+                    assert_eq!(cells.states.len(), curves.species.len(), "the species");
+                    for (values, &amount) in curves.amounts.iter_mut().zip(&cells.states) {
+                        values.push(amount);
+                    }
                 }
-                cells.coupled
+                let gave = match &mut curves.exchanged {
+                    Some((place, values)) => {
+                        values.push(cells.exchanged[*place]);
+                        cells.exchanged[*place]
+                    }
+                    None => 0.0,
+                };
+                let in_cells = match &mut curves.coupled {
+                    Some((place, values)) => {
+                        values.push(cells.coupled[*place]);
+                        cells.coupled[*place]
+                    }
+                    None => 0.0,
+                };
+                (in_cells, gave)
             }
-            _ => panic!("the cells' amounts are taken with the curves of their field alone"),
+            _ => panic!("the cells' amounts are taken with the curves of their fields alone"),
         };
         let held = Held {
             amount: amounts.tissue + amounts.lumen + in_cells,
@@ -379,16 +431,11 @@ impl Curves {
             left: boundary.outflow.iter().sum(),
             continuity: boundary.continuity,
         };
-        let balanced = match (&self.balance, bile) {
+        let balanced = match (&self.balance, linked) {
             (Balance::Own, None) => Some(held),
-            (Balance::WithBile(_), Some(bile)) => Some(Held {
-                amount: held.amount + bile.amount,
-                entered: held.entered + bile.entered,
-                left: held.left + bile.left,
-                continuity: held.continuity + bile.continuity,
-            }),
-            (Balance::InBlood, None) => None,
-            _ => panic!("the bile's field's amounts are taken with the blood's field's alone"),
+            (Balance::Law(_), Some(linked)) => Some(held.plus(linked)),
+            (Balance::Linked, None) => None,
+            _ => panic!("the linked fields' amounts are taken with their closing field's alone"),
         };
         if let Some(Held {
             amount,
@@ -398,8 +445,8 @@ impl Curves {
         }) = balanced
         {
             let start = *self.start.get_or_insert(amount);
-            let balance = amount - start - entered + left - continuity;
-            let scale = start + entered;
+            let balance = amount - start - entered + left - continuity - gave;
+            let scale = start + entered + gave.max(0.0);
             self.residual.push(if scale > 0.0 {
                 balance / scale
             } else {
@@ -436,14 +483,25 @@ impl Curves {
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
 ///   relative to `amount(0) + inflow` (absolute where that is 0), rounding alone; the amount is
-///   that in the tissue's share of the phase, the lumen and the cells coupled to the field, with
-///   the bile's field the cells link to it the bile's field's too ([`Balance::WithBile`]: both
-///   fields' amounts, boundaries and continuity in the units of this one); none for the bile's
-///   field of the cells ([`Balance::InBlood`]), whose balance the blood's field closes;
+///   that in the tissue's share of the phase and the lumen, for a field whose link closes a law
+///   of the cell model also in the cells and of every other linked field of the law
+///   ([`Balance::Law`]: their amounts, boundaries and continuity in the units of this one), for
+///   a field whose link is in no law less what the cells gave it (`<id>.exchanged.cells`); none
+///   for another linked field ([`Balance::Linked`]), whose law the closing field's balance
+///   closes;
 ///
-/// and for the field the cells are coupled to:
+/// and for a field whose link closes a law:
 ///
 /// - `<id>.amount.cells`: the field's amount in the cells ([`CellAmounts::coupled`]);
+///
+/// and for a field whose link is in no law:
+///
+/// - `<id>.exchanged.cells`: the amount the cells gave the field since time 0, below 0 where they
+///   took ([`CellAmounts::exchanged`]);
+///
+/// and for the field whose totals carry the cells' species (the field of the first closing link,
+/// else of the first link):
+///
 /// - `cells.<state>.amount` for each species state the cells store, in the order of the model's
 ///   states: its amount in the cells.
 pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
@@ -503,17 +561,28 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
              amount(0) + inflow; the amount is that in {held}"
         )
     };
-    let description = match (&curves.balance, curves.cells.is_some()) {
-        (Balance::WithBile(bile), _) => Some(format!(
-            "the balance of {id} and {bile}, which the cells link: amount - amount(0) - inflow + \
-             outflow - continuity, relative to amount(0) + inflow, the amount that of {id} in \
-             the {phase}, the lumen and the cells and that of {bile} in the bile and B's lumen \
-             (counted in units of {id} by the cell model's law), the inflow, the outflow and the \
-             continuity those of both fields"
+    let description = match &curves.balance {
+        Balance::Law(others) if others.is_empty() => {
+            Some(own(&format!("the {phase}, the lumen and the cells")))
+        }
+        Balance::Law(others) => Some(format!(
+            "the balance of {id} and {}, which the cells link in one conservation law of their \
+             model: amount - amount(0) - inflow + outflow - continuity, relative to amount(0) + \
+             inflow, the amount that of {id} in the {phase}, the lumen and the cells and that of \
+             each other field in its phase and its lumen (counted in units of {id} by the law), \
+             the inflow, the outflow and the continuity those of every field",
+            others.join(", ")
         )),
-        (Balance::Own, true) => Some(own(&format!("the {phase}, the lumen and the cells"))),
-        (Balance::Own, false) => Some(own(&format!("the {phase} and the lumen"))),
-        (Balance::InBlood, _) => None,
+        Balance::Own if curves.cells.as_ref().is_some_and(|c| c.exchanged.is_some()) => {
+            Some(format!(
+                "the balance of {id}, amount - amount(0) - inflow + outflow - continuity - \
+                 exchanged, relative to amount(0) + inflow (and the exchanged where above 0); \
+                 the amount is that in the {phase} and the lumen, the exchanged what the cells \
+                 gave {id} (the cell model's species linked to it is in no conservation law)"
+            ))
+        }
+        Balance::Own => Some(own(&format!("the {phase} and the lumen"))),
+        Balance::Linked => None,
     };
     if let Some(description) = description {
         totals.push(total(
@@ -524,12 +593,25 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         ));
     }
     if let Some(cells) = curves.cells {
-        totals.push(total(
-            format!("{id}.amount.cells"),
-            amount,
-            format!("the amount of {id} in the cells"),
-            cells.coupled,
-        ));
+        if let Some((_, coupled)) = cells.coupled {
+            totals.push(total(
+                format!("{id}.amount.cells"),
+                amount,
+                format!("the amount of {id} in the cells"),
+                coupled,
+            ));
+        }
+        if let Some((_, exchanged)) = cells.exchanged {
+            totals.push(total(
+                format!("{id}.exchanged.cells"),
+                amount,
+                format!(
+                    "the amount the cells gave {id} since time 0, below 0 where they took (the \
+                     cell model's species linked to it is in no conservation law)"
+                ),
+                exchanged,
+            ));
+        }
         for (state, values) in cells.species.into_iter().zip(cells.amounts) {
             totals.push(total(
                 format!("cells.{state}.amount"),

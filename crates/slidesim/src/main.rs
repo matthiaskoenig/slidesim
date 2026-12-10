@@ -8,7 +8,7 @@
 //! A study whose scene is a voxel grid (`mesh.format` `voxels`, read from the raw JSON of the
 //! study and its scene, `contracts::names_voxel_scene`) runs on the voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
-//! writes `result/3` and the summary `voxel-summary/1`, and tells its progress on stderr
+//! writes `result/3` and the summary `voxel-summary/2`, and tells its progress on stderr
 //! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options,
 //! `--no-vtu` or `--no-zarr`, and a study of the finite elements takes no `--device` (a study
 //! that does not load reports its own error first).
@@ -147,7 +147,7 @@ its existing files. With both formats disabled only summary.json is written.
 A study whose scene has mesh.format voxels runs on the voxel engine, on one process, without
 PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto: a CUDA device
 where one opens, else the CPU). It writes in DIR:
-  summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
+  summary.json            voxel-summary/2: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
                           solver's iterations, residual and imbalance; with bile B_root, the
                           bile's solve, its secretion and the fluid balance A + P = V + B), each
@@ -405,10 +405,11 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 }
             }
             if let Some(c) = &summary.cells {
+                let fields: Vec<&str> = c.links.iter().map(|l| l.field.as_str()).collect();
                 println!(
                     "cells of {}: {} split step{} of at most {:.3e} s, {} steps accepted and {} \
                      rejected (rtol {:.1e}), largest projection {:.3e}",
-                    c.field,
+                    fields.join(", "),
                     c.split_steps,
                     if c.split_steps == 1 { "" } else { "s" },
                     c.split_step,

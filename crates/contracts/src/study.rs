@@ -560,9 +560,10 @@ pub struct CellsSpec {
     /// Area tags of the mesh that hold cells; default all area tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub areas: Option<Vec<String>>,
-    /// Model species exchanged with fields. The voxel engine couples one species to a field
-    /// of the blood phase and at most one to a field of the bile phase, the field's phase
-    /// deciding the compartment it couples (`volumes.blood`, `volumes.bile`).
+    /// Model species exchanged with fields. The voxel engine couples any number of species
+    /// per phase, at least one to a field of the blood phase, each field and each species in
+    /// one link, the field's phase deciding the compartment it couples (`volumes.blood`,
+    /// `volumes.bile`); the fields of the blood phase it links share one porosity.
     pub species: Vec<SpeciesLink>,
     /// Compartments of the model whose volumes follow the tissue's phases.
     pub volumes: VolumeLink,

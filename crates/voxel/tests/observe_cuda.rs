@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
-use common::cells::{BILE, fields as link_fields, gadoxetate, two_links};
+use common::cells::{BILE, fields as link_fields, gadoxetate, two_laws_model, two_links};
 use common::observe::{four_regions, observed_study, options};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies::scratch;
@@ -567,8 +567,7 @@ fn with_cells(
     let mut transport = perfused.gpu(dev, precision);
     let mut cells = Cells::new(
         Arc::clone(model),
-        &mut transport,
-        None,
+        &mut [&mut transport],
         0.0,
         THREADS,
         precision,
@@ -577,11 +576,109 @@ fn with_cells(
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
-        cells.step(&mut transport, None, t, t + SPLIT).unwrap();
+        cells.step(&mut [&mut transport], t, t + SPLIT).unwrap();
         transport.advance(t + SPLIT).unwrap();
         t += SPLIT;
     }
     (transport, cells)
+}
+
+#[test]
+fn gpu_region_curves_of_every_closing_field_follow_the_cpu() {
+    // Set 10 trees at 400 um with a cell model of two independent laws (S + Sc and Q + Qc, each
+    // closed by its blood's link; the fields S and Q held at 0.5 and 1 mM at A's and P's roots),
+    // 10 split steps of 1 s in double on the CPU and on the device: every region curve on the
+    // device within 1e-10 of the CPU's (the cells' states differ by the device's libm in their
+    // last bits), each field's amount in the cells among them, and in `all` that amount the
+    // cells' own of the field.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let case = trees_400();
+    let perfused = Perfused::on(&dev, &case, false);
+    let options = VoxelOptions {
+        regions: perfused.options.regions.clone(),
+        ..VoxelOptions::default()
+    };
+    let held = |id: &str, inflow: f64| FieldSpec {
+        id: id.into(),
+        ..common::transport::field(0.0, true, &case.inflow_tags(), inflow)
+    };
+    let fields = [held("S", 0.5), held("Q", 1.0)];
+    let model = Arc::new(two_laws_model("observe_cuda"));
+    let double = Precision::Double;
+    let (problem, flow) = (&perfused.problem, &perfused.flow);
+    let cpu: Vec<Transport> = on_threads(THREADS, || {
+        (fields.iter())
+            .map(|f| {
+                let plan = (TransportPlan::new(problem, flow, f, &options).unwrap())
+                    .with_step(DEFAULT_DT)
+                    .unwrap();
+                Transport::new(plan, THREADS).unwrap()
+            })
+            .collect()
+    });
+    let gpu = on_threads(THREADS, || {
+        fields_on_cuda(problem, flow, &fields, &options, DEFAULT_DT, &dev, double)
+    });
+    let stepped = |mut transports: Vec<Transport>| -> (Vec<Transport>, Cells) {
+        let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+        let mut cells = Cells::new(Arc::clone(&model), &mut linked, 0.0, THREADS, double).unwrap();
+        for s in 0..10 {
+            let t = SPLIT * s as f64;
+            for transport in linked.iter_mut() {
+                transport.advance(t + SPLIT / 2.0).unwrap();
+            }
+            cells.step(&mut linked, t, t + SPLIT).unwrap();
+            for transport in linked.iter_mut() {
+                transport.advance(t + SPLIT).unwrap();
+            }
+        }
+        drop(linked);
+        (transports, cells)
+    };
+    let ((cpu, cpu_cells), (gpu, gpu_cells)) = (stepped(cpu), stepped(gpu));
+    let observation = on_threads(THREADS, || {
+        Observation::new(problem, None, &options, &fields, Some(&model)).unwrap()
+    });
+    observation.on_device(&dev, double).unwrap();
+    let curves = |transports: &[Transport], cells: &Cells| -> Vec<(String, f64)> {
+        on_threads(THREADS, || {
+            let now = (observation.at(&[&transports[0], &transports[1]], Some(cells))).unwrap();
+            (observation.names().into_iter())
+                .zip(now.curves().unwrap())
+                .collect()
+        })
+    };
+    let (on_cpu, on_gpu) = (curves(&cpu, &cpu_cells), curves(&gpu, &gpu_cells));
+    assert_eq!(on_cpu.len(), on_gpu.len());
+    let mut worst = 0.0f64;
+    for ((name, c), (other, g)) in on_cpu.iter().zip(&on_gpu) {
+        assert_eq!(name, other);
+        let difference = (g - c).abs();
+        if difference > 0.0 {
+            worst = worst.max(difference / c.abs());
+        }
+        assert!(difference <= 1e-10 * c.abs(), "{name}: {g} {c}");
+    }
+    let amounts = gpu_cells.amounts().unwrap();
+    for (i, id) in ["S", "Q"].iter().enumerate() {
+        let all = curve_of(&on_gpu, &format!("region.all.{id}.amount.cells"));
+        let core = curve_of(&on_gpu, &format!("region.core.{id}.amount.cells"));
+        eprintln!(
+            "{id}: in the cells {all:.6e} mM um^3 (the cells' {:.6e}), in the core's {core:.6e}",
+            amounts.coupled[i]
+        );
+        assert!(core > 0.0 && core < all, "{id}");
+        assert!(
+            (all - amounts.coupled[i]).abs() <= 1e-12 * all,
+            "{id}: {all} {}",
+            amounts.coupled[i]
+        );
+    }
+    eprintln!(
+        "{} curves, the worst relative difference {worst:.3e}",
+        on_cpu.len()
+    );
 }
 
 #[test]
@@ -1207,8 +1304,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
     let on_cpu = Cells::new(
         Arc::clone(&model),
-        &mut cpu,
-        None,
+        &mut [&mut cpu],
         0.0,
         THREADS,
         Precision::Double,
@@ -1216,8 +1312,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     .unwrap();
     let on_gpu = Cells::new(
         Arc::clone(&model),
-        &mut gpu,
-        None,
+        &mut [&mut gpu],
         0.0,
         THREADS,
         Precision::Double,
@@ -1510,7 +1605,7 @@ fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
         let (blood, bile) = (&mut both.blood[on], &mut both.bile[on]);
         let model = Arc::clone(&model);
         on_threads(THREADS, || {
-            Cells::new(model, blood, Some(bile), BILE, THREADS, Precision::Double).unwrap()
+            Cells::new(model, &mut [blood, bile], BILE, THREADS, Precision::Double).unwrap()
         })
     });
     for on in 0..2 {
@@ -1520,7 +1615,7 @@ fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
                 let t = SPLIT * f64::from(s);
                 blood.advance(t + SPLIT / 2.0).unwrap();
                 bile.advance(t + SPLIT / 2.0).unwrap();
-                cells.step(blood, Some(bile), t, t + SPLIT).unwrap();
+                cells.step(&mut [blood, bile], t, t + SPLIT).unwrap();
                 blood.advance(t + SPLIT).unwrap();
                 bile.advance(t + SPLIT).unwrap();
             }

@@ -53,7 +53,7 @@ vessel so takes the pieces of the middle voxel of its own cross-section, rather 
 voxel along the vessel's axis that the search reaches in as many steps. A voxel with lumen that the
 search does not reach (its lumen touches no voxel holding pieces of the phase) counts with
 concentration 0; the summary counts per map the voxels with lumen reached and those not reached
-([voxel-summary/1](../../contracts.md#voxel-summary1)). A bile duct beside a portal vein
+([voxel-summary/2](../../contracts.md#voxel-summary2)). A bile duct beside a portal vein
 so takes B's pieces for its lumen and the vein's voxels the portal pieces, even where the two
 touch: each phase's lumen counts at its own concentration. The maps are built once per run on the
 host, in parallel, the same on any number of threads; the bile's where a field is of the bile
@@ -171,12 +171,15 @@ holds, at most 1000 regions, and the whole grid `all` besides them. At every cur
 region and per field:
 
 - the amounts in the compartments of the field's phase: of a field of the blood in the blood and in
-  the lumen of A, P and V, and for the field of the cells the field's amount in the hepatocytes: the
-  species of the coupled species' conservation law in the cells, each weighted by its coefficient;
-  of a field of the bile in the bile and in the lumen of B (`region.<r>.<id>.amount.bile` and
-  `.amount.lumen`). The MRI and the CT see the agent's `cell_species` alone in the cells (the table
-  above); the two coincide where the law has one species in the cells, as gadoxetate's has (`ged`),
-  and differ for a model whose law holds several there;
+  the lumen of A, P and V, and for each field of the blood whose link closes a law of the cell model
+  its amount in the hepatocytes (`region.<r>.<id>.amount.cells`): the species of that law in the
+  cells, each weighted by its coefficient over the closing species', so in the closing field's
+  units; with the SPT model `region.<r>.S.amount.cells` holds `S` and `P` in the hepatocytes, not
+  `S` alone, and `P`, which does not close the law, has none; of a field of the bile in the bile
+  and in the lumen of B (`region.<r>.<id>.amount.bile` and `.amount.lumen`). The MRI and the CT
+  see the agent's `cell_species` alone in the cells (the table above); the two coincide where the
+  law has one species in the cells, as gadoxetate's has (`ged`), and differ for a model whose law
+  holds several there;
 - the mean concentrations, each amount over the volume of its compartment in the region (NaN
   where that volume is 0);
 - the mean MRI signal and the mean attenuation over the region's voxels with a finite signal.

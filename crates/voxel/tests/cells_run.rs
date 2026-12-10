@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use contracts::{Precision, Scene, Study, VoxelSummary, check_voxels};
+use contracts::{Phase, Precision, Scene, Study, VoxelCellLink, VoxelSummary, check_voxels};
 use serde_json::{Value, json};
 use voxel::VoxelError;
 use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run, run_with};
@@ -19,7 +19,9 @@ use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
 use common::bile::bile_study;
-use common::cells::{bolus, cells_section, cubic, gadoxetate, study_cells, two_links};
+use common::cells::{
+    bolus, cells_section, cubic, decay_study, gadoxetate, spt_study, study_cells, two_links,
+};
 use common::studies::{scratch, shipped_named_study, shipped_study};
 
 /// The threads of the runs.
@@ -116,9 +118,16 @@ fn a_coupled_run_closes_its_balance_to_1e_12() {
         }
         let summary_cells = summary.cells.as_ref().expect("the summary has the cells");
         assert_eq!(summary_cells.split_steps, 12, "{mode}");
-        assert_eq!(summary_cells.field, "ged");
-        assert_eq!(summary_cells.species, "ged_ext");
-        assert_eq!(summary_cells.bile_field, None, "{mode}");
+        assert_eq!(
+            summary_cells.links,
+            [VoxelCellLink {
+                field: "ged".into(),
+                species: "ged_ext".into(),
+                phase: Phase::Blood,
+                closes: true,
+            }],
+            "{mode}"
+        );
         assert!(summary_cells.steps_accepted > 0, "{mode}");
         assert!(summary.phases.cells > 0.0, "{mode}");
     }
@@ -395,7 +404,7 @@ fn a_failed_cell_model_leaves_no_store() {
     );
 }
 
-/// The summary of a run with cells reads back as `voxel-summary/1`.
+/// The summary of a run with cells reads back as `voxel-summary/2`.
 #[test]
 fn the_summary_of_a_run_with_cells_reads_back() {
     let dir = dir("summary");
@@ -414,9 +423,12 @@ fn the_summary_of_a_run_with_cells_reads_back() {
     let (model, _) = gadoxetate();
     let ids = &model.source.state_ids;
     let stored: Vec<&String> = model.stored.iter().map(|&k| &ids[k]).collect();
-    let law: Vec<&String> = model.law.iter().map(|&(k, _)| &ids[k]).collect();
+    let laws: Vec<Vec<&String>> = (model.laws.iter())
+        .map(|law| law.states.iter().map(|&(k, _)| &ids[k]).collect())
+        .collect();
     assert_eq!(cells.states.iter().collect::<Vec<_>>(), stored);
-    assert_eq!(cells.law.iter().collect::<Vec<_>>(), law);
+    let read: Vec<Vec<&String>> = cells.laws.iter().map(|l| l.iter().collect()).collect();
+    assert_eq!(read, laws);
     assert_eq!((cells.split_step, cells.split_steps), (5.0, 1));
     assert_eq!((cells.rtol, cells.atol), (model.rtol, model.atol));
     assert!(
@@ -619,13 +631,15 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
     assert!(*in_bile.last().unwrap() > 0.0, "the cells excreted nothing");
     assert!(*excreted.last().unwrap() > 0.0, "nothing left at B's root");
     let cells = summary.cells.as_ref().expect("the summary has the cells");
+    let links: Vec<(&str, &str, Phase, bool)> = (cells.links.iter())
+        .map(|l| (l.field.as_str(), l.species.as_str(), l.phase, l.closes))
+        .collect();
     assert_eq!(
-        (cells.field.as_str(), cells.species.as_str()),
-        ("ged", "ged_ext")
-    );
-    assert_eq!(
-        (cells.bile_field.as_deref(), cells.bile_species.as_deref()),
-        (Some("ged_bile"), Some("ged_bi"))
+        links,
+        [
+            ("ged", "ged_ext", Phase::Blood, true),
+            ("ged_bile", "ged_bi", Phase::Bile, false)
+        ]
     );
     assert_eq!(cells.states, ["tsim", "ged"]);
     for name in [
@@ -650,4 +664,123 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
         assert!(least >= 0.0, "{name}: {least}");
     }
     assert!(worst <= 1e-12, "{worst:e}");
+}
+
+/// Set 10 beads at 1000 um with the SPT model of the lobule studies, S_ext linked to the field S
+/// and P_ext to P (`pattern` 7, `protein_ext` 1), S at 5 mM and P at 0 at A_terminal and
+/// P_terminal, to `end` s at the step `dt` s and split steps of `split` s, curves every `curve`
+/// s, on the CPU, in the directory of the test `name`: S closes the law S_ext + S + P + P_ext,
+/// so its balance counts the cells and P, to rounding at every curve time; P reports S's balance
+/// and has no amount in the cells of its own; the cells make P, which the blood carries.
+fn an_spt_run_balances(name: &str, end: f64, dt: f64, split: f64, curve: f64) {
+    let dir = dir(name);
+    let study = spt_study(&dir, "beads", end, dt, split, curve, Precision::Double);
+    let out = dir.join("run");
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
+    let residual = total(&out, "S.residual");
+    let worst = residual.iter().fold(0.0f64, |m, r| m.max(r.abs()));
+    eprintln!("the worst residual of S's law {worst:.3e}");
+    assert_eq!(total(&out, "time").len(), residual.len());
+    let store = out.join(RESULT_STORE).join("totals");
+    assert!(store.join("S.amount.cells").exists(), "S closes its law");
+    assert!(!store.join("P.amount.cells").exists(), "P closes none");
+    assert!(
+        !store.join("P.residual").exists(),
+        "P has no balance of its own"
+    );
+    let fields: Vec<&str> = summary.transport.iter().map(|t| t.field.as_str()).collect();
+    assert_eq!(fields, ["S", "P"]);
+    assert_eq!(summary.transport[0].residual, worst);
+    assert_eq!(summary.transport[1].residual, worst, "P's is S's");
+    let p_blood = total(&out, "P.amount.blood");
+    eprintln!(
+        "P in the blood at {end} s {:.6e} mM um^3",
+        p_blood.last().unwrap()
+    );
+    assert!(*p_blood.last().unwrap() > 0.0, "the cells made no P");
+    let cells = summary.cells.as_ref().expect("the summary has the cells");
+    let links: Vec<(&str, &str, bool)> = (cells.links.iter())
+        .map(|l| (l.field.as_str(), l.species.as_str(), l.closes))
+        .collect();
+    assert_eq!(links, [("S", "S_ext", true), ("P", "P_ext", false)]);
+    assert!(worst > 0.0 && worst <= 1e-12, "{worst:e}");
+}
+
+#[test]
+fn an_spt_run_with_two_fields_balances_to_rounding() {
+    // 600 s at a step of 0.25 s and split steps of 5 s.
+    an_spt_run_balances("spt", 600.0, 0.25, 5.0, 30.0);
+}
+
+#[test]
+fn a_short_spt_run_with_two_fields_balances_to_rounding() {
+    // The fast tier's twin: 120 s at a step of 1 s and split steps of 4 s.
+    an_spt_run_balances("spt_short", 120.0, 1.0, 4.0, 20.0);
+}
+
+#[test]
+fn a_field_linked_in_no_law_balances_with_the_cells_exchange() {
+    // Set 10 beads at 1000 um, its field ged linked to a species S which decays in the blood: S
+    // is in no law, so ged takes what the model leaves in S and the cells take the rest. Its
+    // balance counts the amount the cells gave it (`ged.exchanged.cells`, below 0: they took),
+    // and closes to rounding at every curve time; without that term it would not close by far.
+    let dir = dir("no_law");
+    let study = decay_study(&dir, Precision::Double);
+    let out = dir.join("run");
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
+    let store = out.join(RESULT_STORE).join("totals");
+    assert!(!store.join("ged.amount.cells").exists(), "S closes no law");
+    let residual = total(&out, "ged.residual");
+    let worst = residual.iter().fold(0.0f64, |m, r| m.max(r.abs()));
+    let gave = total(&out, "ged.exchanged.cells");
+    // The balance without the cells' exchange, from the totals.
+    let tags = ["A_terminal", "P_terminal", "V_terminal"];
+    let sum = |what: &str| -> Vec<f64> {
+        let mut values = vec![0.0; gave.len()];
+        for tag in tags {
+            for (v, x) in values
+                .iter_mut()
+                .zip(total(&out, &format!("ged.{what}.{tag}")))
+            {
+                *v += x;
+            }
+        }
+        values
+    };
+    let (inflow, outflow) = (sum("inflow"), sum("outflow"));
+    let (blood, lumen) = (
+        total(&out, "ged.amount.blood"),
+        total(&out, "ged.amount.lumen"),
+    );
+    let continuity = total(&out, "ged.continuity");
+    let last = gave.len() - 1;
+    let start = blood[0] + lumen[0];
+    let without = (blood[last] + lumen[last] - start - inflow[last] + outflow[last]
+        - continuity[last])
+        / (start + inflow[last]);
+    eprintln!(
+        "the worst residual {worst:.3e}; the cells gave {:.6e} of an inflow of {:.6e} mM um^3; \
+         the balance without them {without:.3e}",
+        gave[last], inflow[last]
+    );
+    assert_eq!(gave[0], 0.0);
+    assert!(
+        gave[last] < -1e-3 * inflow[last],
+        "the cells took nothing: {gave:?}"
+    );
+    assert!(without.abs() > 1e-3, "{without:e}");
+    assert_eq!(residual.len(), gave.len());
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert_eq!(summary.transport[0].residual, worst);
+    assert!(worst > 0.0, "a residual computed, not one of nothing");
 }

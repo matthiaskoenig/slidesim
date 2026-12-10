@@ -1031,10 +1031,16 @@ pub fn transport_bytes(
 /// bytes ([`cells_bytes`]): the budget of the cells, the coupling and the observation.
 pub const CELLS_BYTES_PER_VOXEL_MAX: u64 = 30;
 
-/// The part of a run the cells coupled to the field `field` are, as [`VoxelError::Memory`] names
-/// it.
-pub fn cells_part(field: &str) -> String {
-    format!("the cells coupled to field '{field}'")
+/// The part of a run the cells of `model` are, as [`VoxelError::Memory`] names it: by the fields
+/// they are coupled to.
+pub fn cells_part(model: &CellModel) -> String {
+    let fields: Vec<String> = (model.links.iter())
+        .map(|l| format!("'{}'", l.field))
+        .collect();
+    match fields.as_slice() {
+        [field] => format!("the cells coupled to field {field}"),
+        fields => format!("the cells coupled to fields {}", fields.join(", ")),
+    }
 }
 
 /// The words of the counts of a split step of the cells on the device: the failure, the accepted
@@ -1047,24 +1053,39 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// the nodes' unused) the stored states ([`CellModel::stored`]) and the step in `REAL`, 20 bytes
 /// per cell in single for four stored states; the counts of a split step; per fixed brick of the
 /// grid ([`crate::reduce::BRICK`]) a compensated sum of each amount the cells sum
-/// ([`CellModel::amount_count`]); with a bile link the bile's slot of each slot (`u32`), 4 bytes
-/// per cell more.
+/// ([`CellModel::amount_count`]); the table of the links, 48 bytes per link; with links of the
+/// bile phase, whose fields share the bile's flows, the bile's slot of each slot (`u32`), 4
+/// bytes per cell more; and with links in no law ([`crate::cells::CellLink::law`]) per such
+/// link what each cell gave its field in a split step (`f64`), 8 bytes per cell, and its
+/// compensated sum per fixed brick.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let bricks = grid_bricks(sizes.dims);
     let (stored, amounts) = (model.stored.len(), model.amount_count() as u64);
+    let links = model.links.len() as u64;
+    let unlawed = model.links.iter().filter(|l| l.law.is_none()).count() as u64;
     let mut buffers = vec![
         bytes(sizes.cells.saturating_mul(stored as u64), real),
         bytes(sizes.cells, real),
         bytes(CELL_COUNTS as u64, 8),
         bytes(bricks.saturating_mul(amounts).saturating_mul(2), 8),
+        bytes(links.saturating_mul(CELL_LINK_WORDS), 8),
     ];
-    if model.bile_link().is_some() {
+    if model.phase_links(Phase::Bile).next().is_some() {
         buffers.push(bytes(sizes.cells, 4));
+    }
+    if unlawed > 0 {
+        buffers.push(bytes(sizes.cells.saturating_mul(unlawed), 8));
+        buffers.push(bytes(bricks.saturating_mul(unlawed).saturating_mul(2), 8));
     }
     buffers
 }
+
+/// The words of a link's field in the table of the cells' links on the device (`cells.cu`'s
+/// `LinkArgs`): its values, its fixed-point amounts, their scale, its slots of the exchange, its
+/// overflow word and its map of slots.
+pub(crate) const CELL_LINK_WORDS: u64 = 6;
 
 /// The device memory in bytes the cells of the cell model `model` on the flows of a plan of
 /// `sizes` need in `precision` ([`cells_buffers`]) as the driver's pool takes them
@@ -1444,9 +1465,7 @@ pub fn run_need(
                     .join(" and ")
             }
         };
-        let coupled = cells.map_or(String::new(), |model| {
-            format!(" and {}", cells_part(&model.blood_link().field))
-        });
+        let coupled = cells.map_or(String::new(), |model| format!(" and {}", cells_part(model)));
         let (its, sweep) = if fields == 1 {
             ("its flows and its arrays", "its sweep")
         } else {
