@@ -86,8 +86,7 @@ impl Observed {
         let cells = (model.as_ref()).map(|model| {
             Cells::new(
                 Arc::clone(model),
-                &mut transport,
-                None,
+                &mut [&mut transport],
                 0.0,
                 1,
                 Precision::Double,
@@ -576,7 +575,7 @@ fn the_regions_sum_to_the_domain() {
         .map(|y| volume * y)
         .sum();
     assert!(close(all("cells"), ged, 1e-12), "{} {ged}", all("cells"));
-    assert!(all("cells") < cells.amounts().unwrap().coupled);
+    assert!(all("cells") < cells.amounts().unwrap().coupled[0]);
     let blood_volume: f64 = storage[..tissue_cells].iter().sum();
     let mean = curve(&curves, "region.all.ged.mean.blood");
     assert!(close(mean, amounts.tissue / blood_volume, 1e-12), "{mean}");
@@ -1143,8 +1142,7 @@ impl WithBile {
             let [blood, bile] = &mut transports;
             Cells::new(
                 Arc::clone(model),
-                blood,
-                Some(bile),
+                &mut [blood, bile],
                 BILE,
                 1,
                 Precision::Double,

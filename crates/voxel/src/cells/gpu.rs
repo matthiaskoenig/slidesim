@@ -31,6 +31,8 @@ use cudarc::driver::{CudaEvent, CudaFunction, CudaStream, DeviceRepr, PushKernel
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
+use contracts::Phase;
+
 use super::{
     CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, LITRES_PER_UM3,
     PhaseShares, failure, size,
@@ -486,7 +488,7 @@ impl<R: CellsReal> GpuCells<R> {
         };
         let stored = model.stored.len();
         device.ensure_fits(
-            &cells_part(&model.blood_link().field),
+            &cells_part(&model),
             cells_bytes(&flows.sizes, &model, R::PRECISION),
         )?;
         let module = module(&model, &device, R::PRECISION)?;
@@ -646,7 +648,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         }
         let bile = bile.as_ref().map(|(b, f)| (b, *f));
         if !self.takes_bile(bile) {
-            return Err(super::other_bile());
+            return Err(super::other_transport());
         }
         let bile = bile.map(|(b, _)| b);
         let stream = self.device.stream().clone();
@@ -738,7 +740,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         };
         Ok(CellAmounts {
             states: (0..count - 1).map(sum).collect(),
-            coupled: sum(count - 1),
+            coupled: vec![sum(count - 1)],
         })
     }
 
@@ -866,13 +868,40 @@ fn bile_slots<R: CellsReal>(blood: &Flows<R>, bile: &Flows<R>) -> Result<Vec<u32
 /// The error of a step with the blood of another transport than the cells'.
 fn other_blood() -> VoxelError {
     VoxelError::Contract(contracts::ContractError::Invalid(
-        "the cells step with the blood of the transport they were made for".into(),
+        "the cells step with the fields of the transports they were made for".into(),
     ))
+}
+
+/// The links of `model` the kernel couples, by their places among [`CellModel::links`]: the one
+/// link of the blood phase, which closes its law, and at most one link of the bile phase in the
+/// same law, which does not; the cells on a CUDA device couple no other links yet.
+///
+/// Errors: [`VoxelError::Cells`] naming the links for any other.
+pub(crate) fn device_links(model: &CellModel) -> Result<(usize, Option<usize>), VoxelError> {
+    let blood: Vec<usize> = model.phase_links(Phase::Blood).map(|(l, _)| l).collect();
+    let bile: Vec<usize> = model.phase_links(Phase::Bile).map(|(l, _)| l).collect();
+    let fits = match (blood.as_slice(), bile.as_slice()) {
+        ([b], []) => model.closes(*b),
+        ([b], [c]) => model.closes(*b) && model.links[*c].law == model.links[*b].law,
+        _ => false,
+    };
+    if !fits {
+        let links: Vec<String> = (model.links.iter())
+            .map(|l| format!("'{}' ({})", model.source.state_ids[l.state], l.field))
+            .collect();
+        return Err(VoxelError::Cells(format!(
+            "the cells link {}: not yet on a CUDA device, which couples one species of the blood \
+             in a conservation law and at most one of the bile in the same law; run on the CPU",
+            links.join(", ")
+        )));
+    }
+    Ok((blood[0], bile.first().copied()))
 }
 
 /// The program of the cells of `model`, its name and its defines (see the module documentation).
 ///
-/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite.
+/// Errors: [`VoxelError::Cells`] for links the kernel does not couple ([`device_links`]) and for
+/// a constant of the model which is not finite.
 fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelError> {
     let ints = |values: &mut dyn Iterator<Item = usize>| -> Vec<String> {
         values.map(|v| v.to_string()).collect()
@@ -883,15 +912,22 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
             .collect::<Result<Vec<String>, String>>()
             .map_err(VoxelError::Cells)
     };
-    let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.law)
-        .chain(&model.other_laws)
+    let (blood, bile) = device_links(model)?;
+    // The law of the blood's link first, the kernel's law 0, which its closing link closes.
+    let first = model.links[blood].law.expect("the closing link's law");
+    let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.laws[first].states)
+        .chain(
+            (model.laws.iter().enumerate())
+                .filter(|&(j, _)| j != first)
+                .map(|(_, l)| &l.states),
+        )
         .collect();
     let mut law_start = vec![0usize];
     for law in &laws {
         law_start.push(law_start.last().unwrap() + law.len());
     }
     let terms: Vec<(usize, f64)> = laws.iter().flat_map(|l| l.iter().copied()).collect();
-    let coupled = super::coupled_terms(model);
+    let coupled = super::coupled_terms(model, blood);
     let compartment = |k: usize| match model.compartment[k] {
         CellCompartment::None => (0, 0.0),
         CellCompartment::Blood => (1, 0.0),
@@ -919,7 +955,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         constants += &format!("constexpr int {name} = {value};\n");
     }
     // The state of the bile's linked species, -1 without a bile link.
-    let bile_link = model.bile_link().map_or(-1, |l| l.state as i64);
+    let bile_link = bile.map_or(-1, |l| model.links[l].state as i64);
     constants += &format!("constexpr int CELL_BILE_LINK = {bile_link};\n");
     constants += &format!(
         "constexpr double CELL_RTOL = {};\nconstexpr double CELL_LITRES_PER_UM3 = {};\n",
@@ -984,7 +1020,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     let defines = vec![
         format!("-DCELL_POINT={}", model.source.point_function),
         format!("-DCELL_N={}", model.source.state_ids.len()),
-        format!("-DCELL_LINK={}", model.blood_link().state),
+        format!("-DCELL_LINK={}", model.links[blood].state),
         format!("-DCELL_MAX_STEPS={}", model.max_steps),
     ];
     let mut hash = Sha256::new();

@@ -1,5 +1,5 @@
 //! A voxel study end to end ([`run`]): the steady perfusion, the transport of the fields, the
-//! store `result/3` and the summary `voxel-summary/1`, without PETSc.
+//! store `result/3` and the summary `voxel-summary/2`, without PETSc.
 
 pub mod output;
 mod steps;
@@ -22,7 +22,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::output::{OutputJob, Writer};
-use self::steps::{CellRun, FieldRun, Steps, VesselRows, blood_and_bile, steps};
+use self::steps::{CellRun, FieldRun, Steps, VesselRows, linked_fields, steps};
 use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
 use crate::bile::Secreting;
 use crate::cells::{CellModel, Cells};
@@ -64,7 +64,7 @@ const BILE_PROPERTIES: [&str; 4] = [
 ];
 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
-/// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
+/// `<out>/summary.json` (`voxel-summary/2`, also returned), `out` created if missing and the
 /// store and the summary of an earlier run there removed once the study, its scene and the
 /// vessel set are read and checked (a run that fails before leaves them in place; one that
 /// fails after removes what it wrote of its own store).
@@ -816,21 +816,23 @@ fn run_solving_to(
         // The cells of the linked fields' tissue voxels, their model built on the host.
         let cells = match (&cell_model, &study.cells) {
             (Some(model), Some(spec)) => {
-                let blood_field = &model.blood_link().field;
-                log::info!("voxel run: cells of {blood_field}: setup");
+                let linked: Vec<&str> = model.links.iter().map(|l| l.field.as_str()).collect();
+                log::info!("voxel run: cells of {}: setup", linked.join(", "));
                 let building = Instant::now();
-                let place = |id: &str| {
-                    (study.fields.iter())
-                        .position(|f| f.id == id)
-                        .expect("check_voxels refuses cells of a field the study does not have")
-                };
-                let field = place(blood_field);
-                let bile_field = model.bile_link().map(|l| place(&l.field));
-                let (blood, bile) = blood_and_bile(&mut fields, field, bile_field);
+                let places: Vec<usize> = (linked.iter())
+                    .map(|&id| {
+                        (study.fields.iter())
+                            .position(|f| f.id == id)
+                            .expect("check_voxels refuses cells of a field the study does not have")
+                    })
+                    .collect();
+                let mut transports: Vec<&mut Transport> = (linked_fields(&mut fields, &places)
+                    .into_iter())
+                .map(|f| &mut f.transport)
+                .collect();
                 let cells = Cells::new(
                     Arc::clone(model),
-                    &mut blood.transport,
-                    bile.map(|b| &mut b.transport),
+                    &mut transports,
                     study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
@@ -840,8 +842,7 @@ fn run_solving_to(
                     cells,
                     Arc::clone(model),
                     spec.clone(),
-                    field,
-                    bile_field,
+                    places,
                     setup,
                 ))
             }

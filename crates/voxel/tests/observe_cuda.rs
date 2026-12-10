@@ -567,8 +567,7 @@ fn with_cells(
     let mut transport = perfused.gpu(dev, precision);
     let mut cells = Cells::new(
         Arc::clone(model),
-        &mut transport,
-        None,
+        &mut [&mut transport],
         0.0,
         THREADS,
         precision,
@@ -577,7 +576,7 @@ fn with_cells(
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
-        cells.step(&mut transport, None, t, t + SPLIT).unwrap();
+        cells.step(&mut [&mut transport], t, t + SPLIT).unwrap();
         transport.advance(t + SPLIT).unwrap();
         t += SPLIT;
     }
@@ -1207,8 +1206,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
     let on_cpu = Cells::new(
         Arc::clone(&model),
-        &mut cpu,
-        None,
+        &mut [&mut cpu],
         0.0,
         THREADS,
         Precision::Double,
@@ -1216,8 +1214,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     .unwrap();
     let on_gpu = Cells::new(
         Arc::clone(&model),
-        &mut gpu,
-        None,
+        &mut [&mut gpu],
         0.0,
         THREADS,
         Precision::Double,
@@ -1510,7 +1507,7 @@ fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
         let (blood, bile) = (&mut both.blood[on], &mut both.bile[on]);
         let model = Arc::clone(&model);
         on_threads(THREADS, || {
-            Cells::new(model, blood, Some(bile), BILE, THREADS, Precision::Double).unwrap()
+            Cells::new(model, &mut [blood, bile], BILE, THREADS, Precision::Double).unwrap()
         })
     });
     for on in 0..2 {
@@ -1520,7 +1517,7 @@ fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
                 let t = SPLIT * f64::from(s);
                 blood.advance(t + SPLIT / 2.0).unwrap();
                 bile.advance(t + SPLIT / 2.0).unwrap();
-                cells.step(blood, Some(bile), t, t + SPLIT).unwrap();
+                cells.step(&mut [blood, bile], t, t + SPLIT).unwrap();
                 blood.advance(t + SPLIT).unwrap();
                 bile.advance(t + SPLIT).unwrap();
             }

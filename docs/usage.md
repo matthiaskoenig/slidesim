@@ -300,7 +300,7 @@ the store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels'
 fractions, with beads the bead of each voxel, each field's concentration in the blood at every
 output time, the vessel pieces with their flow and the fields' lumen concentrations, and the totals
 at every output time and every `voxel.curve_dt`: the amounts, the inflow and outflow per tag and the
-balance) and the summary [`voxel-summary/1`](contracts.md#voxel-summary1). It prints the solve's
+balance) and the summary [`voxel-summary/2`](contracts.md#voxel-summary2). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
 with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
 in the trees mode with how the sweep holds the well links, `(well links stored)` wherever the card
@@ -353,13 +353,16 @@ observation's line counts the voxels of each phase's lumen map (at 400 um):
 observation: 3 regions (all, periportal, pericentral), MRI at level 2, blood's lumen 228042 voxels, 0 unreached, bile's lumen 1604 voxels, 0 unreached
 ```
 
-A study with `cells` couples one species of its cell model to one field: every tissue voxel holds
-a cell, which takes up the field from the voxel's blood by Strang splitting (half a split step
-`cells.split_step` of the transport, the cells over the whole split step by Rodas3, the other
-half), on the run's device: on a GPU a thread per tissue voxel in the study's precision, on the
-CPU in double ([Cells](methods/voxel/cells.md)). The totals get the field's
-amount in the cells (`<id>.amount.cells`, in its balance) and each species' amount in them
-(`cells.<state>.amount`), the summary gets `cells`, and the run prints a line of the cells:
+A study with `cells` couples the species of its cell model that `cells.species` links, each to a
+field of its own (the SPT model's `S_ext` to `S` and `P_ext` to `P`): every tissue voxel holds a
+cell, which exchanges with the fields in the voxel's blood (and bile) by Strang splitting (half a
+split step `cells.split_step` of the transport, the cells over the whole split step by Rodas3,
+the other half), on the run's device: on a GPU a thread per tissue voxel in the study's
+precision, on the CPU in double ([Cells](methods/voxel/cells.md)). The field whose link closes a
+conservation law of the model gets its amount in the cells (`<id>.amount.cells`) and a balance
+counting the law's other fields, each species gets its amount in the cells
+(`cells.<state>.amount`), the summary gets `cells`, and the run prints a line of the cells, naming
+the linked fields:
 
 ```text
 cells of ged: 12 split steps of at most 5.000e0 s, 7716 steps accepted and 0 rejected (rtol 1.0e-6), largest projection 2.220e-16

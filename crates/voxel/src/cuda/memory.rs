@@ -1031,10 +1031,16 @@ pub fn transport_bytes(
 /// bytes ([`cells_bytes`]): the budget of the cells, the coupling and the observation.
 pub const CELLS_BYTES_PER_VOXEL_MAX: u64 = 30;
 
-/// The part of a run the cells coupled to the field `field` are, as [`VoxelError::Memory`] names
-/// it.
-pub fn cells_part(field: &str) -> String {
-    format!("the cells coupled to field '{field}'")
+/// The part of a run the cells of `model` are, as [`VoxelError::Memory`] names it: by the fields
+/// they are coupled to.
+pub fn cells_part(model: &CellModel) -> String {
+    let fields: Vec<String> = (model.links.iter())
+        .map(|l| format!("'{}'", l.field))
+        .collect();
+    match fields.as_slice() {
+        [field] => format!("the cells coupled to field {field}"),
+        fields => format!("the cells coupled to fields {}", fields.join(", ")),
+    }
 }
 
 /// The words of the counts of a split step of the cells on the device: the failure, the accepted
@@ -1047,8 +1053,8 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// the nodes' unused) the stored states ([`CellModel::stored`]) and the step in `REAL`, 20 bytes
 /// per cell in single for four stored states; the counts of a split step; per fixed brick of the
 /// grid ([`crate::reduce::BRICK`]) a compensated sum of each amount the cells sum
-/// ([`CellModel::amount_count`]); with a bile link the bile's slot of each slot (`u32`), 4 bytes
-/// per cell more.
+/// ([`CellModel::amount_count`]); with a link of the bile phase the bile's slot of each slot
+/// (`u32`), 4 bytes per cell more.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -1060,7 +1066,7 @@ pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision)
         bytes(CELL_COUNTS as u64, 8),
         bytes(bricks.saturating_mul(amounts).saturating_mul(2), 8),
     ];
-    if model.bile_link().is_some() {
+    if model.phase_links(Phase::Bile).next().is_some() {
         buffers.push(bytes(sizes.cells, 4));
     }
     buffers
@@ -1444,9 +1450,7 @@ pub fn run_need(
                     .join(" and ")
             }
         };
-        let coupled = cells.map_or(String::new(), |model| {
-            format!(" and {}", cells_part(&model.blood_link().field))
-        });
+        let coupled = cells.map_or(String::new(), |model| format!(" and {}", cells_part(model)));
         let (its, sweep) = if fields == 1 {
             ("its flows and its arrays", "its sweep")
         } else {

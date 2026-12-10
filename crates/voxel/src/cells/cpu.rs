@@ -1,8 +1,10 @@
-//! The cells on the CPU: the cell of each tissue cell of a transport, stepped in blocks of
-//! cells on a rayon pool, each cell by [`couple`] in double precision, the reference.
+//! The cells on the CPU: the cell of each tissue cell of the transports of the linked fields,
+//! stepped in blocks of cells on a rayon pool, each cell by [`couple`] in double precision, the
+//! reference.
 
 use std::sync::Arc;
 
+use contracts::Phase;
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
@@ -18,19 +20,19 @@ use crate::transport::{TransportPlan, as_value};
 /// The cells of a block, the unit of work of the pool.
 const BLOCK: usize = 16;
 
-/// The cells of a transport on the CPU ([`super::Cells::Cpu`]), in double precision.
+/// The cells of the transports of the linked fields on the CPU ([`super::Cells::Cpu`]), in
+/// double precision.
 #[derive(Debug)]
 pub struct CpuCells {
     /// The cell model.
     model: Arc<CellModel>,
     /// Its integrator, in double.
     integrator: HostIntegrator<f64>,
-    /// The plan of the transport the cells exchange with.
-    plan: Arc<TransportPlan>,
-    /// The plan of the transport of the bile's field, where the cells have a bile link: its
-    /// tissue cells are the blood's, in the same order.
-    bile: Option<Arc<TransportPlan>>,
-    /// The shares of the tissue's phases, the blood's the plan's porosity.
+    /// The plan of the transport of each linked field, in the order of the model's links: their
+    /// tissue cells are the same, in the same order.
+    plans: Vec<Arc<TransportPlan>>,
+    /// The shares of the tissue's phases, the blood's the porosity of the fields of the blood
+    /// phase.
     shares: PhaseShares,
     /// The pool the blocks run on.
     pool: ThreadPool,
@@ -56,31 +58,39 @@ struct Block {
 }
 
 impl CpuCells {
-    /// The cells of the tissue cells of the plan `plan` with the cell model `model` and the
-    /// tissue's phases `shares` (the blood's the plan's porosity), linked to the bile's field of
-    /// the plan `bile` where the model has a bile link, on a pool of `threads` threads, each
-    /// cell's stored states from [`CellModel::initial`] in its voxel, its step 0.
+    /// The cells of the tissue cells of the plans `plans` of the linked fields (one per link of
+    /// `model`, in their order) with the cell model `model` and the tissue's phases `shares`, on
+    /// a pool of `threads` threads, each cell's stored states from [`CellModel::initial`] in its
+    /// voxel, its step 0.
     ///
-    /// Errors: [`VoxelError::Contract`] for a bile plan whose tissue cells are not the blood's;
-    /// [`VoxelError::Cells`] where the host build of the model fails; [`VoxelError::Solver`]
-    /// where the pool cannot be built.
+    /// Errors: [`VoxelError::Contract`] for other than a plan per link and for plans whose tissue
+    /// cells are not the first's; [`VoxelError::Cells`] where the host build of the model fails;
+    /// [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
-        plan: Arc<TransportPlan>,
-        bile: Option<Arc<TransportPlan>>,
+        plans: Vec<Arc<TransportPlan>>,
         shares: PhaseShares,
         threads: usize,
     ) -> Result<CpuCells, VoxelError> {
-        if let Some(bile) = &bile
-            && !(bile.fractions.shares_samples_with(&plan.fractions)
-                && bile.dims == plan.dims
-                && bile.tissue_cells == plan.tissue_cells)
-        {
-            return Err(super::invalid(
-                "the cells link the blood and the bile of one tissue: the two fields' plans \
-                 have other tissue cells"
-                    .into(),
-            ));
+        if plans.len() != model.links.len() {
+            return Err(super::invalid(format!(
+                "the cells take a transport per linked field, {}, got {}",
+                model.links.len(),
+                plans.len()
+            )));
+        }
+        let plan = &plans[0];
+        for other in &plans[1..] {
+            if !(other.fractions.shares_samples_with(&plan.fractions)
+                && other.dims == plan.dims
+                && other.tissue_cells == plan.tissue_cells)
+            {
+                return Err(super::invalid(
+                    "the cells link the fields of one tissue: the linked fields' plans have \
+                     other tissue cells"
+                        .into(),
+                ));
+            }
         }
         let integrator = HostIntegrator::new(&model)?;
         let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
@@ -107,8 +117,7 @@ impl CpuCells {
         Ok(CpuCells {
             model,
             integrator,
-            plan,
-            bile,
+            plans,
             shares,
             pool,
             voxels,
@@ -117,92 +126,88 @@ impl CpuCells {
         })
     }
 
-    /// The plan of the transport the cells exchange with.
-    pub(crate) fn plan(&self) -> &Arc<TransportPlan> {
-        &self.plan
+    /// The plans of the transports of the linked fields, in the order of the model's links.
+    pub(crate) fn plans(&self) -> &[Arc<TransportPlan>] {
+        &self.plans
     }
 
-    /// The plan of the transport of the bile's field, where the cells have a bile link.
-    pub(crate) fn bile_plan(&self) -> Option<&Arc<TransportPlan>> {
-        self.bile.as_ref()
+    /// The plan the cells' voxels and tissue fractions are read from, the first link's.
+    fn plan(&self) -> &TransportPlan {
+        &self.plans[0]
     }
 
-    /// The step of every cell from `t0` s to `t1` s with the blood `u` and, with a bile link,
-    /// the bile `bile` of the tissue cells ([`couple`]), the cells in blocks on the pool, each
-    /// block with its working arrays.
+    /// The step of every cell from `t0` s to `t1` s with the concentrations `fields` of the
+    /// tissue cells of the linked fields, one per link in their order ([`couple`]), the cells in
+    /// blocks on the pool, each block with its working arrays.
     ///
     /// Errors: [`VoxelError::CellStep`] naming the lowest failing voxel;
     /// [`VoxelError::Solver`] for a status the integrator does not define. After an error the
-    /// cells and the blood are partly stepped (the blocks before and beside the failing one have
-    /// stepped, a failing block up to its failing cell), so the run cannot continue from them.
+    /// cells and the fields are partly stepped (the blocks before and beside the failing one
+    /// have stepped, a failing block up to its failing cell), so the run cannot continue from
+    /// them.
     ///
     /// # Panics
     ///
-    /// Where `bile` is given without a bile link or not given with one.
+    /// Where `fields` is not one per link.
     pub(crate) fn step(
         &mut self,
-        u: &mut [f64],
-        bile: Option<&mut [f64]>,
+        fields: Vec<&mut [f64]>,
         t0: f64,
         t1: f64,
     ) -> Result<(), VoxelError> {
-        assert_eq!(
-            bile.is_some(),
-            self.bile.is_some(),
-            "the bile of a bile link"
-        );
-        // Without a bile link an empty bile, whose blocks are empty.
-        let mut none: [f64; 0] = [];
-        let bile_u: &mut [f64] = bile.unwrap_or(&mut none);
-        let linked = self.bile.is_some();
+        assert_eq!(fields.len(), self.model.links.len(), "a field per link");
         let width = self.model.stored.len() + 1;
-        let (model, integrator, plan, voxels, shares) = (
+        let (model, integrator, plans, voxels, shares) = (
             &self.model,
             &self.integrator,
-            &self.plan,
+            &self.plans,
             &self.voxels,
             self.shares,
         );
-        let bile_plan = self.bile.as_deref();
+        let plan = &plans[0];
+        // The storage of a cell in a field of each phase, from a plan of the phase.
+        let of_phase = |phase: Phase| (model.phase_links(phase).next()).map(|(l, _)| &plans[l]);
+        let (blood_plan, bile_plan) = (of_phase(Phase::Blood), of_phase(Phase::Bile));
         let volume = plan.grid.voxel_volume_um3();
         let cells = &mut self.cells;
+        // Per block of cells the block of each field.
+        let mut chunks: Vec<_> = fields.into_iter().map(|u| u.chunks_mut(BLOCK)).collect();
+        let field_blocks: Vec<Vec<&mut [f64]>> = (0..voxels.len().div_ceil(BLOCK))
+            .map(|_| {
+                (chunks.iter_mut())
+                    .map(|c| c.next().expect("a block of each field"))
+                    .collect()
+            })
+            .collect();
         let blocks: Vec<Block> = self.pool.install(|| {
-            let bile_blocks: Vec<&mut [f64]> = match linked {
-                true => bile_u.chunks_mut(BLOCK).collect(),
-                false => (0..voxels.len().div_ceil(BLOCK))
-                    .map(|_| Default::default())
-                    .collect(),
-            };
             (cells.par_chunks_mut(BLOCK * width))
-                .zip(u.par_chunks_mut(BLOCK))
-                .zip(bile_blocks)
+                .zip(field_blocks)
                 .enumerate()
-                .map(|(b, ((cells, u), bile_u))| {
+                .map(|(b, (cells, mut fields))| {
                     let mut block = Block::default();
                     let mut scratch = CellScratch::new(model);
-                    for (i, (cell, u)) in cells.chunks_mut(width).zip(u).enumerate() {
+                    // The fields in double: no rounding for the registers to keep.
+                    let mut registers = vec![0.0; fields.len()];
+                    for (i, cell) in cells.chunks_mut(width).enumerate() {
                         let c = b * BLOCK + i;
                         let voxel = Voxel {
                             tissue: plan.fractions.tissue(voxels[c] as usize),
                             shares,
                             volume,
-                            storage: plan.storage[c],
-                            bile_storage: bile_plan.map_or(0.0, |p| p.storage[c]),
+                            storage: [
+                                blood_plan.map_or(0.0, |p| p.storage[c]),
+                                bile_plan.map_or(0.0, |p| p.storage[c]),
+                            ],
                         };
                         let (h, stored) = cell.split_first_mut().expect("a cell's step");
-                        // The fields in double: no rounding for the registers to keep.
-                        let (mut register, mut bile_register) = (0.0, 0.0);
-                        let bile = (bile_u.get_mut(i)).map(|u| LinkState {
-                            u,
-                            register: &mut bile_register,
-                        });
-                        let state = CellState {
-                            u,
-                            register: &mut register,
-                            bile,
-                            stored,
-                            h,
-                        };
+                        let links = (fields.iter_mut())
+                            .zip(registers.iter_mut())
+                            .map(|(u, register)| LinkState {
+                                u: &mut u[i],
+                                register,
+                            })
+                            .collect();
+                        let state = CellState { links, stored, h };
                         let coupled = couple(model, integrator, t0, t1, voxel, state, &mut scratch);
                         block.accepted += coupled.accepted;
                         block.rejected += coupled.rejected;
@@ -237,7 +242,7 @@ impl CpuCells {
 
     /// The stored states of the cell in the voxel `v`, `None` where it holds none.
     pub(crate) fn stored(&self, v: u64) -> Option<&[f64]> {
-        let c = self.plan.voxel_cell[v as usize];
+        let c = self.plan().voxel_cell[v as usize];
         let width = self.model.stored.len() + 1;
         (c != NONE).then(|| &self.cells[c as usize * width + 1..(c as usize + 1) * width])
     }
@@ -245,8 +250,7 @@ impl CpuCells {
     /// The amounts of the cells ([`CellAmounts`]), each a fixed-brick sum over the voxels.
     pub(crate) fn amounts(&self) -> CellAmounts {
         let model = &self.model;
-        let (dims, volume) = (self.plan.dims, self.plan.grid.voxel_volume_um3());
-        let terms = coupled_terms(model);
+        let (dims, volume) = (self.plan().dims, self.plan().grid.voxel_volume_um3());
         self.pool.install(|| {
             let states = (model.stored.iter().enumerate())
                 .filter(|&(_, &k)| model.species[k])
@@ -254,12 +258,16 @@ impl CpuCells {
                     volume * grid_sum::<Neumaier>(dims, |v| self.stored(v).map(|y| y[j])).value()
                 })
                 .collect();
-            let coupled =
-                grid_sum::<Neumaier>(dims, |v| self.stored(v).map(|y| coupled(&terms, y)));
-            CellAmounts {
-                states,
-                coupled: volume * coupled.value(),
-            }
+            let coupled = (0..model.links.len())
+                .filter(|&l| model.closes(l))
+                .map(|l| {
+                    let terms = coupled_terms(model, l);
+                    let sum =
+                        grid_sum::<Neumaier>(dims, |v| self.stored(v).map(|y| coupled(&terms, y)));
+                    volume * sum.value()
+                })
+                .collect();
+            CellAmounts { states, coupled }
         })
     }
 
@@ -273,7 +281,7 @@ impl CpuCells {
         states: &[usize],
         each: &mut EachState<'_>,
     ) -> Result<(), VoxelError> {
-        let (model, plan, shares) = (&self.model, &self.plan, self.shares);
+        let (model, plan, shares) = (&self.model, self.plan(), self.shares);
         let volume = plan.grid.voxel_volume_um3();
         for &j in states {
             let k = model.stored[j];
@@ -300,7 +308,7 @@ impl CpuCells {
         self.pool.install(|| {
             (0..self.model.stored.len())
                 .map(|j| {
-                    (0..self.plan.voxel_cell.len())
+                    (0..self.plan().voxel_cell.len())
                         .into_par_iter()
                         .map(|v| self.stored(v as u64).map_or(f64::NAN, |y| y[j]))
                         .collect()
@@ -319,7 +327,7 @@ impl CpuCells {
     ///
     /// Errors: [`VoxelError::Contract`] for other than a value per voxel of each stored state.
     pub(crate) fn set_stored(&mut self, values: &[Vec<f64>]) -> Result<(), VoxelError> {
-        let voxels = self.plan.voxel_cell.len();
+        let voxels = self.plan().voxel_cell.len();
         if values.len() != self.model.stored.len() || values.iter().any(|v| v.len() != voxels) {
             return Err(super::invalid(format!(
                 "the cells' stored states are {} values of each of {voxels} voxels",
@@ -336,11 +344,21 @@ impl CpuCells {
     }
 }
 
-/// The states of the conservation law of the linked species of `model` but the linked ones, by
-/// their place among the stored states, each with its coefficient over the blood species'.
-pub(crate) fn coupled_terms(model: &CellModel) -> Vec<(usize, f64)> {
-    let w_link = model.law_weight(model.blood_link().state);
-    (model.law.iter())
+/// The states of the law of the closing link `link` of `model` but the linked ones, by their
+/// place among the stored states, each with its coefficient over the closing species': the
+/// closing field's amount in a cell is `sum w y_j` over them ([`coupled`]).
+///
+/// # Panics
+///
+/// Where `link` closes no law.
+pub(crate) fn coupled_terms(model: &CellModel, link: usize) -> Vec<(usize, f64)> {
+    let law = &model.laws[model.links[link].law.expect("a closing link's law")];
+    let closing = model.links[link].state;
+    let w_link = (law.states.iter())
+        .find(|&&(k, _)| k == closing)
+        .map(|&(_, w)| w)
+        .expect("the closing species in its law");
+    (law.states.iter())
         .filter(|&&(k, _)| !model.is_linked(k))
         .map(|&(k, w)| (stored_index(model, k), w / w_link))
         .collect()

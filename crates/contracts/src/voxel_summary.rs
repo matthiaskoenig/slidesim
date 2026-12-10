@@ -1,11 +1,12 @@
-//! `voxel-summary/1`: the summary `<out>/summary.json` of a run of the voxel engine.
+//! `voxel-summary/2`: the summary `<out>/summary.json` of a run of the voxel engine.
 //!
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
 //! residual and imbalance; with the bile phase the bile's solve and the fluid balance), the
 //! transport of each field (its phase, its step, the step's diffusion bound, the steps taken, the
 //! depth of its sweep, how it holds the well links, its Courant number, its balance and timings),
-//! the cells coupled to a field (the model, its split steps and their integration), the
+//! the cells coupled to the fields (the model, its links and laws, its split steps and their
+//! integration), the
 //! observation (the regions of the curves, the MRI's level, the lumen map) and the wall time of
 //! each phase. Units: flows um^3/s, pressures Pa, times s.
 
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{GridMeta, Phase, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
-pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/1";
+pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/2";
 
 /// The device a voxel run asks for (`slidesim run --device`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -44,8 +45,8 @@ pub enum VoxelDevice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelSummary {
-    /// The version, exactly `voxel-summary/1`.
-    #[schemars(extend("const" = "voxel-summary/1"))]
+    /// The version, exactly `voxel-summary/2`.
+    #[schemars(extend("const" = "voxel-summary/2"))]
     pub version: String,
     /// The device asked for and the one used.
     pub device: DeviceSummary,
@@ -317,31 +318,23 @@ pub struct VoxelTransportTimings {
 }
 
 /// The cells of a voxel run: in every tissue voxel one instance of the study's cell model,
-/// coupled to the blood of one field and, with a link to a field of the bile phase, to the bile of
-/// that field by Strang splitting (half a split step of the transport, the cells over the whole
-/// split step, the other half of the transport), each integrated by Rodas3.
+/// coupled to the fields its species are linked to, in the voxel's blood and bile, by Strang
+/// splitting (half a split step of the transport, the cells over the whole split step, the other
+/// half of the transport), each integrated by Rodas3.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelCellsSummary {
     /// The SBML model, `cells.model` as the study names it.
     pub model: String,
-    /// The field of the blood the cells exchange with, the blood of each voxel.
-    pub field: String,
-    /// The species of the model that is the field in the voxel's blood.
-    pub species: String,
-    /// The field of the bile the cells exchange with, the bile of each voxel; `None` (`null`)
-    /// without a link to a field of the bile phase.
-    pub bile_field: Option<String>,
-    /// The species of the model that is `bile_field` in the voxel's bile; `None` (`null`) without
-    /// a link to a field of the bile phase.
-    pub bile_species: Option<String>,
+    /// The links of the model's species to the fields the cells exchange with, in the order of
+    /// `cells.species`.
+    pub links: Vec<VoxelCellLink>,
     /// The ids of the states each tissue voxel stores, every state of the model but the linked
-    /// species (`species`, and the bile's species with a link to a field of the bile phase, which
-    /// the fields hold), in the order of the model's states.
+    /// species (which the fields hold), in the order of the model's states.
     pub states: Vec<String>,
-    /// The ids of the states of the conservation law that holds `species` (and the bile's linked
-    /// species), the field's amount the cells conserve with the blood's (and the bile's).
-    pub law: Vec<String>,
+    /// The conservation laws of the model, each the ids of its states in the order of the model's
+    /// states: the voxel keeps each law's total, the linked fields' amounts in it among them.
+    pub laws: Vec<Vec<String>>,
     /// The split step in s, `cells.split_step`: the split steps keep to its multiples from time
     /// 0, and an output time inside one ends it there.
     pub split_step: f64,
@@ -363,6 +356,25 @@ pub struct VoxelCellsSummary {
     pub projection: f64,
     /// The time of the cells.
     pub timings: VoxelCellsTimings,
+}
+
+/// A species of the cell model linked to a field: the voxel's amount of the field in its phase is
+/// the species' state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelCellLink {
+    /// The field, of `phase`.
+    pub field: String,
+    /// The species of the model that is the field in the voxel's phase.
+    pub species: String,
+    /// The phase of the field: the species is in the voxel's blood (`cells.volumes.blood`) or
+    /// its bile (`cells.volumes.bile`).
+    pub phase: Phase,
+    /// Whether the link closes its conservation law: its field takes what the law leaves for it
+    /// after the cells' step, and its totals (`<field>.amount.cells`, `<field>.residual`) count
+    /// the cells and every other field of the law. The first link of the blood phase in a law
+    /// closes it, else its first link; a link in no law closes none.
+    pub closes: bool,
 }
 
 /// The time in s of the cells of a voxel run: the wall time on the CPU; on a CUDA device the

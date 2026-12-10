@@ -526,7 +526,7 @@ impl MriProtocol {
 }
 
 /// A field as an MRI contrast agent. The field's phase decides its compartments: a field of the
-/// blood phase is in the blood, the lumen of the trees A, P and V and (the cells' field) the
+/// blood phase is in the blood, the lumen of the trees A, P and V and (a cells' field) the
 /// cells; a field of the bile phase in the bile and the lumen of the tree B.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1283,6 +1283,8 @@ pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
             a.id, b.id
         )));
     }
+    // The first linked field of the blood phase stands for all of them: their porosities are
+    // equal, checked just above, so one below 1 is every one below 1.
     if let Coefficient::Constant(porosity) = field.porosity
         && porosity >= 1.0
     {

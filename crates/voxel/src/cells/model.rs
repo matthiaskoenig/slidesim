@@ -10,15 +10,16 @@
 //! its other states), as a rate law proportional to its compartment's volume is: the load checks
 //! it ([`CellModel::load`]).
 //!
-//! A species of the model, stored as its amount, is linked to a field of the study per phase
-//! ([`CellLink`]): one in the blood compartment to a field of the blood phase, and at most one in
-//! the bile compartment to a field of the bile phase. The voxel's amount of each linked field in
-//! its phase is the linked species' state. The coupling keeps every voxel closed by the
-//! conservation laws of the model: after the cells' step it projects each point back onto its
-//! laws, gives the bile what the model left in its bile species and the blood what the law
-//! holding the linked species leaves for it. So both linked species are in one law, and the laws
-//! are disjoint with coefficients `>= 0`, which makes each projection a scaling of its own
-//! states.
+//! Any number of species of the model, each stored as its amount, are linked to fields of the
+//! study ([`CellLink`]), in the blood compartment to fields of the blood phase and in the bile
+//! compartment to fields of the bile phase, at least one to a field of the blood phase. The
+//! voxel's amount of each linked field in its phase is the linked species' state. The coupling
+//! keeps every voxel closed by the conservation laws of the model ([`CellLaw`]), which are
+//! disjoint with coefficients `>= 0`, so that each projection is a scaling of its own states:
+//! after the cells' step it projects each point back onto its laws, gives each linked field but
+//! one per law what the model left in its species, and the closing link of each law
+//! ([`CellLaw::closing`]) what the law leaves for it. A linked species in no law gives its field
+//! what the model left in it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -71,25 +72,39 @@ pub struct CellLink {
     pub state: usize,
     /// The field the species is.
     pub field: String,
-    /// The phase of the field: the blood's species is in `cells.volumes.blood`, the bile's in
-    /// `cells.volumes.bile`.
+    /// The phase of the field: a species of the blood phase is in `cells.volumes.blood`, one of
+    /// the bile phase in `cells.volumes.bile`.
     pub phase: Phase,
+    /// The conservation law holding the species, by its place among [`CellModel::laws`]; `None`
+    /// where it is in none, and its field takes what the model leaves in it.
+    pub law: Option<usize>,
+}
+
+/// A conservation law of the cell model: its states and their coefficients, and the link which
+/// closes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellLaw {
+    /// The states of the law, ascending, each with its coefficient (`>= 0`).
+    pub states: Vec<(usize, f64)>,
+    /// The link which closes the law, by its place among [`CellModel::links`]: its first link of
+    /// the blood phase, else its first link; `None` for a law which holds no link. After the
+    /// cells' step the closing link's field takes what the law leaves for it, every other link
+    /// of the law the model's amount of its species.
+    pub closing: Option<usize>,
 }
 
 /// The cell model of a voxel run, see the module documentation. The states are those of the
-/// source, [`CudaSource::state_ids`], and so are their indices here; a law is a list of
-/// `(state, coefficient)`, the states ascending.
+/// source, [`CudaSource::state_ids`], and so are their indices here.
 #[derive(Debug, Clone)]
 pub struct CellModel {
     /// The CUDA source, its point parameters `[volumes.blood, volumes.cells, volumes.bile (where
     /// the study gives it), the fixed compartments..., parameters' ids...]` ([`CellModel::point`]).
     pub source: CudaSource,
-    /// The linked species, the blood's first, then the bile's where the cells have it.
+    /// The linked species, in the order of `cells.species`.
     pub links: Vec<CellLink>,
-    /// The conservation law holding the linked species: the voxel closes through it.
-    pub law: Vec<(usize, f64)>,
-    /// The other conservation laws.
-    pub other_laws: Vec<Vec<(usize, f64)>>,
+    /// The conservation laws of the model, disjoint, with coefficients `>= 0`, in the order of
+    /// the source ([`CudaSource::conservation`]).
+    pub laws: Vec<CellLaw>,
     /// Every state but the linked ones, ascending: the states a voxel stores.
     pub stored: Vec<usize>,
     /// Per state, whether it is the amount of a species.
@@ -295,16 +310,16 @@ impl CellModel {
     /// (events, delays, algebraic rules), with its message; a model a math of which reads the
     /// time ([`sbmlsim_abi::ModelDescription::time_dependent`]: the voxel engine integrates each
     /// split step from the model's time 0, so the model must be autonomous); a spec which
-    /// links a species to a field not among `fields`, links other than one species to a field
-    /// of the blood phase and at most one to a field of the bile phase, links one of the bile
-    /// phase without `cells.volumes.bile` or sets a parameter to other than a number (the guards
-    /// of [`contracts::check_voxel_cells`], in its words); a parameter of the study the model does
-    /// not have, which is a state of it or which an assignment rule sets (the rule would override
-    /// the study's value), naming its key; a linked species which is no state, a state which
-    /// stores its concentration or a species outside the compartment of its field's phase
-    /// (`cells.volumes.blood`, `cells.volumes.bile`); a blood species in no conservation law; a
-    /// bile species outside the blood species' law; laws with a negative coefficient or sharing a
-    /// state; a species in a compartment other than those of the voxel which a rule
+    /// links a species to a field not among `fields`, links no species to a field of the blood
+    /// phase, links a field or a species twice, links fields of the blood phase of different
+    /// porosities, links one of the bile phase without `cells.volumes.bile` or sets a parameter
+    /// to other than a number (the guards of [`contracts::check_voxel_cells`], in its words); a
+    /// parameter of the study the model does not have, which is a state of it or which an
+    /// assignment rule sets (the rule would override the study's value), naming its key; a
+    /// linked species which is no state, a state which stores its concentration or a species
+    /// outside the compartment of its field's phase (`cells.volumes.blood`,
+    /// `cells.volumes.bile`); laws with a negative coefficient or sharing a state; a species in
+    /// a compartment other than those of the voxel which a rule
     /// changes or a parameter of the study sets (the voxel engine holds it at its default size);
     /// a species in a compartment of a default size which is no positive number; a model whose
     /// start reads the compartments' sizes or the amounts other than as a species' initial
@@ -375,10 +390,12 @@ impl CellModel {
                     state: link_state(states, &link.species, compartment)?,
                     field: link.field.clone(),
                     phase,
+                    law: None,
                 })
             })
             .collect::<Result<Vec<CellLink>, VoxelError>>()?;
-        let (law, other_laws) = laws(&source.conservation, &links, &source.state_ids)?;
+        let mut links = links;
+        let laws = laws(&source.conservation, &mut links, &source.state_ids)?;
         let compartments = &source.description.parameters;
         let fixed = (fixed_ids.iter())
             .map(|c| default_size(compartments, c))
@@ -422,14 +439,13 @@ impl CellModel {
             compartment.push(place);
             initial.push(start);
         }
-        homogeneous(&ir, &volumes)?;
+        homogeneous(&ir, &volumes, &spec.parameters)?;
         Ok(CellModel {
             stored: (0..states.len())
                 .filter(|&k| links.iter().all(|l| l.state != k))
                 .collect(),
             links,
-            law,
-            other_laws,
+            laws,
             species,
             compartment,
             initial,
@@ -446,36 +462,44 @@ impl CellModel {
         })
     }
 
-    /// The link of the blood, the first.
-    pub fn blood_link(&self) -> &CellLink {
-        &self.links[0]
-    }
-
-    /// The link of the bile, where the cells have one.
-    pub fn bile_link(&self) -> Option<&CellLink> {
-        self.links.get(1)
-    }
-
     /// Whether the state `k` is a linked species.
     pub fn is_linked(&self, k: usize) -> bool {
         self.links.iter().any(|l| l.state == k)
     }
 
-    /// The coefficient in [`CellModel::law`] of the state `k`, 0 where it is not in it.
-    pub fn law_weight(&self, k: usize) -> f64 {
-        (self.law.iter())
-            .find(|&&(s, _)| s == k)
-            .map_or(0.0, |&(_, w)| w)
+    /// Whether the link `link` (its place among [`CellModel::links`]) closes its law
+    /// ([`CellLaw::closing`]).
+    pub fn closes(&self, link: usize) -> bool {
+        (self.links[link].law).is_some_and(|j| self.laws[j].closing == Some(link))
     }
 
-    /// The amount of the blood's field the bile's field holds per its own amount in the law of
-    /// the links: `w_bile / w_blood`, 0 without a bile link. The blood's field's balance counts
-    /// the bile's field's amounts times it ([`CellModel::law`] in the units of the blood).
-    pub fn bile_weight(&self) -> f64 {
-        match self.bile_link() {
-            Some(bile) => self.law_weight(bile.state) / self.law_weight(self.blood_link().state),
-            None => 0.0,
+    /// The amount of the closing field of its law the field of the link `link` holds per its own
+    /// amount: `w_link / w_closing` of their coefficients in the law, 1 for the closing link
+    /// itself, 0 for a link in no law. The closing field's balance counts each other field of its
+    /// law at its amounts times this, in the units of the closing field.
+    pub fn link_weight(&self, link: usize) -> f64 {
+        let Some(j) = self.links[link].law else {
+            return 0.0;
+        };
+        let law = &self.laws[j];
+        let closing = law
+            .closing
+            .expect("a law holding a link has a closing link");
+        let weight = |k: usize| {
+            (law.states.iter())
+                .find(|&&(s, _)| s == k)
+                .map_or(0.0, |&(_, w)| w)
+        };
+        if closing == link {
+            return 1.0;
         }
+        weight(self.links[link].state) / weight(self.links[closing].state)
+    }
+
+    /// The links of the phase `phase`, each with its place among [`CellModel::links`], in their
+    /// order.
+    pub fn phase_links(&self, phase: Phase) -> impl Iterator<Item = (usize, &CellLink)> {
+        (self.links.iter().enumerate()).filter(move |(_, l)| l.phase == phase)
     }
 
     /// The point parameters of a voxel of the tissue fraction `tissue` and the phases `shares`,
@@ -535,9 +559,11 @@ impl CellModel {
     }
 
     /// The count of the amounts the cells sum ([`crate::cells::CellAmounts`]): one per species
-    /// state they store, then the coupled field's.
+    /// state they store, then one per closing link ([`CellModel::closes`]), its field's amount in
+    /// the cells.
     pub fn amount_count(&self) -> usize {
-        1 + (self.stored.iter()).filter(|&&k| self.species[k]).count()
+        let closing = (0..self.links.len()).filter(|&l| self.closes(l)).count();
+        closing + (self.stored.iter()).filter(|&&k| self.species[k]).count()
     }
 
     /// The id of the model's compartment of the cells, `cells.volumes.cells`: the second point
@@ -564,16 +590,19 @@ fn amount_of(state: &Entity) -> Option<&String> {
     }
 }
 
-/// The links of `spec` with the phase of each one's field among `fields`, the blood's first: one
-/// link to a field of the blood phase and at most one to a field of the bile phase, which needs
-/// `cells.volumes.bile` (the guards of [`contracts::check_voxel_cells`], in its words).
+/// The links of `spec` with the phase of each one's field among `fields`, in the order of
+/// `cells.species`: any number per phase, at least one to a field of the blood phase, each field
+/// and each species linked once, the fields of the blood phase of one porosity, and a link to a
+/// field of the bile phase only with `cells.volumes.bile` (the guards of
+/// [`contracts::check_voxel_cells`], in its words).
 ///
 /// Errors: [`VoxelError::Cells`] naming the link.
 fn linked_phases<'a>(
     spec: &'a CellsSpec,
-    fields: &[FieldSpec],
+    fields: &'a [FieldSpec],
 ) -> Result<Vec<(&'a contracts::SpeciesLink, Phase)>, VoxelError> {
-    let mut linked = Vec::with_capacity(spec.species.len());
+    let mut linked: Vec<(usize, &contracts::SpeciesLink, &FieldSpec)> =
+        Vec::with_capacity(spec.species.len());
     for (i, link) in spec.species.iter().enumerate() {
         let Some(field) = fields.iter().find(|f| f.id == link.field) else {
             let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
@@ -584,35 +613,53 @@ fn linked_phases<'a>(
                 ids.join(", ")
             )));
         };
-        linked.push((i, link, field.phase));
-    }
-    for phase in [Phase::Blood, Phase::Bile] {
-        let n = linked.iter().filter(|&&(_, _, p)| p == phase).count();
-        if n > 1 {
+        if let Some((j, other, _)) = linked.iter().find(|(_, l, _)| l.field == link.field) {
             return Err(refused(format!(
-                "cells.species: the voxel engine couples at most one species per phase, got {n} \
-                 in '{}'",
-                phase.name()
+                "cells.species[{i}]: field '{}' is linked to '{}' already (cells.species[{j}]): \
+                 a field holds one species of the model",
+                link.field, other.species
             )));
         }
+        if let Some((j, _, _)) = linked.iter().find(|(_, l, _)| l.species == link.species) {
+            return Err(refused(format!(
+                "cells.species[{i}]: species '{}' is linked already (cells.species[{j}])",
+                link.species
+            )));
+        }
+        linked.push((i, link, field));
     }
-    let Some(&(_, blood, _)) = linked.iter().find(|&&(_, _, p)| p == Phase::Blood) else {
+    if !linked.iter().any(|(_, _, f)| f.phase == Phase::Blood) {
         return Err(refused(
             "cells.species: the cells need a species linked to a field of the blood phase".into(),
         ));
-    };
-    let bile = linked.iter().find(|&&(_, _, p)| p == Phase::Bile);
-    if let Some(&(i, link, _)) = bile
+    }
+    if let Some((i, link, field)) = linked.iter().find(|(_, _, f)| f.phase == Phase::Bile)
         && spec.volumes.bile.is_none()
     {
         return Err(refused(format!(
             "cells.species[{i}] '{}': the species of the bile field '{}' lives in \
              cells.volumes.bile, which the study does not give",
-            link.species, link.field
+            link.species, field.id
         )));
     }
-    Ok(std::iter::once((blood, Phase::Blood))
-        .chain(bile.map(|&(_, link, _)| (link, Phase::Bile)))
+    let mut blood = (linked.iter())
+        .filter(|(_, _, f)| f.phase == Phase::Blood)
+        .filter_map(|&(_, _, f)| match f.porosity {
+            Coefficient::Constant(porosity) => Some((f, porosity)),
+            _ => None,
+        });
+    if let Some((a, pa)) = blood.next()
+        && let Some((b, pb)) = blood.find(|&(_, p)| p != pa)
+    {
+        return Err(refused(format!(
+            "cells.species: the cells' blood compartment is one share of the tissue, and the \
+             fields of the blood phase they link give two: '{}' porosity {pa}, '{}' porosity \
+             {pb}",
+            a.id, b.id
+        )));
+    }
+    Ok((linked.into_iter())
+        .map(|(_, link, field)| (link, field.phase))
         .collect())
 }
 
@@ -652,27 +699,18 @@ fn link_state(
     }
 }
 
-/// A conservation law: its states, ascending, and their coefficients.
-type Law = Vec<(usize, f64)>;
-
-/// The law of `laws` holding the linked states `links` (the blood's first) and the other laws,
-/// which are disjoint with coefficients `>= 0`; `ids` names the states.
+/// The laws of `laws` ([`CellLaw`]), which are disjoint with coefficients `>= 0`, each linked
+/// species of `links` set to the law holding it ([`CellLink::law`], `None` where none does) and
+/// each law's closing link its first link of the blood phase, else its first link; `ids` names
+/// the states.
+///
+/// Errors: [`VoxelError::Cells`] naming the law and the state for a negative coefficient and a
+/// state in two laws.
 fn laws(
     laws: &[ConservationLaw],
-    links: &[CellLink],
+    links: &mut [CellLink],
     ids: &[String],
-) -> Result<(Law, Vec<Law>), VoxelError> {
-    let link = links[0].state;
-    let Some(j) = laws
-        .iter()
-        .position(|l| l.terms.iter().any(|&(k, _)| k == link))
-    else {
-        return Err(refused(format!(
-            "the coupled species '{}' is in no conservation law of the model: the closed voxel \
-             and the balance need its total",
-            ids[link]
-        )));
-    };
+) -> Result<Vec<CellLaw>, VoxelError> {
     let written = |law: &ConservationLaw| -> String {
         law.terms
             .iter()
@@ -715,32 +753,21 @@ fn laws(
             holder[k] = Some(i);
         }
     }
-    if let Some(bile) = links.get(1) {
-        match holder[bile.state] {
-            Some(h) if h == j => {}
-            Some(_) => {
-                return Err(refused(format!(
-                    "the cells' bile species '{}' and blood species '{}' are in different \
-                     conservation laws: the voxel closes through one law",
-                    ids[bile.state], ids[link]
-                )));
-            }
-            None => {
-                return Err(refused(format!(
-                    "the cells' bile species '{}' is in no conservation law of the model: the \
-                     voxel closes through the law of the blood species '{}'",
-                    ids[bile.state], ids[link]
-                )));
-            }
-        }
+    for link in links.iter_mut() {
+        link.law = holder[link.state];
     }
-    let other = laws
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| i != j)
-        .map(|(_, l)| l.terms.clone())
-        .collect();
-    Ok((laws[j].terms.clone(), other))
+    Ok((laws.iter().enumerate())
+        .map(|(j, law)| {
+            let held = || (links.iter().enumerate()).filter(|(_, l)| l.law == Some(j));
+            let closing = (held().find(|(_, l)| l.phase == Phase::Blood))
+                .or_else(|| held().next())
+                .map(|(l, _)| l);
+            CellLaw {
+                states: law.terms.clone(),
+                closing,
+            }
+        })
+        .collect())
 }
 
 /// The default size of the compartment `c` among the model's parameters `compartments`, where
@@ -984,7 +1011,11 @@ const DEGREE_TOLERANCE: f64 = 1e-9;
 /// phases and the compartments of a fixed size, the point parameters the engine sizes in units
 /// of the voxel's volume) and the species stored as amounts are of degree 1, every other value
 /// of degree 0 (a parameter, a compartment of none of the species, a state which is no species
-/// or stores a concentration), the number 0 of every degree, a value of an assignment rule of
+/// or stores a concentration), the number 0 of every degree and so a constant of the model at 0
+/// (a parameter of the value 0 which neither the study's `parameters` set, a point parameter
+/// whose value the point gives, nor an assignment rule or an initial assignment: the CUDA source
+/// holds it at 0, a flag which switches a reaction off, so the rate is 0 at every scale), a
+/// value of an assignment rule of
 /// the degree of its math; a product adds its factors' degrees, a quotient subtracts them, a
 /// power of a number multiplies them, a root divides them; a sum, a difference, `abs`, `max`,
 /// `min` and the values of a piecewise take the one degree of their terms; a comparison is a
@@ -998,9 +1029,22 @@ const DEGREE_TOLERANCE: f64 = 1e-9;
 /// of an amount, is refused, whatever its value at a point.
 ///
 /// Errors: [`VoxelError::Cells`] naming the reaction or the rate rule and the cause.
-fn homogeneous(ir: &Model, volumes: &[&String]) -> Result<(), VoxelError> {
+fn homogeneous(
+    ir: &Model,
+    volumes: &[&String],
+    parameters: &[CellParameter],
+) -> Result<(), VoxelError> {
     let mut degrees: Vec<Option<Result<Degree, String>>> = vec![None; ir.parameters.len()];
     let mut state_degrees: Vec<Option<Result<Degree, String>>> = vec![None; ir.states.len()];
+    for (i, p) in ir.parameters.iter().enumerate() {
+        let target = Symbol::Param(i as u32);
+        let changed = (ir.assignment_rules.iter()).any(|r| r.target == target)
+            || (ir.initial.iter()).any(|a| a.target == target)
+            || parameters.iter().any(|q| q.id == p.id);
+        if p.default == 0.0 && !changed {
+            degrees[i] = Some(Ok(Degree::Zero));
+        }
+    }
     for volume in volumes {
         if let Some(Symbol::Param(i)) = ir.symbol(volume) {
             degrees[i as usize] = Some(Ok(Degree::Of(1.0)));

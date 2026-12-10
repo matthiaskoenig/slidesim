@@ -238,7 +238,7 @@ fn schemas_are_current() {
         ("result-3.schema.json", contracts::schema_result3()),
         ("image-info.schema.json", contracts::schema_image_info()),
         (
-            "voxel-summary-1.schema.json",
+            "voxel-summary-2.schema.json",
             contracts::schema_voxel_summary(),
         ),
     ] {
@@ -251,7 +251,7 @@ fn schemas_are_current() {
     }
 }
 
-/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells` and the
+/// A `voxel-summary/2` of a run of one field on the CPU in `phases` with the cells `cells` and the
 /// observation `observation`.
 fn voxel_summary(
     phases: contracts::VoxelPhases,
@@ -309,7 +309,7 @@ fn voxel_summary(
     }
 }
 
-/// The schema of `voxel-summary/1` has the cells of a run, `null` without them, every key of
+/// The schema of `voxel-summary/2` has the cells of a run, `null` without them, every key of
 /// theirs required, and the wall time of the phase `cells`, required: a summary with cells and
 /// one without validate, one without the phase does not.
 #[test]
@@ -329,10 +329,9 @@ fn the_voxel_summary_schema_has_the_cells() {
         required(&defs["VoxelCellsSummary"]),
         [
             "model",
-            "field",
-            "species",
+            "links",
             "states",
-            "law",
+            "laws",
             "split_step",
             "split_steps",
             "rtol",
@@ -344,7 +343,11 @@ fn the_voxel_summary_schema_has_the_cells() {
         ]
     );
     assert_eq!(required(&defs["VoxelCellsTimings"]), ["setup", "steps"]);
-    for def in ["VoxelCellsSummary", "VoxelCellsTimings"] {
+    assert_eq!(
+        required(&defs["VoxelCellLink"]),
+        ["field", "species", "phase", "closes"]
+    );
+    for def in ["VoxelCellsSummary", "VoxelCellsTimings", "VoxelCellLink"] {
         assert_eq!(defs[def]["additionalProperties"], false, "{def}");
     }
 
@@ -361,12 +364,17 @@ fn the_voxel_summary_schema_has_the_cells() {
     };
     let cells = contracts::VoxelCellsSummary {
         model: "../../models/gdeobdtpa_liver.xml".into(),
-        field: "ged".into(),
-        species: "ged_ext".into(),
-        bile_field: None,
-        bile_species: None,
+        links: vec![contracts::VoxelCellLink {
+            field: "ged".into(),
+            species: "ged_ext".into(),
+            phase: contracts::Phase::Blood,
+            closes: true,
+        }],
         states: vec!["ged".into(), "ged_lumen".into(), "ged_bi".into()],
-        law: vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+        laws: vec![
+            vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+            vec!["ged_bi".into()],
+        ],
         split_step: 5.0,
         split_steps: 12,
         rtol: 1e-6,
@@ -398,7 +406,91 @@ fn the_voxel_summary_schema_has_the_cells() {
     );
 }
 
-/// The schema of `voxel-summary/1` has the bile's solve and the fluid balance of a run with the
+/// A `voxel-summary/2` of a run of the SPT model with two links of the blood, S_ext to S (which
+/// closes the law S_ext + S + P + P_ext) and P_ext to P (which does not), and a link of the bile in
+/// no law: it validates against the schema and reads back as it was written; the version is
+/// `voxel-summary/2`, and a summary of the version before, with the cells' one `field`, is
+/// refused.
+#[test]
+fn a_voxel_summary_2_round_trips_with_its_links() {
+    assert_eq!(contracts::VOXEL_SUMMARY_VERSION, "voxel-summary/2");
+    let schema = contracts::schema_voxel_summary();
+    assert_eq!(
+        schema["properties"]["version"]["const"],
+        serde_json::json!("voxel-summary/2")
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        bile: 0.5,
+        transport: 2.0,
+        cells: 3.0,
+        observation: 0.0,
+        output: 0.25,
+        total: 7.25,
+    };
+    let link = |field: &str, species: &str, phase, closes| contracts::VoxelCellLink {
+        field: field.into(),
+        species: species.into(),
+        phase,
+        closes,
+    };
+    let cells = contracts::VoxelCellsSummary {
+        model: "../../models/spt_liver_cell.xml".into(),
+        links: vec![
+            link("S", "S_ext", contracts::Phase::Blood, true),
+            link("P", "P_ext", contracts::Phase::Blood, false),
+            link("B", "B_bi", contracts::Phase::Bile, false),
+        ],
+        states: vec![
+            "tsim".into(),
+            "necrosis".into(),
+            "S".into(),
+            "P".into(),
+            "T".into(),
+        ],
+        laws: vec![vec!["S_ext".into(), "P_ext".into(), "S".into(), "P".into()]],
+        split_step: 5.0,
+        split_steps: 120,
+        rtol: 1e-6,
+        atol: 1e-9,
+        steps_accepted: 5000,
+        steps_rejected: 2,
+        projection: 1e-12,
+        timings: contracts::VoxelCellsTimings {
+            setup: 1.5,
+            steps: 1.5,
+        },
+    };
+    let summary = voxel_summary(phases, Some(cells), None);
+    let text = serde_json::to_string_pretty(&summary).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{doc}");
+    assert_eq!(doc["version"], "voxel-summary/2");
+    assert_eq!(
+        doc["cells"]["links"][1],
+        serde_json::json!({"field": "P", "species": "P_ext", "phase": "blood", "closes": false})
+    );
+    let read: contracts::VoxelSummary = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, summary);
+    // The cells of `voxel-summary/1`: one field of the blood and one of the bile, one law.
+    let mut old = doc.clone();
+    old["version"] = serde_json::json!("voxel-summary/1");
+    assert!(!validator.is_valid(&old), "the version before");
+    let cells = old["cells"].as_object_mut().unwrap();
+    cells.remove("links");
+    cells.remove("laws");
+    cells.insert("field".into(), serde_json::json!("S"));
+    cells.insert("species".into(), serde_json::json!("S_ext"));
+    cells.insert("law".into(), serde_json::json!(["S_ext", "S"]));
+    old["version"] = serde_json::json!("voxel-summary/2");
+    assert!(!validator.is_valid(&old), "the cells of the version before");
+    assert!(serde_json::from_value::<contracts::VoxelSummary>(old).is_err());
+}
+
+/// The schema of `voxel-summary/2` has the bile's solve and the fluid balance of a run with the
 /// bile phase, each `null` without it, every key of theirs required, the phase of each field's
 /// transport and the wall time of the bile's solve, required: a summary with the bile and one
 /// without validate and read back, one without the phase `bile` or a field's `phase` does not.
@@ -511,7 +603,7 @@ fn the_voxel_summary_schema_has_the_bile_and_the_fluid_balance() {
     );
 }
 
-/// The schema of `voxel-summary/1` has the observation of a run, `null` without regions, MRI or
+/// The schema of `voxel-summary/2` has the observation of a run, `null` without regions, MRI or
 /// CT, every key of its required but the MRI's level (`null` without MRI), and the wall time of
 /// the phase `observation`, required: a summary with an observation and one without validate,
 /// one without the phase does not.
@@ -3221,6 +3313,28 @@ fn blood_links_of_different_porosities_are_refused_naming_both_fields() {
         check_voxels_json(value, &scene).unwrap_err().to_string(),
         error
     );
+}
+
+#[test]
+fn a_bile_link_of_another_porosity_than_the_blood_links_is_accepted() {
+    // The blood links' porosities must be one; a link of the bile phase lives in bile.fraction of
+    // the tissue, 0.005 here against the blood's 0.15, and is not held to theirs.
+    let (mut value, scene) = two_blood_links_json();
+    value["bile"] = serde_json::json!({"k": 1.0});
+    (value["fields"].as_array_mut().unwrap()).push(serde_json::json!({
+        "id": "S_bile", "diffusion": 300.0, "advection": true, "phase": "bile"
+    }));
+    (value["cells"]["species"].as_array_mut().unwrap())
+        .push(serde_json::json!({"species": "S_bi", "field": "S_bile"}));
+    value["cells"]["volumes"]["bile"] = "Vbi".into();
+    let study = Study::from_value(value.clone(), &voxels_dir().join("x.study.json")).unwrap();
+    let bile = study.bile.as_ref();
+    let porosities: Vec<f64> = (study.fields.iter())
+        .map(|f| voxel_field(f, bile).unwrap().porosity)
+        .collect();
+    assert_eq!(porosities, [0.15, 0.15, 0.005]);
+    check_voxel_cells_json(value.clone()).unwrap();
+    check_voxels_json(value, &scene).unwrap();
 }
 
 #[test]

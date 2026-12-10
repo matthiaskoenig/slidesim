@@ -15,7 +15,7 @@ fn main() {
         ("result-3.schema.json", contracts::schema_result3()),
         ("image-info.schema.json", contracts::schema_image_info()),
         (
-            "voxel-summary-1.schema.json",
+            "voxel-summary-2.schema.json",
             contracts::schema_voxel_summary(),
         ),
     ];

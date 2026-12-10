@@ -2312,7 +2312,7 @@ fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
 
 /// A voxel study runs on the voxel engine, before and without PETSc: PETSc's options name a file
 /// that does not exist, which would fail its initialization. The run writes `summary.json` of
-/// `voxel-summary/1` and the store `result/3`; the device is the one asked for.
+/// `voxel-summary/2` and the store `result/3`; the device is the one asked for.
 #[test]
 fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let dir = scratch("voxel_study_runs_without_petsc_and_writes_result_3");
@@ -2376,7 +2376,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let summary: Value = serde_json::from_str(&text).unwrap();
     let schema: Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-2.schema.json"),
         )
         .unwrap(),
     )
@@ -2388,7 +2388,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         .collect();
     assert!(errors.is_empty(), "{errors:?}\n{summary}");
     let parsed: contracts::VoxelSummary = serde_json::from_str(&text).unwrap();
-    assert_eq!(parsed.version, "voxel-summary/1");
+    assert_eq!(parsed.version, "voxel-summary/2");
     assert_eq!(parsed.device.used, contracts::VoxelDevice::Cpu);
     assert_eq!(parsed.device.requested, contracts::DeviceChoice::Cpu);
     assert_eq!(parsed.grid.dims, [100, 100, 20]);
@@ -3087,7 +3087,7 @@ fn the_voxel_summary_reports_the_cells() {
     let summary = summary_json(&out);
     let schema: Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-2.schema.json"),
         )
         .unwrap(),
     )
@@ -3104,10 +3104,10 @@ fn the_voxel_summary_reports_the_cells() {
     // 12 s.
     assert_eq!(cells.split_steps, 3, "{cells:?}");
     assert!(cells.steps_accepted > 0, "{cells:?}");
-    assert_eq!(
-        (cells.field.as_str(), cells.species.as_str()),
-        ("ged", "ged_ext")
-    );
+    let links: Vec<(&str, &str, bool)> = (cells.links.iter())
+        .map(|l| (l.field.as_str(), l.species.as_str(), l.closes))
+        .collect();
+    assert_eq!(links, [("ged", "ged_ext", true)]);
     assert!(parsed.phases.cells >= 0.0, "{:?}", parsed.phases);
     assert!(
         parsed.phases.cells <= parsed.phases.total,
@@ -3153,7 +3153,7 @@ fn a_bile_study_reports_the_bile_and_the_fluid_balance() {
     let summary = summary_json(&out);
     let schema: Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-2.schema.json"),
         )
         .unwrap(),
     )

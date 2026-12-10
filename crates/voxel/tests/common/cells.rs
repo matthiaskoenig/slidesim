@@ -193,6 +193,46 @@ pub fn two_links() -> (CellsSpec, PathBuf) {
     (CellsSpec { species, ..spec }, dir)
 }
 
+/// The fields of the SPT model's links: `S` and `P` of the blood phase, the blood's field of the
+/// study of set 10 ([`field`], porosity 0.15) of these ids at `s` and `p` mM.
+pub fn spt_fields(s: f64, p: f64) -> Vec<FieldSpec> {
+    let named = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..field(initial, false, &[], 0.0)
+    };
+    vec![named("S", s), named("P", p)]
+}
+
+/// The cells section of the study of set 10 with the SPT model of the lobule studies
+/// (`testdata/models/spt_liver_cell.xml`): `S_ext` linked to the field `S` and `P_ext` to `P`
+/// ([`spt_fields`]), the plasma `Vext` the voxel's blood and the liver `Vli` its hepatocytes,
+/// `pattern` 7 and `protein_ext` 1; and the study's directory.
+pub fn spt_cells() -> (CellsSpec, PathBuf) {
+    let (spec, dir) = study_cells();
+    let link = |species: &str, field: &str| SpeciesLink {
+        species: species.into(),
+        field: field.into(),
+    };
+    let parameter = |id: &str, value: f64| contracts::CellParameter {
+        id: id.into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    };
+    let spec = CellsSpec {
+        model: PathBuf::from("../../models/spt_liver_cell.xml"),
+        species: vec![link("S_ext", "S"), link("P_ext", "P")],
+        volumes: VolumeLink {
+            blood: "Vext".into(),
+            cells: "Vli".into(),
+            bile: None,
+        },
+        parameters: vec![parameter("pattern", 7.0), parameter("protein_ext", 1.0)],
+        outputs: Vec::new(),
+        ..spec
+    };
+    (spec, dir)
+}
+
 /// The cells section of the gadoxetate study of set 10 and the study's directory.
 pub fn study_cells() -> (CellsSpec, PathBuf) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -277,7 +317,7 @@ pub fn engine_states(
         .iter()
         .map(|id| description.states.iter().position(|s| &s.id == id).unwrap())
         .collect();
-    let linked = &model.source.state_ids[model.blood_link().state];
+    let linked = &model.source.state_ids[model.links[0].state];
     let end = end_s / model.time_unit_s;
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
     for &t in tissue {

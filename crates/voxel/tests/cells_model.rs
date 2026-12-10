@@ -9,14 +9,15 @@ mod common;
 use std::path::PathBuf;
 
 use common::cells::{
-    SHARES, VOXEL_UM, bile_cells, engine_states, fields, gadoxetate, size, study_cells, two_links,
+    SHARES, VOXEL_UM, bile_cells, engine_states, fields, gadoxetate, size, spt_cells, spt_fields,
+    study_cells, two_links,
 };
 use contracts::{CellParameter, CellsSpec, Coefficient, Phase, SpeciesLink, VolumeLink};
 use voxel::VoxelError;
 use voxel::cells::coupling::CellReal;
 use voxel::cells::{
-    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel, LITRES_PER_UM3, PhaseShares,
-    physical,
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLaw, CellLink, CellModel, LITRES_PER_UM3,
+    PhaseShares, physical,
 };
 
 #[test]
@@ -29,19 +30,40 @@ fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "ged_lumen", "tsim"]);
-    assert_eq!(model.blood_link().state, state("ged_ext"));
-    assert_eq!(model.blood_link().field, "ged");
-    // The law holding ged_ext is that of the three species ged_ext, ged and ged_lumen: the bile
-    // excretion GEDBIEX runs at the rate of GEDEX, which carries ged into the bile, so ged_bi
-    // is constant and a law of its own. The four species together are the sum of the two.
+    assert_eq!(
+        model.links,
+        [CellLink {
+            state: state("ged_ext"),
+            field: "ged".into(),
+            phase: Phase::Blood,
+            law: Some(0),
+        }]
+    );
+    // The law holding ged_ext is that of the three species ged_ext, ged and ged_lumen, which
+    // ged_ext closes: the bile excretion GEDBIEX runs at the rate of GEDEX, which carries ged into
+    // the bile, so ged_bi is constant and a law of its own, of no link. The four species together
+    // are the sum of the two.
     let mut law = vec![
         (state("ged_ext"), 1.0),
         (state("ged"), 1.0),
         (state("ged_lumen"), 1.0),
     ];
     law.sort_by_key(|&(k, _)| k);
-    assert_eq!(model.law, law);
-    assert_eq!(model.other_laws, [vec![(state("ged_bi"), 1.0)]]);
+    assert_eq!(
+        model.laws,
+        [
+            CellLaw {
+                states: law,
+                closing: Some(0),
+            },
+            CellLaw {
+                states: vec![(state("ged_bi"), 1.0)],
+                closing: None,
+            },
+        ]
+    );
+    assert!(model.closes(0));
+    assert_eq!(model.link_weight(0), 1.0);
     let mut stored: Vec<&str> = model.stored.iter().map(|&k| ids[k].as_str()).collect();
     assert!(model.stored.windows(2).all(|w| w[0] < w[1]), "{stored:?}");
     stored.sort();
@@ -97,13 +119,11 @@ fn tissue_fractions() -> Vec<f64> {
 /// 0.5 mM in the blood.
 fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
     (0..model.source.state_ids.len())
-        .map(
-            |k| match (k == model.blood_link().state, model.initial[k]) {
-                (true, _) => 0.5 * size(model, k, t),
-                (false, CellInitial::Concentration(c)) => c * size(model, k, t),
-                (false, CellInitial::Value(v)) => v,
-            },
-        )
+        .map(|k| match (k == model.links[0].state, model.initial[k]) {
+            (true, _) => 0.5 * size(model, k, t),
+            (false, CellInitial::Concentration(c)) => c * size(model, k, t),
+            (false, CellInitial::Value(v)) => v,
+        })
         .collect()
 }
 
@@ -210,15 +230,20 @@ fn the_bile_variant_conserves_ged_ext_ged_and_ged_bi_in_one_law() {
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "tsim"]);
-    assert_eq!(model.blood_link().state, state("ged_ext"));
+    assert_eq!(model.links[0].state, state("ged_ext"));
     let mut law = vec![
         (state("ged_ext"), 1.0),
         (state("ged"), 1.0),
         (state("ged_bi"), 1.0),
     ];
     law.sort_by_key(|&(k, _)| k);
-    assert_eq!(model.law, law);
-    assert!(model.other_laws.is_empty(), "{:?}", model.other_laws);
+    assert_eq!(
+        model.laws,
+        [CellLaw {
+            states: law,
+            closing: Some(0),
+        }]
+    );
     assert_eq!(model.compartment[state("ged_bi")], CellCompartment::Bile);
     assert!(model.bile);
     assert!(model.fixed.is_empty());
@@ -372,18 +397,32 @@ fn a_rate_with_a_threshold_in_the_volumes_is_refused_naming_it() {
 }
 
 #[test]
-fn a_rate_of_0_at_any_point_is_checked_for_its_degree_all_the_same() {
-    // `g S` of the constant `g = 0`: 0 at every point, a concentration per time in its form,
-    // and so any other `g` (a change of the model, a parameter of a study) gives a rate of
-    // another degree. A check of values at points takes it as homogeneous; it is refused.
+fn a_rate_of_0_by_a_study_parameter_is_checked_for_its_degree_and_one_by_a_constant_0_is_0() {
+    // `g S` with `g = 0` set by the study: 0 at every point, a concentration per time in its
+    // form, and any other value of the study's `g` gives a rate of another degree. A check of
+    // values at points takes it as homogeneous; it is refused.
+    let law = inline_law("<apply><times/><ci>g</ci><ci>S</ci></apply>");
     let message = refusal(load_inline(
         "zero_rate",
-        &inline_law("<apply><times/><ci>g</ci><ci>S</ci></apply>"),
-        Vec::new(),
+        &law,
+        vec![study_parameter("g", 0.0)],
     ));
     assert!(
         message.contains("the rate of the reaction 'r0' is of degree 0, not 1")
             && message.contains("homogeneous of degree 1"),
+        "{message}"
+    );
+    // The model's own constant `g = 0`, which no study, rule or start sets: the switch of a
+    // reaction the model holds off (the SPT model's `f_tpm` of its exchange with the body), 0
+    // at every scale. It loads; so does a reaction of a constant above 0 of a degree 1 rate.
+    load_inline("constant_zero_rate", &law, Vec::new()).unwrap();
+    let one = law.replace(
+        r#"<parameter id="g" value="0" constant="true"/>"#,
+        r#"<parameter id="g" value="2" constant="true"/>"#,
+    );
+    let message = refusal(load_inline("constant_rate", &one, Vec::new()));
+    assert!(
+        message.contains("the rate of the reaction 'r0' is of degree 0, not 1"),
         "{message}"
     );
 }
@@ -603,16 +642,64 @@ fn a_model_reading_the_time_is_refused() {
 }
 
 #[test]
-fn a_linked_species_in_no_law_is_refused() {
+fn a_linked_species_in_no_law_takes_its_integrated_amount() {
+    // S decays: no law holds it. Its field takes what the model leaves in it, like a link that
+    // closes no law; it closes none, and the cells sum no amount of a field.
     let sbml = inline_model(&UNIT, &[("S", "Vb", 1.0)], &[(&["S"], &[])], "");
-    let message = refusal(load_inline("decay", &sbml, Vec::new()));
+    let model = load_inline("decay", &sbml, Vec::new()).unwrap();
+    assert_eq!(model.links.len(), 1);
+    assert_eq!(model.links[0].law, None);
     assert!(
-        message.contains(
-            "'S' is in no conservation law of the model: the closed voxel and the balance need \
-             its total"
-        ),
-        "{message}"
+        model.laws.iter().all(|l| l.closing.is_none()),
+        "{:?}",
+        model.laws
     );
+    assert!(!model.closes(0));
+    assert_eq!(model.link_weight(0), 0.0);
+    assert_eq!(model.amount_count(), 0);
+}
+
+#[test]
+fn the_spt_model_couples_s_ext_and_p_ext_in_one_law_closed_by_s_ext() {
+    // The SPT model of the lobule studies: S_ext (the plasma's substrate) linked to the field S
+    // and P_ext (the plasma's product) to P, both of the blood phase. The import of S, its
+    // conversion to P (and T, which the cells detoxify) and the export of P conserve S_ext + S +
+    // P + P_ext: one law holds both links' states, closed by S_ext, the first link of the
+    // blood; P_ext counts in S's units at its coefficient over S_ext's, 1.
+    let (spec, dir) = spt_cells();
+    let model = CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap();
+    let ids = &model.source.state_ids;
+    let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
+    let fields: Vec<(&str, &str, Phase)> = (model.links.iter())
+        .map(|l| (ids[l.state].as_str(), l.field.as_str(), l.phase))
+        .collect();
+    assert_eq!(
+        fields,
+        [("S_ext", "S", Phase::Blood), ("P_ext", "P", Phase::Blood)]
+    );
+    let j = model.links[0].law.expect("S_ext is in a law");
+    assert_eq!(model.links[1].law, Some(j));
+    let law = &model.laws[j];
+    let mut states: Vec<&str> = law.states.iter().map(|&(k, _)| ids[k].as_str()).collect();
+    states.sort();
+    assert_eq!(states, ["P", "P_ext", "S", "S_ext"]);
+    assert!(
+        law.states.iter().all(|&(_, w)| w == 1.0),
+        "{:?}",
+        law.states
+    );
+    assert_eq!(law.closing, Some(0));
+    assert!(model.closes(0) && !model.closes(1));
+    assert_eq!(model.link_weight(0), 1.0);
+    assert_eq!(model.link_weight(1), 1.0);
+    let phase: Vec<usize> = model.phase_links(Phase::Blood).map(|(l, _)| l).collect();
+    assert_eq!(phase, [0, 1]);
+    assert_eq!(model.phase_links(Phase::Bile).count(), 0);
+    // The cells store every state but the links; they sum each stored species and S's amount
+    // in the cells.
+    assert!(!model.is_linked(state("S")) && model.is_linked(state("P_ext")));
+    let species = (model.stored.iter()).filter(|&&k| model.species[k]).count();
+    assert_eq!(model.amount_count(), species + 1);
 }
 
 #[test]
@@ -710,18 +797,22 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
     let message = refusal(CellModel::load(&spec, &fields(), &dir));
     assert!(
         message.contains(
-            "cells.species: the voxel engine couples at most one species per phase, got 2 in \
-             'blood'"
+            "cells.species[1]: field 'ged' is linked to 'S' already (cells.species[0]): a field \
+             holds one species of the model"
         ),
         "{message}"
     );
-    // A field the study does not have, no link to the blood, a link to the bile without its
-    // compartment.
+    // A species linked twice, a field the study does not have, no link to the blood, a link to
+    // the bile without its compartment.
     let link = |species: &str, field: &str| SpeciesLink {
         species: species.into(),
         field: field.into(),
     };
     for (species, expected) in [
+        (
+            vec![link("S", "ged"), link("S", "ged_bile")],
+            "cells.species[1]: species 'S' is linked already (cells.species[0])",
+        ),
         (
             vec![link("S", "other")],
             "cells.species[0].field 'other': the study has no field 'other', its fields are \
@@ -744,6 +835,18 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
         let message = refusal(CellModel::load(&linked, &fields(), &dir));
         assert!(message.contains(expected), "{message}");
     }
+    // Two fields of the blood phase of different porosities.
+    let mut porous = spt_fields(0.0, 0.0);
+    porous[1].porosity = Coefficient::Constant(0.2);
+    let (spt, spt_dir) = spt_cells();
+    let message = refusal(CellModel::load(&spt, &porous, &spt_dir));
+    assert!(
+        message.contains(
+            "cells.species: the cells' blood compartment is one share of the tissue, and the \
+             fields of the blood phase they link give two: 'S' porosity 0.15, 'P' porosity 0.2"
+        ),
+        "{message}"
+    );
     let table = CellParameter {
         id: "k".into(),
         value: Coefficient::Constant(1.0),
@@ -768,57 +871,63 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
 #[test]
 fn the_gadoxetate_variant_couples_ged_ext_and_ged_bi() {
     // The variant of the bile phase linked to both fields: ged_ext to the blood's field ged,
-    // ged_bi (in the voxel's bile Vbi) to the bile's field ged_bile, the blood's link first in
-    // whichever order the study lists them; both in the one law of ged_ext, ged and ged_bi, which
-    // closes the voxel; the cells store ged and tsim alone; the bile's field counts in the
-    // blood's at the ratio of their coefficients, 1.
+    // ged_bi (in the voxel's bile Vbi) to the bile's field ged_bile, the links in the order the
+    // study lists them; both in the one law of ged_ext, ged and ged_bi, which the blood's link
+    // closes in whichever order; the cells store ged and tsim alone; the bile's field counts in
+    // the blood's at the ratio of their coefficients, 1.
     let (spec, dir) = two_links();
     let mut reversed = spec.clone();
     reversed.species.reverse();
-    for spec in [spec, reversed] {
+    for (spec, [blood, bile]) in [(spec, [0, 1]), (reversed, [1, 0])] {
         let model = CellModel::load(&spec, &fields(), &dir).unwrap();
         let ids = &model.source.state_ids;
         let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
-        assert_eq!(
-            model.links,
-            [
-                CellLink {
-                    state: state("ged_ext"),
-                    field: "ged".into(),
-                    phase: Phase::Blood,
-                },
-                CellLink {
-                    state: state("ged_bi"),
-                    field: "ged_bile".into(),
-                    phase: Phase::Bile,
-                },
-            ]
-        );
-        assert_eq!(model.blood_link().state, state("ged_ext"));
-        assert_eq!(model.bile_link().map(|l| l.state), Some(state("ged_bi")));
+        let links = [
+            CellLink {
+                state: state("ged_ext"),
+                field: "ged".into(),
+                phase: Phase::Blood,
+                law: Some(0),
+            },
+            CellLink {
+                state: state("ged_bi"),
+                field: "ged_bile".into(),
+                phase: Phase::Bile,
+                law: Some(0),
+            },
+        ];
+        assert_eq!(model.links[blood], links[0]);
+        assert_eq!(model.links[bile], links[1]);
         let mut law = vec![
             (state("ged_ext"), 1.0),
             (state("ged"), 1.0),
             (state("ged_bi"), 1.0),
         ];
         law.sort_by_key(|&(k, _)| k);
-        assert_eq!(model.law, law);
-        assert!(model.other_laws.is_empty(), "{:?}", model.other_laws);
+        assert_eq!(
+            model.laws,
+            [CellLaw {
+                states: law,
+                closing: Some(blood),
+            }]
+        );
+        assert!(model.closes(blood) && !model.closes(bile));
         let stored: Vec<&str> = model.stored.iter().map(|&k| ids[k].as_str()).collect();
         let mut sorted = stored.clone();
         sorted.sort();
         assert_eq!(sorted, ["ged", "tsim"]);
         assert!(model.is_linked(state("ged_bi")) && !model.is_linked(state("ged")));
-        assert_eq!(model.bile_weight(), 1.0);
+        assert_eq!(model.link_weight(bile), 1.0);
+        assert_eq!(model.link_weight(blood), 1.0);
         // The amounts the cells sum: ged, then the blood's field's amount in the cells.
         assert_eq!(model.amount_count(), 2);
     }
-    // One link alone: no bile link and no bile weight.
+    // One link alone, of the blood.
     let (spec, dir) = bile_cells();
     let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     assert_eq!(model.links.len(), 1);
-    assert_eq!(model.bile_link(), None);
-    assert_eq!(model.bile_weight(), 0.0);
+    assert_eq!(model.phase_links(Phase::Bile).count(), 0);
+    assert!(model.closes(0));
 }
 
 /// The cell model of `sbml`, written into a scratch directory of the test `name`, for a study
@@ -848,21 +957,23 @@ fn load_two_links(name: &str, sbml: &str) -> Result<CellModel, VoxelError> {
 }
 
 #[test]
-fn links_in_different_laws_are_refused() {
-    // S -> P with B untouched conserves S + P and B apart: the bile's amount would close
-    // nothing with the blood's, so the voxel could not close through one law. S -> P -> B is one
-    // law and loads; and a bile species outside the bile's compartment is refused.
+fn links_in_different_laws_each_close_their_own() {
+    // S -> P with B untouched conserves S + P and B apart: S closes the one, B (of the bile, the
+    // first link of its law) the other. B degraded is in no law: its field takes what the model
+    // leaves in it. S -> P -> B is one law, closed by S; and a bile species outside the bile's
+    // compartment is refused.
     let compartments = [("Vb", 1.0), ("Vc", 1.0), ("Vbi", 1.0)];
     let species = [("S", "Vb", 1.0), ("P", "Vc", 1.0), ("B", "Vbi", 1.0)];
     let apart = inline_model(&compartments, &species, &[(&["S"], &["P"])], "");
-    let message = refusal(load_two_links("apart", &apart));
-    assert!(
-        message.contains(
-            "the cells' bile species 'B' and blood species 'S' are in different conservation \
-             laws: the voxel closes through one law"
-        ),
-        "{message}"
-    );
+    let model = load_two_links("apart", &apart).unwrap();
+    let (s_law, b_law) = (model.links[0].law.unwrap(), model.links[1].law.unwrap());
+    assert_ne!(s_law, b_law);
+    assert_eq!(model.laws[s_law].closing, Some(0));
+    assert_eq!(model.laws[b_law].closing, Some(1));
+    assert!(model.closes(0) && model.closes(1));
+    assert_eq!((model.link_weight(0), model.link_weight(1)), (1.0, 1.0));
+    // Two closing links: the cells sum P and the amounts of both fields in the cells.
+    assert_eq!(model.amount_count(), 3);
     // B degraded, in no law at all.
     let lost = inline_model(
         &compartments,
@@ -870,14 +981,10 @@ fn links_in_different_laws_are_refused() {
         &[(&["S"], &["P"]), (&["B"], &[])],
         "",
     );
-    let message = refusal(load_two_links("bile_in_no_law", &lost));
-    assert!(
-        message.contains(
-            "the cells' bile species 'B' is in no conservation law of the model: the voxel \
-             closes through the law of the blood species 'S'"
-        ),
-        "{message}"
-    );
+    let model = load_two_links("bile_in_no_law", &lost).unwrap();
+    assert_eq!(model.links[1].law, None);
+    assert!(model.closes(0) && !model.closes(1));
+    assert_eq!(model.link_weight(1), 0.0);
     let one = inline_model(
         &compartments,
         &species,
@@ -886,7 +993,9 @@ fn links_in_different_laws_are_refused() {
     );
     let model = load_two_links("one_law", &one).unwrap();
     assert_eq!(model.links.len(), 2);
-    assert_eq!(model.law.len(), 3);
+    assert_eq!(model.laws.len(), 1);
+    assert_eq!(model.laws[0].states.len(), 3);
+    assert_eq!(model.laws[0].closing, Some(0));
     let outside = [("S", "Vb", 1.0), ("P", "Vc", 1.0), ("B", "Vc", 1.0)];
     let sbml = inline_model(
         &compartments,

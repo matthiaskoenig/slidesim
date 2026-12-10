@@ -206,7 +206,8 @@ struct ObservedField {
     phase: Phase,
     /// Its phase's share of the tissue: its porosity `phi` (the blood's), or the bile's `beta`.
     porosity: f64,
-    /// Whether the cells are coupled to it (by their blood link).
+    /// Whether the region curves hold its amount in the cells: the field of the first link of
+    /// the blood phase which closes its law.
     cells: bool,
 }
 
@@ -256,15 +257,16 @@ pub struct AgentCompartment {
 /// The cells as the observation sees them.
 #[derive(Debug, Clone)]
 struct CellsOf {
-    /// The porosity `phi` of the field they are coupled to by their blood link.
+    /// The porosity `phi` of the fields of the blood phase they are linked to.
     porosity: f64,
     /// The images of their species states: the name, the place among the stored states and the
     /// weight.
     images: Vec<(String, usize, ImageWeight)>,
-    /// The coupled law's species in the hepatocytes (`cells.volumes.cells`), by their place
-    /// among the stored states, with their coefficients over the coupled species': the field's
-    /// amount in the cells of the region curves (those of a compartment of a fixed size, the
-    /// bile and the like, are no cells).
+    /// The species in the hepatocytes (`cells.volumes.cells`) of the law of the field of the
+    /// region curves' cells ([`ObservedField::cells`]), by their place among the stored states,
+    /// with their coefficients over its closing species': the field's amount in the cells of the
+    /// region curves (those of a compartment of a fixed size, the bile and the like, are no
+    /// cells); empty without such a field.
     in_cells: Vec<(usize, f64)>,
 }
 
@@ -335,7 +337,12 @@ impl Observation {
         fields: &[FieldSpec],
         model: Option<&CellModel>,
     ) -> Result<Observation, VoxelError> {
-        let coupled = model.map(|m| m.blood_link().field.as_str());
+        // The field of the cells' region curves: the first link of the blood phase which closes
+        // its law, whose amount in the cells its law's species in the hepatocytes hold.
+        let closing = model.and_then(|m| {
+            (m.phase_links(Phase::Blood).find(|&(l, _)| m.closes(l))).map(|(l, link)| (m, l, link))
+        });
+        let coupled = closing.map(|(_, _, link)| link.field.as_str());
         let of_bile = bile.and_then(|b| b.bile.as_ref());
         let fields = (fields.iter())
             .map(|f| {
@@ -355,15 +362,20 @@ impl Observation {
         let cells = match model {
             Some(model) => {
                 check_cell_species(options, model)?;
-                let field = field_of("cells.species[0]", &model.blood_link().field)?;
-                Some(CellsOf {
-                    porosity: fields[field].porosity,
-                    images: cell_images(model),
-                    in_cells: (crate::cells::coupled_terms(model).into_iter())
+                let (l, blood) = (model.phase_links(Phase::Blood).next())
+                    .expect("the cells link a field of the blood phase");
+                let field = field_of(&format!("cells.species[{l}]"), &blood.field)?;
+                let in_cells = closing.map_or(Vec::new(), |(_, l, _)| {
+                    (crate::cells::coupled_terms(model, l).into_iter())
                         .filter(|&(j, _)| {
                             model.compartment[model.stored[j]] == CellCompartment::Cells
                         })
-                        .collect(),
+                        .collect()
+                });
+                Some(CellsOf {
+                    porosity: fields[field].porosity,
+                    images: cell_images(model),
+                    in_cells,
                 })
             }
             None => None,

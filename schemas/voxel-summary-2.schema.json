@@ -318,37 +318,58 @@
       ],
       "type": "object"
     },
+    "VoxelCellLink": {
+      "additionalProperties": false,
+      "description": "A species of the cell model linked to a field: the voxel's amount of the field in its phase is\nthe species' state.",
+      "properties": {
+        "closes": {
+          "description": "Whether the link closes its conservation law: its field takes what the law leaves for it\nafter the cells' step, and its totals (`<field>.amount.cells`, `<field>.residual`) count\nthe cells and every other field of the law. The first link of the blood phase in a law\ncloses it, else its first link; a link in no law closes none.",
+          "type": "boolean"
+        },
+        "field": {
+          "description": "The field, of `phase`.",
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "The phase of the field: the species is in the voxel's blood (`cells.volumes.blood`) or\nits bile (`cells.volumes.bile`)."
+        },
+        "species": {
+          "description": "The species of the model that is the field in the voxel's phase.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "species",
+        "phase",
+        "closes"
+      ],
+      "type": "object"
+    },
     "VoxelCellsSummary": {
       "additionalProperties": false,
-      "description": "The cells of a voxel run: in every tissue voxel one instance of the study's cell model,\ncoupled to the blood of one field and, with a link to a field of the bile phase, to the bile of\nthat field by Strang splitting (half a split step of the transport, the cells over the whole\nsplit step, the other half of the transport), each integrated by Rodas3.",
+      "description": "The cells of a voxel run: in every tissue voxel one instance of the study's cell model,\ncoupled to the fields its species are linked to, in the voxel's blood and bile, by Strang\nsplitting (half a split step of the transport, the cells over the whole split step, the other\nhalf of the transport), each integrated by Rodas3.",
       "properties": {
         "atol": {
           "description": "The absolute tolerance of the integration, `cells.atol`.",
           "format": "double",
           "type": "number"
         },
-        "bile_field": {
-          "description": "The field of the bile the cells exchange with, the bile of each voxel; `None` (`null`)\nwithout a link to a field of the bile phase.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "bile_species": {
-          "description": "The species of the model that is `bile_field` in the voxel's bile; `None` (`null`) without\na link to a field of the bile phase.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "field": {
-          "description": "The field of the blood the cells exchange with, the blood of each voxel.",
-          "type": "string"
-        },
-        "law": {
-          "description": "The ids of the states of the conservation law that holds `species` (and the bile's linked\nspecies), the field's amount the cells conserve with the blood's (and the bile's).",
+        "laws": {
+          "description": "The conservation laws of the model, each the ids of its states in the order of the model's\nstates: the voxel keeps each law's total, the linked fields' amounts in it among them.",
           "items": {
-            "type": "string"
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "links": {
+          "description": "The links of the model's species to the fields the cells exchange with, in the order of\n`cells.species`.",
+          "items": {
+            "$ref": "#/$defs/VoxelCellLink"
           },
           "type": "array"
         },
@@ -366,10 +387,6 @@
           "format": "double",
           "type": "number"
         },
-        "species": {
-          "description": "The species of the model that is the field in the voxel's blood.",
-          "type": "string"
-        },
         "split_step": {
           "description": "The split step in s, `cells.split_step`: the split steps keep to its multiples from time\n0, and an output time inside one ends it there.",
           "format": "double",
@@ -382,7 +399,7 @@
           "type": "integer"
         },
         "states": {
-          "description": "The ids of the states each tissue voxel stores, every state of the model but the linked\nspecies (`species`, and the bile's species with a link to a field of the bile phase, which\nthe fields hold), in the order of the model's states.",
+          "description": "The ids of the states each tissue voxel stores, every state of the model but the linked\nspecies (which the fields hold), in the order of the model's states.",
           "items": {
             "type": "string"
           },
@@ -407,10 +424,9 @@
       },
       "required": [
         "model",
-        "field",
-        "species",
+        "links",
         "states",
-        "law",
+        "laws",
         "split_step",
         "split_steps",
         "rtol",
@@ -944,8 +960,8 @@
       "type": "array"
     },
     "version": {
-      "const": "voxel-summary/1",
-      "description": "The version, exactly `voxel-summary/1`.",
+      "const": "voxel-summary/2",
+      "description": "The version, exactly `voxel-summary/2`.",
       "type": "string"
     }
   },

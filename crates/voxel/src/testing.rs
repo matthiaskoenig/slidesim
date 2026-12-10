@@ -605,7 +605,7 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
 /// with it (the concentrations of its tissue cells in mM); nothing on a CUDA device.
 pub fn change_blood(transport: &mut Transport, f: impl FnOnce(&mut [f64])) {
-    if let crate::transport::Blood::Cpu { u, .. } = transport.blood() {
+    if let Some(u) = transport.tissue_mut() {
         f(u);
     }
 }

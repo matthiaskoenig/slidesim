@@ -191,7 +191,8 @@ filter = """
                                  | test(=a_failed_cell_model_leaves_no_store) \
                                  | test(=the_summary_of_a_run_with_cells_reads_back) \
                                  | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um) \
-                                 | test(=a_bile_study_with_cells_balances_to_1e_12))) \
+                                 | test(=a_bile_study_with_cells_balances_to_1e_12) \
+                                 | test(=an_spt_run_with_two_fields_balances_to_rounding))) \
 | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                | test(=a_run_writes_the_region_curves_and_the_images) \
                                | test(=a_bile_field_has_region_curves_and_images))) \
@@ -374,6 +375,9 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 #   partitioned CPU sweep of set 10 cut 8 ways against the whole sweep (165 s locally; its twin
 #   of 2 cuts and 3 steps, 10 s, stays), and with volume sources cut 2 ways (29 s locally; its
 #   twin on the box with a part without tissue stays).
+# - the run of the SPT model's two fields on set 10 at 1000 um over 600 s on the CPU (173 s
+#   locally on 4 threads; the coupling of its two links in one voxel, the closing link at 0
+#   among them, stays in voxel's cells tests).
 # - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
@@ -426,6 +430,7 @@ not (
       | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
   | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
       | test(=a_partitioned_sweep_with_a_volume_source_equals_the_whole_bit_for_bit)))
+  | (binary_id(voxel::cells_run) & test(=an_spt_run_with_two_fields_balances_to_rounding))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
                                      | test(/^three_d_/)))
@@ -581,7 +586,8 @@ filter = """
                                     | test(=a_failed_cell_model_leaves_no_store) \
                                     | test(=the_summary_of_a_run_with_cells_reads_back) \
                                     | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um) \
-                                    | test(=a_bile_study_with_cells_balances_to_1e_12))) \
+                                    | test(=a_bile_study_with_cells_balances_to_1e_12) \
+                                    | test(=an_spt_run_with_two_fields_balances_to_rounding))) \
    | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                   | test(=a_run_writes_the_region_curves_and_the_images) \
                                   | test(=a_bile_field_has_region_curves_and_images))) \

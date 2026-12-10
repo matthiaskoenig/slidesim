@@ -1751,7 +1751,11 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
         (c.split_steps, c.steps_accepted, c.steps_rejected),
         "the split steps and the step attempts accepted and rejected"
     );
-    assert_eq!(g.bile_field.as_deref(), Some("ged_bile"));
+    let bile: Vec<&str> = (g.links.iter())
+        .filter(|l| l.phase == contracts::Phase::Bile)
+        .map(|l| l.field.as_str())
+        .collect();
+    assert_eq!(bile, ["ged_bile"]);
     for (on, summary) in [("GPU", &gpu), ("CPU", &cpu)] {
         let residuals: Vec<f64> = summary.transport.iter().map(|t| t.residual).collect();
         eprintln!("{on}: the residuals of ged and ged_bile {residuals:?}");

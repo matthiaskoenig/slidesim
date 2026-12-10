@@ -347,31 +347,11 @@ pub struct Transport {
 /// to its callback.
 pub type Wait<'a> = dyn Fn() -> Result<(), VoxelError> + 'a;
 
-/// The blood of a transport's tissue cells, which the cells exchange with
-/// ([`crate::cells::Cells::step`]).
-#[derive(Debug)]
-pub(crate) enum Blood<'a> {
-    /// On the CPU: the concentrations of the tissue cells in mM (the first cells, in the order of
-    /// their voxels) and the plan, its storages, tissue fractions, porosity and voxel volume.
-    Cpu {
-        /// The concentration of each tissue cell.
-        u: &'a mut [f64],
-        /// The plan of the transport.
-        plan: &'a Arc<TransportPlan>,
-    },
-    /// On a CUDA device: the buffers of the blood and the flows they are of.
-    Cuda {
-        /// The buffers.
-        blood: DeviceBlood,
-        /// The flows of the transport.
-        flows: &'a FlowsIn,
-    },
-}
-
 /// The blood of a transport's tissue cells on a CUDA device, which the cells exchange with
-/// ([`Blood::Cuda`]): the device addresses of its buffers after the steps queued and the field's
-/// constants. A slot is a tissue cell where its word is no node's ([`device_plan::NODE`]); its
-/// storage is `porosity * tissue * volume`, its tissue fraction the `float` of its word's bits.
+/// ([`Transport::device_blood`]): the device addresses of its buffers after the steps queued and
+/// the field's constants. A slot is a tissue cell where its word is no node's
+/// ([`device_plan::NODE`]); its storage is `porosity * tissue * volume`, its tissue fraction the
+/// `float` of its word's bits.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DeviceBlood {
     /// The concentration of each slot in mM, in the precision's `REAL`: the buffer of the current
@@ -756,18 +736,22 @@ impl Transport {
         }
     }
 
-    /// The blood of the tissue cells, for the cells to exchange with: on a CUDA device after the
-    /// steps queued.
-    pub(crate) fn blood(&mut self) -> Blood<'_> {
+    /// The plan on the CPU, which the cells coupled to the transport share; `None` on a CUDA
+    /// device.
+    pub(crate) fn cpu_plan(&self) -> Option<&Arc<TransportPlan>> {
+        match &self.backend {
+            Backend::Cpu { plan, .. } => Some(plan),
+            Backend::Cuda { .. } => None,
+        }
+    }
+
+    /// On the CPU the concentrations in mM of the tissue cells (the first cells, in the order of
+    /// their voxels), for the cells to exchange with; `None` on a CUDA device, whose
+    /// [`Transport::device_blood`] they take.
+    pub(crate) fn tissue_mut(&mut self) -> Option<&mut [f64]> {
         match &mut self.backend {
-            Backend::Cpu { state, plan, .. } => Blood::Cpu {
-                u: &mut state.u_mut()[..plan.tissue_cells],
-                plan,
-            },
-            Backend::Cuda { state, flows } => Blood::Cuda {
-                blood: state.blood(),
-                flows,
-            },
+            Backend::Cpu { state, plan, .. } => Some(&mut state.u_mut()[..plan.tissue_cells]),
+            Backend::Cuda { .. } => None,
         }
     }
 
