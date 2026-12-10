@@ -1831,3 +1831,69 @@ fn a_drained_closing_link_keeps_the_law_on_the_gpu() {
         }
     }
 }
+
+#[test]
+fn a_field_twice_its_closing_fields_pool_takes_a_scale_for_it_and_balances_exactly() {
+    // Minor 2 of PR 1's review: the law `2 S + 2 Sc + P` (`doubling_model`), S at 5 mM and P at 0
+    // in the closed box in single precision. P, which does not close the law, can reach twice S's
+    // concentration in S's units: its fixed point takes the scale of 10 mM, one exponent below
+    // S's for 5 mM (same storage and flows), when the cells are made. Over an hour the cells turn
+    // S into P, which passes S's 5 mM without leaving its fixed point's range; each field's
+    // fixed-point balance is 0 after every split step.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..doubling_model("cells_cuda")
+    });
+    let law = model.links[0].law.unwrap();
+    let weight = |k: usize| {
+        (model.laws[law].states.iter())
+            .find(|&&(s, _)| s == k)
+            .unwrap()
+            .1
+    };
+    let ratio = weight(model.links[0].state) / weight(model.links[1].state);
+    assert_eq!(ratio, 2.0, "the law {:?}", model.laws[law].states);
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let still = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..still_field(initial)
+    };
+    let fields = [still("S", 5.0), still("P", 0.0)];
+    let options = VoxelOptions::default();
+    let single = Precision::Single;
+    let mut transports =
+        fields_on_cuda(&problem, &flow, &fields, &options, BOX_SPLIT, &dev, single);
+    let exponent = |t: &Transport| voxel::testing::fixed_amounts(t).unwrap().unwrap().0;
+    let s_own = exponent(&transports[0]);
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut each(&mut transports),
+        0.0,
+        THREADS,
+        single,
+    )
+    .unwrap();
+    let (s_fed, p_fed) = (exponent(&transports[0]), exponent(&transports[1]));
+    eprintln!("the exponents of the fixed point: S {s_own} -> {s_fed}, P -> {p_fed}");
+    assert_eq!(
+        (s_fed, p_fed),
+        (s_own, s_own - 1),
+        "P takes the scale of 10 mM"
+    );
+    let mut p_max = 0.0f64;
+    for s in 0..(3600.0 / BOX_SPLIT) as usize {
+        let t = BOX_SPLIT * s as f64;
+        split_step_of(&mut each(&mut transports), &mut cells, t, BOX_SPLIT).unwrap();
+        for (field, transport) in ["S", "P"].iter().zip(transports.iter_mut()) {
+            let fixed = transport.fixed_balance().unwrap();
+            assert_eq!(fixed, Some(0), "{field} after split step {s}");
+            transport.check_fixed_point().unwrap();
+        }
+        p_max = (transports[1].state().unwrap().into_iter()).fold(p_max, f64::max);
+    }
+    eprintln!("P at most {p_max:.4} mM");
+    assert!(p_max > 5.0, "P stayed below S's 5 mM: {p_max}");
+}

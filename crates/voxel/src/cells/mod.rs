@@ -545,13 +545,16 @@ fn link_order(model: &CellModel, transports: &[&mut Transport]) -> Result<Vec<us
 }
 
 /// In single precision on a CUDA device the scale of the fixed-point amounts of each field the
-/// cells feed, before its first step ([`Transport::bound_concentrations`]): each link of `model`
-/// which does not close its law takes the largest concentration of its own scale and of the
-/// other fields of its law (of every other linked field where it is in no law), their initial
-/// and inflow concentrations, times [`BILE_ENRICHMENT`] in the bile phase: the product `P` of
-/// the SPT model takes the scale of its substrate's 5 mM, the bile the scale of 128 times the
-/// blood's. A closing field keeps its own. `order` gives the place of each link's transport
-/// among `transports`. Nothing in double and on the CPU.
+/// cells feed, before its first step ([`Transport::bound_concentrations`]): each link `l` of
+/// `model` which does not close its law takes the largest concentration of its own scale and of
+/// the other fields `k` of its law in its units, `c_k |w_k / w_l|` (the law's coefficients), or,
+/// where it is in no law, of every other linked field in the units of the state of its law with
+/// the least coefficient, `c_k max_m |w_k / w_m|` (`c_k` for a field in no law); `c_k` the
+/// field's initial and inflow concentrations, times [`BILE_ENRICHMENT`] in the bile phase. The
+/// product `P` of the SPT model takes the scale of its substrate's 5 mM, `P` of a law `2 S + P`
+/// that of 10 mM, the bile the scale of 128 times the blood's. A closing field keeps its own.
+/// `order` gives the place of each link's transport among `transports`. Nothing in double and on
+/// the CPU.
 ///
 /// Errors: those of [`Transport::bound_concentrations`].
 pub(crate) fn scale_fed_fields(
@@ -572,7 +575,15 @@ pub(crate) fn scale_fed_fields(
         }
         let others = (model.links.iter().enumerate())
             .filter(|&(k, other)| k != l && (link.law.is_none() || other.law == link.law))
-            .filter_map(|(k, _)| own[k])
+            .filter_map(|(k, other)| {
+                let ratio = match link.law {
+                    Some(j) => {
+                        (law_weight(model, j, other.state) / law_weight(model, j, link.state)).abs()
+                    }
+                    None => largest_ratio(model, k),
+                };
+                own[k].map(|c| c * ratio)
+            })
             .fold(None, |m: Option<f64>, c| Some(m.map_or(c, |m| m.max(c))));
         let Some(others) = others else {
             continue;
@@ -585,6 +596,29 @@ pub(crate) fn scale_fed_fields(
         transports[order[l]].bound_concentrations(c_max)?;
     }
     Ok(())
+}
+
+/// The coefficient of the state `k` in the law `law` of `model`.
+///
+/// # Panics
+///
+/// Where `k` is not in the law.
+fn law_weight(model: &CellModel, law: usize, k: usize) -> f64 {
+    (model.laws[law].states.iter())
+        .find(|&&(s, _)| s == k)
+        .map(|&(_, w)| w)
+        .expect("a state of the law")
+}
+
+/// The largest amount of a state of its law one unit of the link `link`'s field becomes,
+/// `max_m |w_link / w_m|` over the states `m` of its law (the least coefficient's); 1 for a link
+/// in no law.
+fn largest_ratio(model: &CellModel, link: usize) -> f64 {
+    let Some(j) = model.links[link].law else {
+        return 1.0;
+    };
+    let w = law_weight(model, j, model.links[link].state).abs();
+    (model.laws[j].states.iter()).fold(1.0, |r: f64, &(_, m)| r.max(w / m.abs()))
 }
 
 /// The error of the cell model of the voxel `voxel` of `model` which ended its integration from

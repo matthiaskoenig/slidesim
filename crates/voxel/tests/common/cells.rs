@@ -320,6 +320,55 @@ pub fn two_laws_model(binary: &str) -> CellModel {
     )
 }
 
+/// The SBML of a cell model of the law `2 S + 2 Sc + P`: the blood's `S` (`Vb`) goes into the
+/// cells (`Vc`) as `Sc` at `k Vb [S]`, which the cells turn into two `P` of the blood at
+/// `k Vc [Sc]`, `k` 1 per min; the law is closed by `S`'s link, `P` holds twice its amount.
+pub fn doubling() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str, n: u32| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="{n}" constant="true"/>"#)
+    };
+    let rate = |c: &str, id: &str| {
+        format!(
+            r#"<kineticLaw><math {math}><apply><times/><ci>k</ci><ci>{c}</ci><ci>{id}</ci></apply></math></kineticLaw>"#
+        )
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="doubling"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/></listOfParameters><listOfReactions><reaction id="uptake" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts>{}</reaction><reaction id="split" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts>{}</reaction></listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("Sc", "Vc"),
+        species("P", "Vb"),
+        reference("S", 1),
+        reference("Sc", 1),
+        rate("Vb", "S"),
+        reference("Sc", 1),
+        reference("P", 2),
+        rate("Vc", "Sc"),
+    )
+}
+
+/// The cell model [`doubling`] of the test binary `binary`, `S` linked to the field `S` and `P`
+/// to `P`, fields of the blood (porosity 0.15).
+pub fn doubling_model(binary: &str) -> CellModel {
+    let named = |id: &str| FieldSpec {
+        id: id.into(),
+        ..field(0.0, false, &[], 0.0)
+    };
+    inline_model_linking(
+        binary,
+        "doubling",
+        &doubling(),
+        &[("S", "S"), ("P", "P")],
+        &[named("S"), named("P")],
+        None,
+    )
+}
+
 /// The cell model [`decaying`] of the test binary `binary`, `S` linked to the field `ged`: a link
 /// in no law.
 pub fn decaying_model(binary: &str) -> CellModel {
