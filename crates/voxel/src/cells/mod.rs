@@ -110,8 +110,9 @@ pub type EachState<'a> = dyn FnMut(usize, Vec<f32>) -> Result<(), VoxelError> + 
 /// The cells of a transport, where it runs.
 #[derive(Debug)]
 pub enum Cells {
-    /// On the CPU, in double precision.
-    Cpu(CpuCells),
+    /// On the CPU, in double precision: boxed, its arrays' handles far larger than a device's
+    /// handle.
+    Cpu(Box<CpuCells>),
     /// On a CUDA device, in the precision of the transport's flows.
     Cuda(DeviceCells),
 }
@@ -207,7 +208,8 @@ impl Cells {
                 )));
             }
             let plans = on_cpu.into_iter().flatten().collect();
-            return Ok(Cells::Cpu(CpuCells::new(model, plans, shares, threads)?));
+            let cells = CpuCells::new(model, plans, shares, threads)?;
+            return Ok(Cells::Cpu(Box::new(cells)));
         }
         if on_cpu.iter().any(Option::is_some) {
             return Err(other_device());
