@@ -261,7 +261,13 @@ pub fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
 
 /// A block of `n^3` voxels of `h` um of tissue alone, without flow, beads or trees.
 pub fn block(n: usize, h: f64) -> PerfusionProblem {
-    let grid = Grid::new([[0.0; 3], [n as f64 * h; 3]], h).unwrap();
+    block_of([n; 3], h)
+}
+
+/// A block of `dims` voxels of `h` um of tissue alone, without flow, beads or trees.
+pub fn block_of(dims: [usize; 3], h: f64) -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], dims.map(|n| n as f64 * h)], h).unwrap();
+    assert_eq!(grid.dims, dims, "the block's voxels");
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),

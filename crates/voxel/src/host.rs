@@ -23,9 +23,10 @@ pub struct HostRun {
     /// Whether the study has the bile phase: the bile's problem beside the blood's, and the bit
     /// set of the voxels that secrete ([`crate::bile`]).
     pub bile: bool,
-    /// The fields whose implicit diffusion surely takes the V-cycle at the run's step, their
-    /// multigrid beside their vectors ([`crate::transport::full_voxel_kappa`] above
-    /// [`crate::transport::KAPPA_VCYCLE`]).
+    /// The fields whose implicit diffusion may take the V-cycle at the run's step, their
+    /// multigrid beside their vectors: twice their [`crate::transport::full_voxel_kappa`] (a
+    /// partial voxel's bound) above [`crate::transport::KAPPA_VCYCLE`], as
+    /// [`crate::transport::diffusing_of`] counts them for a device.
     pub vcycle: usize,
 }
 

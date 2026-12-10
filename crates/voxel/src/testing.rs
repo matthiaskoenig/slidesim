@@ -609,6 +609,29 @@ pub fn drop_step_graph(transport: &mut Transport) {
     transport.drop_step_graph();
 }
 
+/// While the guard lives, the implicit diffusions made on a CUDA device take `preconditioner` at
+/// every step, whatever their diffusion number ([`crate::transport::KAPPA_VCYCLE`]), for the
+/// measures of its cost; one guard at a time in a process. The device's memory counts
+/// ([`crate::cuda::memory::Diffusing`]) do not follow it.
+pub fn force_device_preconditioner(preconditioner: Preconditioner) -> ForcedPreconditioner {
+    let forced = match preconditioner {
+        Preconditioner::Jacobi => 1,
+        Preconditioner::VCycle => 2,
+    };
+    crate::transport::diffusion_gpu::FORCED.store(forced, std::sync::atomic::Ordering::Relaxed);
+    ForcedPreconditioner(())
+}
+
+/// The guard of [`force_device_preconditioner`].
+#[derive(Debug)]
+pub struct ForcedPreconditioner(());
+
+impl Drop for ForcedPreconditioner {
+    fn drop(&mut self) {
+        crate::transport::diffusion_gpu::FORCED.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// While the guard lives, the sweeps compiled in single precision keep no link out of a tissue
 /// cell walked from the balls (`sweep.cu`'s `WALKED_OUT` 0): every cell with one walks its balls
 /// again once its value is known, the branch of a cell with more such links than kept.
@@ -723,14 +746,21 @@ pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
     transport.rates()
 }
 
+/// Keeps the sums of [`sweep_ball_chunks`] of each step of `transport` from its next step on: on
+/// the CPU, which takes them from its sweep's values before the step's implicit diffusion moves
+/// them; nothing on a CUDA device, whose tasks of the balls hold them anyway.
+pub fn keep_sweep_ball_chunks(transport: &mut Transport) {
+    transport.keep_ball_chunk_sums();
+}
+
 /// The sums of the in-flows into each ball's node from one of its wells and of their terms
 /// `q u'` per 32 rows of the well's box in the last step of `transport` in double, by well and
 /// chunk: on a CUDA device the sums of its tasks of the balls, on the CPU those of its sweep's
-/// rows in the device's chunks from the values after the step, the parts of the nodes' sums (the
-/// same values where the field does not diffuse: its implicit diffusion moves them after the
-/// sweep).
+/// rows in the device's chunks from the sweep's values of the step, before its diffusion, kept
+/// since [`keep_sweep_ball_chunks`]; the parts of the nodes' sums.
 ///
-/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails, [`VoxelError::Contract`]
+/// on the CPU where its sums were not kept before the step.
 pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {
     transport.ball_chunk_sums()
 }

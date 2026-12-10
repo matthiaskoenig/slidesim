@@ -639,13 +639,14 @@ __device__ void node_balls(const Arrays& a, u64 s, u64 n, double h, const REAL* 
 
 // --- Single precision: the amounts in fixed point. ---
 //
-// In single precision a step computes in float alone (no double precision on its path) and keeps
-// each cell's amount `A_c` in i64 fixed point, a unit `2^-e` mM um^3 with `e` fixed per field
-// (the host's `transport::gpu::fixed_scale`). Every amount the step moves is an integer `rint(k
-// x)` of a float `x` (a flow times a value; the implicit diffusion after the sweep a diffusive
-// conductance times a difference of values, diffusion.cu) and `k = h 2^e`, computed by the two
-// cells it moves between from the same float operands, so the one's gain is the other's loss to
-// the unit, and the balance closes exactly:
+// In single precision the sweep of a step computes in float alone (no double precision on its path;
+// the implicit diffusion after it sums its dot products' float products in double, exact as the
+// CPU's, diffusion.cu) and keeps each cell's amount `A_c` in i64 fixed point, a unit `2^-e` mM um^3
+// with `e` fixed per field (the host's `transport::gpu::fixed_scale`). Every amount the step moves
+// is an integer `rint(k x)` of a float `x` (a flow times a value; the implicit diffusion after the
+// sweep a diffusive conductance times a difference of values, diffusion.cu) and `k = h 2^e`,
+// computed by the two cells it moves between from the same float operands, so the one's gain is the
+// other's loss to the unit, and the balance closes exactly:
 //
 // - a cell's sum `num = A_c + sum_in a_f` over its in-flows (each `a_f = rint(k q_f v_f)`, `q_f
 //   v_f` the float product its `adv` adds);

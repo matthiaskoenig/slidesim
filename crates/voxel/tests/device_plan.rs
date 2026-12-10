@@ -11,9 +11,7 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
-use contracts::{
-    Coefficient, FieldSpec, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks,
-};
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, flows_buffers, output_buffers,
     plan_build_bytes,
@@ -21,8 +19,8 @@ use voxel::cuda::memory::{
 use voxel::fractions::SAMPLES;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
-    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
-    sweep_rates,
+    BoundaryKey, cuda_or_skip, device_boundary_order, keep_sweep_ball_chunks, plan_boundary_order,
+    sweep_ball_chunks, sweep_rates,
 };
 use voxel::transport::{DeviceFlows, PlanSizes, SweepOrder, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
@@ -346,14 +344,13 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     // its node from three segments and more, whose sums a device adding them in another order
     // (or whole rows) would round otherwise. In double, from concentrations over 16 decades, the
     // rate of every cell (the parts of the Courant number), the concentrations after each of three
-    // steps and the sums of the balls' tasks of each step are the CPU's bits. The field does not
-    // diffuse: the CPU takes the sums from the values after the step, the sweep's alone where no
-    // implicit diffusion moves them after it (`sweep_ball_chunks`).
+    // steps and the sums of the balls' tasks of each step are the CPU's bits, the field's
+    // implicit diffusion after each sweep included (the CPU keeps its sweep's sums before it,
+    // `keep_sweep_ball_chunks`).
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
-    let (problem, flow, mut field, options) = perfused_with("trees", 400.0, Some(8000.0));
-    field.diffusion = Coefficient::Constant(0.0);
+    let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
     let plan = on_threads(THREADS, || {
         TransportPlan::new(&problem, &flow, &field, &options)
             .unwrap()
@@ -368,6 +365,7 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
         .map(|u| u.abs())
         .collect();
     let mut cpu = Transport::new(plan, THREADS).unwrap();
+    keep_sweep_ball_chunks(&mut cpu);
     let mut gpu = on_threads(THREADS, || {
         on_cuda(
             &problem,

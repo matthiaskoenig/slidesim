@@ -532,22 +532,32 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
 extern "C" __global__ void __launch_bounds__(DIF_TREE_THREADS)
     dif_floored(const u64* count, const double* added, u32 n, unsigned long long* tally) {
     __shared__ u64 count_of[DIF_TREE_THREADS];
-    __shared__ double amount_of[DIF_TREE_THREADS];
     const u32 b = threadIdx.x;
     count_of[b] = b < n ? count[b] : 0;
-    amount_of[b] = b < n && !SINGLE ? added[b] : 0.0;
     __syncthreads();
     for (u32 half = DIF_TREE_THREADS / 2; half > 0; half >>= 1) {
         if (b < half) {
             count_of[b] += count_of[b + half];
-            amount_of[b] += amount_of[b + half];
         }
         __syncthreads();
     }
     if (b == 0) {
         tally[0] += count_of[0];
-        tally[1] = (unsigned long long)__double_as_longlong(
-            __longlong_as_double((long long)tally[1]) + amount_of[0]);
+    }
+    if constexpr (!SINGLE) {
+        __shared__ double amount_of[DIF_TREE_THREADS];
+        amount_of[b] = b < n ? added[b] : 0.0;
+        __syncthreads();
+        for (u32 half = DIF_TREE_THREADS / 2; half > 0; half >>= 1) {
+            if (b < half) {
+                amount_of[b] += amount_of[b + half];
+            }
+            __syncthreads();
+        }
+        if (b == 0) {
+            tally[1] = (unsigned long long)__double_as_longlong(
+                __longlong_as_double((long long)tally[1]) + amount_of[0]);
+        }
     }
 }
 

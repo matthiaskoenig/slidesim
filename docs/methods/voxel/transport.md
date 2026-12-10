@@ -413,17 +413,17 @@ cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its neighbour
 word (its tissue fraction, or the node's index), its voxel, the flow of its three faces towards
 \(+x\), \(+y\), \(+z\) and its value, its new value and, in single, its amount in fixed point (an
 `i64`). The sweep carries no diffusion: the implicit diffusion follows it ([The implicit
-diffusion](#the-implicit-diffusion-on-the-device) below). A cell's neighbours are the slots of its voxel's neighbours in the
-run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored. Gathered
-through the map, they cost a round of dependent loads per cell (a step 11 % longer with beads and
-5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
-cells it **stages the next wavefront's neighbours**, a thread per cell of the next wavefront of at
-most 131 072 cells writing its six neighbours' slots and its bead links' directions and first to a
-scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest wavefront, 2 MiB on set
-10 at 200 um), which the next wavefront reads side by side with
-its words, off the chain of the values. A tissue cell's word marks the cells with bead links (bit
-30, always 0 in a fraction of at most 1), so only those load their record. Medians of five
-alternating runs of 40 steps on an RTX 4090 in single:
+diffusion](#the-implicit-diffusion-on-the-device) below). A cell's neighbours are the slots of its
+voxel's neighbours in the run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six
+slots stored. Gathered through the map, they cost a round of dependent loads per cell (a step 11 %
+longer with beads and 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes
+back: beside its own cells it **stages the next wavefront's neighbours**, a thread per cell of the
+next wavefront of at most 131 072 cells writing its six neighbours' slots and its bead links'
+directions and first to a scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest
+wavefront, 2 MiB on set 10 at 200 um), which the next wavefront reads side by side with its words,
+off the chain of the values. A tissue cell's word marks the cells with bead links (bit 30, always 0
+in a fraction of at most 1), so only those load their record. Medians of five alternating runs of
+40 steps on an RTX 4090 in single:
 
 | Set 10 at 200 um | Six slots stored | Through the map | Staged | Staged, bead bit |
 | --- | --- | --- | --- | --- |

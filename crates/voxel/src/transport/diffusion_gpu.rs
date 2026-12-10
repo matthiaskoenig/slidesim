@@ -17,6 +17,8 @@
 //! taken from the cell's amount, so the balance stays exact; the held links' amounts are booked
 //! into their faces' totals.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg};
 
 use super::device_plan::{address, download};
@@ -37,6 +39,21 @@ use crate::reduce::{LANES, Neumaier, brick_count};
 
 /// The amounts the held links moved per boundary face since time 0: what entered, what left.
 type HeldTotals = (Vec<Neumaier>, Vec<Neumaier>);
+
+/// The preconditioner the diffusions made now take at every step, for the measures of its cost
+/// ([`crate::testing::force_device_preconditioner`]): 0 the one their diffusion number chooses
+/// ([`KAPPA_VCYCLE`]), 1 Jacobi, 2 the V-cycle.
+pub(crate) static FORCED: AtomicU8 = AtomicU8::new(0);
+
+/// The preconditioner at the diffusion number `kappa`: the one [`FORCED`], else the V-cycle above
+/// [`KAPPA_VCYCLE`].
+fn takes_vcycle(kappa: f64) -> bool {
+    match FORCED.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => kappa > KAPPA_VCYCLE,
+    }
+}
 
 /// The threads of a block of the diffusion's kernels over the bricks, the slots and the boundary
 /// faces (`sweep.cu`'s `SWEEP_THREADS`).
@@ -375,7 +392,7 @@ impl<R: Real> DeviceDiffusion<R> {
             return Ok(());
         }
         let kappa = h * self.rate;
-        self.vcycle = kappa > KAPPA_VCYCLE;
+        self.vcycle = takes_vcycle(kappa);
         let volume: Vec<R> = (0..SAMPLES as u8)
             .map(|m| R::from_f64(self.coefficients.storage(tissue_of(m)) / h))
             .collect();

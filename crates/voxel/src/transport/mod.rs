@@ -236,7 +236,9 @@ impl CpuState {
     }
 
     /// One step of `plan` of `h` s from `t` on the threads of `pool`: the sweep, then the
-    /// diffusion `diffusion` (none where the field does not diffuse) on the whole grid. A
+    /// diffusion `diffusion` (none where the field does not diffuse) on the whole grid, the
+    /// balls' sums of the sweep's values written to `ball_chunks` between them where it is some
+    /// ([`Transport::keep_ball_chunk_sums`]). A
     /// partitioned sweep runs its ranks on threads of their own, which install their sweeps into
     /// `pool`; it runs on the caller's thread, since a worker of `pool` waiting for the ranks
     /// would leave them one thread fewer, none on a pool of one.
@@ -248,12 +250,16 @@ impl CpuState {
         pool: &ThreadPool,
         plan: &TransportPlan,
         diffusion: Option<&mut DiffusionSteps>,
+        ball_chunks: Option<&mut BallChunkSums>,
         t: f64,
         h: f64,
     ) -> Result<(), VoxelError> {
         match self {
             CpuState::Whole(sweep) => pool.install(|| sweep.step(plan, t, h)),
             CpuState::Parts(parts) => parts.step(t, h)?,
+        }
+        if let Some(chunks) = ball_chunks {
+            *chunks = pool.install(|| sweep::ball_chunk_sums(plan, self.u()));
         }
         match diffusion {
             Some(diffusion) => pool.install(|| diffusion.step(plan, self.u_mut(), t, h)),
@@ -316,6 +322,9 @@ enum Backend {
         plan: Arc<TransportPlan>,
         /// The implicit diffusion after each sweep, `None` where the field does not diffuse.
         diffusion: Option<Box<DiffusionSteps>>,
+        /// The balls' sums of the last step's sweep, before its diffusion, for the tests: kept
+        /// from the call of [`Transport::keep_ball_chunk_sums`] on, `None` before it.
+        ball_chunks: Option<BallChunkSums>,
     },
     /// A CUDA device, in the precision of its flows.
     Cuda {
@@ -574,6 +583,7 @@ impl Transport {
                 state,
                 plan,
                 diffusion: diffusion.map(Box::new),
+                ball_chunks: None,
             },
             time: 0.0,
             steps: 0,
@@ -703,9 +713,10 @@ impl Transport {
 
     /// [`Transport::advance`], calling `each` after each step with the time it reached in s, the
     /// steps taken since time 0 and a function that waits until the device has run them. On a
-    /// CUDA device `each` comes once the step's launches are queued, which the device runs a few
-    /// steps behind at most; a caller that reports the wall time a step took waits first (on the
-    /// CPU the step has run).
+    /// CUDA device `each` comes once the step's launches are queued: a field that does not
+    /// diffuse runs a few steps behind at most, one that diffuses waits for the device in each
+    /// step, as the host reads its solve's dot products about twice an iteration. A caller that
+    /// reports the wall time a step took waits first (on the CPU the step has run).
     ///
     /// Errors: those of [`Transport::advance`], and those of `each` and of the wait.
     pub fn advance_with(
@@ -733,8 +744,10 @@ impl Transport {
                 state,
                 plan,
                 diffusion,
+                ball_chunks,
             } => steps_to(start, t_end, dt, |t, h| {
-                state.step(pool, plan, diffusion.as_deref_mut(), t, h)?;
+                let chunks = ball_chunks.as_mut();
+                state.step(pool, plan, diffusion.as_deref_mut(), chunks, t, h)?;
                 count(t, h, &|| Ok(()))
             })?,
             Backend::Cuda { state, .. } => {
@@ -1200,19 +1213,32 @@ impl Transport {
         }
     }
 
+    /// Keeps the balls' sums of each step's sweep from the next step on, before its diffusion
+    /// moves the values they are taken from, for the tests ([`Transport::ball_chunk_sums`]): on
+    /// the CPU; a CUDA device keeps its tasks' sums anyway.
+    pub(crate) fn keep_ball_chunk_sums(&mut self) {
+        if let Backend::Cpu { ball_chunks, .. } = &mut self.backend {
+            ball_chunks.get_or_insert_with(Vec::new);
+        }
+    }
+
     /// The sums of the in-flows into each ball's node from one of its wells and of their terms
     /// `q u'` per 32 rows of the well's box in the last step, by well and chunk, for the tests
     /// ([`crate::testing::sweep_ball_chunks`]): a CUDA device's tasks' sums as it holds them, on
-    /// the CPU from the cells' values ([`sweep::ball_chunk_sums`]); of the nodes some ball's link
-    /// flows into.
+    /// the CPU from the sweep's values of the step ([`sweep::ball_chunk_sums`]), kept since
+    /// [`Transport::keep_ball_chunk_sums`]; of the nodes some ball's link flows into.
     ///
-    /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+    /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails;
+    /// [`VoxelError::Contract`] on the CPU where its sums were not kept before the step.
     pub(crate) fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
         match &self.backend {
-            Backend::Cpu { pool, plan, .. } => {
-                let next = self.state()?;
-                Ok(pool.install(|| sweep::ball_chunk_sums(plan, &next)))
-            }
+            Backend::Cpu { ball_chunks, .. } => ball_chunks.clone().ok_or_else(|| {
+                invalid(
+                    "the CPU keeps the balls' sums of its sweep from the call of \
+                     keep_ball_chunk_sums on"
+                        .into(),
+                )
+            }),
             Backend::Cuda { state, .. } => state.ball_chunk_sums(),
         }
     }
