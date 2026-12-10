@@ -218,30 +218,33 @@ studies/trees_cells.study.json cells-100um single 100
 
 A sweep over vessel sets is a list of the same study with different `VESSELS`, each a directory
 of `VESSELS_DIR` holding a set's `graphs/`. `scripts/slurm/bile.list` runs the hepatobiliary study
-on sets 10, 100 and 1000 at 100 um ([The hepatobiliary runs](#the-hepatobiliary-runs)):
+on sets 10, 100, 1000 and 10000 at 100 um ([The hepatobiliary runs](#the-hepatobiliary-runs)):
 
 ```text
 bile_100um.study.json bile/10-100um single 100
 bile_100um.study.json bile/100-100um single 100 Rectangle_quad_100
 bile_100um.study.json bile/1000-100um single 100 Rectangle_quad_1000
+bile_100um.study.json bile/10000-100um single 100 Rectangle_quad_10000
 ```
 
 ## The hepatobiliary runs
 
-The shipped bile study ([Gadoxetate](methods/voxel/gadoxetate.md)) on vessel sets 10, 100 and
-1000 at 100 um, one A100 80 GB each. The run's early check, before the perfusion, counts the
+The shipped bile study ([Gadoxetate](methods/voxel/gadoxetate.md)) on vessel sets 10, 100, 1000
+and 10000 at 100 um, one A100 80 GB each. The run's early check, before the perfusion, counts the
 transport of the two fields with the cells and the observation as the largest need: 37.3 GB for
 set 10, 37.5 GB for set 100 and 44.0 GB for set 1000 (186.6, 187.4 and 220.1 bytes per voxel; set
 1000's well links take the rest), measured from its refusals on an RTX 4090 with 24.8 GB free. The
 runs' peaks stayed below (36.96, 37.10 and 43.63 GB), so each set also fits an L40S of 48 GB, but
-none an RTX 4090. Sets 100 and 1000 come from the vessel trees' repository, their `graphs/` copied
-under `VESSELS_DIR`:
+none an RTX 4090. Set 10000 (6.7e9 well links of the blood, 2.2e9 of the bile) needs an 80 GB
+card: its steps held 69.4 GB (346.9 bytes per voxel) with every phase reading the well links from
+their compact table. Sets 100, 1000 and 10000 come from the vessel trees' repository, their
+`graphs/` copied under `VESSELS_DIR`:
 
 ```bash
-# On the workstation, from the directory of the trees' sets, for sets 100 and 1000:
+# On the workstation, from the directory of the trees' sets, for sets 100, 1000 and 10000:
 rsync -a --mkpath Rectangle_quad_1000/graphs 'cluster:/path/to/prefix/vessels/Rectangle_quad_1000/'
 # On the login node:
-GPU=a100 RUN_MEM=64G RUN_TIME=02:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+GPU=a100 RUN_MEM=64G RUN_TIME=04:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
 ```
 
 `scripts/slurm/bile_100um.study.json` is the shipped study but for its images: at 100 um every
@@ -262,6 +265,17 @@ size` of `run.log`, in GB of 1e9 bytes):
 The transport takes three quarters of each run (1518 to 2077 s for 7200 steps of two fields), the
 output most of the rest (405 to 528 s); the phases and the results are in [The hepatobiliary
 runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs).
+
+Set 10000 ran on 2026-12-10 (job 1700621, commit 59358bed) with the shipped study's own images
+(level 1 every 10 s, level 0 at 0, 600, 1200 and 1800 s), on a node whose CPUs other jobs
+oversubscribed (the setup took 221 s, set 1000's 30 s):
+
+| Set | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10000 | 2 h 53 min | 10358 s | 69.38 GB | 67001 MiB | 21.3 GB | 74.15 GB |
+
+Its transport took 9823 s for the two fields' 7200 steps and its output 203 s; the run waited 184
+s for the store's writer.
 
 ## Fetching and viewing a run
 

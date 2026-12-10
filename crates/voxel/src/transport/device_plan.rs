@@ -1075,11 +1075,11 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
 /// offsets and a task's node's first task (`BallTaskArg`), a wavefront's first task. The indices
 /// that stay 32-bit, each checked here or bounded by what is:
 ///
-/// - the slots (the cells) and the voxels inside the card's slab ([`one_card_slab`]), with the
-///   nodes' ids after the voxels below [`NONE`], the sorted positions' and the slots' "none";
-///   the boundary faces below [`NONE`] too, which a bead record's first indexes;
-/// - the nodes below [`BALL`], the bit of a slot's word above a node's index;
-/// - the voxels' Morton keys, 21 bits an axis ([`super::order::check_morton`]);
+/// - the slots (the cells) and the voxels inside the card's slab (`one_card_slab`), with the
+///   nodes' ids after the voxels below `NONE` (`u32::MAX`), the sorted positions' and the slots'
+///   "none"; the boundary faces below `NONE` too, which a bead record's first indexes;
+/// - the nodes below `BALL` (2^30), the bit of a slot's word above a node's index;
+/// - the voxels' Morton keys, 21 bits an axis (`check_morton`);
 /// - per ball, its box's rows and segments of a row, a row's voxels and samples from the ball's
 ///   first (`BallRow`, a 32-bit offset of its sample counts checked as the wells are made), a
 ///   task's chunk of 32 rows and a node's tasks: each relative to one ball or node;
