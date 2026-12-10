@@ -259,17 +259,18 @@ step](transport.md#the-implicit-step)).
 The shipped study of the hepatobiliary phase, gadoxetate at 0.5 mM at A's and P's roots for the
 whole 1800 s, ran on vessel sets 10, 100 and 1000 in single precision (measured on 2026-12-08): set
 10 at 200 um on an RTX 4090 of hu-gpu, beside the same study without the bile phase (no `bile`, no
-`ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on an A100 80
-GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
+`ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on an A100
+80 GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
 cluster](../../slurm.md#the-hepatobiliary-runs)), each set on its own trees with the calibrated
 perfusion and the bile's defaults (one \(k\) for every set). Set 10000 ran at 100 um on 2026-12-10
-(commit 59358bed, an A100 80 GB, every phase reading its well links from their compact table) with
-the shipped study's own images, on a node whose CPUs other jobs oversubscribed (its setup took 221
-s): its transport and total times do not compare with the other rows (set 1000 took 3732 s in its
-transport on such a node that day, against 2077 s on 2026-12-08). The other 100 um runs write fewer
-images than the shipped study (`scripts/slurm/bile_100um.study.json`,
-[Store](store.md#the-pyramids)). Times in seconds, from `summary.json`; the device's peak is the
-run's `the steps' peak on the device`; the store is `du -sb result.zarr`:
+(commit 59358bed, tag `measured/set10000-a100`, an A100 80 GB, every phase reading its well links
+from their compact table) with the shipped study's own images, on a node whose CPUs other jobs
+oversubscribed (its setup took 221 s): its transport and total times do not compare with the other
+rows (set 1000 took 3732 s in its transport on such a node that day, against 2077 s on 2026-12-08).
+The other 100 um runs write fewer images than the shipped study
+(`scripts/slurm/bile_100um.study.json`, [Store](store.md#the-pyramids)). Times in seconds, from
+`summary.json`; the device's peak is the run's `the steps' peak on the device`; the store is `du -sb
+result.zarr`:
 
 | Run | Voxels | Device peak per voxel | Blood solve | Bile solve | Transport | Cells | Output | Total | Bile pressure | Excreted at 1800 s, of the net uptake | of the inflow | Store |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

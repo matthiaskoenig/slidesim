@@ -266,9 +266,9 @@ The transport takes three quarters of each run (1518 to 2077 s for 7200 steps of
 output most of the rest (405 to 528 s); the phases and the results are in [The hepatobiliary
 runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs).
 
-Set 10000 ran on 2026-12-10 (job 1700621, commit 59358bed) with the shipped study's own images
-(level 1 every 10 s, level 0 at 0, 600, 1200 and 1800 s), on a node whose CPUs other jobs
-oversubscribed (the setup took 221 s, set 1000's 30 s):
+Set 10000 ran on 2026-12-10 (job 1700621, commit 59358bed, tag `measured/set10000-a100`) with the
+shipped study's own images (level 1 every 10 s, level 0 at 0, 600, 1200 and 1800 s), on a node whose
+CPUs other jobs oversubscribed (the setup took 221 s, set 1000's 30 s):
 
 | Set | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -516,11 +516,12 @@ the slots' "none", the nodes below a slot word's ball bit, the voxels' Morton ke
 faces, and the threads of a wavefront's launch (its cells, a warp per task, the next wavefront's
 staged cells); a ball's own rows, segments and samples and a node's own tasks are counted from the
 ball or the node. Set 10000 trees at 100 um (6.7e9 well links of the blood, 2.2e9 of the bile) runs
-on one card: the bile study over 1800 s on an A100 80 GB of hu-hpc (commit 59358bed) read the
-compact table in both solves and both sweeps, its steps' peak 69.4 GB (346.9 bytes per voxel, 18 %
-of the card free), in 2 h 53 min on a node whose CPUs other jobs oversubscribed, so its times do not
-compare with other runs (set 1000's transport took 3732 s on such a node that day against 2077 s on
-2026-12-08; [The hepatobiliary runs](gadoxetate.md#the-hepatobiliary-runs)).
+on one card: the bile study over 1800 s on an A100 80 GB of hu-hpc (commit 59358bed, tag
+`measured/set10000-a100`) read the compact table in both solves and both sweeps, its steps' peak
+69.4 GB (346.9 bytes per voxel, 18 % of the card free), in 2 h 53 min on a node whose CPUs other
+jobs oversubscribed, so its times do not compare with other runs (set 1000's transport took 3732 s
+on such a node that day against 2077 s on 2026-12-08; [The hepatobiliary
+runs](gadoxetate.md#the-hepatobiliary-runs)).
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
@@ -565,10 +566,10 @@ repository:
 | set 100 trees, 100 um | 185.0 M | 11 411 | 90.0 ms | 108 s | 121 s |
 | set 1000 trees, 100 um | 181.9 M | 7346 | 133 ms | **159 s** | 183 s |
 
-With the 64-bit indices and the well links from their compact table (commit 59358bed, 2026-12-10,
-GPU 1 of hu-gpu, 32 host threads) set 1000 trees at 100 um took 182.3 s end to end, its 1200 steps
-159.7 s (133 ms each) at a sweep depth of 14 218; the scaling design's 120 s is a target of the
-mid-size fronts' work.
+With the 64-bit indices and the well links from their compact table (commit 59358bed, tag
+`measured/set10000-a100`, 2026-12-10, GPU 1 of hu-gpu, 32 host threads) set 1000 trees at 100 um
+took 182.3 s end to end, its 1200 steps 159.7 s (133 ms each) at a sweep depth of 14 218; the
+scaling design's 120 s is a target of the mid-size fronts' work.
 
 The design's targets are **not met**: 40 s for the plan and the steps of set 10 with beads at 100 um
 (106 s, of which the plan phase of the summary 2.6 s: the build of the flows 1.9 s and the field's
@@ -808,24 +809,24 @@ nothing fetched); a ball's record of 16 bytes, its node read from its slot's wor
 ms; repeated runs of one build agree to 0.1 ms.
 
 Three rounds alternating on GPU 1: stored on main 112.38, 112.30 and 112.54 ms (chains 100.59,
-100.61 and 100.57 ms), the walk of the bins (commit cb44cf6c) 159.87, 159.81 and 159.86 ms
-(chains 152.91, 152.86 and 152.97), the compact table as built 112.71, 112.64 and 112.67 ms
-(chains 107.73, 107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains 100.59,
-152.91 and 107.75 ms. The table misses the 112 ms by 0.67 ms (0.6 %), its chain is 7.2 ms (7 %)
-longer than the stored one, and it is 47 ms faster than the walk. Its bytes: 8 per slot and 4 per
-link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8 links), so a run of
+100.61 and 100.57 ms), the walk of the bins (commit cb44cf6c, tag `measured/walk-bins-step`) 159.87,
+159.81 and 159.86 ms (chains 152.91, 152.86 and 152.97), the compact table as built 112.71, 112.64
+and 112.67 ms (chains 107.73, 107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains
+100.59, 152.91 and 107.75 ms. The table misses the 112 ms by 0.67 ms (0.6 %), its chain is 7.2 ms
+(7 %) longer than the stored one, and it is 47 ms faster than the walk. Its bytes: 8 per slot and 4
+per link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8 links), so a run of
 it holds 82.8 bytes per voxel at its peak (62.2 walking the bins), above the 64; set 10000 trees at
-100 um (6.7e9 links) takes about 28.4 GB for its table. By the user's ruling of 2026-12-10 both
-ways stay, a run taking the table where it fits on its card and the walk of the bins otherwise
-([The wells](#on-the-gpu)), and the stored links (8 bytes per link and 32-bit starts, 99.4 bytes
-per voxel at the peak on set 1000 trees at 100 um) went: the table is as fast and smaller. In
-single the walk keeps no voxel's samples in the lumen (a node's rate in the Courant number is the
-build's sum of its in-flows, the sweep's own, so no node walks its rows there), 1 byte per voxel
-less: set 1000 at 100 um holds 81.8 bytes per voxel with the table and 61.2 walking the bins, set
-10 trees at 200 um 71.5 and 63.8. Without the stored links' code the compiler schedules the two
-kernels otherwise: three rounds alternating on GPU 2, the table 116.75, 116.87 and 116.85 ms
-against 112.46, 112.67 and 112.65 ms before (commit 34ad93cf), the bins 163.32, 163.28 and 163.28
-ms against 160.25, 160.23 and 160.26 ms, the same bits. The stored links' loop put back, dead (its
+100 um (6.7e9 links) takes about 28.4 GB for its table. By the user's ruling of 2026-12-10 both ways
+stay, a run taking the table where it fits on its card and the walk of the bins otherwise ([The
+wells](#on-the-gpu)), and the stored links (8 bytes per link and 32-bit starts, 99.4 bytes per voxel
+at the peak on set 1000 trees at 100 um) went: the table is as fast and smaller. In single the walk
+keeps no voxel's samples in the lumen (a node's rate in the Courant number is the build's sum of its
+in-flows, the sweep's own, so no node walks its rows there), 1 byte per voxel less: set 1000 at
+100 um holds 81.8 bytes per voxel with the table and 61.2 walking the bins, set 10 trees at 200 um
+71.5 and 63.8. Without the stored links' code the compiler schedules the two kernels otherwise:
+three rounds alternating on GPU 2, the table 116.75, 116.87 and 116.85 ms against 112.46, 112.67 and
+112.65 ms before (commit 34ad93cf, tag `measured/table-step`), the bins 163.32, 163.28 and 163.28 ms
+against 160.25, 160.23 and 160.26 ms, the same bits. The stored links' loop put back, dead (its
 pointers null), gives the table 112.12 ms; neither a compiler barrier in its place (116.67 ms), the
 old kernel argument's size (116.90), 10, 12 or 16 links at a time (119.66, 119.61, 120.92), the
 launch bound without its one block (116.98) nor the table's start loaded first (121.11) does.
