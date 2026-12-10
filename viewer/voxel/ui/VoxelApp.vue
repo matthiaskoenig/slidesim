@@ -149,11 +149,13 @@ const SAMPLE_BRICKS = 8
 /** The reads of a sample, the first and its tries again, 0.5 s and 1 s after. */
 const SAMPLE_TRIES = 3
 /**
- * How long a panel of a default range waits for its image's sample before it draws: one which
- * arrives meanwhile (as at the first picture, the same coarsest brick) decides the range of the
- * first picture, not a linear one turned log after it.
+ * How long a panel of a default range waits for its image's sample before it draws, from when
+ * the sample was asked for (as the store opened): one which arrives meanwhile decides the range
+ * of the first picture, not a linear one turned log after it. Short: the sample is read beside
+ * the first picture's bricks, which it delays by about 0.1 s where it comes after them (a view of
+ * another time than the sample's), and at most by this.
  */
-const SAMPLE_HOLD_MS = 1500
+const SAMPLE_HOLD_MS = 700
 
 function sampleOf(store: number, image: string): ValueSample | undefined {
   const key = `${String(store)}/${image}`
@@ -389,6 +391,9 @@ async function openStores(
     if (p) state.panels.push(p)
   }
   ids = state.panels.map(() => nextId++)
+  // the samples of the panels' images asked for now, before the first frame asks for their
+  // bricks: their reads first in line, the first picture's wait for them short
+  for (const p of state.panels) if (!p.range) sampleOf(p.store, p.image)
   // the viewer's first store, its URL naming no time: where its first panel's image shows the
   // most (a dose's first time shows nothing but the vessels)
   const panel = state.panels[0]

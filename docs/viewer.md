@@ -189,8 +189,9 @@ value ranges the store records per level, linear; on a log scale where a sample 
 values (its coarsest level at the time a view opens at, a brick or a few) spans more than three
 decades in its bulk (5th to 95th percentile of its positive values). The stored ranges alone do not
 decide it: their lows are each time's single least voxel (1e-44 mM somewhere in set 100), far below
-the bulk. A panel waits for its image's sample (at most 1.5 s; a read that fails is tried twice
-more) before its first picture, which so opens in the range it keeps. An iso view's default values
+the bulk. A panel waits for its image's sample (at most 0.7 s from the store's opening; a read
+that fails is tried twice more) before its first picture, which so opens in the range it keeps
+(about 0.1 s later where the view opens at another time than the sample's). An iso view's default values
 are the sample's quartiles. The **log** box switches it: on a range from 0, from the sample's 1st
 percentile of its positive values (a log scale from 0 draws every voxel at its top).
 A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso

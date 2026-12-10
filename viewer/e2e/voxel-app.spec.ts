@@ -64,7 +64,7 @@ let dir: string
 let server: Served
 /**
  * The same directory, a sample's brick held back (`decades.zarr`'s coarsest at its third time,
- * 0.8 s) or failing once (`decades-retry.zarr`'s): its range decided after the panel's bricks.
+ * 0.4 s) or failing once (`decades-retry.zarr`'s): its range decided after the panel's bricks.
  */
 let sampled: Served
 
@@ -245,7 +245,7 @@ test.beforeAll(async () => {
   sampled = await serve(dir, {
     before: (path) =>
       path.includes('/decades.zarr/fields/ged/1/c/2/')
-        ? new Promise((done) => setTimeout(done, 800))
+        ? new Promise((done) => setTimeout(done, 400))
         : Promise.resolve(),
     status: (path) => {
       if (failed || !path.includes('/decades-retry.zarr/fields/ged/1/c/2/')) return undefined
@@ -1349,7 +1349,7 @@ async function scalesDrawn(page: Page, store: string): Promise<boolean[]> {
 }
 
 test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', async ({ page }) => {
-  // the sample's brick arrives after the panel's own: the panel waits for it (at most 1.5 s), so
+  // the sample's brick arrives after the panel's own: the panel waits for it (at most 0.7 s), so
   // its first picture is in the log range it keeps, not linear and log after it
   expect(await scalesDrawn(page, 'decades.zarr')).toEqual([true])
   await expect(page.locator('slidesim-voxel-viewer').locator('.legend').first()).toContainText(
