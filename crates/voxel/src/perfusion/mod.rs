@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use contracts::Precision;
+use contracts::{Precision, VoxelWellLinks};
 
 use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -78,6 +78,11 @@ pub struct PerfusionSolution {
     /// ([`PerfusionProblem::volume_source`]): a voxel's out-flows exceed its in-flows by its
     /// source, to the solve's residual. `None` where the flows conserve volume.
     pub volume_source: Option<VolumeSource>,
+    /// How a solve on a CUDA device came by the voxels' well links of the trees mode: from their
+    /// compact table, or walking the bins of the wells' balls at each use, by the rule of the
+    /// run ([`crate::cuda::memory::well_links_way`]); `None` on the CPU and without well links
+    /// (the beads mode).
+    pub well_links: Option<VoxelWellLinks>,
 }
 
 /// A volume source of the tissue: the volume of agent-free water each voxel's tissue adds to a

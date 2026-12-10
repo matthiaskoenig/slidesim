@@ -882,8 +882,12 @@ pub(crate) fn solve_timed(
     // the device at the next synchronization: now, so the memory is free again once the solve
     // returns, but for the buffers kept.
     let freed = device.synchronize();
-    let (solution, kept) = solved?;
+    let (mut solution, kept) = solved?;
     freed?;
+    solution.well_links = (problem.wells.sizes().links > 0).then_some(match links {
+        true => VoxelWellLinks::Table,
+        false => VoxelWellLinks::Bins,
+    });
     let all = start.elapsed().as_secs_f64();
     times.finish = all - times.setup - times.iterations;
     log::debug!("perfusion on the GPU in {precision:?}: {all:.3} s in all");

@@ -233,6 +233,15 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
         Some(VoxelWellLinks::Table)
     );
     assert_eq!(short.transport[0].well_links, Some(VoxelWellLinks::Bins));
+    // The perfusion's solve chooses by the same rule on its own, smaller, need: the table on the
+    // whole card; either way under the cap, named in the summary.
+    assert_eq!(
+        on_the_card.perfusion.well_links,
+        Some(VoxelWellLinks::Table)
+    );
+    let solve_way = short.perfusion.well_links;
+    eprintln!("the capped run's solve: {solve_way:?}");
+    assert!(solve_way.is_some());
     let residual = short.transport[0].residual;
     assert!(residual <= 1e-12, "the balance residual {residual:e}");
     let [first, second] =
@@ -240,6 +249,7 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
     assert_eq!(first, second, "the stores");
     let mut bins_numbers = numbers(&dir.join("bins"));
     bins_numbers["transport"][0]["well_links"] = Value::from("table");
+    bins_numbers["perfusion"]["well_links"] = Value::from("table");
     assert_eq!(numbers(&dir.join("table")), bins_numbers, "the numbers");
 }
 
@@ -276,9 +286,13 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         (g.dt, g.steps, g.bound_dt, g.depth),
         (c.dt, c.steps, c.bound_dt, c.depth)
     );
-    // The well links named on the device alone.
+    // The well links named on the device alone, the sweep's and the perfusion's solve's.
     let table = Some(VoxelWellLinks::Table);
     assert_eq!((g.well_links, c.well_links), (table, None));
+    assert_eq!(
+        (on_cuda.perfusion.well_links, on_cpu.perfusion.well_links),
+        (table, None)
+    );
     // The device's Courant number is of its flows in single precision, rounded once from the
     // host's.
     assert!(
@@ -1422,6 +1436,12 @@ fn peaks_of_a_bile_run(precision: Precision, with_bile: bool) -> (u64, u64) {
     .unwrap();
     assert_eq!(summary.perfusion.bile.is_some(), with_bile);
     assert_eq!(summary.transport.len(), 1 + usize::from(with_bile));
+    // Both solves read their compact tables, which the card has room for.
+    let table = Some(VoxelWellLinks::Table);
+    assert_eq!(summary.perfusion.well_links, table);
+    if let Some(bile) = &summary.perfusion.bile {
+        assert_eq!(bile.well_links, table, "the bile's solve");
+    }
     peaks()
 }
 

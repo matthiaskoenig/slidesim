@@ -90,6 +90,7 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
             rate_per_s,
             voxels: None,
         }),
+        well_links: None,
     };
     (problem, flow)
 }

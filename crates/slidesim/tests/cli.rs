@@ -2979,10 +2979,11 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert!(line.contains("sweep depth"), "{line}");
 }
 
-/// A voxel run of the trees mode on a CUDA device names the way its sweep came by the well links,
-/// in the summary (`well_links`, `table` on a card with room for the compact table, as set 10 at
-/// 1000 um has on any) and on the transport's stdout line; on the CPU it names none. Skipped
-/// where no CUDA device opens, unless `SLIDESIM_REQUIRE_CUDA=1`.
+/// A voxel run of the trees mode on a CUDA device names the way its sweep and its perfusion's
+/// solve came by the well links, in the summary (`well_links`, `table` on a card with room for the
+/// compact table, as set 10 at 1000 um has on any) and on the transport's and the perfusion's
+/// stdout lines; on the CPU it names none. Skipped where no CUDA device opens, unless
+/// `SLIDESIM_REQUIRE_CUDA=1`.
 #[test]
 fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
     let dir = scratch("a_voxel_run_on_cuda_names_the_way_to_the_well_links");
@@ -2999,16 +3000,24 @@ fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
             return;
         }
         assert_success(&run);
-        let transport = &summary_json(&out)["transport"][0];
-        let line = (run.stdout.lines())
-            .find(|l| l.starts_with("transport of ged: "))
-            .unwrap_or_else(|| panic!("{}", run.stdout));
-        if device == "cuda" {
-            assert_eq!(transport["well_links"], "table", "{transport}");
-            assert!(line.contains("(well links from their table)"), "{line}");
-        } else {
-            assert_eq!(transport["well_links"], Value::Null, "{transport}");
-            assert!(!line.contains("well links"), "{line}");
+        let summary = summary_json(&out);
+        let line_of = |start: &str| {
+            (run.stdout.lines())
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("{}", run.stdout))
+                .to_string()
+        };
+        for (value, line) in [
+            (&summary["transport"][0], line_of("transport of ged: ")),
+            (&summary["perfusion"], line_of("perfusion: ")),
+        ] {
+            if device == "cuda" {
+                assert_eq!(value["well_links"], "table", "{value}");
+                assert!(line.contains("(well links from their table)"), "{line}");
+            } else {
+                assert_eq!(value["well_links"], Value::Null, "{value}");
+                assert!(!line.contains("well links"), "{line}");
+            }
         }
     }
 }

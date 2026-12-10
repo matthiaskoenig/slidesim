@@ -138,6 +138,12 @@ pub struct VoxelPerfusionSummary {
     pub terminal_flows: Vec<TerminalFlow>,
     /// The conjugate gradient's iterations.
     pub iterations: u32,
+    /// How the blood's solve on a CUDA device came by the voxels' well links of the trees mode:
+    /// from their compact table where the table holds the wells and the solve with it leaves a
+    /// tenth of the card free, else walking the bins of the wells' balls, with the same bits (the
+    /// rule of the transport's [`VoxelTransportSummary::well_links`]); `None` (`null`) on the CPU
+    /// and without wells (the beads mode).
+    pub well_links: Option<VoxelWellLinks>,
     /// The relative residual `|b - A x| / |b|` of the pressure solution.
     pub residual: f64,
     /// `|inflow - outflow| / inflow` over the roots and the beads.
@@ -162,6 +168,9 @@ pub struct VoxelPerfusionSummary {
 pub struct VoxelBileSummary {
     /// The conjugate gradient's iterations.
     pub iterations: u32,
+    /// How the bile's solve came by the voxels' well links, as the blood's
+    /// ([`VoxelPerfusionSummary::well_links`]).
+    pub well_links: Option<VoxelWellLinks>,
     /// The relative residual `|b - A x| / |b|` of the bile's pressure solution.
     pub residual: f64,
     /// `|inflow - outflow| / inflow` over B's root and the secretion.

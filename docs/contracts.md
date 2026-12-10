@@ -1135,17 +1135,19 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   trees (`terminal_flows`, trees; in the order of `T.arrow`, row by row) its `tree`, its `row` of
   `T.arrow` (its terminal unit, from 0; with the tree it names the terminal), its point `at_um` and
   the flow from its vessel into the tissue (`flow_um3_per_s`, negative where it drains the tissue),
-  and the solve: the conjugate gradient's `iterations`, the relative `residual`, the flows'
+  and the solve: the conjugate gradient's `iterations`, the way it came by the well links on a CUDA
+  device (`well_links`, `table` or `bins` by the transport's rule below, of the solve's own need
+  with and without the table; `null` on the CPU and with beads), the relative `residual`, the flows'
   `imbalance`, `|inflow - outflow| / inflow`, and the `imbalance_tolerance` it was held to,
   `max(rtol, eps * S / inflow)` with `S` the sum over the unknowns of `|A| |x| + |b|`: the rounding
   of the residual, which grows with the grid, puts a floor under the imbalance (about 0.15 of `eps *
   S / inflow`), and the tolerance stays above it. With `bile` (`null` without) the bile's solve in
-  `bile`: its `iterations`, `residual`, `imbalance` and `imbalance_tolerance` as the blood's, the
-  secretion into the bile (`secretion_um3_per_s`, `bile.secretion_per_s` times the tissue volume of
-  the secreting voxels), the tissue volume that does not secrete (`dry_tissue_um3`, voxels no
-  terminal of B or none of A, P and V reaches), the `highest_pressure_pa` of the bile in a tissue
-  voxel and per terminal of B its `row`, `at_um` and `flow_um3_per_s` (negative, the bile draining
-  into B); and the fluid balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P),
+  `bile`: its `iterations`, `well_links`, `residual`, `imbalance` and `imbalance_tolerance` as the
+  blood's, the secretion into the bile (`secretion_um3_per_s`, `bile.secretion_per_s` times the
+  tissue volume of the secreting voxels), the tissue volume that does not secrete (`dry_tissue_um3`,
+  voxels no terminal of B or none of A, P and V reaches), the `highest_pressure_pa` of the bile in a
+  tissue voxel and per terminal of B its `row`, `at_um` and `flow_um3_per_s` (negative, the bile
+  draining into B); and the fluid balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P),
   `venous_um3_per_s` and `biliary_um3_per_s` (out at the V and the B roots), the
   `secretion_um3_per_s`, the `residual` `(A + P - V - B) / (A + P)` and its bound `tolerance`, the
   blood's `imbalance_tolerance` plus the bile's times `secretion / (A + P)` (each solve's tolerance

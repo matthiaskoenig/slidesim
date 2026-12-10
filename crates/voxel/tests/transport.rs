@@ -44,6 +44,7 @@ fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
         imbalance: 0.0,
         imbalance_tolerance: 0.0,
         volume_source: None,
+        well_links: None,
     }
 }
 

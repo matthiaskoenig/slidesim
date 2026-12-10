@@ -521,6 +521,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
         imbalance: 0.0,
         imbalance_tolerance: 0.0,
         volume_source: None,
+        well_links: None,
     };
     let field = field(0.0, false, &[], 0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());

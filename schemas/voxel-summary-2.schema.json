@@ -304,6 +304,17 @@
             "$ref": "#/$defs/BileTerminalFlow"
           },
           "type": "array"
+        },
+        "well_links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelWellLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the bile's solve came by the voxels' well links, as the blood's\n([`VoxelPerfusionSummary::well_links`])."
         }
       },
       "required": [
@@ -701,6 +712,17 @@
         "terminals": {
           "$ref": "#/$defs/VoxelTerminals",
           "description": "How the terminals meet the tissue."
+        },
+        "well_links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelWellLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the blood's solve on a CUDA device came by the voxels' well links of the trees mode:\nfrom their compact table where the table holds the wells and the solve with it leaves a\ntenth of the card free, else walking the bins of the wells' balls, with the same bits (the\nrule of the transport's [`VoxelTransportSummary::well_links`]); `None` (`null`) on the CPU\nand without wells (the beads mode)."
         }
       },
       "required": [

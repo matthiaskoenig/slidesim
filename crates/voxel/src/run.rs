@@ -1207,6 +1207,7 @@ fn perfusion_summary(
             })
             .collect(),
         iterations: solution.iterations,
+        well_links: solution.well_links,
         residual: solution.residual,
         imbalance: solution.imbalance,
         imbalance_tolerance: solution.imbalance_tolerance,
@@ -1246,6 +1247,7 @@ fn bile_summary(bile: &BilePhase<'_>) -> VoxelBileSummary {
         .fold(f64::NEG_INFINITY, |m, &p| m.max(p));
     VoxelBileSummary {
         iterations: solution.iterations,
+        well_links: solution.well_links,
         residual: solution.residual,
         imbalance: solution.imbalance,
         imbalance_tolerance: solution.imbalance_tolerance,
