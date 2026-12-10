@@ -585,34 +585,30 @@ pub(crate) struct WalkArg {
 const _: () = assert!(std::mem::size_of::<WalkArg>() as u64 == WALK_BYTES);
 
 /// A ball as an entry of the bins lists it for the single precision walk of the sweep
-/// (`wells.cuh`'s `WalkBall`): what a voxel needs of each ball of its bin, in one load.
+/// (`wells.cuh`'s `WalkBall`): what a voxel needs of each ball of its bin, in a sector.
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct WalkBallArg {
-    /// The box's first voxel along x, y and z ([`crate::Well::origin`]).
-    origin: [u32; 3],
-    /// The ball's centre, its terminal's point, from the lower corner of the box's first voxel,
-    /// in voxels, rounded to float.
+    /// The ball's centre, its terminal's point, from the lower corner of the bin, in voxels,
+    /// rounded to float.
     centre: [f32; 3],
     /// The well.
     ball: u32,
-    /// The well's node ([`crate::Well::node`]).
-    node: u32,
-    /// The node's slot.
-    slot: u32,
     /// The ball's `G / W` rounded to float once.
     gw: f32,
+    /// The slot of the well's node.
+    slot: u32,
     /// The node's pressure as its pair of floats ([`crate::wells::split_pressure`]).
     p: [f32; 2],
 }
 
 const _: () = assert!(std::mem::size_of::<WalkBallArg>() as u64 == WALK_BALL_BYTES);
-const _: () = assert!(std::mem::offset_of!(WalkBallArg, ball) == 24);
-const _: () = assert!(std::mem::offset_of!(WalkBallArg, p) == 40);
+const _: () = assert!(std::mem::offset_of!(WalkBallArg, gw) == 16);
+const _: () = assert!(std::mem::offset_of!(WalkBallArg, p) == 24);
 
 // SAFETY: plain old data of the kernels' `WalkBall`.
 unsafe impl DeviceRepr for WalkBallArg {}
-// SAFETY: zero bits are a ball of an empty box.
+// SAFETY: zero bits are a ball (of well 0, which the walk reads only for a voxel in it).
 unsafe impl cudarc::driver::ValidAsZeroBits for WalkBallArg {}
 
 /// The balls of the entries of the bins of the wells of `problem`, in their order, as the single
@@ -620,35 +616,39 @@ unsafe impl cudarc::driver::ValidAsZeroBits for WalkBallArg {}
 /// `node_slot`.
 fn walk_balls(problem: &PerfusionProblem, node_pa: &[f64], node_slot: &[u32]) -> Vec<WalkBallArg> {
     let (grid, wells) = (&problem.grid, &problem.wells);
-    let all = wells.wells();
-    (wells.bins.wells.iter())
-        .map(|&w| {
+    let (all, bins) = (wells.wells(), &wells.bins);
+    let edge = f64::from(bins.edge);
+    let [nx, ny, _] = bins.dims.map(|n| n as usize);
+    let mut balls = Vec::with_capacity(bins.wells.len());
+    for (b, range) in bins.offsets.windows(2).enumerate() {
+        let corner = [b % nx, b / nx % ny, b / (nx * ny)].map(|n| n as f64 * edge);
+        for &w in &bins.wells[range[0] as usize..range[1] as usize] {
             let well = &all[w as usize];
             let node = well.node as usize;
             let (hi, lo) = split_pressure(node_pa[node]);
             let at = problem.graph.terminals[well.terminal as usize].at_um;
-            WalkBallArg {
-                origin: well.origin,
+            balls.push(WalkBallArg {
                 centre: std::array::from_fn(|a| {
                     let voxels = (at[a] - grid.min_um[a]) / grid.voxel_um;
-                    (voxels - f64::from(well.origin[a])) as f32
+                    (voxels - corner[a]) as f32
                 }),
                 ball: w,
-                node: well.node,
-                slot: node_slot[node],
                 gw: (well.conductance / well.weight) as f32,
+                slot: node_slot[node],
                 p: [hi, lo],
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    balls
 }
 
 /// The squared distances in voxels from a ball's centre within which every sample of a voxel
 /// lies inside the balls of `problem` and beyond which none (`wells.cuh`'s `walk_inside`): a
 /// voxel's samples lie within [`crate::fractions::REACH_OVER_VOXEL`] of its centre, and each
 /// bound keeps a sixty-fourth of a voxel more, so that the distance of a voxel's centre from the
-/// ball's in float, whose rounding is some 1e-5 voxels in a box of up to 65 535 voxels along an
-/// axis, decides as the samples do. Within the reach of the radius, -1 (no voxel within).
+/// ball's in float (both from the bin's corner, some 1e-5 voxels of rounding for balls of 100
+/// voxels, a sixth of the margin for those of 32 767, the widest a box holds) decides as the
+/// samples do. Within the reach of the radius, -1 (no voxel within).
 fn walk_reach(problem: &PerfusionProblem) -> [f32; 2] {
     let r = problem.wells.ball_um() / problem.grid.voxel_um;
     let reach = REACH_OVER_VOXEL + 1.0 / 64.0;
