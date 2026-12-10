@@ -1,13 +1,18 @@
-# The hepatobiliary runs of vessel sets 10, 100 and 1000 at 100 um (1000 x 1000 x 200 voxels),
-# one A100 80 GB each (an L40S of 48 GB holds them too, docs/slurm.md):
-#   GPU=a100 RUN_MEM=64G RUN_TIME=02:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+# The hepatobiliary runs of vessel sets 10, 100, 1000 and 10000 at 100 um (1000 x 1000 x 200
+# voxels), one A100 80 GB each (an L40S of 48 GB holds every set too, set 10000 walking the bins of
+# the well links in about seven hours, docs/slurm.md); set 10000 takes about three hours on an
+# A100, which the array's time covers:
+#   GPU=a100 RUN_MEM=64G RUN_TIME=04:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+# on L40S cards set 10000 needs a longer time:
+#   GPU=l40s RUN_MEM=64G RUN_TIME=09:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
 # bile_100um.study.json is the shipped bile study (testdata/studies/voxels/
 # vessels_10_ged_trees_bile.study.json: gadoxetate in the blood, the hepatocytes and the bile,
 # 1800 s at a constant inflow, outputs every 10 s) with images that keep the store within 30 GB
-# at 100 um: level 2 every 10 s, level 1 every 60 s, level 0 at 0 and 1800 s. Sets 100 and 1000
-# run on their own trees, the fifth column, a directory of the site's VESSELS_DIR holding the
+# at 100 um: level 2 every 10 s, level 1 every 60 s, level 0 at 0 and 1800 s. Sets 100, 1000 and
+# 10000 run on their own trees, the fifth column, a directory of the site's VESSELS_DIR holding the
 # set's graphs/. Each line: STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]], the study relative to
 # this file, OUT relative to the site's RUNS_DIR.
 bile_100um.study.json bile/10-100um single 100
 bile_100um.study.json bile/100-100um single 100 Rectangle_quad_100
 bile_100um.study.json bile/1000-100um single 100 Rectangle_quad_1000
+bile_100um.study.json bile/10000-100um single 100 Rectangle_quad_10000

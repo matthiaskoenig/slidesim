@@ -10,14 +10,15 @@
 //! its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours), the
 //! signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in `REAL`
 //! and, where the perfusion has one, the voxels' bits of its volume source, with beads the records
-//! of the bead links, in the trees mode its well links, stored or walked from the wells' balls at
-//! each use with the same bits; per node its storage and its in-flowing edges and roots; per
-//! boundary face its cell's slot, boundary and flow; the wavefronts as ranges of slots, and the
-//! nodes whose balls flow into them as tasks of 32 rows of their boxes. Of its own the sweep holds
-//! the field's diffusive conductances of the same faces and of the boundary faces in `REAL`,
-//! computed on the device from the slots' tissue fractions, and the values at a step's start and at
-//! its end, two buffers that swap at each step, read back in the order of the cells. A field that
-//! is not advected steps every slot in one launch, its flows (and its source) unread.
+//! of the bead links, in the trees mode what the sweep finds its well links with at each use (their
+//! compact table, or the bins of the wells' balls), with the same bits; per node its storage and
+//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
+//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
+//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces and
+//! of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions, and
+//! the values at a step's start and at its end, two buffers that swap at each step, read back in
+//! the order of the cells. A field that is not advected steps every slot in one launch, its flows
+//! (and its source) unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -38,7 +39,7 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::device_plan::{
-    BALL, FlowLinks, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
+    BALL, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
 };
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
@@ -62,7 +63,7 @@ const SWEEP_THREADS: u32 = 256;
 /// few thousand cells of a wavefront spread over every multiprocessor, whose double precision
 /// units the cells' updates share. Measured on set 10 at 200 um on an RTX 4090, a step of the
 /// beads took 27 ms with blocks of 32 threads, 31 ms with 64, 38 ms with 128 and 52 ms with 256.
-const WAVEFRONT_THREADS: u32 = 32;
+pub(crate) const WAVEFRONT_THREADS: u32 = 32;
 
 /// Launches the kernel `$f` on `$stream` with `$cfg` and the arguments `$arg`.
 macro_rules! launch {
@@ -271,11 +272,7 @@ struct ArraysArg {
     node_storage: u64,
     node_in_flow: u64,
     node_even: u64,
-    link_start: u64,
-    link_index: u64,
-    link_flow: u64,
     well_rows: u64,
-    segment_start: u64,
     node_well_start: u64,
     node_wells: u64,
     tasks: u64,
@@ -295,8 +292,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 46 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 46 * 8);
+// The kernels' `Arrays` holds 42 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 42 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -375,14 +372,44 @@ fn stage_scratch(
 /// ([`crate::testing::rewalk_every_out_link`]).
 pub(crate) static REWALK: AtomicBool = AtomicBool::new(false);
 
+/// The most out-flows of a tissue cell into its balls' nodes that the single precision walk of
+/// the bins keeps while it walks them (`sweep.cu`'s `WALKED_OUT`); a cell with more walks them
+/// again once its value is known. On set 1000 trees at 100 um a tissue cell has 2.6 links out on
+/// average, and with 4 kept one cell in ten walked again (a step of 209.7 ms; 202.3 with 6, 186.6
+/// with 8, 180.5 with 12, 16 or 24, at 4 balls at a time).
+pub(crate) const WALKED_OUT: u32 = 16;
+
+/// The balls of a bin that the single precision walk takes at a time (`sweep.cu`'s
+/// `WALK_BATCH`): their loads issued side by side, a round of loads for all of them rather than
+/// one after the other's (the walk's time is the latency of its chain of loads). On set 1000
+/// trees at 100 um a bin lists at most 19 balls for a voxel, 6.3 on average, and 16 at a time take
+/// a step of 160.6 ms (165.6 with 12, 170.6 with 8, 180.5 with 4; with 32 the registers spill,
+/// 290 ms), 16 links out kept.
+pub(crate) const WALK_BATCH: u32 = 16;
+
+/// The links of a tissue cell that the single precision sweep takes from the compact table at a
+/// time (`sweep.cu`'s `TABLE_BATCH`). On set 1000 trees at 100 um a tissue cell has 4.0 links on
+/// average; in the kernel as built (no link out kept, the nodes' values fetched, the row's start
+/// loaded early, one block a multiprocessor stated) 14 at a time take a step of 112.5 ms; with the
+/// nodes' amounts fetched too, 12 take 114.7, 14 take 112.8 and 16 take 114.4: the registers and
+/// the code the compiler lays out move the step more than the rounds of loads do
+/// (`docs/methods/voxel/transport.md`, "The compact table").
+pub(crate) const TABLE_BATCH: u32 = 14;
+
 /// The source of the sweep's kernels, the files it takes before `sweep.cu` included, and its
 /// NVRTC options.
 fn sweep_source() -> (String, Vec<String>) {
     let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
-    let mut options = vec![format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}")];
-    if REWALK.load(Ordering::Relaxed) {
-        options.push("-DWALKED_OUT_KEPT=0".into());
-    }
+    let kept = match REWALK.load(Ordering::Relaxed) {
+        true => 0,
+        false => WALKED_OUT,
+    };
+    let options = vec![
+        format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}"),
+        format!("-DSWEEP_WALKED_OUT={kept}"),
+        format!("-DSWEEP_WALK_BATCH={WALK_BATCH}"),
+        format!("-DSWEEP_TABLE_BATCH={TABLE_BATCH}"),
+    ];
     (source, options)
 }
 
@@ -397,6 +424,26 @@ pub(crate) fn sweep_ptx(
     let (source, options) = sweep_source();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     device.ptx("sweep", &source, precision, &options)
+}
+
+/// The registers and the bytes of local memory a thread of the sweep's kernel `name` takes on
+/// `device` in `precision`, as a sweep compiles it, for the tests
+/// ([`crate::testing::sweep_kernel_resources`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail, or the module has no such kernel.
+pub(crate) fn sweep_kernel_resources(
+    device: &CudaDevice,
+    precision: contracts::Precision,
+    name: &str,
+) -> Result<(u32, u32), VoxelError> {
+    let (source, options) = sweep_source();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let module = device.module("sweep", &source, precision, &options)?;
+    let f = module.function(name)?;
+    let what = |e| cuda_error(&format!("the attributes of the kernel {name}"), e);
+    let regs = f.num_regs().map_err(what)?;
+    let local = f.local_size_bytes().map_err(what)?;
+    Ok((regs as u32, local as u32))
 }
 
 /// The checks of the fixed point's range of the single sweep on `device` on their own
@@ -597,9 +644,6 @@ struct Kernels {
     still: CudaFunction,
     /// The boundary faces' amounts of a step.
     book_faces: CudaFunction,
-    /// The amounts of the stored links out of the tissue cells into the balls' nodes, taken from
-    /// the cells' own after the wavefronts, in single precision.
-    book_links_out: CudaFunction,
     /// The compensation's amounts of a step per brick and chunk.
     book_continuity: CudaFunction,
     /// The continuity's or the exchange's slots folded into their totals, in single precision.
@@ -762,20 +806,18 @@ impl<R: Real> Sweep<R> {
         let (source, options) = sweep_source();
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
-        // In single precision walking the wells' balls has its own kernel.
-        let walks = flows
-            .wells
-            .as_ref()
-            .is_some_and(|w| matches!(w.links, FlowLinks::Walked(_)));
-        let wavefront = match R::PRECISION == contracts::Precision::Single && walks {
-            true => "wavefront_walked",
-            false => "wavefront",
+        // In single precision walking the wells' balls has its own kernel, and reading their
+        // compact table another.
+        let table = flows.wells.as_ref().map(|w| w.links.table.is_some());
+        let wavefront = match (R::PRECISION, table) {
+            (contracts::Precision::Single, Some(true)) => "wavefront_table",
+            (contracts::Precision::Single, Some(false)) => "wavefront_walked",
+            _ => "wavefront",
         };
         let k = Kernels {
             wavefront: module.function(wavefront)?,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
-            book_links_out: module.function("book_links_out")?,
             book_continuity: module.function("book_continuity")?,
             amount_bricks: module.function("amount_bricks")?,
             set_amounts: module.function("set_amounts")?,
@@ -858,14 +900,7 @@ impl<R: Real> Sweep<R> {
         let stream = device.stream();
         let f = &sweep.flows;
         let w = f.wells.as_ref();
-        let stored = w.and_then(|w| match &w.links {
-            FlowLinks::Stored(stored) => Some(stored),
-            FlowLinks::Walked(_) => None,
-        });
-        let walked = w.and_then(|w| match &w.links {
-            FlowLinks::Stored(_) => None,
-            FlowLinks::Walked(walked) => Some(walked),
-        });
+        let found = w.map(|w| &w.links);
         let b = sweep.balls.as_ref();
         sweep.arrays = ArraysArg {
             cells: cells as u64,
@@ -881,7 +916,7 @@ impl<R: Real> Sweep<R> {
             voxel_slot: address(&f.voxel_slots, stream),
             dims: [dims[0] as u32, dims[1] as u32, dims[2] as u32, 0],
             bead_links: f.bead_links.as_ref().map_or(0, |b| address(b, stream)),
-            walk: walked.map_or(0, |w| address(&w.walk, stream)),
+            walk: found.map_or(0, |w| address(&w.walk, stream)),
             flow: address(&f.flow, stream),
             diffusive: address(&sweep.diffusive, stream),
             amount: if single {
@@ -906,11 +941,7 @@ impl<R: Real> Sweep<R> {
             } else {
                 0
             },
-            link_start: stored.map_or(0, |w| address(&w.csr.start, stream)),
-            link_index: stored.map_or(0, |w| address(&w.csr.index, stream)),
-            link_flow: stored.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            segment_start: stored.map_or(0, |w| address(&w.segment_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),
@@ -1310,27 +1341,6 @@ impl<R: Real> Sweep<R> {
                     &stage_stride,
                     &next_start,
                     &next_cells
-                )?;
-            }
-            // In single precision with the well links stored, the cells' links out into the
-            // balls' nodes, whose amounts the nodes' tasks added to theirs.
-            let out = (self.flows.wells.as_ref()).and_then(|w| match &w.links {
-                FlowLinks::Stored(stored) => stored.out.as_ref(),
-                FlowLinks::Walked(_) => None,
-            });
-            if let Some(out) = out.filter(|o| o.count > 0) {
-                let n = out.count as u64;
-                let (cells, start) = (address(&out.cells, stream), address(&out.start, stream));
-                let flow = address(&out.flow, stream);
-                launch!(
-                    stream,
-                    self.k.book_links_out,
-                    linear(out.count, SWEEP_THREADS),
-                    arrays,
-                    &cells,
-                    &start,
-                    &flow,
-                    &n
                 )?;
             }
         } else {

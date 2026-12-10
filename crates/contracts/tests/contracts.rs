@@ -281,6 +281,7 @@ fn voxel_summary(
             beads: Vec::new(),
             terminal_flows: Vec::new(),
             iterations: 10,
+            well_links: None,
             residual: 1e-11,
             imbalance: 1e-12,
             imbalance_tolerance: 1e-10,
@@ -294,7 +295,7 @@ fn voxel_summary(
             bound_dt: Some(1.0),
             steps: 20,
             depth: 3,
-            well_links: Some(contracts::VoxelWellLinks::Stored),
+            well_links: Some(contracts::VoxelWellLinks::Table),
             courant: 0.5,
             residual: 1e-14,
             timings: contracts::VoxelTransportTimings {
@@ -307,6 +308,79 @@ fn voxel_summary(
         observation,
         phases,
     }
+}
+
+/// `voxel-summary/2` names the way a run on a CUDA device came by the well links, `table` (their
+/// compact table) or `bins` (the balls' bins walked), for the sweep of each field and for the
+/// blood's and the bile's perfusion solves: a summary with either validates and reads back, its
+/// version exactly `voxel-summary/2`; the ways of `voxel-summary/1`, `stored` and `walked`, are
+/// refused by the schema and by the reader, as is the version `voxel-summary/1`.
+#[test]
+fn a_voxel_summary_2_names_the_way_to_the_well_links() {
+    assert_eq!(contracts::VOXEL_SUMMARY_VERSION, "voxel-summary/2");
+    let schema = contracts::schema_voxel_summary();
+    assert_eq!(
+        schema["properties"]["version"]["const"], "voxel-summary/2",
+        "{schema}"
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        bile: 0.0,
+        transport: 2.0,
+        cells: 0.0,
+        observation: 0.0,
+        output: 0.25,
+        total: 3.75,
+    };
+    for (way, name) in [
+        (contracts::VoxelWellLinks::Table, "table"),
+        (contracts::VoxelWellLinks::Bins, "bins"),
+    ] {
+        let mut summary = voxel_summary(phases, None, None);
+        summary.transport[0].well_links = Some(way);
+        summary.perfusion.well_links = Some(way);
+        summary.perfusion.bile = Some(contracts::VoxelBileSummary {
+            iterations: 9,
+            well_links: Some(way),
+            residual: 5e-14,
+            imbalance: 4e-11,
+            imbalance_tolerance: 1e-10,
+            secretion_um3_per_s: 9.0e8,
+            dry_tissue_um3: 0.0,
+            highest_pressure_pa: 2000.0,
+            terminal_flows: Vec::new(),
+        });
+        let doc = serde_json::to_value(&summary).unwrap();
+        assert_eq!(doc["transport"][0]["well_links"], name);
+        assert_eq!(doc["perfusion"]["well_links"], name);
+        assert_eq!(doc["perfusion"]["bile"]["well_links"], name);
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
+    assert_eq!(doc["perfusion"]["well_links"], serde_json::Value::Null);
+    for old in ["stored", "walked"] {
+        for at in ["transport", "perfusion"] {
+            let mut doc = doc.clone();
+            match at {
+                "transport" => doc["transport"][0]["well_links"] = old.into(),
+                _ => doc["perfusion"]["well_links"] = old.into(),
+            }
+            assert!(!validator.is_valid(&doc), "the way '{old}' of the {at}");
+            assert!(
+                serde_json::from_value::<contracts::VoxelSummary>(doc).is_err(),
+                "the way '{old}' of the {at} read"
+            );
+        }
+    }
+
+    let mut doc = doc;
+    doc["version"] = "voxel-summary/1".into();
+    assert!(!validator.is_valid(&doc), "the version voxel-summary/1");
 }
 
 /// The schema of `voxel-summary/2` has the cells of a run, `null` without them, every key of
@@ -554,6 +628,7 @@ fn the_voxel_summary_schema_has_the_bile_and_the_fluid_balance() {
     let mut with_bile = voxel_summary(phases, None, None);
     with_bile.perfusion.bile = Some(contracts::VoxelBileSummary {
         iterations: 9,
+        well_links: None,
         residual: 5e-14,
         imbalance: 4e-11,
         imbalance_tolerance: 1e-10,
@@ -3130,8 +3205,8 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
 }
 
 #[test]
-fn a_transport_names_how_its_sweep_holds_the_well_links() {
-    // The well links of a sweep on a CUDA device: `stored` or `walked`, `null` on the CPU and
+fn a_transport_names_how_its_sweep_came_by_the_well_links() {
+    // The well links of a sweep on a CUDA device: `table` or `bins`, `null` on the CPU and
     // without wells; each reads back.
     let transport = contracts::VoxelTransportSummary {
         field: "ged".into(),
@@ -3151,8 +3226,8 @@ fn a_transport_names_how_its_sweep_holds_the_well_links() {
     };
     for (links, named) in [
         (None, serde_json::Value::Null),
-        (Some(contracts::VoxelWellLinks::Stored), "stored".into()),
-        (Some(contracts::VoxelWellLinks::Walked), "walked".into()),
+        (Some(contracts::VoxelWellLinks::Table), "table".into()),
+        (Some(contracts::VoxelWellLinks::Bins), "bins".into()),
     ] {
         let transport = contracts::VoxelTransportSummary {
             well_links: links,

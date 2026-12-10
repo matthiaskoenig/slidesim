@@ -90,6 +90,7 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
             rate_per_s,
             voxels: None,
         }),
+        well_links: None,
     };
     (problem, flow)
 }
@@ -170,7 +171,7 @@ pub fn on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Table).unwrap();
     Transport::on_device(&flows, problem, field, options, dt, precision).unwrap()
 }
 
@@ -188,7 +189,7 @@ pub fn fields_on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Table).unwrap();
     (fields.iter())
         .map(|field| Transport::on_device(&flows, problem, field, options, dt, precision).unwrap())
         .collect()

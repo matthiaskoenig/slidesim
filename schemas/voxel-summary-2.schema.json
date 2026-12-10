@@ -304,6 +304,17 @@
             "$ref": "#/$defs/BileTerminalFlow"
           },
           "type": "array"
+        },
+        "well_links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelWellLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the bile's solve came by the voxels' well links, as the blood's\n([`VoxelPerfusionSummary::well_links`])."
         }
       },
       "required": [
@@ -701,6 +712,17 @@
         "terminals": {
           "$ref": "#/$defs/VoxelTerminals",
           "description": "How the terminals meet the tissue."
+        },
+        "well_links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelWellLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the blood's solve on a CUDA device came by the voxels' well links of the trees mode:\nfrom their compact table where the table holds the wells and the solve with it leaves a\ntenth of the card free, else walking the bins of the wells' balls, with the same bits (the\nrule of the transport's [`VoxelTransportSummary::well_links`]); `None` (`null`) on the CPU\nand without wells (the beads mode)."
         }
       },
       "required": [
@@ -848,7 +870,7 @@
               "type": "null"
             }
           ],
-          "description": "How the sweep on a CUDA device holds the well links of the trees mode: stored wherever\nthe card has room for them with a tenth of it free, else walked from the wells' balls;\n`None` (`null`) on the CPU and without wells (the beads mode)."
+          "description": "How the sweep on a CUDA device came by the well links of the trees mode: from their\ncompact table where the table holds the wells and the run with it leaves a tenth of the\ncard free or takes no more than with the bins, else walking the bins of the wells' balls,\nwith the same bits; `None` (`null`) on the CPU and without wells (the beads mode)."
         }
       },
       "required": [
@@ -891,16 +913,16 @@
       "type": "object"
     },
     "VoxelWellLinks": {
-      "description": "How the sweep of a voxel run on a CUDA device holds the well links of the trees mode, the\nlinks between the wells' nodes and the voxels of their balls.",
+      "description": "The way the sweep of a voxel run on a CUDA device came by the well links of the trees mode,\nthe links between the wells' nodes and the voxels of their balls; each link's flow is found\nfrom the pressures at each use, with the same bits either way.",
       "oneOf": [
         {
-          "const": "stored",
-          "description": "In compressed rows, each link's flow and cell kept: the faster step.",
+          "const": "table",
+          "description": "Read from their compact table, a well and its voxel's samples per link: the faster step.",
           "type": "string"
         },
         {
-          "const": "walked",
-          "description": "Walked from the wells' balls at each use, a link's flow from the pressures: fewer bytes\nper voxel, a slower step.",
+          "const": "bins",
+          "description": "Found walking the bins of the wells' balls: fewer bytes per voxel, a slower step.",
           "type": "string"
         }
       ]

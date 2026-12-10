@@ -819,6 +819,7 @@ pub(crate) fn solution_of(
         imbalance,
         imbalance_tolerance,
         volume_source: problem.volume_source.clone(),
+        well_links: None,
     }
 }
 

@@ -257,16 +257,25 @@ step](transport.md#the-implicit-step)).
 ### The hepatobiliary runs
 
 The shipped study of the hepatobiliary phase, gadoxetate at 0.5 mM at A's and P's roots for the
-whole 1800 s, ran on vessel sets 10, 100 and 1000 in single precision (measured on 2026-12-08):
-set 10 at 200 um on an RTX 4090 of hu-gpu, beside the same study without the bile phase (no
-`bile`, no `ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on
-an A100 80 GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
+whole 1800 s, ran on vessel sets 10, 100 and 1000 in single precision (measured on 2026-12-08): set
+10 at 200 um on an RTX 4090 of hu-gpu, beside the same study without the bile phase (no `bile`, no
+`ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on an A100
+80 GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
 cluster](../../slurm.md#the-hepatobiliary-runs)), each set on its own trees with the calibrated
-perfusion and the bile's defaults (one \(k\) for every set). Set 10000 did not run: its
-perfusion does not yet solve in single precision, which is being fixed separately. The 100 um runs
-write fewer images than the shipped study (`scripts/slurm/bile_100um.study.json`,
-[Store](store.md#the-pyramids)). Times in seconds, from `summary.json`; the device's peak is the
-run's `the steps' peak on the device`; the store is `du -sb result.zarr`:
+perfusion and the bile's defaults (one \(k\) for every set). Set 10000 ran at 100 um on 2026-12-10
+with the shipped study's own images on two cards: an A100 80 GB (commit 59358bed, tag
+`measured/set10000-a100`), every phase reading its well links from their compact table, on a node
+whose CPUs other jobs oversubscribed, so its transport and total times do not compare with the other
+rows (set 1000 took 3732 s in its transport on such a node that day, against 2077 s on 2026-12-08);
+and an L40S of 48 GB (commit 2ff17baf, tag `measured/set10000-l40s`), on a node no other job used,
+where the table would leave less than a tenth of the card free in the blood's solve and in the
+steps, so those walked the bins of the wells' balls and the bile's solve read its table
+([Transport](transport.md#on-the-gpu)). Both runs give the same results to the bit; the bins took
+2.6 times the table's transport, the bile's sweep 3.1 times (19552 s against 6337 s), the blood's
+1.6 times (5516 s against 3444 s). The other 100 um runs write fewer images than the shipped study
+(`scripts/slurm/bile_100um.study.json`, [Store](store.md#the-pyramids)). Times in seconds, from
+`summary.json`; the device's peak is the run's `the steps' peak on the device`; the store is `du -sb
+result.zarr`:
 
 | Run | Voxels | Device peak per voxel | Blood solve | Bile solve | Transport | Cells | Output | Total | Bile pressure | Excreted at 1800 s, of the net uptake | of the inflow | Store |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -275,6 +284,8 @@ run's `the steps' peak on the device`; the store is `du -sb result.zarr`:
 | set 10, 100 um | 2.0e8 | 184.8 B | 4.77 | 4.02 | 1517.8 | 23.5 | 405.4 | 2033.2 | 400 to 2001 Pa | 4.52 % | 0.749 % | 19.73 GB |
 | set 100, 100 um | 2.0e8 | 185.5 B | 10.32 | 9.61 | 1530.4 | 24.0 | 527.5 | 2267.2 | 400 to 1002 Pa | 4.47 % | 0.715 % | 20.00 GB |
 | set 1000, 100 um | 2.0e8 | 218.1 B | 5.28 | 4.92 | 2076.6 | 22.6 | 519.3 | 2699.0 | 400 to 819 Pa | 4.42 % | 0.715 % | 20.04 GB |
+| set 10000, 100 um, A100 | 2.0e8 | 346.9 B | 26.04 | 14.89 | 9823.1 | 15.9 | 203.2 | 10357.7 | 400 to 804 Pa | 4.36 % | 0.705 % | 74.15 GB |
+| set 10000, 100 um, L40S, the bins | 2.0e8 | 155.5 B | 38.62 | 20.92 | 25105.8 | 22.6 | 130.9 | 25613.8 | 400 to 804 Pa | 4.36 % | 0.705 % | 74.15 GB |
 
 The excreted amount is `ged_bile.outflow.B_root`; the inflow is what entered through A's and P's
 roots, the net uptake that less what left through A, P and V. At 1800 s the net uptake of set 10
@@ -289,24 +300,27 @@ their trees have more vessels). The hepatocytes take up 86 % of what the liver k
 on slowly: the excreted amount grows from 0.19 % of the inflow at 600 s to 0.48 % at 1200 s and
 0.75 % at 1800 s, and the bile itself holds more than has left it, as its residence time
 (\(\beta / s\), about 1040 s) says. The bile pressure falls with the number of B's terminals at
-the one \(k\): its highest is 2001 Pa on set 10, at both voxel sizes, 1002 Pa on set 100 and 819
-Pa on set 1000, the root at 400 Pa.
+the one \(k\): its highest is 2001 Pa on set 10, at both voxel sizes, 1002 Pa on set 100, 819
+Pa on set 1000 and 804 Pa on set 10000, the root at 400 Pa.
 
 The gates of the runs:
 
 - **Balance.** The fluid's balance \(Q_A + Q_P = Q_V + Q_B\) within the two solves' tolerances
-  on every run (at most 1.6e-7 against 4.2e-7, on set 1000), and every field's balance residual
+  on every run (at most 2.0e-7 against 4.6e-7, on set 10000), and every field's balance residual
   at most 8.4e-11 in single precision.
 - **Time.** The bile's solve takes at most the blood's: 0.56 against 0.55 s at 200 um, within the
   timings' noise (the run without bile took 1.64 s for the blood's), and 4.0 against 4.8 s, 9.6
-  against 10.3 s and 4.9 against 5.3 s at 100 um. The bile field takes about one more advected
-  field: the bile run's transport is 181.5 s longer than that of the run without bile at 200 um,
-  whose one field takes 172.65 s (the two fields step in one loop on the device, so each field's
-  `timings.steps`, 176.90 and 176.89 s, splits their shared time and does not tell them apart).
-- **Store.** At 100 um 19.7 to 20.0 GB per run, within the 30 GB the long runs aim for.
+  against 10.3 s, 4.9 against 5.3 s and 14.9 against 26.0 s at 100 um. The bile field takes about
+  one more advected field: the bile run's transport is 181.5 s longer than that of the run without
+  bile at 200 um, whose one field takes 172.65 s (the two fields step in one loop on the device, so
+  each field's `timings.steps`, 176.90 and 176.89 s, splits their shared time and does not tell them
+  apart).
+- **Store.** At 100 um 19.7 to 20.0 GB per run with the images of `bile_100um.study.json`, within
+  the 30 GB the long runs aim for; 74.15 GB for set 10000 with the shipped study's images.
 - **Device memory.** Some 185 bytes per voxel on sets 10 and 100 (the spec's estimate was about
   180) and 218 on set 1000, 43.6 GB against the estimated 36 GB: set 1000's well links
-  ([Transport](transport.md#in-a-run)).
+  ([Transport](transport.md#in-a-run)). Set 10000 held 69.4 GB (346.9 bytes per voxel) with the
+  compact tables of its 6.7e9 and 2.2e9 well links, 18 % of the card free.
 
 ## The coupling over a split step
 

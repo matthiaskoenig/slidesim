@@ -3,18 +3,20 @@
 //! wavefront the host's bits (in single the host's flows rounded once, and with balls whose
 //! rows hold more than 32 links, more than a warp's), a flow against the
 //! pressures refused as a cycle naming its voxels, a run on the device's plan and one of a field
-//! not advected the CPU's bits, the well links walked from the balls the stored ones' bits, and
-//! the build within 64 bytes per voxel in single at its estimate, its buffers' bytes those
-//! counted.
+//! not advected the CPU's bits, the compact table of the well links each voxel's wells in their
+//! order, the well links read from it and walked from the balls' bins with the same bits, and
+//! the build walking the bins within 64 bytes per voxel in single at its estimate, its buffers'
+//! bytes those counted either way.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, early_need, flows_buffers, output_buffers, plan_build_bytes,
-    stores_well_links,
+    BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, flows_buffers, output_buffers,
+    plan_build_bytes,
 };
+use voxel::fractions::SAMPLES;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
     BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
@@ -81,7 +83,7 @@ fn flows_in(
 ) -> Result<DeviceFlows, VoxelError> {
     let perfusion = DevicePerfusion::upload(problem, flow, dev)?.with_precision(precision);
     on_threads(THREADS, || {
-        DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored)
+        DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Table)
     })
 }
 
@@ -417,6 +419,140 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     }
 }
 
+/// The sizes of set 10000 trees at 100 um as a plan has them (1000 x 1000 x 200 voxels, about
+/// 1.8e8 cells, 6.7e9 well links), with as many segments of the boxes' rows and wells listed in
+/// the bins as 32 bits do not hold.
+fn set_10000_sizes() -> PlanSizes {
+    PlanSizes {
+        voxels: 200_000_000,
+        dims: [1000, 1000, 200],
+        cells: 180_000_000,
+        nodes: 300_000,
+        faces: 540_000_000,
+        edges: 300_000,
+        well_links: 6_700_000_000,
+        wells: voxel::WellSizes {
+            wells: 130_000,
+            rows: 1_000_000_000,
+            segments: 5_000_000_000,
+            samples: 2_000_000_000,
+            bins: 25_000_000,
+            binned: 5_000_000_000,
+            links: 6_700_000_000,
+        },
+        boundary_faces: 3,
+        boundaries: 3,
+        source: true,
+        beads: false,
+    }
+}
+
+#[test]
+fn a_plan_of_set_10000_sizes_passes_the_checks() {
+    // Every index that grows with the well links, the boxes' rows and their segments, the bins'
+    // entries and the balls' tasks is 64-bit: a plan past 32 bits in each passes the checks.
+    let sizes = set_10000_sizes();
+    voxel::transport::check_sizes(&sizes).unwrap();
+}
+
+#[test]
+fn a_slab_past_32_bits_is_still_refused_naming_the_card() {
+    // The cells' slots stay 32-bit inside a card's slab: one past `u32::MAX` cells is refused,
+    // naming card 0, as are the voxels and nodes past it.
+    let past = u64::from(u32::MAX) + 1;
+    for (sizes, what) in [
+        (
+            PlanSizes {
+                cells: past,
+                ..set_10000_sizes()
+            },
+            "cells",
+        ),
+        (
+            PlanSizes {
+                nodes: past - 200_000_000,
+                ..set_10000_sizes()
+            },
+            "voxels and nodes",
+        ),
+    ] {
+        match voxel::transport::check_sizes(&sizes) {
+            Err(VoxelError::Capacity { what: named, .. }) => {
+                assert!(named.contains("card 0"), "{named}");
+                assert!(named.starts_with(what), "{named}");
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_wavefront_launch_past_32_bits_of_threads_is_refused_naming_the_card() {
+    // A wavefront's launch indexes its threads in 32 bits: its cells, a warp per task of its
+    // nodes' balls (one per 32 rows of a box) and the next wavefront's staged cells. Boxes of
+    // 2^32 rows in all (2^27 tasks, 2^32 threads with the cells) are refused naming card 0; a
+    // 64th of them passes.
+    let rows = |rows: u64| PlanSizes {
+        wells: voxel::WellSizes {
+            rows,
+            ..set_10000_sizes().wells
+        },
+        ..set_10000_sizes()
+    };
+    voxel::transport::check_sizes(&rows(1 << 26)).unwrap();
+    match voxel::transport::check_sizes(&rows(1 << 32)) {
+        Err(VoxelError::Capacity {
+            what, count, limit, ..
+        }) => {
+            assert!(
+                what.starts_with("threads of a wavefront's launch"),
+                "{what}"
+            );
+            assert!(what.contains("card 0"), "{what}");
+            assert!(
+                count > limit && limit == u64::from(u32::MAX) - 31,
+                "{count} {limit}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_wavefront_launch_is_bounded_by_its_last_whole_block_of_threads() {
+    // The launch runs whole blocks of 32 threads (`WAVEFRONT_THREADS`), each thread's index
+    // `blockIdx.x * 32 + threadIdx.x` in 32 bits: the plan's threads may reach `u32::MAX - 31`,
+    // whose last block ends at 2^32 - 1, and not one more, whose block would reach past 2^32.
+    // Cells below the staged cells' bound stage as many as they are (`stage_stride`); the boxes'
+    // rows a multiple of 32 give one task per 32 rows besides the wells' own.
+    const WAVEFRONT_THREADS: u64 = 32;
+    let most = u64::from(u32::MAX) - WAVEFRONT_THREADS + 1;
+    let wells = set_10000_sizes().wells.wells;
+    let plan = |cells: u64, threads: u64| {
+        // Threads: the cells to a warp, 32 per task, the staged cells.
+        let rows = threads - cells.next_multiple_of(32) - cells - 32 * wells;
+        assert_eq!(rows % 32, 0);
+        PlanSizes {
+            cells,
+            wells: voxel::WellSizes {
+                rows,
+                ..set_10000_sizes().wells
+            },
+            ..set_10000_sizes()
+        }
+    };
+    voxel::transport::check_sizes(&plan(32, most)).unwrap();
+    match voxel::transport::check_sizes(&plan(33, most + 1)) {
+        Err(VoxelError::Capacity {
+            what, count, limit, ..
+        }) => {
+            assert!(what.contains("in whole blocks"), "{what}");
+            assert_eq!((count, limit), (most + 1, most));
+        }
+        other => panic!("one thread past the last whole block: {other:?}"),
+    }
+}
+
 #[test]
 fn a_negative_conductance_is_refused_as_a_cycle() {
     // Set 10 trees at 1000 um: one tissue face's conductance negated before the flows are built
@@ -560,42 +696,37 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
     // Set 10 trees at 200 um in single precision (2.5e7 voxels, 33 wells, 8.2e5 links), the
     // perfusion solved on the device, without and with a volume source (a secretion on every
     // other voxel, its bits and a `REAL` per cell): over the build of the flows (the perfusion's
-    // pressures and conductances on the device, freed by the build) the engine's buffers take at
-    // most BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak, the estimate the build checks
-    // against the free memory counts them, at most 2 % above, and the flows hold the bytes of
-    // the buffers counted with the build's counts. The well links are stored here, as walking
-    // them would take more (`stores_well_links`), whatever the card's free memory.
+    // pressures and conductances on the device, freed by the build) the estimate the build checks
+    // against the free memory counts the engine's buffers at its peak, at most 2 % above, and the
+    // flows hold the bytes of the buffers counted with the build's counts, each way to the well
+    // links; walking the bins, the way BYTES_PER_VOXEL_MAX bounds, the buffers take at most
+    // BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (spec, perfusion_spec, _, raw) = set_10("trees", 200.0);
     let problem = on_threads(THREADS, || {
         PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap()
     });
-    for sourced in [false, true] {
+    for (sourced, links) in [false, true]
+        .into_iter()
+        .flat_map(|q| [(q, VoxelWellLinks::Bins), (q, VoxelWellLinks::Table)])
+    {
         let perfusion = on_threads(THREADS, || perfused_on_device(&problem, &dev, sourced));
         let sizes = PlanSizes {
             source: sourced,
             ..PlanSizes::of(&problem)
         };
         let voxels = sizes.voxels as f64;
-        let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
-        assert!(stores_well_links(
-            &sizes,
-            need(true),
-            need(false),
-            0,
-            24 << 30
-        ));
         // The solve's own peak is the perfusion's: the build's starts here, with the perfusion's
         // buffers held, four of 8 bytes per voxel, which the build takes and frees.
         let before = dev.live_bytes() - 32 * sizes.voxels;
         dev.reset_peak_bytes();
         let flows = on_threads(THREADS, || {
-            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
+            DeviceFlows::build(&problem, perfusion, &dev, links)
         })
         .unwrap();
         let peak = dev.peak_bytes() - before;
-        assert!(flows.stores_well_links(), "the links stored");
+        assert_eq!(flows.well_links(), Some(links), "the way asked");
         let counts = flows.counts();
         let held = dev.live_bytes() - before;
         let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
@@ -603,32 +734,34 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
             .sum();
         assert_eq!(
             held, exact,
-            "source {sourced}: the bytes held and those of the buffers counted"
+            "source {sourced}, {links:?}: the bytes held and those of the buffers counted"
         );
-        let room = FlowCounts::room(&sizes);
+        let room = FlowCounts::room_with(&sizes, links == VoxelWellLinks::Table);
         let estimate = plan_build_bytes(&sizes, &room, Precision::Single);
         eprintln!(
-            "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
-             stored: the build's buffers {peak} bytes at the peak ({:.2} per voxel), the estimate \
+            "set 10 trees at 200 um, source {sourced}, {links:?}: {} voxels, {} cells, {} well \
+             links: the build's buffers {peak} bytes at the peak ({:.2} per voxel), the estimate \
              {estimate} ({:.2} per voxel, {:.4} of the peak); the flows hold {held} ({:.2} per \
              voxel), built in {:.3} s",
             sizes.voxels,
             sizes.cells,
-            counts.well_links,
+            sizes.well_links,
             peak as f64 / voxels,
             estimate as f64 / voxels,
             estimate as f64 / peak as f64,
             held as f64 / voxels,
             flows.build_time(),
         );
-        assert!(
-            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-            "source {sourced}: {:.2} bytes per voxel at the build's peak",
-            peak as f64 / voxels
-        );
+        if links == VoxelWellLinks::Bins {
+            assert!(
+                peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+                "source {sourced}: {:.2} bytes per voxel at the build's peak",
+                peak as f64 / voxels
+            );
+        }
         assert!(
             estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
-            "source {sourced}: the estimate {estimate} against the peak {peak}"
+            "source {sourced}, {links:?}: the estimate {estimate} against the peak {peak}"
         );
         drop(flows);
         assert_eq!(dev.live_bytes(), before, "the flows freed all");
@@ -636,76 +769,127 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
 }
 
 #[test]
-fn each_stored_link_into_a_node_is_held_once_by_the_cell_it_flows_from() {
-    // Set 10 trees at 1000 and 400 um with the well links stored: in single precision each
-    // tissue cell holds the flow of every link out of it into a ball's node, the bits of that
-    // link's entry in the node's rows, each link once and no other (with which the cell takes the
-    // link's amount itself, the node's tasks adding it to the node's: a link held twice or not
-    // at all would book its amount twice or never); a node holds none. In double no cell holds
-    // any (the double sweep sums the links at the node).
+fn compact_links_list_each_voxels_wells_in_order() {
+    // Set 10 trees at 400 um: the compact table of the well links built on the device lists per
+    // voxel the wells whose balls hold a sample of it, in the order of the wells, as the host's
+    // `Wells::for_each_covering` finds them, each with the voxel's samples inside the ball (some,
+    // at most all), in double and in single; its last start is the problem's count of links.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
-    for voxel_um in [1000.0, 400.0] {
-        let (problem, flow, _, _) = perfused("trees", voxel_um);
-        let tissue = PlanSizes::of(&problem).cells as usize - problem.graph.nodes.len();
-        for precision in [Precision::Double, Precision::Single] {
-            let name = format!("set 10 trees at {voxel_um} um in {precision:?}");
-            let view = flows_in(&problem, &flow, &dev, precision)
-                .unwrap()
-                .view()
-                .unwrap();
-            if precision == Precision::Double {
-                assert!(
-                    view.out_flows.is_empty(),
-                    "{name}: the cells hold links out"
-                );
-                continue;
-            }
-            // The links into the nodes by the tissue cell they flow from: the flows into a node
-            // from a tissue cell (its edges come from nodes).
-            let mut into_nodes = vec![Vec::new(); view.cells.len()];
-            for into in &view.in_flows[tissue..] {
-                for &(from, q) in into {
-                    if let Upwind::Cell(c) = from
-                        && (c as usize) < tissue
-                    {
-                        into_nodes[c as usize].push((q as f32).to_bits());
-                    }
-                }
-            }
-            assert_eq!(
-                view.out_flows.len(),
-                view.cells.len(),
-                "{name}: a list per cell"
+    let (problem, ..) = perfused("trees", 400.0);
+    let voxels = problem.grid.len();
+    for precision in [Precision::Double, Precision::Single] {
+        let (start, entry) = voxel::testing::compact_links(&dev, &problem, precision)
+            .unwrap()
+            .expect("set 10 trees has wells");
+        assert_eq!(
+            start.len(),
+            voxels + 1,
+            "{precision:?}: a start per voxel and the end"
+        );
+        assert_eq!(
+            start[voxels],
+            problem.wells.sizes().links,
+            "{precision:?}: the links"
+        );
+        assert!(!entry.is_empty(), "{precision:?}: no link");
+        let samples = SAMPLES as u32;
+        for v in 0..voxels {
+            let mut host = Vec::new();
+            (problem.wells)
+                .for_each_covering(v, problem.fractions.tissue(v), |w, _| host.push(w as u32));
+            let table = &entry[start[v] as usize..start[v + 1] as usize];
+            let wells: Vec<u32> = table.iter().map(|e| e >> 8).collect();
+            assert_eq!(wells, host, "{precision:?}: the wells of voxel {v}");
+            assert!(
+                table.iter().all(|e| (1..=samples).contains(&(e & 0xff))),
+                "{precision:?}: the samples inside the balls of voxel {v}"
             );
-            let mut links = 0;
-            for (c, (held, into)) in view.out_flows.iter().zip(&mut into_nodes).enumerate() {
-                let mut held: Vec<u32> = held.iter().map(|&q| (q as f32).to_bits()).collect();
-                held.sort_unstable();
-                into.sort_unstable();
-                assert_eq!(&held, into, "{name}: the links out of cell {c}");
-                links += held.len();
-            }
-            eprintln!("{name}: {links} links out of the tissue cells, each held once");
-            assert!(links > 0, "{name}: no link flows into a node");
         }
     }
 }
 
 #[test]
-fn walked_well_links_step_as_the_stored_bit_for_bit() {
+fn a_compact_table_start_passes_32_bits() {
+    // The compact table of the well links holds its starts in 64 bits (the device's table
+    // downloads as such) and takes 8 bytes per voxel and the end and 4 per link, so that set
+    // 10000 trees at 100 um, 2e8 voxels and 6.7e9 links (past 32 bits), takes 2.84e10 bytes.
+    let _starts_in_64_bits: fn(&voxel::testing::CompactTable) -> &Vec<u64> = |table| &table.0;
+    let (voxels, links) = (200_000_000u64, 6_700_000_000u64);
+    assert!(links > u64::from(u32::MAX));
+    assert_eq!(
+        compact_link_bytes(voxels, links),
+        6_700_000_000 * 4 + (200_000_000 + 1) * 8
+    );
+}
+
+#[test]
+fn a_plan_of_2_pow_24_wells_or_more_walks_the_bins() {
+    // The well links are read from their compact table where the run takes it and it holds them
+    // (fewer than 2^24 wells, a link's 24 bits) and else walked from the balls' bins, not refused:
+    // set 10 trees at 1000 um, and its sizes with 2^24 wells.
+    let (problem, ..) = perfused("trees", 1000.0);
+    let sizes = PlanSizes::of(&problem);
+    assert!(FlowCounts::room_with(&sizes, true).table_links);
+    assert!(FlowCounts::room(&sizes).table_links);
+    assert!(
+        !FlowCounts::room_with(&sizes, false).table_links,
+        "the bins taken"
+    );
+    let many = PlanSizes {
+        wells: voxel::WellSizes {
+            wells: 1 << 24,
+            ..sizes.wells
+        },
+        ..sizes
+    };
+    assert!(!FlowCounts::room_with(&many, true).table_links);
+    let less = PlanSizes {
+        wells: voxel::WellSizes {
+            wells: (1 << 24) - 1,
+            ..sizes.wells
+        },
+        ..sizes
+    };
+    assert!(FlowCounts::room_with(&less, true).table_links);
+}
+
+#[test]
+fn the_wide_scan_of_the_compact_tables_starts_passes_32_bits() {
+    // The 64-bit scan that makes a compact table's starts from its rows' counts, on the device:
+    // 5000 counts of 2^31 + k (more than two tiles of 2048, so the tiles' totals are scanned and
+    // added too), every start and the total past `u32::MAX` but the first, each the host's sum.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let counts: Vec<u64> = (0..5000u64).map(|k| (1 << 31) + k).collect();
+    let starts = voxel::testing::scan_wide(&dev, &counts).unwrap();
+    let mut sum = 0u64;
+    for (k, &count) in counts.iter().enumerate() {
+        assert_eq!(starts[k], sum, "the start of row {k}");
+        sum += count;
+    }
+    assert_eq!(starts[counts.len()], sum, "the total");
+    assert!(starts[2] > u64::from(u32::MAX) && sum > 1 << 43);
+}
+
+#[test]
+fn the_table_and_the_bins_step_alike_bit_for_bit() {
     // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
-    // whose sweep walks the wells' balls are those that store the well links, bit for bit, in
-    // double and in single: every flow into each cell, each residual, the links into the nodes
-    // per segment, the order, and a transport's diffusion bound, Courant number, rates, states
-    // and sums over a minute. Each way the flows hold the bytes of the buffers counted.
+    // whose sweep reads the well links from their compact table and those that walk the balls'
+    // bins for them are the same bit for bit, in double and in single. The views (every flow
+    // into each cell, each residual, the links into the nodes per segment and out of the cells,
+    // the order) read a table either way, the bins' flows one built for the readback alone: they
+    // show the two builds' order, residuals and tables alike, not the walk of the bins, which
+    // the transport's diffusion bound, Courant number, rates, states and sums over a minute
+    // compare. Each way the flows hold the bytes of the buffers counted, and the build's estimate
+    // counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);
     let sizes = PlanSizes::of(&problem);
     for precision in [Precision::Double, Precision::Single] {
         let mut runs = Vec::new();
-        for links in [VoxelWellLinks::Stored, VoxelWellLinks::Walked] {
+        for links in [VoxelWellLinks::Table, VoxelWellLinks::Bins] {
             let before = dev.live_bytes();
             let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
                 .unwrap()
@@ -716,13 +900,9 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
             })
             .unwrap();
             let peak = dev.peak_bytes() - before;
-            assert_eq!(
-                flows.stores_well_links(),
-                links == VoxelWellLinks::Stored,
-                "{precision:?}, {links:?}"
-            );
+            assert_eq!(flows.well_links(), Some(links), "{precision:?}, {links:?}");
             // The build's estimate of either way counts its peak.
-            let room = FlowCounts::room_with(&sizes, links == VoxelWellLinks::Stored);
+            let room = FlowCounts::room_with(&sizes, links == VoxelWellLinks::Table);
             let estimate = plan_build_bytes(&sizes, &room, precision);
             eprintln!(
                 "{precision:?}, {links:?}: the build's peak {peak} bytes, the estimate {estimate} \
@@ -755,6 +935,10 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
                 run.push(bits(&transport.state().unwrap()));
                 run.push(sums(&transport));
             }
+            if precision == Precision::Single {
+                let balance = transport.fixed_balance().unwrap();
+                assert_eq!(balance, Some(0), "{links:?}: the balance");
+            }
             let out_flows: Vec<Vec<u64>> = (view.out_flows.iter())
                 .map(|q| q.iter().map(|q| q.to_bits()).collect())
                 .collect();
@@ -768,24 +952,18 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
                 out_flows,
             ));
         }
-        let [stored, walked] = <[_; 2]>::try_from(runs).ok().unwrap();
+        let [table, bins] = <[_; 2]>::try_from(runs).ok().unwrap();
+        assert!(table.0 == bins.0, "{precision:?}: the cells by wavefront");
+        assert!(table.1 == bins.1, "{precision:?}: the wavefronts");
+        assert!(table.2 == bins.2, "{precision:?}: the flows into the cells");
+        assert!(table.3 == bins.3, "{precision:?}: the residuals");
+        assert!(table.4 == bins.4, "{precision:?}: the links per segment");
         assert!(
-            stored.0 == walked.0,
-            "{precision:?}: the cells by wavefront"
-        );
-        assert!(stored.1 == walked.1, "{precision:?}: the wavefronts");
-        assert!(
-            stored.2 == walked.2,
-            "{precision:?}: the flows into the cells"
-        );
-        assert!(stored.3 == walked.3, "{precision:?}: the residuals");
-        assert!(stored.4 == walked.4, "{precision:?}: the links per segment");
-        assert!(
-            stored.6 == walked.6,
+            table.6 == bins.6,
             "{precision:?}: the links out of the cells"
         );
-        for (k, (s, w)) in stored.5.iter().zip(&walked.5).enumerate() {
-            let differing = s.iter().zip(w).filter(|(a, b)| a != b).count();
+        for (k, (t, b)) in table.5.iter().zip(&bins.5).enumerate() {
+            let differing = t.iter().zip(b).filter(|(x, y)| x != y).count();
             assert_eq!(
                 differing, 0,
                 "{precision:?}: the run's values {k} (bound and Courant, rates, then states and \
@@ -814,7 +992,7 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
             .with_precision(precision);
         dev.reset_peak_bytes();
         let flows = on_threads(THREADS, || {
-            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Table)
         })
         .unwrap();
         let peak = dev.peak_bytes() - before;

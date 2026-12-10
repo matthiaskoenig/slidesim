@@ -48,12 +48,13 @@ static_assert(sizeof(BallRow) == 12, "the Rust BallRow");
 
 // The wells of a grid: their balls, rows and sample counts, and the bins of `edge` voxels along
 // each axis, `bins` of them along x, y and z, bin `b`'s balls `bin_wells[bin_offsets[b]..
-// bin_offsets[b + 1]]` ascending. The Rust `crate::cuda::wells::WellsArg`.
+// bin_offsets[b + 1]]` ascending, the offsets 64-bit (they grow with the balls and the bins). The
+// Rust `crate::cuda::wells::WellsArg`.
 struct Wells {
     const Ball* balls;
     const BallRow* rows;
     const unsigned char* samples;
-    const u32* bin_offsets;
+    const u64* bin_offsets;
     const u32* bin_wells;
     u32 edge;
     u32 bins[3];
@@ -80,6 +81,63 @@ __device__ __forceinline__ u32 ball_inside(const Wells& wells, const Ball& b, u3
     const BallRow r = wells.rows[b.rows + y + (u64)b.size[1] * z];
     return row_inside(r, x, wells.samples + b.samples + r.samples);
 }
+
+// A ball as a bin lists it for the single precision walk of the transport's sweep: the Rust
+// `transport::device_plan::WalkBallArg`, a copy per entry of the bins (in their order), so that a
+// voxel finds what it needs of each ball of its bin in one sector of 32 bytes: the ball's centre
+// from the bin's lower corner in voxels and the well, which decide whether the voxel is in the
+// ball, the ball's `G / W` in float, its node's slot and the node's pressure as its pair of floats
+// (`split_pressure`).
+struct __align__(16) WalkBall {
+    float centre[3];  // the ball's centre from the bin's lower corner, in voxels
+    u32 ball;         // the well
+    float gw;         // G / W in float
+    u32 slot;         // the slot of the well's node
+    float2 p;         // the node's pressure (split_pressure)
+};
+static_assert(sizeof(WalkBall) == 32, "the Rust WalkBallArg");
+
+// The samples of the voxel (i, j, k) inside the ball `b` of its bin, the voxel's centre `(x, y,
+// z)` from the bin's lower corner in voxels, of the squared distances in voxels `inner2` and
+// `outer2` from a ball's centre (the Rust `WalkArg`'s): within `inner2` of the centre every
+// sample of the voxel lies inside the ball, beyond `outer2` none, each by a margin far above the
+// rounding of the distance in float, so no row is read for them. Between, the ball's row of the
+// voxel (`ball_inside`), its sample counts only where the voxel is not in the row's run of voxels
+// with every sample inside.
+__device__ __forceinline__ u32 walk_inside(const Wells& wells, const WalkBall& b, float x,
+                                           float y, float z, u32 i, u32 j, u32 k, float inner2,
+                                           float outer2) {
+    const float dx = x - b.centre[0], dy = y - b.centre[1], dz = z - b.centre[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < inner2) return WELL_SAMPLES;
+    if (d2 > outer2) return 0;
+    return ball_inside(wells, wells.balls[b.ball], i, j, k);
+}
+
+// The bits of an entry of the compact table of the well links (the Rust
+// `crate::cuda::wells::CompactLinks`) below its well: the samples of the link's voxel inside the
+// well's ball, so that the table holds a link in 32 bits and wells up to 2^24.
+constexpr u32 LINK_INSIDE_BITS = 8;
+static_assert(WELL_SAMPLES < (1u << LINK_INSIDE_BITS), "a voxel's samples inside a ball in a byte");
+
+// The well of the entry `e` of the compact table, and the samples of its voxel inside the ball.
+__device__ __forceinline__ u32 link_well(u32 e) { return e >> LINK_INSIDE_BITS; }
+__device__ __forceinline__ u32 link_inside(u32 e) { return e & ((1u << LINK_INSIDE_BITS) - 1); }
+
+// A well's ball as the single precision sweep reads it through the compact table of the well
+// links (the Rust `transport::device_plan::TableBallArg`), a copy per well, so that a link finds
+// what it needs of its ball in one sector of 32 bytes: the ball's `G / W` in float, its node's
+// slot and index, and the node's pressure as its pair of floats (`split_pressure`). In 16 bytes,
+// the node's index read from its slot's word, a step on set 1000 trees at 100 um took 115.2 ms
+// in place of 112.5.
+struct __align__(16) TableBall {
+    u32 unused[3];
+    float gw;   // G / W in float
+    u32 slot;   // the slot of the well's node
+    u32 node;   // the well's node
+    float2 p;   // the node's pressure (split_pressure)
+};
+static_assert(sizeof(TableBall) == 32, "the Rust TableBallArg");
 
 // The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
 // before the normalisation: `inside / WELL_SAMPLES * tissue`.
@@ -137,8 +195,8 @@ __device__ __forceinline__ void for_each_covering_inside(const Wells& wells, u32
                                                          float tissue, K keep, F f) {
     if (wells.count == 0 || !(tissue > 0.0f)) return;
     const u64 bin = bin_of(wells, i, j, k);
-    const u32 end = wells.bin_offsets[bin + 1];
-    for (u32 at = wells.bin_offsets[bin]; at < end; at++) {
+    const u64 end = wells.bin_offsets[bin + 1];
+    for (u64 at = wells.bin_offsets[bin]; at < end; at++) {
         const u32 w = wells.bin_wells[at];
         // The ball read with the test of `keep`, not after it: their loads overlap.
         const Ball b = wells.balls[w];

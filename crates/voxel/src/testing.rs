@@ -464,6 +464,21 @@ pub fn perfusion_timed(
     Ok((solution, times))
 }
 
+/// The steady perfusion of `problem` on `device` in `precision` converged to `rtol` with its
+/// arrays on the device ([`crate::perfusion::solve_on_device`]), the voxels' well links come by
+/// as `links` says.
+///
+/// Errors: those of [`crate::perfusion::solve_on_device`].
+pub fn perfusion_on_device(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+    links: WellLinks,
+) -> Result<(PerfusionSolution, crate::perfusion::DevicePerfusion), VoxelError> {
+    cuda::solve_on_device(problem, device, precision, &Tolerances::new(rtol), links)
+}
+
 /// The imbalance of the flows and the magnitudes `S` of the residual's terms, which scale the
 /// rounding floor of the imbalance's tolerance ([`crate::perfusion::Tolerances`]), at the
 /// pressures of `solution` of `problem` (those of its unknowns, 0 at the other voxels): as the
@@ -597,6 +612,66 @@ impl Drop for RewalkGuard {
     fn drop(&mut self) {
         crate::transport::gpu::REWALK.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// The most links out of a tissue cell the single precision walk of the bins keeps while it
+/// walks them (`sweep.cu`'s `WALKED_OUT`): a cell with more walks its balls again.
+pub const WALKED_OUT: u32 = crate::transport::gpu::WALKED_OUT;
+
+/// The balls of a bin the single precision walk takes at a time (`sweep.cu`'s `WALK_BATCH`).
+pub const WALK_BATCH: u32 = crate::transport::gpu::WALK_BATCH;
+
+/// The links of a tissue cell the single precision sweep takes from the compact table at a time
+/// (`sweep.cu`'s `TABLE_BATCH`); it keeps no link out but reads them again.
+pub const TABLE_BATCH: u32 = crate::transport::gpu::TABLE_BATCH;
+
+/// The registers and the bytes of local memory (its stack frame and spills) a thread of the
+/// sweep's kernel `name` (`kernels/sweep.cu`) takes on `device` in `precision`, as a sweep
+/// compiles it.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail, or there is no such kernel.
+pub fn sweep_kernel_resources(
+    device: &CudaDevice,
+    precision: Precision,
+    name: &str,
+) -> Result<(u32, u32), VoxelError> {
+    crate::transport::gpu::sweep_kernel_resources(device, precision, name)
+}
+
+/// The exclusive scan of the 64-bit `counts` on `device` (`Scan::run_wide`, the compact table's
+/// starts): each count's start, and the total after the last.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn scan_wide(device: &CudaDevice, counts: &[u64]) -> Result<Vec<u64>, VoxelError> {
+    crate::perfusion::cuda::scan_wide(device, counts)
+}
+
+/// A compact table of well links on the host: the 64-bit start of each row and the end of the
+/// last, and the entry of each link ([`compact_links`]).
+pub type CompactTable = (Vec<u64>, Vec<u32>);
+
+/// The compact table of the well links of the voxels of `problem` built on `device` in
+/// `precision` as the perfusion reads it (`CompactLinks`), downloaded: each
+/// voxel's links' start and the end of the last (64-bit), and the entry of each link, its well
+/// above 8 bits and its voxel's samples inside the ball below; `None` without wells.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn compact_links(
+    device: &CudaDevice,
+    problem: &PerfusionProblem,
+    precision: Precision,
+) -> Result<Option<CompactTable>, VoxelError> {
+    let Some(wells) = crate::cuda::wells::DeviceWells::new(device, &problem.wells)? else {
+        return Ok(None);
+    };
+    let lumen = Buffer::from_host(device, problem.fractions.lumen_samples())?;
+    let table = cuda::compact_links(problem, device, precision, &wells, &lumen)?;
+    let voxels = problem.grid.len();
+    let what = "the compact table of the well links";
+    let start = crate::transport::device_plan::download(device, &table.start, 0..voxels + 1, what)?;
+    let links = start[voxels] as usize;
+    let entry = crate::transport::device_plan::download(device, &table.entry, 0..links, what)?;
+    Ok(Some((start, entry)))
 }
 
 /// The PTX of the sweep's kernels (`kernels/sweep.cu`) on `device` in `precision`, as a sweep

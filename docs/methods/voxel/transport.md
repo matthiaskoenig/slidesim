@@ -453,68 +453,78 @@ values at once, took the step's extra time over the booking per block of slots i
 length, the parity of the value buffers and the inflows at its start and end are read from a device
 buffer, so one graph serves every step.
 
-**The wells.** A well link of the trees mode is stored once wherever the run with it leaves a
-tenth of the card free, or walking them would take no less (set 10 at 200 um on any card, set 1000
-at 100 um on one RTX 4090: 99.4 bytes per voxel measured, the links out of the tissue cells held
-again by cell in single precision among them), else walked from the wells' balls at each use, the
-voxels' pressures and fractions kept (9 bytes per voxel; set 1000 at 100 um 62.0 bytes per voxel,
-whose 6.7e8 links stored take 37 more): each flow \(g\,(p_n - p_v)\) computed as the build
-computes a stored one, so either way gives the same bits. A run chooses in its early check, before
-the perfusion, which counts the need of both (the build of the flows and the arrays held after it,
-with every field, the cells and the observation) and the card's size; the build takes its choice,
-and the run's summary names it (`well_links`, [Usage](../../usage.md)). The limit of 64 bytes per
-voxel bounds the walked layout, which a run of the goal's size takes; stored, a step is faster. In double the flow is in double, rounded once. In single it is in `float`: the ball's \(G /
-W\) rounded to `float` once (4 bytes a well), the voxel's weight, and the difference of the two
-pressures each held as a pair of floats (`hi` the pressure rounded to `float`, `lo` the rest
-rounded, 8 bytes a voxel, the double's), \((\text{hi}_n - \text{hi}_v) + (\text{lo}_n -
-\text{lo}_v)\), which has the sign of the exact difference or is 0 and its rounding, a few `float`
-ulps of the flow. The sign never turns: rounding to nearest is monotone, so \(\text{hi}_n >
-\text{hi}_v\) gives \(p_n > p_v\); where the two `hi` are equal, \(\text{lo}_n - \text{lo}_v\) is
-the rounding of \(p_n - p_v\), of its sign or 0; where they differ, each `lo` is at most half the
-rounding interval of its `hi`, so \(|\text{lo}_n - \text{lo}_v|\) does not pass the gap
-\(|\text{hi}_n - \text{hi}_v|\) (both would have to sit on rounding ties to adjacent floats, which
-ties to even excludes), and the float sum of the two rounded differences keeps the sign of the gap or
-gives 0. So every link of single precision runs with the double pressures, and with the faces'
-flows it forms no cycle: the order built from the pressures holds. A link of pressures that agree
-to about \(2^{-48}\) of themselves rounds to 0 in single (82 of 20 736 pairs of adjacent and
-nearly adjacent pressures in the host's test); the residuals in single are summed from the same
-flows, so the continuity books it. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
-stored, some 1.5 us more per wavefront, the dependent loads through the bins and the balls). On set
-1000 at 100 um, whose balls are 80 voxels wide (a voxel passes some 9 boxes of its bin to find its
-3.4 links, a ball's row some 80 voxels), walking takes most of the step. In single with the amounts
-in fixed point it took 501 ms, of which the sweep without any walk 95 ms, the tissue cells' walks
-some 260 and the balls' rows some 145; the single precision walk takes the wells of a bin and the
-voxels of a row four at a time, their loads issued side by side (409 ms, 451 ms walked with the
-sums in double before). In single no node walks its balls' rows: each tissue cell books its links
-into their nodes as it walks its balls (see [Precision, balance and
-determinism](#precision-balance-and-determinism)), and the step is 389 ms against 426 ms walking
-the rows too, and 230 ms with the links stored (medians of three alternating runs of 20 steps on
-one RTX 4090, the calibrated perfusion; 247 ms before). The walk of a tissue cell's balls is the
-most of what is left (the cells' integer atomics on the nodes some 25 ms). Walking has a kernel of
-its own in single, so the walk's code and registers do not slow the step of the links stored (set
-10 trees at 200 um 22.2 ms, 24.0 before, 26.1 with one kernel for both; set 10 beads at 100 um 76.5
-ms, 80.4 before). Stored,
-it is a table of 8 bytes per link (an index and the flow) in the order the wells give: each voxel's
-links whose flow runs from the node into it, in the wells' order, and each ball row's links whose
-flow runs from a voxel into its node, per segment of the row (its voxels between two of the grid's
-multiples of 16 along \(x\)). The table is built on the device in the build of the flows ([The
-upwind graph and its order](#the-upwind-graph-and-its-order)): the links into each tissue cell are
-counted at its slot and those into each ball's node per segment of its box's rows, the counts
-scanned into the start of each slot's links and, after them, of each segment's, one table of
-compressed rows for both, and each link written in its place with its flow in double rounded once. A
-node's in-flows from a ball, its continuity residual and its rate in the Courant number are sums
-over the ball in the shape of every ball sum
-([Perfusion](perfusion.md#trees-mode-terminals-as-wells)): per segment its links left to right, per
-row its segments' sums, the rows' sums in a fixed tree, so that the cards holding parts of a ball
-sum their segments and the node's sum does not depend on where the ball is cut. A node that some
-ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
-ball's box, a lane per row, which sums its rows in the fixed tree, and the last task of the node to
-finish (an integer counter, no float atomics) combines the tasks' sums in the same tree and finishes
-the node, as the CPU's sum does, so that these sums have the same bits too. In single the node sums
-no link in `float`: the sum of its in-flows is the build's (summed in double in the shape of every
-ball sum, rounded once, 4 bytes a node), its links' amounts integers, which the tasks of the stored
-links add to the node's amount (the last finishing the node) and, walking the balls, the tissue
-cells (no tasks).
+**The wells.** The sweep finds the well links of the trees mode at each use, one of two ways with
+the same bits: from their **compact table** by slot (a 64-bit start per slot, and per link a
+32-bit entry, its well above 8 bits and its voxel's samples inside the ball below: 8 bytes per
+slot and 4 per link, [The compact table](#the-wavefront-chain)), or **walking the bins** of the
+wells' balls (a record of 32 bytes per entry of the bins). Either way the voxels' pressures are
+kept (in single a pair of floats, 8 bytes per voxel; in double a double and the voxel's samples
+in the lumen, 9 bytes) and each flow \(g\,(p_n - p_v)\) is found again from the ball and the
+pressures, the host plan's bits. A run takes the table where the table holds the wells (fewer
+than \(2^{24}\)) and the run with it leaves a tenth of the card free (the rule every card keeps)
+or takes no more than walking the bins, else it walks the bins: on set 1000 trees at 100 um a run
+with the table holds 82.1 bytes per voxel at its peak and takes a step of 116.9 ms on one RTX 4090,
+walking the bins 61.5 bytes per voxel and 163.3 ms. A run chooses in its early check, before the
+perfusion, which counts the need of both (the build of the flows and the arrays held after it, with
+every field, the cells and the observation) and the card's size; the build takes its choice, and the
+run's
+summary names it (`well_links`, `table` or `bins`, [Usage](../../usage.md)). The limit of 64
+bytes per voxel bounds the walk of the bins, which a run takes on a card without room for the
+table. The perfusion's solve chooses alike for its own table by voxel
+([Linear solver](solver.md#on-the-gpu)). In double the flow is in double, rounded
+once. In single it is in `float`: the ball's \(G / W\) rounded to `float` once (4 bytes a well),
+the voxel's weight, and the difference of the two pressures each held as a pair of floats (`hi`
+the pressure rounded to `float`, `lo` the rest rounded, 8 bytes a voxel, the double's),
+\((\text{hi}_n - \text{hi}_v) + (\text{lo}_n - \text{lo}_v)\), which has the sign of the exact
+difference or is 0 and its rounding, a few `float` ulps of the flow. The sign never turns: rounding
+to nearest is monotone, so \(\text{hi}_n > \text{hi}_v\) gives \(p_n > p_v\); where the two `hi`
+are equal, \(\text{lo}_n - \text{lo}_v\) is the rounding of \(p_n - p_v\), of its sign or 0; where
+they differ, each `lo` is at most half the rounding interval of its `hi`, so \(|\text{lo}_n -
+\text{lo}_v|\) does not pass the gap \(|\text{hi}_n - \text{hi}_v|\) (both would have to sit on
+rounding ties to adjacent floats, which ties to even excludes), and the float sum of the two
+rounded differences keeps the sign of the gap or gives 0. So every link of single precision runs
+with the double pressures, and with the faces' flows it forms no cycle: the order built from the
+pressures holds. A link of pressures that agree to about \(2^{-48}\) of themselves rounds to 0 in
+single (82 of 20 736 pairs of adjacent and nearly adjacent pressures in the host's test); the
+residuals in single are summed from the same flows, so the continuity books it. Each way has a
+kernel of its own in single (`wavefront_table`, `wavefront_walked`), so the one's code and
+registers do not slow the other's step. How the walk was brought from 330 ms a step on set 1000 at
+100 um towards 112 ms, and the table built, is in [The wavefront chain](#the-wavefront-chain) (The
+walk at the table's speed, The compact table). A node's in-flows from a ball, its continuity
+residual and its rate in the Courant number are sums over the ball in the shape of every ball sum
+([Perfusion](perfusion.md#trees-mode-terminals-as-wells)): per segment of a row (its voxels
+between two of the grid's multiples of 16 along \(x\)) its links left to right, per row its
+segments' sums, the rows' sums in a fixed tree, so that the cards holding parts of a ball sum
+their segments and the node's sum does not depend on where the ball is cut. In double a node that
+some ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of
+the ball's box, a lane per row, which walks its row's links from the ball and sums them in the
+fixed tree, and the last task of the node to finish (an integer counter, no float atomics)
+combines the tasks' sums in the same tree and finishes the node, as the CPU's sum does, so that
+these sums have the same bits too. In single the node sums no link in `float` and has no tasks:
+the sum of its in-flows is the build's (summed in double in the shape of every ball sum, rounded
+once, 4 bytes a node), and its links' amounts are integers the tissue cells add to the node's as
+they find their links (see [Precision, balance and
+determinism](#precision-balance-and-determinism)).
+
+**Indices.** Every index that grows with the well links, the balls' rows, their segments, the bins'
+entries or the nodes' tasks is 64-bit: the compact table's starts, the starts of the links into the
+balls' nodes (counted per row of the boxes, 8 bytes a row, as the build orders the cells), the bins'
+offsets (8 bytes a bin) and a task's node's first task (a task of 32 bytes). The indices inside a
+card's slab stay 32-bit and are checked from the plan's sizes alone (`check_sizes`, in the run's
+early check before its memory and the perfusion): the slots and the voxels with the nodes' ids below
+the slots' "none", the nodes below a slot word's ball bit, the voxels' Morton keys, the boundary
+faces, and the threads of a wavefront's launch (its cells, a warp per task, the next wavefront's
+staged cells); a ball's own rows, segments and samples and a node's own tasks are counted from the
+ball or the node. Set 10000 trees at 100 um (6.7e9 well links of the blood, 2.2e9 of the bile) runs
+on one card: the bile study over 1800 s on an A100 80 GB of hu-hpc (commit 59358bed, tag
+`measured/set10000-a100`) read the compact table in both solves and both sweeps, its steps' peak
+69.4 GB (346.9 bytes per voxel, 18 % of the card free), in 2 h 53 min on a node whose CPUs other
+jobs oversubscribed, so its times do not compare with other runs (set 1000's transport took 3732 s
+on such a node that day against 2077 s on 2026-12-08); on an L40S of 48 GB (commit 2ff17baf, tag
+`measured/set10000-l40s`) the blood's solve and both sweeps walked the bins and the bile's solve
+read its table, its steps' peak 31.1 GB (155.5 bytes per voxel), in 7 h 7 min with the same results
+to the bit, the bins' sweeps 1.6 (the blood's) and 3.1 times (the bile's) as long as the table's
+([The hepatobiliary runs](gadoxetate.md#the-hepatobiliary-runs)).
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
@@ -558,6 +568,11 @@ repository:
 | set 10 beads, 100 um | 199.4 M | 12 690 | 86.1 ms | **103 s** | 116 s |
 | set 100 trees, 100 um | 185.0 M | 11 411 | 90.0 ms | 108 s | 121 s |
 | set 1000 trees, 100 um | 181.9 M | 7346 | 133 ms | **159 s** | 183 s |
+
+With the 64-bit indices and the well links from their compact table (commit 59358bed, tag
+`measured/set10000-a100`, 2026-12-10, GPU 1 of hu-gpu, 32 host threads) set 1000 trees at 100 um
+took 182.3 s end to end, its 1200 steps 159.7 s (133 ms each) at a sweep depth of 14 218; the
+scaling design's 120 s is a target of the mid-size fronts' work.
 
 The design's targets are **not met**: 40 s for the plan and the steps of set 10 with beads at 100 um
 (106 s, of which the plan phase of the summary 2.6 s: the build of the flows 1.9 s and the field's
@@ -718,6 +733,107 @@ three 21-bit parts with `__reduce_add_sync`, one atomic per group) were tried on
 in Morton order and not kept: 345 ms without, 387 ms with (two rounds each), as the warp's
 collectives on every link cost more than the atomics they save.
 
+**The walk at the table's speed.** The walked step was to reach the stored one (scaling design,
+goal 1: a step of set 1000 trees at 100 um no slower than 112 ms, its chain no slower than
+221 ms), so that the table could go. Measured first on main (RTX 4090, GPU 1 of hu-gpu, single,
+a step the mean of 20 after a warm one, a chain the wavefronts' kernels of one step in an Nsight
+Systems trace with the graph's kernels traced one by one): stored 112.3 ms, chain 100.6 ms;
+walked 330.2 ms, chain 315.0 ms; the walked kernel with its walk stubbed out (no link at all)
+69.4 ms. A walk passed 9.8 balls of its bin for 4.0 links (1.4 into the cell, 2.6 out of it), and
+one tissue cell in ten had more than the 4 links out it kept and walked again. A profile with the
+card's counters (Nsight Compute, set 1000 at 100 um, the build before the levers) puts the walked
+kernel's time in the stalls on its loads (long scoreboard), with 6.4 times the load requests of
+the stored kernel and 3.2 times its instructions on a front of 170 000 cells. The levers, each
+measured alone against the one before, each with the same bits (the CPU's in double, the stored
+links' in single, `SWEEP_TREES_400_FLOAT_BITS` unchanged), the bytes those of the bins' records:
+
+| Lever | Step | Chain | Bins' records |
+| --- | --- | --- | --- |
+| main, walked | 330.2 ms | 315.0 ms | none |
+| 1. each entry of the bins holds what the walk needs of its ball (48 bytes: box, well, node, its slot, `G / W`, the node's pressure pair, the box's first row): one load per ball in place of five | 294.9 ms | 281.6 ms | 1 482 825 entries of 48 bytes, 0.36 bytes per voxel |
+| 2. a bin lists the balls that reach it, not those whose box alone meets it: 6.3 balls a walk | 248.9 ms | 237.9 ms | 934 182 of 48 bytes, 0.22 |
+| 3. a voxel within the radius less the reach of its samples (and 1/64 voxel) is wholly in, one beyond the radius and that reach wholly out, from the distance to the ball's centre in float: the row read only between | 209.7 ms | 200.3 ms | 934 182 of 48 bytes, 0.22 |
+| 4. 16 links out kept (almost no cell walks again) and 16 balls taken at a time (nearly every bin in one round of loads) | 160.6 ms | 153.8 ms | 934 182 of 48 bytes, 0.22 |
+| 5. the record in one sector of 32 bytes (the centre from the bin's corner; the node from the ball as a link out is kept) | 159.8 ms | 152.9 ms | 934 182 of 32 bytes, 0.15 |
+
+Tried and not kept, each against the lever before it: bins of a sixteenth of the widest box
+(211.6 ms at lever 3, more balls listed and no fewer rounds); the loads through the read-only
+cache (207.2 ms at lever 3, 160.3 at lever 4); 8, 12 or 32 balls at a time (170.6, 165.6 and
+290.2 ms, the last spilling its registers); the samples of a voxel near a ball's surface counted
+in float, the row read only where a sample lies within 1/4096 voxel of the radius (162.5 against
+160.3 ms at 16 at a time); blocks of 64 threads held to 64 registers (300.7 ms); the record read
+in two halves, the second only for the balls that hold the voxel (164.2 ms). The pre-walk window
+(Ruling A10e), the walk of a window of fronts ahead of the chain into a buffer on a stream of its
+own (+1 to 2 bytes per voxel), was built as a prototype and measured: the walk of the whole grid alone takes 31.5 ms (45 ms writing
+the links), but the chain reading the links from the window takes 145 ms alone and the step
+190 to 233 ms with the windows walked beside it, so it is no lever here. With the integer atomics
+of the links on the nodes left out (wrong amounts, a bound) the step of lever 4 takes 147.5 ms.
+
+Measured last, three rounds alternating main and the branch on GPU 1: stored on main 112.33,
+112.30 and 112.34 ms (chains 100.71, 100.59 and 100.60 ms), walked on the branch 159.90, 159.80
+and 159.89 ms (chains 153.17, 152.85 and 152.97 ms); the medians 112.33 and 159.89 ms, chains
+100.60 and 152.97 ms. Against the stored chain measured here (100.6 ms; the design's 221 ms is
+the figure before the Morton order of the fronts) the walked chain is 52.4 ms (52 %) longer; the
+step misses its 112 ms by 47.9 ms (43 %), and 1.25 times it (140 ms) as well, so the walk alone
+does not let the table go. The
+bins' records take 0.15 bytes per voxel: a run of set 1000 at 100 um with its links walked holds
+62.22 bytes per voxel at its peak (62.08 before), within the 64. What is left of the step: the
+kernel's work beside the walk (69.4 ms with no walk, more at the walk's registers), the walk of 6.3
+balls a cell, and the integer atomics of the links out (some 13 ms). The walk now holds 226
+registers a thread (8 warps of a multiprocessor's 48, 24 before), and its time is the latency of
+its rounds of loads.
+
+**The compact table.** The walk missing 140 ms, the fallback of the scaling design was built: the
+well links in a compact table, 64-bit starts and a 32-bit entry per link (its well above 8 bits,
+its voxel's samples inside the ball below, so wells up to 2^24), each link's flow found again from
+the ball's `G / W`, the node's and the voxel's pressures at each use, with the bits of the stored
+links (`SWEEP_TREES_400_FLOAT_BITS` and the double pins unchanged; the table, the walk of the bins
+and the stored links give the same flows, residuals, states and sums on set 10 trees at 400 um in
+single and in double). The perfusion's solve keeps a table by voxel where it keeps its links; the
+sweep's is by slot, so the cells of a front read their rows side by side. A run reads the table
+where it holds the wells and walks the bins otherwise, with the same bits. The configurations,
+each a single run of the step (ms) on set 1000 trees at 100 um, each named by what differs:
+
+| Configuration | Links at a time: step |
+| --- | --- |
+| rows by voxel (read through each slot's voxel), the samples inside from the ball's centre and row, 16 links out kept | 4: 247.7 |
+| rows by slot, the samples inside packed in the entry, 16 kept | 2: 145.6, 4: 138.2, 6: 135.6, 8: 130.5, 10: 134.4, 12: 121.7, 14: 121.9, 16: 123.4 |
+| the same, 4, 8, 12 or 24 kept | at 4: 143.4 (4 kept), 140.8 (8); at 8: 132.7 (8), 130.3 (24); at 12: 121.6 (12) |
+| none kept, the links out read again from the table | 4: 128.8, 8: 122.7, 12: 117.1, 16: 122.0 |
+| none kept, the nodes' values and amounts fetched into the L1 cache as a link out is met, one block a multiprocessor stated | 8: 121.5, 10: 116.1, 12: 114.6, 14: 113.5, 16: 115.2 |
+| the same, the nodes' values alone fetched | 12: 114.3, 14: 113.4 |
+| none kept, values and amounts fetched, the row's start loaded with the faces' | 12: 114.7, 14: 112.8, 16: 114.4 |
+| as built: none kept, the values alone fetched, the start loaded with the faces', one block stated | 14: 112.5 to 112.7 (114.6 without the block stated, 168 registers in place of 176) |
+
+Not kept: the voxel's pressure loaded with the faces' too (121.8 against 118.6 at 8, none kept,
+nothing fetched); a ball's record of 16 bytes, its node read from its slot's word (115.2 against
+114.6 as built but without the block stated); fewer registers forced (127.0 at 96 and 141.5 at
+80, against 118.6 at 8, none kept, nothing fetched). Variants that should compile alike moved the step by up to 8
+ms; repeated runs of one build agree to 0.1 ms.
+
+Three rounds alternating on GPU 1: stored on main 112.38, 112.30 and 112.54 ms (chains 100.59,
+100.61 and 100.57 ms), the walk of the bins (commit cb44cf6c, tag `measured/walk-bins-step`) 159.87,
+159.81 and 159.86 ms (chains 152.91, 152.86 and 152.97), the compact table as built 112.71, 112.64
+and 112.67 ms (chains 107.73, 107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains
+100.59, 152.91 and 107.75 ms. The table misses the 112 ms by 0.67 ms (0.6 %), its chain is 7.2 ms
+(7 %) longer than the stored one, and it is 47 ms faster than the walk. Its bytes: 8 per slot and 4
+per link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8 links), so a run of
+it holds 82.8 bytes per voxel at its peak (62.2 walking the bins), above the 64; set 10000 trees at
+100 um (6.7e9 links) takes about 28.4 GB for its table. By the user's ruling of 2026-12-10 both ways
+stay, a run taking the table where it fits on its card and the walk of the bins otherwise ([The
+wells](#on-the-gpu)), and the stored links (8 bytes per link and 32-bit starts, 99.4 bytes per voxel
+at the peak on set 1000 trees at 100 um) went: the table is as fast and smaller. In single the walk
+keeps no voxel's samples in the lumen (a node's rate in the Courant number is the build's sum of its
+in-flows, the sweep's own, so no node walks its rows there), 1 byte per voxel less: set 1000 at
+100 um holds 81.8 bytes per voxel with the table and 61.2 walking the bins, set 10 trees at 200 um
+71.5 and 63.8. Without the stored links' code the compiler schedules the two kernels otherwise:
+three rounds alternating on GPU 2, the table 116.75, 116.87 and 116.85 ms against 112.46, 112.67 and
+112.65 ms before (commit 34ad93cf, tag `measured/table-step`), the bins 163.32, 163.28 and 163.28 ms
+against 160.25, 160.23 and 160.26 ms, the same bits. The stored links' loop put back, dead (its
+pointers null), gives the table 112.12 ms; neither a compiler barrier in its place (116.67 ms), the
+old kernel argument's size (116.90), 10, 12 or 16 links at a time (119.66, 119.61, 120.92), the
+launch bound without its one block (116.98) nor the table's start loaded first (121.11) does.
+
 ## Precision, balance and determinism
 
 On the CPU the transport runs in double precision, and its tests hold: the balance closes to 1e-12
@@ -782,11 +898,9 @@ moves between compute it from the same float operands:
 
 - an in-flow \(Q_f v_f\): the cell downwind adds it, the float product its \(\text{adv}\) sums;
   the cell upwind gives the same integer, a tissue cell for its tissue faces and its links into
-  the balls' nodes itself at its new value (walking the balls it adds the links' amounts to the
-  nodes' by an integer atomic; where the links are stored the node's tasks add them to the node's
-  amount, and after the step's wavefronts a kernel of a thread per tissue cell with such links
-  takes them from the cell's, from the flows of its links held again in a row of its own, 4 bytes
-  per link and 8 per such cell), the others (a node's edges and its links into the tissue cells)
+  the balls' nodes itself at its new value (it adds the links' amounts to the nodes' by an
+  integer atomic, as it finds its links from their compact table or walking the bins), the
+  others (a node's edges and its links into the tissue cells)
   by the cell downwind's integer atomic on its amount, once the cell upwind has written its own in
   an earlier launch (the integers' sum has no order);
 - a diffusive face \(D_f (w_f - u_c)\): each cell adds its own, the other's is its negative to the
@@ -807,7 +921,7 @@ each in-flow would carry at the node's own value, \(u_n' = u_n + (N - \text{rint
 E)\, 2^{-e} / (S_n + \Delta t\, q_n)\) with the build's sum \(q_n\) of its in-flows: each in-flow
 adds its share of \(\Delta t\, Q_f (v_f - u_n)\) to the unit, so a node whose in-flows bring its
 own value keeps every bit at any value, and no node sums its links in `float`, which only a walk
-of its balls would give. The tissue cells (or the tasks) add a link's \(\text{rint}(k\, Q_f\,
+of its balls would give. The tissue cells add a link's \(\text{rint}(k\, Q_f\,
 u_n)\) to the node's \(E\) (8 bytes a node, 0 between steps) with its amount. The amounts of a
 step are exact, so the balance in fixed point, the amount
 less its start, the inflow and the continuity plus the outflow and what the cells took

@@ -1571,6 +1571,7 @@ pub(crate) mod tests {
             imbalance: 0.0,
             imbalance_tolerance: 0.0,
             volume_source: None,
+            well_links: None,
         };
         (problem, flow)
     }
@@ -1650,6 +1651,7 @@ pub(crate) mod tests {
             imbalance: 0.0,
             imbalance_tolerance: 0.0,
             volume_source: None,
+            well_links: None,
         };
         let field: FieldSpec = serde_json::from_str(
             r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": true}"#,

@@ -38,7 +38,7 @@ def test_the_100_um_bile_study_is_the_shipped_one_but_for_its_images():
     assert images[2] == {"times": [outputs[0], outputs[-1]]}
 
 
-def test_the_bile_list_runs_sets_10_100_and_1000_at_100_um():
+def test_the_bile_list_runs_sets_10_100_1000_and_10000_at_100_um():
     lines = [
         line.split()
         for line in (SLURM / "bile.list").read_text(encoding="utf-8").splitlines()
@@ -48,6 +48,7 @@ def test_the_bile_list_runs_sets_10_100_and_1000_at_100_um():
         "bile/10-100um",
         "bile/100-100um",
         "bile/1000-100um",
+        "bile/10000-100um",
     ]
     for run in lines:
         assert (SLURM / run[0]).is_file()
@@ -56,6 +57,7 @@ def test_the_bile_list_runs_sets_10_100_and_1000_at_100_um():
         [],
         ["Rectangle_quad_100"],
         ["Rectangle_quad_1000"],
+        ["Rectangle_quad_10000"],
     ]
 
 

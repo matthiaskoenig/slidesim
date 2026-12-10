@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use contracts::Precision;
+use contracts::{Precision, VoxelWellLinks};
 
 use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -78,6 +78,11 @@ pub struct PerfusionSolution {
     /// ([`PerfusionProblem::volume_source`]): a voxel's out-flows exceed its in-flows by its
     /// source, to the solve's residual. `None` where the flows conserve volume.
     pub volume_source: Option<VolumeSource>,
+    /// How a solve on a CUDA device came by the voxels' well links of the trees mode: from their
+    /// compact table, or walking the bins of the wells' balls at each use, by the rule of the
+    /// run ([`crate::cuda::memory::well_links_way`]); `None` on the CPU and without well links
+    /// (the beads mode).
+    pub well_links: Option<VoxelWellLinks>,
 }
 
 /// A volume source of the tissue: the volume of agent-free water each voxel's tissue adds to a
@@ -269,7 +274,9 @@ fn check_tolerances(tolerances: &Tolerances) -> Result<(), VoxelError> {
 /// built from there ([`DevicePerfusion`], [`crate::transport::DeviceFlows::build`]). The solve
 /// keeps its voxels' pressures on the device (the host's, with the bead voxels at their beads'
 /// pressures and NaN where no unknown) and the problem's face conductances its operator held, 32
-/// bytes per voxel in double, and frees its other buffers. The solution comes without its faces'
+/// bytes per voxel in double, and frees its other buffers. Its wells' links come by as a run's
+/// ([`crate::cuda::wells::WellLinks::Fit`]): from their compact table where the solve with it
+/// leaves a tenth of the card free, else walking the bins. The solution comes without its faces'
 /// flows ([`PerfusionSolution::face_flux`] empty), which the device computes, and with every
 /// other field.
 ///
@@ -282,7 +289,13 @@ pub fn solve_on_device(
 ) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
     let tolerances = Tolerances::new(rtol);
     check_tolerances(&tolerances)?;
-    cuda::solve_on_device(problem, device, precision, &tolerances)
+    cuda::solve_on_device(
+        problem,
+        device,
+        precision,
+        &tolerances,
+        crate::cuda::wells::WellLinks::Fit,
+    )
 }
 
 /// The entries a deterministic sum adds up one after the other; the sums of the blocks are added

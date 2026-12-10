@@ -319,10 +319,16 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
             let device = spelled(serde_json::json!(summary.device.used));
             let precision = spelled(serde_json::json!(summary.device.precision));
             let threads = summary.threads.count;
+            let way = |links: Option<contracts::VoxelWellLinks>| match links {
+                Some(contracts::VoxelWellLinks::Table) => " (well links from their table)",
+                Some(contracts::VoxelWellLinks::Bins) => " (well links from the bins)",
+                None => "",
+            };
             println!(
-                "perfusion: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
-                 {device} in {precision} precision, {threads} thread{}",
+                "perfusion: {} iterations{}, residual {:.3e}, imbalance {:.3e} (tolerance \
+                 {:.3e}); {device} in {precision} precision, {threads} thread{}",
                 p.iterations,
+                way(p.well_links),
                 p.residual,
                 p.imbalance,
                 p.imbalance_tolerance,
@@ -330,10 +336,11 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
             );
             if let Some(b) = &p.bile {
                 println!(
-                    "bile: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
-                     secretion {:.6e} um^3/s, highest pressure {:.1} Pa, {:.3e} um^3 of tissue \
-                     without secretion",
+                    "bile: {} iterations{}, residual {:.3e}, imbalance {:.3e} (tolerance \
+                     {:.3e}); secretion {:.6e} um^3/s, highest pressure {:.1} Pa, {:.3e} um^3 of \
+                     tissue without secretion",
                     b.iterations,
+                    way(b.well_links),
                     b.residual,
                     b.imbalance,
                     b.imbalance_tolerance,
@@ -358,11 +365,7 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     Some(bound) => format!("diffusion bound {bound:.3e} s"),
                     None => "nothing diffuses".to_string(),
                 };
-                let links = match t.well_links {
-                    Some(contracts::VoxelWellLinks::Stored) => " (well links stored)",
-                    Some(contracts::VoxelWellLinks::Walked) => " (well links walked)",
-                    None => "",
-                };
+                let links = way(t.well_links);
                 println!(
                     "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}{links}, \
                      Courant number {:.3e}, balance residual {:.3e}",

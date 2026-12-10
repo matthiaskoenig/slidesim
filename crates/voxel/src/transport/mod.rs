@@ -71,7 +71,7 @@ use crate::partition::Partition;
 use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
-pub use device_plan::{DeviceFlows, FlowsView, Upwind};
+pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
 pub use order::{OrderTimes, SweepOrder};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
@@ -796,7 +796,7 @@ impl Transport {
         }
     }
 
-    /// How the sweep on a CUDA device holds the well links ([`DeviceFlows::stores_well_links`]);
+    /// The way the sweep on a CUDA device comes by the well links ([`DeviceFlows::well_links`]);
     /// `None` on the CPU and without wells.
     pub fn well_links(&self) -> Option<contracts::VoxelWellLinks> {
         match &self.backend {

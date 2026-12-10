@@ -2,14 +2,15 @@
 //! ([`super::cpu`]), its tissue vectors on the device.
 //!
 //! The conjugate gradient runs to the double precision tolerance: its vectors over the tissue are
-//! on the device, a value per voxel of the grid, as are the operator's faces; its vectors over
-//! the trees' nodes are on the host, as is the exact tree solve. Each operator application and
-//! each preconditioner application moves only a value per well between them: the voxels' well
-//! links are built once on the device from the balls, in compressed rows where they fit
-//! ([`WellCsr`]), else found from the balls at each use (`kernels/wells.cu`); the flows into a
-//! voxel from its wells' nodes and each well's sum over its voxels have the CPU's bits. The
-//! imbalance's check sums the magnitudes of the tissue's rows and of the wells' couplings on the
-//! device in the CPU's order and downloads the two sums.
+//! on the device, a value per voxel of the grid, as are the operator's faces; its vectors over the
+//! trees' nodes are on the host, as is the exact tree solve. Each operator application and each
+//! preconditioner application moves only a value per well between them: the voxels' well links are
+//! built once on the device from the balls in their compact table where the solve with it leaves a
+//! tenth of the card free ([`CompactLinks`], `fitting_wells`), else found walking the bins of the
+//! balls at each use (`kernels/wells.cu`); the flows into a voxel from its wells' nodes and each
+//! well's sum over its voxels have the CPU's bits. The imbalance's check sums the magnitudes of the
+//! tissue's rows and of the wells' couplings on the device in the CPU's order and downloads the two
+//! sums.
 //!
 //! The finest level of the operator ([`FineArg`]) holds the faces' conductances in double, the
 //! problem's, and recomputes each voxel's diagonal where a kernel reads it, from its faces, its
@@ -34,7 +35,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::Precision;
+use contracts::{Precision, VoxelWellLinks};
 use cudarc::driver::{CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, result};
 use rayon::prelude::*;
 
@@ -47,11 +48,13 @@ use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, FaceTerms, PerfusionSolution, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
 use crate::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, Buffer, Released, device_perfusion_bytes, indexed, keeps_diagonal,
-    keeps_links, perfusion_beads, solve_bytes_with, solve_part,
+    Buffer, Released, device_perfusion_bytes, keeps_diagonal, perfusion_beads, solve_bytes_with,
+    solve_part, well_links_way,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
-use crate::cuda::wells::{DeviceWells, WellCsr, WellLinks, WellsArg, wells_source};
+use crate::cuda::wells::{
+    CompactLinks, DeviceWells, WellLinks, WellsArg, check_table, table_holds, wells_source,
+};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
     linear,
@@ -209,7 +212,7 @@ impl Kernels {
 /// The finest level of the operator as the kernels take it (`wells.cu`'s `Fine`): the device
 /// addresses of the conductances of the voxels' faces towards `+x`, `+y` and `+z` in double (the
 /// problem's), of the voxels' bead tags (0 without beads), of their tissue fractions (0 without
-/// wells), of their well links' compressed rows (0 where the links are found from the balls) and
+/// wells), of their well links' compact table (0 where the links are found walking the bins) and
 /// of the diagonal in `REAL` (0 where the solve does not keep it, [`keeps_diagonal`]), and the
 /// wells. Each voxel's diagonal is recomputed from them where it is not kept.
 #[repr(C)]
@@ -222,9 +225,9 @@ struct FineArg {
     /// The voxels' samples in the lumen, a byte per voxel ([`crate::Fractions::lumen_samples`]),
     /// of which the tissue fractions follow.
     tissue: u64,
-    /// Where each voxel's links start, and the end of the last ([`WellCsr::start`]).
+    /// Where each voxel's links start, and the end of the last ([`CompactLinks::start`]).
     start: u64,
-    /// The links' entries ([`WellCsr::index`]).
+    /// The entry of each link ([`CompactLinks::entry`]).
     entry: u64,
     /// The diagonal in `REAL`, which the multigrid reads.
     diagonal: u64,
@@ -327,16 +330,16 @@ const BALL_THREADS: u32 = 128;
 
 /// The wells on the device ([`DeviceWells`]) with the voxels' tissue fractions their links'
 /// conductances follow from, and a value per well to and from the host: the kernels read the
-/// voxels' links from their compressed rows where the solve keeps them, else find them from the
-/// balls; the balls' sums walk the balls.
+/// voxels' links from their compact table where the solve reads it, else find them walking the
+/// bins of the balls; the balls' sums walk the balls.
 struct Wells {
     /// The balls, their rows and bins.
     device: DeviceWells,
     /// The samples of each voxel in the lumen ([`crate::Fractions::lumen_samples`]), of which
     /// its tissue fraction follows.
     tissue: Buffer<u8>,
-    /// The links of each voxel, where the solve stores them ([`fitting_wells`]).
-    links: Option<WellCsr>,
+    /// The compact table of the voxels' links, where the solve keeps it ([`fitting_wells`]).
+    links: Option<CompactLinks>,
     /// A value per well from the host: its node's.
     node: Buffer<f64>,
     /// A value per well to the host: its sum.
@@ -355,8 +358,8 @@ struct Wells {
 
 impl Wells {
     /// The wells of `problem` on `device` with the kernels of the solve's `module`
-    /// ([`perfusion_module`]), the voxels' links in compressed rows with `links`; `None` where it
-    /// has none.
+    /// ([`perfusion_module`]), the voxels' links in their compact table with `links`; `None` where
+    /// it has none.
     fn new(
         problem: &PerfusionProblem,
         device: &CudaDevice,
@@ -369,7 +372,9 @@ impl Wells {
         let n = problem.wells.len();
         let tissue = Buffer::from_host(device, problem.fractions.lumen_samples())?;
         let links = match links {
-            true => Some(voxel_links(problem, device, module, &on_device, &tissue)?),
+            true => Some(compact_links_of(
+                problem, device, module, &on_device, &tissue,
+            )?),
             false => None,
         };
         Ok(Some(Wells {
@@ -447,26 +452,62 @@ impl Wells {
     }
 }
 
-/// The links of each voxel of `problem` with its wells (`wells` on `device`, the voxels' tissue
-/// fractions `tissue`) in compressed rows, built by the kernels of `module`: each voxel's count,
-/// their scan into the rows' starts, each voxel's links in the order of the wells.
+/// The compact table of the well links of the voxels of `problem` ([`CompactLinks`]) with its
+/// wells `wells` on `device` and the voxels' samples in the lumen `lumen`, built by the kernels of
+/// the perfusion's module in `precision` ([`perfusion_module`], which a solve has compiled
+/// already): each voxel's count, their 64-bit scan into the starts, each voxel's links' entries in
+/// the order of the wells.
 ///
-/// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
-fn voxel_links(
+/// Errors: [`VoxelError::Capacity`] for more wells than a table holds ([`check_table`]);
+/// [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn compact_links(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    wells: &DeviceWells,
+    lumen: &Buffer<u8>,
+) -> Result<CompactLinks, VoxelError> {
+    let module = perfusion_module(device, precision)?;
+    compact_links_of(problem, device, &module, wells, lumen)
+}
+
+/// The exclusive scan of the 64-bit `counts` on `device` with the scans of the perfusion's module
+/// in double ([`Scan::run_wide`]): each count's start, and the total after the last, for the
+/// tests ([`crate::testing::scan_wide`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn scan_wide(device: &CudaDevice, counts: &[u64]) -> Result<Vec<u64>, VoxelError> {
+    let module = perfusion_module(device, Precision::Double)?;
+    let mut values = counts.to_vec();
+    values.push(0);
+    let data = Buffer::from_host(device, &values)?;
+    Scan::of(&module)?.run_wide(device, address(&data, device), values.len() as u64)?;
+    (device.stream().memcpy_dtoh(&data.slice, &mut values))
+        .map_err(|e| cuda_error("the scanned counts", e))?;
+    device.synchronize()?;
+    Ok(values)
+}
+
+/// [`compact_links`] with the kernels of `module`.
+///
+/// Errors: [`VoxelError::Capacity`] for more wells than a table holds ([`check_table`]);
+/// [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
+fn compact_links_of(
     problem: &PerfusionProblem,
     device: &CudaDevice,
     module: &Module,
     wells: &DeviceWells,
-    tissue: &Buffer<u8>,
-) -> Result<WellCsr, VoxelError> {
+    lumen: &Buffer<u8>,
+) -> Result<CompactLinks, VoxelError> {
+    check_table(problem.wells.len() as u64)?;
     let dims = problem.grid.dims;
     let voxels = problem.grid.len();
     let [nx, ny, nz] = dims32(dims);
     let arg = wells.arg(device.stream());
-    let start = Buffer::<u32>::zeros(device, voxels + 1)?;
+    let start = Buffer::<u64>::zeros(device, voxels + 1)?;
     let (counts, fill) = (
-        module.function("link_counts")?,
-        module.function("link_fill")?,
+        module.function("compact_counts")?,
+        module.function("compact_fill")?,
     );
     let at = address(&start, device);
     launch!(
@@ -477,20 +518,21 @@ fn voxel_links(
         &ny,
         &nz,
         &arg,
-        &tissue.slice,
+        &lumen.slice,
         &at
     )?;
-    Scan::of(module)?.run(device, at, voxels as u64 + 1)?;
-    let mut total = [0u32];
+    Scan::of(module)?.run_wide(device, at, voxels as u64 + 1)?;
+    let mut total = [0u64];
     (device
         .stream()
         .memcpy_dtoh(&start.slice.slice(voxels..), &mut total))
     .map_err(|e| cuda_error("the count of the wells' links", e))?;
     device.synchronize()?;
-    let links = total[0] as usize;
+    let links = usize::try_from(total[0])
+        .map_err(|_| VoxelError::Cuda(format!("{} well links pass the host's words", total[0])))?;
     debug_assert_eq!(links as u64, problem.wells.sizes().links);
-    let index = Buffer::<u32>::zeros(device, links.max(1))?;
-    let e = address(&index, device);
+    let entry = Buffer::<u32>::zeros(device, links)?;
+    let e = address(&entry, device);
     launch!(
         device,
         fill,
@@ -499,39 +541,39 @@ fn voxel_links(
         &ny,
         &nz,
         &arg,
-        &tissue.slice,
+        &lumen.slice,
         &at,
         &e
     )?;
-    Ok(WellCsr { start, index })
+    Ok(CompactLinks { start, entry })
 }
 
-/// The share of a device's total memory that stays free after a solve that stores the voxels'
-/// well links ([`stores_links`]): a tenth.
-const LINKS_HEADROOM: u64 = 10;
-
-/// Whether a solve whose wells have the counts `with` stores the voxels' well links, `needed`
-/// bytes with them, on a device of `total` bytes of which `free` are free now (the CUDA context
-/// and every other process's memory taken): where it has links, they fit 32 bits ([`indexed`]),
-/// and at least a tenth of `total` stays free after the solve ([`LINKS_HEADROOM`]); else the
-/// links are found from the balls at each use, with the same bits. The headroom keeps the room
-/// the solve's estimate does not count (its modules, the driver's reservations at the first
-/// launches, other processes) for the balls' path, which needs less.
-fn stores_links(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
-    with.links > 0 && indexed(with) && needed.saturating_add(total / LINKS_HEADROOM) <= free
+/// Whether a solve whose wells have the counts `with` reads the voxels' well links from their
+/// compact table, `needed` bytes with it and `without` bytes walking the bins, on a device of
+/// `total` bytes of which `free` are free now (the CUDA context and every other process's memory
+/// taken), as a run's solve chooses ([`WellLinks::Fit`]): the run's rule ([`well_links_way`])
+/// where it has links and the table holds its wells ([`crate::cuda::wells::LINK_WELLS_MAX`]);
+/// else the links are found walking the bins of the balls at each use, with the same bits.
+pub(crate) fn takes_table(
+    with: &WellSizes,
+    needed: u64,
+    without: u64,
+    free: u64,
+    total: u64,
+) -> bool {
+    let can_table = with.links > 0 && table_holds(with.wells);
+    well_links_way(can_table, needed, without, free, total) == VoxelWellLinks::Table
 }
 
-/// Whether the solve of `problem` with the beads `beads` in `precision` on `device` stores the
-/// voxels' well links ([`WellCsr`], [`crate::WellSizes::links`]) the way `links` says, else the
-/// links are found from the balls at each use; the solve without them checked to fit first.
+/// Whether the solve of `problem` with the beads `beads` in `precision` on `device` reads the
+/// voxels' well links from their compact table ([`CompactLinks`], [`crate::WellSizes::links`]),
+/// else finds them walking the balls' bins at each use, the way `links` says: by
+/// [`WellLinks::Fit`] as [`takes_table`] says; the solve without the table checked to fit first.
 ///
-/// Errors: [`VoxelError::Memory`] where the solve does not fit even without the links, or with
-/// them where `links` is [`WellLinks::Stored`]; [`VoxelError::Cuda`] where the driver cannot
-/// tell the free memory.
-///
-/// # Panics
-///
-/// Where `links` is [`WellLinks::Stored`] and the links pass 32 bits ([`indexed`]).
+/// Errors: [`VoxelError::Memory`] where the solve does not fit even without the table, or with it
+/// where `links` is [`WellLinks::Table`]; [`VoxelError::Capacity`] where `links` is
+/// [`WellLinks::Table`] and the table does not hold the wells ([`check_table`]);
+/// [`VoxelError::Cuda`] where the driver cannot tell the free memory.
 fn fitting_wells(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -540,36 +582,31 @@ fn fitting_wells(
     links: WellLinks,
 ) -> Result<bool, VoxelError> {
     let with = problem.wells.sizes();
-    device.ensure_fits(
-        &solve_part(problem.phase),
-        solve_bytes_with(problem, beads, false, precision),
-    )?;
-    if links == WellLinks::FromBalls || with.links == 0 {
+    let without = solve_bytes_with(problem, beads, false, precision);
+    device.ensure_fits(&solve_part(problem.phase), without)?;
+    if links == WellLinks::Bins || with.links == 0 {
         return Ok(false);
     }
     let needed = solve_bytes_with(problem, beads, true, precision);
-    if links == WellLinks::Stored {
-        assert!(indexed(&with), "the links pass 32 bits: {with:?}");
+    if links == WellLinks::Table {
+        check_table(with.wells)?;
         device.ensure_fits(&solve_part(problem.phase), needed)?;
         return Ok(true);
     }
     let (free, total) = (device.free_memory()?, device.total_memory());
-    let source = problem.volume_source.is_some();
-    let kept = keeps_links(problem.grid.dims, &with, beads, source, precision);
-    let stored = kept && stores_links(&with, needed, free, total);
-    let way = if stored {
-        "stored"
+    let table = takes_table(&with, needed, without, free, total);
+    let way = if table {
+        "read from their compact table"
     } else {
-        "found from the balls at each use"
+        "found walking the bins of the balls"
     };
     log::info!(
         "perfusion on the GPU: the wells' {} links {way}: the solve takes {needed} bytes with \
-         them ({:.1} per voxel, at most {BYTES_PER_VOXEL_MAX} in single) of the {free} bytes \
-         free, the card {total}",
+         the table ({:.1} per voxel) of the {free} bytes free, the card {total}",
         with.links,
         needed as f64 / problem.grid.len().max(1) as f64,
     );
-    Ok(stored)
+    Ok(table)
 }
 
 /// The device address of `buffer`'s values.
@@ -802,8 +839,7 @@ pub(crate) fn solve(
     precision: Precision,
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
-    let (solution, kept, _) =
-        solve_timed(problem, device, precision, tolerances, WellLinks::WhereKept)?;
+    let (solution, kept, _) = solve_timed(problem, device, precision, tolerances, WellLinks::Fit)?;
     drop(kept);
     device.synchronize()?;
     Ok(solution)
@@ -846,8 +882,12 @@ pub(crate) fn solve_timed(
     // the device at the next synchronization: now, so the memory is free again once the solve
     // returns, but for the buffers kept.
     let freed = device.synchronize();
-    let (solution, kept) = solved?;
+    let (mut solution, kept) = solved?;
     freed?;
+    solution.well_links = (problem.wells.sizes().links > 0).then_some(match links {
+        true => VoxelWellLinks::Table,
+        false => VoxelWellLinks::Bins,
+    });
     let all = start.elapsed().as_secs_f64();
     times.finish = all - times.setup - times.iterations;
     log::debug!("perfusion on the GPU in {precision:?}: {all:.3} s in all");
@@ -866,13 +906,7 @@ pub(crate) fn check_at(
     let slab = one_card_slab(problem.grid.dims)?;
     let faces = BeadFaces::new(problem);
     let beads = perfusion_beads(problem);
-    let links = fitting_wells(
-        problem,
-        device,
-        beads,
-        Precision::Double,
-        WellLinks::WhereKept,
-    )?;
+    let links = fitting_wells(problem, device, beads, Precision::Double, WellLinks::Fit)?;
     check_launch_dims(problem.grid.dims)?;
     let checked = Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|mut gpu| {
         upload(device, &x.t, &mut gpu.x)?;
@@ -1013,7 +1047,8 @@ impl DevicePerfusion {
 
 /// The steady perfusion of `problem` on `device` in `precision` ([`solve`]) with its voxels'
 /// pressures on the device, which it computed there, and the problem's face conductances the
-/// solve's operator held ([`DevicePerfusion`]), its other buffers freed.
+/// solve's operator held ([`DevicePerfusion`]), its other buffers freed; the voxels' well links
+/// come by as `links` says ([`fitting_wells`]), with the same bits each way.
 ///
 /// Errors: those of [`solve`] and of [`DevicePerfusion::upload`].
 pub(crate) fn solve_on_device(
@@ -1021,9 +1056,9 @@ pub(crate) fn solve_on_device(
     device: &CudaDevice,
     precision: Precision,
     tolerances: &Tolerances,
+    links: WellLinks,
 ) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
-    let (solution, kept, _) =
-        solve_timed(problem, device, precision, tolerances, WellLinks::WhereKept)?;
+    let (solution, kept, _) = solve_timed(problem, device, precision, tolerances, links)?;
     let on_device =
         DevicePerfusion::of(problem, &solution, kept, device)?.with_precision(precision);
     Ok((solution, on_device))
@@ -1037,8 +1072,8 @@ fn upload(device: &CudaDevice, values: &[f64], buffer: &mut Buffer<f64>) -> Resu
 
 impl<'a, R: Real> Gpu<'a, R> {
     /// The system of `problem` on `device`, whose card holds the grid as its slab `slab`
-    /// ([`one_card_slab`]), the voxels' well links stored with `links`: the levels built, the
-    /// vectors at 0.
+    /// ([`one_card_slab`]), the voxels' well links in their compact table with `links`: the
+    /// levels built, the vectors at 0.
     fn new(
         problem: &'a PerfusionProblem,
         device: &'a CudaDevice,
@@ -1109,9 +1144,9 @@ impl<'a, R: Real> Gpu<'a, R> {
         };
         if let Some(w) = &wells {
             fine.tissue = address(&w.tissue, device);
-            if let Some(csr) = &w.links {
-                fine.start = address(&csr.start, device);
-                fine.entry = address(&csr.index, device);
+            if let Some(links) = &w.links {
+                fine.start = address(&links.start, device);
+                fine.entry = address(&links.entry, device);
             }
             fine.wells = w.device.arg(device.stream());
         }
@@ -2036,8 +2071,11 @@ pub(crate) fn ball_parts(
 
 #[cfg(test)]
 mod tests {
-    use super::{WellSizes, stores_links};
-    use crate::cuda::wells::INSIDE_BITS;
+    use contracts::{Precision, VoxelWellLinks};
+
+    use super::{WellSizes, takes_table};
+    use crate::cuda::memory::{PhaseNeed, ensure_run_fits, run_need, well_links_way};
+    use crate::transport::PlanSizes;
 
     /// Wells of `wells` balls and `links` links.
     fn sizes(wells: u64, links: u64) -> WellSizes {
@@ -2048,48 +2086,133 @@ mod tests {
         }
     }
 
+    /// The bytes of a solve walking the bins: below the table's, whose bytes only add.
+    const WITHOUT: u64 = 10;
+
     #[test]
-    fn the_links_are_stored_only_with_a_tenth_of_the_card_free_after() {
+    fn the_table_is_taken_only_with_a_tenth_of_the_card_free_after() {
         // A card of 1000 bytes, 900 free: a solve of 800 leaves exactly a tenth.
         let (total, free) = (1000, 900);
         let with = sizes(3, 50);
-        assert!(stores_links(&with, 800, free, total));
+        assert!(takes_table(&with, 800, WITHOUT, free, total));
         assert!(
-            !stores_links(&with, 801, free, total),
+            !takes_table(&with, 801, WITHOUT, free, total),
             "a byte into the headroom"
         );
         assert!(
-            !stores_links(&with, 900, free, total),
+            !takes_table(&with, 900, WITHOUT, free, total),
             "fits, but no headroom"
         );
-        assert!(!stores_links(&with, 2000, free, total), "does not fit");
-        // Set 1000 trees at 100 um on an RTX 4090, measured: the card's total and the memory
-        // free at solve time (its context taken) from the run's log on hu-gpu, "the wells'
-        // 672773679 links found from the balls at each use: the solve takes 22940745728 bytes
-        // with them of the 24836308992 bytes free, the card 25250627584". In single the links
-        // leave 1.9e9 bytes, 7.5 % of the card; without them the solve's 1.94e10 bytes leave more
-        // than a tenth.
+        assert!(
+            !takes_table(&with, 2000, WITHOUT, free, total),
+            "does not fit"
+        );
+        // Set 1000 trees at 100 um on an RTX 4090: the card's total and the memory free at solve
+        // time (its context taken) from a run's log on hu-gpu, 24836308992 bytes free of
+        // 25250627584. In single the solve takes 61.8 bytes per voxel without the table and 20.7
+        // more with it (6.7e8 links on 2e8 voxels): 1.65e10 bytes leave a third of the card.
         let (card, free) = (25_250_627_584, 24_836_308_992);
         let set_1000 = sizes(3003, 672_773_679);
-        assert!(!stores_links(&set_1000, 22_940_745_728, free, card));
-        assert!(stores_links(&set_1000, 19_440_599_040, free, card));
+        let without = 12_360_000_000;
+        assert!(takes_table(&set_1000, 16_500_000_000, without, free, card));
+        assert!(!takes_table(&set_1000, 22_940_745_728, without, free, card));
     }
 
     #[test]
-    fn the_links_are_not_stored_where_there_are_none_or_they_pass_32_bits() {
+    fn the_table_is_not_taken_where_there_are_no_links_or_its_wells_pass_24_bits() {
         let (total, free) = (1000, 1000);
-        assert!(!stores_links(&sizes(3, 0), 10, free, total), "no links");
-        let most = 1u64 << (32 - INSIDE_BITS);
-        assert!(stores_links(&sizes(most - 1, 50), 10, free, total));
         assert!(
-            !stores_links(&sizes(most, 50), 10, free, total),
+            !takes_table(&sizes(3, 0), 10, WITHOUT, free, total),
+            "no links"
+        );
+        let most = 1u64 << 24;
+        assert!(takes_table(&sizes(most - 1, 50), 10, WITHOUT, free, total));
+        assert!(
+            !takes_table(&sizes(most, 50), 10, WITHOUT, free, total),
             "a well past 24 bits"
         );
-        let offsets = u64::from(u32::MAX);
-        assert!(stores_links(&sizes(3, offsets), 10, free, total));
-        assert!(
-            !stores_links(&sizes(3, offsets + 1), 10, free, total),
-            "an offset past 32 bits"
-        );
+        // The compact table's starts are 64-bit: links past 32 bits are read from it.
+        let past = u64::from(u32::MAX) + 1;
+        assert!(takes_table(&sizes(3, past), 10, WITHOUT, free, total));
+    }
+
+    /// The sizes of a plan of set 10000 trees at 100 um (`tests/device_plan.rs`), its wells'
+    /// counts `wells`.
+    fn plan(wells: WellSizes) -> PlanSizes {
+        PlanSizes {
+            voxels: 200_000_000,
+            dims: [1000, 1000, 200],
+            cells: 180_000_000,
+            nodes: 300_000,
+            faces: 540_000_000,
+            edges: 300_000,
+            well_links: wells.links,
+            wells,
+            boundary_faces: 3,
+            boundaries: 3,
+            source: true,
+            beads: false,
+        }
+    }
+
+    #[test]
+    fn the_run_and_the_solve_choose_the_well_links_by_one_rule() {
+        // The run's early check (`ensure_run_fits`) and the perfusion's solve (`takes_table`)
+        // both go through `well_links_way`: for the same needs with and without the table, on
+        // every card from one that holds only the bins to one with room to spare, they choose
+        // the same way. The plans: set 10000's (the table adds 4 bytes a link), and one of few
+        // links but many entries in the bins, whose table takes less than the bins.
+        let set_10000 = WellSizes {
+            wells: 130_000,
+            rows: 1_000_000_000,
+            segments: 5_000_000_000,
+            samples: 2_000_000_000,
+            bins: 25_000_000,
+            binned: 5_000_000_000,
+            links: 6_700_000_000,
+        };
+        let few_links = WellSizes {
+            links: 1_000,
+            binned: 20_000_000_000,
+            ..set_10000
+        };
+        let fields = ["ged"];
+        for wells in [set_10000, few_links] {
+            let blood = PhaseNeed {
+                sizes: plan(wells),
+                solve: 1 << 30,
+                fields: &fields,
+            };
+            let need = |table| run_need(&blood, None, None, None, Precision::Single, table).1;
+            let (with, without) = (need(true), need(false));
+            let least = with.min(without);
+            let (mut tables, mut bins) = (0, 0);
+            for step in 0..=60u64 {
+                let total = least + step * (least / 20);
+                let free = total;
+                let run = ensure_run_fits(&blood, None, None, None, Precision::Single, free, total)
+                    .unwrap();
+                let rule = well_links_way(true, with, without, free, total);
+                assert_eq!(run, rule, "{wells:?}: the run on {total} bytes");
+                let solve = takes_table(&wells, with, without, free, total);
+                assert_eq!(
+                    solve,
+                    rule == VoxelWellLinks::Table,
+                    "{wells:?}: the solve on {total} bytes"
+                );
+                match rule {
+                    VoxelWellLinks::Table => tables += 1,
+                    VoxelWellLinks::Bins => bins += 1,
+                }
+            }
+            if with <= without {
+                assert_eq!(
+                    bins, 0,
+                    "{wells:?}: a table of no more bytes is always taken"
+                );
+            } else {
+                assert!(tables > 0 && bins > 0, "{wells:?}: both ways met");
+            }
+        }
     }
 }
