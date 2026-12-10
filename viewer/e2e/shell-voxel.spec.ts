@@ -625,9 +625,12 @@ test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ p
 })
 
 test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
-  // two volumes in an atlas of 8 MiB: playback's plan draws a level coarser than at rest
+  // two volumes in an atlas of 16 MiB (10 bricks at rest): playback's plan draws a level coarser
+  // than at rest, as the next time at rest's 8 bricks have no room beside the time shown, its 2
+  // a level coarser do (where not even those had, the time shown would give way at once: the
+  // test below)
   await page.goto(
-    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=8` +
+    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=16` +
       '&time=0&view=3d&mode=volume&vars=ged,cells.ged',
   )
   await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
@@ -644,6 +647,44 @@ test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
   // from the first step on, at the plan's level
   await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
   expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBeGreaterThan(0)
+})
+
+test('a_time_shown_that_fills_the_atlas_gives_way_to_playback', async ({ page }) => {
+  // four z slices of long.zarr at its finest level want 20 bricks, more than an atlas of 20 MiB
+  // keeps (the time shown in part, the next time cut): on play the time shown is drawn at
+  // playback's level, so the next time loads whole and the first steps wait for it
+  await page.goto(
+    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=20` +
+      '&time=0&vars=ged,cells.ged,ged_bile,mri',
+  )
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await expect(page.locator(CANVAS)).toHaveCount(4)
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.loading ?? 1), {
+      timeout: 30_000,
+    })
+    .toBe(0)
+  await play(page).click()
+  // each time stepped to: its bricks there at playback's level in the frame it is seen in
+  const early = await page.evaluate(async () => {
+    const v = window.voxelEngine
+    if (!v) throw new Error('no engine')
+    const seen: number[] = []
+    const out: number[] = []
+    let last = v.time()
+    const end = performance.now() + 20_000
+    while (seen.length < 3 && performance.now() < end) {
+      await new Promise((done) => requestAnimationFrame(done))
+      const t = v.time()
+      if (t === last) continue
+      last = t
+      seen.push(t)
+      if (!v.readyAt(t)) out.push(t)
+    }
+    if (seen.length < 3) throw new Error(`${String(seen.length)} steps in 20 s`)
+    return out
+  })
+  expect(early).toEqual([])
 })
 
 test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {

@@ -93,6 +93,8 @@ export interface VoxelEngineHook {
   /** Turns the orbit of the 3D view by `degrees` about the vertical. */
   turn(degrees: number): void
   setTime(t: number): void
+  /** The time shown, its index. */
+  time(): number
   residentImages(): string[]
   /** Every panel's image has a brick of time `t` on the GPU. */
   shownAt(t: number): boolean
@@ -175,6 +177,8 @@ export function useVoxelShell(
   let fits = true
   /** The time last stepped to is held in the atlas only in part. */
   let partial = false
+  /** Playback started and has made no plan with the engine yet. */
+  let starting = false
   /** The levels coarser than at rest of time `time`: drawn, or loaded ahead while playing. */
   function levelAt(time: number): number {
     if (!shared.playing.value) return 0
@@ -237,6 +241,7 @@ export function useVoxelShell(
       ahead = []
       fits = true
       partial = false
+      starting = true
     },
     plan(next, speed) {
       const e = engine.value
@@ -256,6 +261,12 @@ export function useVoxelShell(
       coarser = p.coarser
       fits = p.fits
       ahead = next.slice(0, p.ahead)
+      // the time shown stays as drawn at rest until the first step, unless it leaves the next
+      // times no room (four slices of a time written at the finest level fill an atlas of 256
+      // MiB): then it is drawn at the plan's level from the start, its finer bricks giving way,
+      // so that the first step waits for the next time whole instead of showing it in part
+      if (starting && !p.fits) shownCoarser.value = Math.max(shownCoarser.value, p.coarser)
+      starting = false
       // a time queued keeps its level unless the plan's is coarser (its bricks are a part of those)
       const kept = new Set(ahead)
       for (const n of [...queued.keys()]) if (!kept.has(n)) queued.delete(n)
@@ -327,6 +338,7 @@ export function useVoxelShell(
     setTime(t) {
       shared.t.value = t
     },
+    time: () => shared.t.value,
     residentImages: () => engine.value?.residentImages() ?? [],
     shownAt: (t) =>
       options
