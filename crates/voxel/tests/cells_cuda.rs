@@ -20,8 +20,9 @@ use std::sync::Arc;
 use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
 use common::cells::{
     BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, decaying_model, engine_states,
-    fields, gadoxetate, inner, size, spt_cells, spt_fields, still_bile, still_field, tissue_box,
-    tissue_box_at, tissue_fractions, two_links,
+    fields, gadoxetate, independent_laws_model, inner, size, spt_cells, spt_fields, still_bile,
+    still_field, tissue_box, tissue_box_at, tissue_fractions, two_bile_fields, two_biles_model,
+    two_links,
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::{fields_on_cuda, on_cuda};
@@ -1523,4 +1524,220 @@ fn a_single_precision_run_with_a_link_in_no_law_balances_with_what_the_cells_gav
     eprintln!("the worst balance with what the cells gave {worst:.3e}; they gave {gave:.6e}");
     assert!(gave < 0.0, "the cells took nothing");
     assert!(worst <= 1e-12, "{worst:e}");
+}
+
+/// The fixed-point exponent of each of `transports` (single precision).
+fn exponents(transports: &[&mut Transport]) -> Vec<i32> {
+    (transports.iter())
+        .map(|t| voxel::testing::fixed_amounts(t).unwrap().unwrap().0)
+        .collect()
+}
+
+#[test]
+fn the_cells_refuse_fields_of_the_blood_on_two_flows_and_change_nothing() {
+    // The SPT model's S and P on the closed box in single precision, each transport on flows of
+    // its own (two builds, where a run builds one per phase): the kernel reads the fields of the
+    // blood at the cells' own slots, so the cells are refused naming P, before anything is
+    // allocated and before P's fixed point takes the scale of S's 5 mM.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let model = Arc::new(spt_model());
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let options = VoxelOptions::default();
+    let single = Precision::Single;
+    let still = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..still_field(initial)
+    };
+    let on = |field: &FieldSpec| on_cuda(&problem, &flow, field, &options, BOX_SPLIT, &dev, single);
+    let (mut s, mut p) = (on(&still("S", 5.0)), on(&still("P", 0.0)));
+    let mut transports = [&mut s, &mut p];
+    let (before, bytes) = (exponents(&transports), dev.live_bytes());
+    let error = Cells::new(model, &mut transports, 0.0, 1, single).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the cells link the fields of the blood on one flows, got the field 'P' on other flows"
+    );
+    assert_eq!(dev.live_bytes(), bytes, "the cells allocated");
+    assert_eq!(exponents(&transports), before, "a transport changed");
+}
+
+#[test]
+fn the_cells_refuse_fields_of_the_bile_on_two_flows_and_change_nothing() {
+    // A model of two links of the bile (B1, fed by the blood's S, and B2, which decays) on the
+    // closed box in single precision, the two fields of the bile each on bile flows of their own:
+    // the cells read the bile through one map of slots, so they are refused naming B2, before
+    // anything is allocated and before the fed fields' fixed points take their scale.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let model = Arc::new(two_biles_model("cells_cuda"));
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let bile_problem = bile_of(&problem);
+    let options = VoxelOptions::default();
+    let single = Precision::Single;
+    let mut blood = on_cuda(
+        &problem,
+        &flow,
+        &still_field(0.5),
+        &options,
+        BOX_SPLIT,
+        &dev,
+        single,
+    );
+    let [b1, b2] = two_bile_fields(0.0);
+    let on_bile = |field: &FieldSpec| {
+        on_cuda(
+            &bile_problem,
+            &flow,
+            field,
+            &options,
+            BOX_SPLIT,
+            &dev,
+            single,
+        )
+    };
+    let (mut b1, mut b2) = (on_bile(&b1), on_bile(&b2));
+    let mut transports = [&mut blood, &mut b1, &mut b2];
+    let (before, bytes) = (exponents(&transports), dev.live_bytes());
+    let error = Cells::new(model, &mut transports, BILE, 1, single).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the cells link the fields of the bile on one flows, got the field 'B2' on other flows"
+    );
+    assert_eq!(dev.live_bytes(), bytes, "the cells allocated");
+    assert_eq!(exponents(&transports), before, "a transport changed");
+}
+
+#[test]
+fn the_cells_refuse_a_field_on_other_flows_than_its_own() {
+    // The SPT model's S of one transport taken on the flows of P's transport (each built on its
+    // own flows), which `Cells::new` never does but the device's cells check: the field's arrays
+    // are not those of the flows' slots, so the cells are refused naming S, before anything is
+    // allocated.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let model = Arc::new(spt_model());
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let options = VoxelOptions::default();
+    let still = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..still_field(initial)
+    };
+    let double = Precision::Double;
+    let on = |field: &FieldSpec| on_cuda(&problem, &flow, field, &options, BOX_SPLIT, &dev, double);
+    let (s, p) = (on(&still("S", 5.0)), on(&still("P", 0.0)));
+    let bytes = dev.live_bytes();
+    let error = voxel::testing::device_cells_of(model, &[(&s, &p), (&p, &p)], 0.0).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the cells link the field of a transport on its own flows, got the field 'S' of other flows"
+    );
+    assert_eq!(dev.live_bytes(), bytes, "the cells allocated");
+}
+
+/// The bits of a run of the cells of the two independent laws ([`independent_laws_model`]) on
+/// `dev` in single precision over [`END_S`] in split steps of [`SPLIT`] s, the fields `S` and `Q`
+/// held at 0.5 and 1 mM at the inflow tags of set 10 beads at 1000 um: both fields, the stored
+/// states, the amounts and the counts after every ten split steps. Asserts each field's
+/// fixed-point balance 0 after every split step.
+fn two_laws_bits(dev: &CudaDevice, perfused: &Perfused, case: &Case) -> Vec<u64> {
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..independent_laws_model("cells_cuda", &["S", "Q"])
+    });
+    let held = |id: &str, inflow: f64| FieldSpec {
+        id: id.into(),
+        ..common::transport::field(0.0, true, &case.inflow_tags(), inflow)
+    };
+    let fields = [held("S", 0.5), held("Q", 1.0)];
+    let single = Precision::Single;
+    let mut transports = perfused.gpus_of(&fields, dev, single);
+    let mut cells = Cells::new(model, &mut each(&mut transports), 0.0, THREADS, single).unwrap();
+    let mut bits = Vec::new();
+    for s in 0..(END_S / SPLIT) as usize {
+        split_step_of(
+            &mut each(&mut transports),
+            &mut cells,
+            SPLIT * s as f64,
+            SPLIT,
+        )
+        .unwrap();
+        for (id, transport) in ["S", "Q"].iter().zip(&transports) {
+            assert_eq!(
+                transport.fixed_balance().unwrap(),
+                Some(0),
+                "{id} after {s}"
+            );
+        }
+        if (s + 1) % 10 == 0 {
+            for transport in &transports {
+                bits.extend(transport.state().unwrap().iter().map(|u| u.to_bits()));
+            }
+            for values in cells.stored().unwrap() {
+                bits.extend(values.iter().map(|y| y.to_bits()));
+            }
+            let amounts = cells.amounts().unwrap();
+            assert_eq!(amounts.coupled.len(), 2, "two closing links");
+            bits.extend(amounts.states.iter().map(|x| x.to_bits()));
+            bits.extend(amounts.coupled.iter().map(|x| x.to_bits()));
+            let stats = cells.stats();
+            bits.extend([stats.split_steps, stats.accepted, stats.rejected]);
+            bits.push(stats.projection.to_bits());
+        }
+    }
+    let coupled = cells.amounts().unwrap().coupled;
+    eprintln!(
+        "the cells hold {:.6e} of S and {:.6e} of Q",
+        coupled[0], coupled[1]
+    );
+    assert!(coupled.iter().all(|&c| c > 0.0), "{coupled:?}");
+    bits
+}
+
+#[test]
+fn a_single_precision_run_of_two_closing_laws_balances_exactly_and_repeats_its_bits() {
+    // Two independent laws, S + Sc and Q + Qc, each closed by its own field of the blood, on set
+    // 10 beads at 1000 um in single precision: each closing field's fixed-point balance is 0
+    // after every split step, and two runs give the same bits (the fields, the states, the
+    // amounts and the counts).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let case = spt_case();
+    let perfused = Perfused::on(&dev, &case);
+    let first = two_laws_bits(&dev, &perfused, &case);
+    let second = two_laws_bits(&dev, &perfused, &case);
+    eprintln!("{} values compared", first.len());
+    assert!(first == second, "two runs differ");
+}
+
+#[test]
+fn the_cells_kernels_take_no_local_memory_whatever_their_links() {
+    // The kernels of the cells with 1, 2 and 3 links (the gadoxetate model, the SPT model, three
+    // independent laws) in either precision take no local memory, which the driver would reserve
+    // for every thread the device holds at once and which slows the split step: the coupling
+    // indexes what it keeps per state and per link at compile-time indices alone (`cell_for`).
+    // An index known only at run time put 56 bytes per thread of the gadoxetate model's in single
+    // into local memory, and its split steps of set 10 at 100 um took 14 % longer.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let models = [
+        ("gadoxetate, 1 link", gadoxetate().0),
+        ("SPT, 2 links", spt_model()),
+        (
+            "three laws, 3 links",
+            independent_laws_model("cells_cuda", &["S", "Q", "R"]),
+        ),
+    ];
+    for (name, model) in &models {
+        for precision in [Precision::Single, Precision::Double] {
+            let local = voxel::cells::kernels_local_bytes(model, &dev, precision).unwrap();
+            eprintln!("{name} in {precision:?}: local bytes per thread {local:?}");
+            for (kernel, bytes) in &local {
+                assert_eq!(*bytes, 0, "{name} in {precision:?}: {kernel}");
+            }
+        }
+    }
 }

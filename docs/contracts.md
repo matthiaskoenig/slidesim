@@ -486,11 +486,10 @@ linked species of the model sits in the compartment of its field's phase, `cells
 or `cells.volumes.bile`, which the run checks as it loads the model; each conservation law of the
 model is closed by one of its links, its first of the blood phase, else its first
 ([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device
-alike. The voxel
-engine integrates the cells by Rodas3 and writes their totals (their amounts per species and each
-closing field's amount in them, the `totals` of [result/3](#result3)) and its species states per
-voxel at every output time (the
-images `cells.<state>`); the model's other outputs do not come. So `cells.solver` where it is
+alike. The voxel engine integrates the cells by Rodas3 and writes their totals (their amounts per
+species and each closing field's amount in them, the `totals` of [result/3](#result3)) and its
+species states per voxel at every output time (the images `cells.<state>`); the model's other
+outputs do not come. So `cells.solver` where it is
 `engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
 elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
 

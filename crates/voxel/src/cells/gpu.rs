@@ -9,8 +9,9 @@
 //! compartments, the parameters, the relative tolerance; each double as the hexadecimal literal
 //! of its bits), then `kernels/reduce.cuh` and `kernels/cells.cu`. It is compiled through
 //! [`CudaDevice::module`] under the name `cells-<the first 16 hexadecimal digits of the SHA-256 of
-//! the program and its defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`
-//! and `-DCELL_MAX_STEPS=<CellModel::max_steps>`: one module per model, its links, its relative
+//! the program and its defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`,
+//! `-DCELL_MAX_STEPS=<CellModel::max_steps>` and `-default-device` (the coupling's loops over the
+//! model's `constexpr` tables are lambdas): one module per model, its links, its relative
 //! tolerance and its budget of step attempts, the same model once per device. What depends on
 //! the run, the shares of the tissue's phases, the voxel's volume and the integrator's absolute
 //! tolerance ([`CellModel::integration_atol`]), the kernels take as arguments, and the fields'
@@ -152,6 +153,19 @@ impl CellsReal for f64 {
 /// ([`crate::transport::Transport::device_blood`]).
 pub(crate) type DeviceField<'a> = (DeviceBlood, &'a FlowsIn);
 
+/// The cells' flows among the flows of `fields` (one per link of `model`): those of its first
+/// link of the blood phase.
+///
+/// # Panics
+///
+/// Where `fields` is not one per link of `model`.
+fn cells_flows<'a>(model: &CellModel, fields: &[DeviceField<'a>]) -> &'a FlowsIn {
+    assert_eq!(fields.len(), model.links.len(), "a field per link");
+    let (first, _) = (model.phase_links(Phase::Blood).next())
+        .expect("the model links a field of the blood phase");
+    fields[first].1
+}
+
 /// The cells of the transports of the linked fields on a CUDA device ([`super::Cells::Cuda`]), in
 /// the precision of their flows.
 #[derive(Debug)]
@@ -226,10 +240,7 @@ impl DeviceCells {
         fields: &[DeviceField<'_>],
         shares: PhaseShares,
     ) -> Result<DeviceCells, VoxelError> {
-        assert_eq!(fields.len(), model.links.len(), "a field per link");
-        let (first, _) = (model.phase_links(Phase::Blood).next())
-            .expect("the model links a field of the blood phase");
-        let inner: Box<dyn OnDevice> = match fields[first].1 {
+        let inner: Box<dyn OnDevice> = match cells_flows(&model, fields) {
             FlowsIn::Single(f) => {
                 Box::new(GpuCells::<f32>::new(model, Arc::clone(f), fields, shares)?)
             }
@@ -238,6 +249,23 @@ impl DeviceCells {
             }
         };
         Ok(DeviceCells { inner })
+    }
+
+    /// Runs the refusals of [`DeviceCells::new`] for `model` and `fields` (one per link, in their
+    /// order) without allocating: the fields' precisions, devices and flows, the cells' need of
+    /// the device's free memory and the build of their program (kept by the device). So the cells
+    /// are refused before anything changes the transports.
+    ///
+    /// Errors: those of [`DeviceCells::new`].
+    ///
+    /// # Panics
+    ///
+    /// Where `fields` is not one per link of `model`.
+    pub(crate) fn check(model: &CellModel, fields: &[DeviceField<'_>]) -> Result<(), VoxelError> {
+        match cells_flows(model, fields) {
+            FlowsIn::Single(f) => GpuCells::<f32>::check(model, f, fields),
+            FlowsIn::Double(f) => GpuCells::<f64>::check(model, f, fields),
+        }
     }
 
     /// Whether the fields `fields` (one per link, in their order) are those of the transports
@@ -489,15 +517,18 @@ impl<R: CellsReal> std::fmt::Debug for GpuCells<R> {
 }
 
 impl<R: CellsReal> GpuCells<R> {
-    /// [`DeviceCells::new`] on the cells' flows `flows` (those of the first link of the blood
-    /// phase) in the precision of `R`.
-    fn new(
-        model: Arc<CellModel>,
-        flows: Arc<Flows<R>>,
+    /// The linked fields `fields` on the cells' flows `flows` (those of the first link of the
+    /// blood phase) in the precision of `R`, and the other flows the cells map their slots to (the
+    /// bile's); nothing allocated ([`DeviceCells::check`]).
+    ///
+    /// Errors: those of [`DeviceCells::new`] for the fields.
+    #[allow(clippy::type_complexity)]
+    fn links_of(
+        model: &CellModel,
+        flows: &Arc<Flows<R>>,
         fields: &[DeviceField<'_>],
-        shares: PhaseShares,
-    ) -> Result<GpuCells<R>, VoxelError> {
-        let device = flows.device.clone();
+    ) -> Result<(Vec<LinkOnDevice<R>>, Vec<Arc<Flows<R>>>), VoxelError> {
+        let device = &flows.device;
         // Each link's flows: the cells' for the blood phase, one other flows for the bile.
         let mut others: Vec<Arc<Flows<R>>> = Vec::new();
         let mut links = Vec::with_capacity(fields.len());
@@ -514,10 +545,11 @@ impl<R: CellsReal> GpuCells<R> {
                 return Err(super::other_device());
             }
             let map = match link.phase {
-                Phase::Blood if Arc::ptr_eq(theirs, &flows) => None,
+                Phase::Blood if Arc::ptr_eq(theirs, flows) => None,
                 Phase::Blood => {
                     return Err(super::invalid(format!(
-                        "the cells link the fields of the blood on one flows, got the field                          '{}' on other flows",
+                        "the cells link the fields of the blood on one flows, got the field '{}' \
+                         on other flows",
                         link.field
                     )));
                 }
@@ -529,7 +561,8 @@ impl<R: CellsReal> GpuCells<R> {
                     Some(bile) if Arc::ptr_eq(theirs, bile) => Some(0),
                     Some(_) => {
                         return Err(super::invalid(format!(
-                            "the cells link the fields of the bile on one flows, got the field                              '{}' on other flows",
+                            "the cells link the fields of the bile on one flows, got the field \
+                             '{}' on other flows",
                             link.field
                         )));
                     }
@@ -537,7 +570,8 @@ impl<R: CellsReal> GpuCells<R> {
             };
             if !on_flows(field, theirs) {
                 return Err(super::invalid(format!(
-                    "the cells link the field of a transport on its own flows, got the field                      '{}' of other flows",
+                    "the cells link the field of a transport on its own flows, got the field '{}' \
+                     of other flows",
                     link.field
                 )));
             }
@@ -548,6 +582,34 @@ impl<R: CellsReal> GpuCells<R> {
                 map,
             });
         }
+        Ok((links, others))
+    }
+
+    /// [`DeviceCells::check`] on the cells' flows `flows` in the precision of `R`.
+    fn check(
+        model: &CellModel,
+        flows: &Arc<Flows<R>>,
+        fields: &[DeviceField<'_>],
+    ) -> Result<(), VoxelError> {
+        let device = &flows.device;
+        GpuCells::<R>::links_of(model, flows, fields)?;
+        device.ensure_fits(
+            &cells_part(model),
+            cells_bytes(&flows.sizes, model, R::PRECISION),
+        )?;
+        module(model, device, R::PRECISION).map(|_| ())
+    }
+
+    /// [`DeviceCells::new`] on the cells' flows `flows` (those of the first link of the blood
+    /// phase) in the precision of `R`.
+    fn new(
+        model: Arc<CellModel>,
+        flows: Arc<Flows<R>>,
+        fields: &[DeviceField<'_>],
+        shares: PhaseShares,
+    ) -> Result<GpuCells<R>, VoxelError> {
+        let device = flows.device.clone();
+        let (links, others) = GpuCells::<R>::links_of(&model, &flows, fields)?;
         let blood = &fields[(model.phase_links(Phase::Blood).next())
             .expect("the model links a field of the blood phase")
             .0]
@@ -903,6 +965,30 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     }
 }
 
+/// The bytes of local memory per thread of each kernel of the cells of `model` on `device` in
+/// `precision`, by its name: the driver reserves them for every thread the device holds at once.
+/// The program is built as the cells build it ([`CudaDevice::module`]).
+///
+/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite;
+/// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub fn kernels_local_bytes(
+    model: &CellModel,
+    device: &CudaDevice,
+    precision: contracts::Precision,
+) -> Result<Vec<(String, i32)>, VoxelError> {
+    let module = module(model, device, precision)?;
+    ["start", "couple", "amounts", "gave_sums", "state_level"]
+        .iter()
+        .map(|&name| {
+            let bytes = module.function(name)?.local_size_bytes();
+            let what = format!("the local memory of the kernel {name}");
+            bytes
+                .map(|b| (name.to_string(), b))
+                .map_err(|e| cuda_error(&what, e))
+        })
+        .collect()
+}
+
 /// The module of the kernels of the cells of `model` on `device` in `precision`: the model's
 /// program compiled ([`CudaDevice::module`]), or the module of the same program and defines found.
 ///
@@ -960,6 +1046,18 @@ fn other_blood() -> VoxelError {
     super::other_transport()
 }
 
+/// A compile-time array `name` of the type `ty` holding `values` (one 0 where there are none),
+/// which the coupling reads at compile-time indices alone (`cells.cu`'s `cell_for`), so the values
+/// it keeps per state and per link stay in registers.
+fn constexpr_array(ty: &str, name: &str, values: &[String]) -> String {
+    let values = if values.is_empty() {
+        "0".to_string()
+    } else {
+        values.join(", ")
+    };
+    format!("constexpr {ty} {name}[] = {{{values}}};\n")
+}
+
 /// The program of the cells of `model`, its name and its defines (see the module documentation).
 ///
 /// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite.
@@ -1002,9 +1100,9 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
             }
         })
         .collect();
-    let mut link_of = vec![-1i64; model.source.state_ids.len()];
-    for (l, link) in model.links.iter().enumerate() {
-        link_of[link.state] = l as i64;
+    let mut linked = vec![0i64; model.source.state_ids.len()];
+    for link in &model.links {
+        linked[link.state] = 1;
     }
     let compartment = |k: usize| match model.compartment[k] {
         CellCompartment::None => (0, 0.0),
@@ -1042,7 +1140,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         literal(LITRES_PER_UM3, "litres per um^3").map_err(VoxelError::Cells)?
     );
     let links = &model.links;
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LINK_STATE",
         &ints(&mut links.iter().map(|l| l.state as i64)),
@@ -1051,49 +1149,49 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         Phase::Blood => 0,
         Phase::Bile => 1,
     };
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LINK_PHASE",
         &ints(&mut links.iter().map(|l| phase(l.phase))),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LINK_CLOSES",
         &ints(&mut (0..links.len()).map(|l| i64::from(model.closes(l)))),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LINK_UNLAWED",
         &ints(&mut unlawed_of.into_iter()),
     );
-    constants += &array("int", "CELL_LINK_OF", &ints(&mut link_of.into_iter()));
-    constants += &array(
+    constants += &constexpr_array("int", "CELL_LINKED", &ints(&mut linked.into_iter()));
+    constants += &constexpr_array(
         "int",
         "CELL_LAW_CLOSING",
         &ints(&mut model.laws.iter().map(|l| index(l.closing))),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_STORED",
         &ints(&mut stored.iter().map(|&k| k as i64)),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_SPECIES",
         &ints(&mut model.species.iter().map(|&s| i64::from(s))),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LAW_START",
         &ints(&mut law_start.into_iter().map(|i| i as i64)),
     );
-    constants += &array(
+    constants += &constexpr_array(
         "int",
         "CELL_LAW_STATE",
         &ints(&mut terms.iter().map(|&(k, _)| k as i64)),
     );
     let w = doubles(&mut terms.iter().map(|&(_, w)| w), "a coefficient of a law")?;
-    constants += &array("double", "CELL_LAW_W", &w);
+    constants += &constexpr_array("double", "CELL_LAW_W", &w);
     let parameters = doubles(&mut model.parameters.iter().copied(), "a parameter")?;
     constants += &array("double", "CELL_PARAMETER", &parameters);
     let litres = doubles(
@@ -1143,6 +1241,9 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         format!("-DCELL_POINT={}", model.source.point_function),
         format!("-DCELL_N={}", model.source.state_ids.len()),
         format!("-DCELL_MAX_STEPS={}", model.max_steps),
+        // The coupling's loops over the model's tables are lambdas (`cells.cu`'s `cell_for`),
+        // which NVRTC compiles for the device where unannotated functions are the device's.
+        "-default-device".to_string(),
     ];
     let mut hash = Sha256::new();
     hash.update(program.as_bytes());

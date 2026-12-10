@@ -674,7 +674,7 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
 /// and has no amount in the cells of its own; the cells make P, which the blood carries.
 fn an_spt_run_balances(name: &str, end: f64, dt: f64, split: f64, curve: f64) {
     let dir = dir(name);
-    let study = spt_study(&dir, end, dt, split, curve, Precision::Double);
+    let study = spt_study(&dir, "beads", end, dt, split, curve, Precision::Double);
     let out = dir.join("run");
     let summary = run(
         &study,

@@ -249,7 +249,7 @@ balance without the term is off by 6e-2).
 On a CUDA device the cells read each linked field through a table of its arrays, 48 bytes per
 link: the fields of the blood phase share the cells' flows and so their order of the tissue
 voxels, those of the bile share the bile's flows, whose slot of each voxel the cells keep, 4 bytes
-per voxel for every field of the bile. A field linked in no law adds 8 bytes per voxel, what each
+per voxel once, for all fields of the bile. A field linked in no law adds 8 bytes per voxel, what each
 cell gave it in the split step, which the cells sum per fixed brick as the CPU does (in single
 precision the units the cell wrote back less those it read, over the fixed point's scale, so the
 field's balance in mM um^3 closes as its fixed point does). The cells on a CUDA device couple any
@@ -293,9 +293,9 @@ accepted Rodas3 steps of the voxels (2 % and 1.4 % rejected); the observation 6.
 store of the images of the cells' three species and the MRI 13.9 and 13.3 s more, mostly the
 store's writer finishing the last output time after the steps; the transport's own time is the
 same as without the cells. The model's four stored states and the step add 20.0 and 18.9 bytes
-per voxel to the steps' peak on the device (each stored state 4 bytes per voxel in `float`, each
-link of the bile phase 4 bytes for the bile's slots once, each link in no law 8 bytes; a link of
-the blood in a law adds nothing per voxel), and the observation's arrays 0.2 and 0.6 (with both
+per voxel to the steps' peak on the device (each stored state 4 bytes per voxel in `float`, the
+bile's slots 4 bytes per voxel once, for all fields of the bile, each link in no law 8 bytes; a
+link of the blood in a law adds nothing per voxel), and the observation's arrays 0.2 and 0.6 (with both
 20.2 and 19.5 against the gate's 30; 100.9 and 100.2 in all), which leaves at least 5.0 GB of the
 card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
 largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is
@@ -309,6 +309,16 @@ before, 2.3 % and 2.1 % more; 2.2 % and 1.5 % rejected), 5.04 and 4.61 s for the
 steps (4.96 and 4.54 s before), and a largest projection of 6.6e-7 for both (5.8e-7 and 6.2e-7
 before); the runs took 139 and 162 s in all (141 and 156 s before, the store's share of them
 varying from run to run).
+
+Several links per phase (2026-12-10, the same card, the shipped beads study at 100 um with outputs
+at 0 and 300 s alone, three runs of each build alternating): the coupling reads its fields through
+the table of the links and keeps what it holds per state and per link at indices the compiler
+knows (`cells.cu`'s `cell_for` over the model's `constexpr` tables), so no kernel of the cells
+takes local memory, with 1, 2 or 3 links in either precision (before several links: 0 bytes per
+thread in `float`, 40 in double). The 60 split steps take 4.093 s against 4.269 s of the build
+before several links, the same 2.676e10 accepted steps. A first form, which indexed those values
+by the tables at run time, put 56 bytes per thread into local memory (144 with a bile link) and
+took 4.851 s, 14 % longer.
 
 ## References
 

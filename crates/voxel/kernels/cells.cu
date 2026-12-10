@@ -12,13 +12,16 @@
 // parameters, the fixed compartments' litres, CELL_RTOL, CELL_LITRES_PER_UM3;
 // crates/voxel/src/cells/gpu.rs), reduce.cuh and this file; common.cuh before them all. The
 // engine defines CELL_POINT, CELL_N (the states) and CELL_MAX_STEPS (the most step attempts of a
-// voxel in a split step).
+// voxel in a split step), and compiles with -default-device (the coupling's loops are lambdas).
 //
 // The links (`CellModel::links`, in their order): CELL_LINKS of them, each its linked species'
 // state CELL_LINK_STATE[l], its field's phase CELL_LINK_PHASE[l] (0 the blood, 1 the bile),
 // whether it closes its law CELL_LINK_CLOSES[l], and its place among the links in no law
-// CELL_LINK_UNLAWED[l] (-1 for a link in a law; CELL_UNLAWED of them); per state its link
-// CELL_LINK_OF[k] (-1 for none); per law its closing link CELL_LAW_CLOSING[j] (-1 for none).
+// CELL_LINK_UNLAWED[l] (-1 for a link in a law; CELL_UNLAWED of them); per state whether it is
+// linked, CELL_LINKED[k]; per law its closing link CELL_LAW_CLOSING[j] (-1 for none). These, the
+// laws (CELL_LAW_START, CELL_LAW_STATE, CELL_LAW_W), the stored states (CELL_STORED) and the
+// species (CELL_SPECIES) are `constexpr` and read at compile-time indices alone (`cell_for`): so
+// the coupling keeps its values per state and per link in registers, no local memory.
 //
 // The slots are those of the blood's flows (kernels/sweep.cu), which every field of the blood
 // phase shares: a slot whose word has the NODE bit is a node of the trees and holds no cell; a
@@ -99,7 +102,7 @@ struct Cells {
     double volume;          // the volume of a voxel in um^3
     double span;            // the split step in the model's time, (t1 - t0) / time_unit_s
     double atol;            // the integrator's absolute tolerance, in units of the voxel's volume
-    const LinkArgs* links;  // per link: its field (null for a kernel which reads no field)
+    const LinkArgs* links;  // per link: its field
     double* gave;           // per link in no law and slot: what the cell gave its field in the
                             // last split step in mM um^3
     const u32* word;        // per slot: its word
@@ -170,16 +173,35 @@ struct Linked {
     double amount;
 };
 
-// The amount `after` in mM um^3 written back to the field of the link l of the cell in slot `s`,
+// A compile-time index for `cell_for`.
+template <int I>
+struct CellIndex {
+    static constexpr int value = I;
+};
+
+// `f(CellIndex<i>{})` for each i from B to E - 1 in order, each i a compile-time constant: the
+// coupling reads the model's tables (`constexpr`, crates/voxel/src/cells/gpu.rs) only at such
+// indices, so every value it keeps per state or per link stays in registers, as no index of an
+// array is known only at run time (one would put the array in local memory).
+template <int B, int E, typename F>
+__device__ __forceinline__ void cell_for(F&& f) {
+    if constexpr (B < E) {
+        f(CellIndex<B>{});
+        cell_for<B + 1, E>(f);
+    }
+}
+
+// The amount `after` in mM um^3 written back to the field of the link L of the cell in slot `s`,
 // read as `field` (the CPU's `write_back`): its concentration `REAL(after / storage)`, 0 where
 // `after <= 0`; in single its fixed-point amount `rint(after scale)` and the units taken, the
 // units read less those written, into `taken`; for a link in no law what the cell gave the field
 // into `gave`. Returns the linked species as the field holds it, in units of the voxel's volume,
 // for the closing links' remainders: `y` as it is in double, in single the fixed-point amount
 // written over its scale and the volume.
-__device__ __forceinline__ double cell_write_back(const Cells& a, int l, u64 s, const Linked& field,
+template <int L>
+__device__ __forceinline__ double cell_write_back(const Cells& a, u64 s, const Linked& field,
                                                   double after, REAL y, long long* taken) {
-    const LinkArgs& k = a.links[l];
+    const LinkArgs& k = a.links[L];
     const REAL u = after <= 0.0 ? (REAL)0 : (REAL)(after / field.storage);
     k.u[field.at] = u;
     double held = (double)y;
@@ -191,14 +213,14 @@ __device__ __forceinline__ double cell_write_back(const Cells& a, int l, u64 s, 
         gave = (double)(written - field.units) / k.scale;
         held = (double)written / k.scale / a.volume;
     }
-    const int unlawed = CELL_LINK_UNLAWED[l];
-    if (unlawed >= 0) a.gave[(u64)unlawed * a.slots + s] = gave;
+    constexpr int unlawed = CELL_LINK_UNLAWED[L];
+    if constexpr (unlawed >= 0) a.gave[(u64)unlawed * a.slots + s] = gave;
     return held;
 }
 
 // The coupled step of the tissue cell in slot `s` of the tissue fraction `t`, the CPU's `couple`
 // (see the top of the file); a failure joins the counts' least.
-__device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
+__device__ __forceinline__ Counted couple_cell(const Cells& a, u64 s, float t32) {
     Counted counted = {0, 0, 0.0, {}};
     const double t = (double)t32;
     REAL p[CELL_P];
@@ -215,36 +237,58 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
     // taken as 0, so no law's total is below 0 (its projection would turn the cell's states
     // negative); the units the cells take are booked from the amount as it was.
     Linked fields[CELL_LINKS];
-    for (int l = 0; l < CELL_LINKS; l++) {
+    cell_for<0, CELL_LINKS>([&](auto li) {
+        constexpr int l = decltype(li)::value;
         const LinkArgs& k = a.links[l];
         Linked& field = fields[l];
         field.at = k.slot != nullptr ? (u64)k.slot[s] : s;
-        field.storage = (CELL_LINK_PHASE[l] ? a.bile : a.blood) * t * a.volume;
+        constexpr int phase = CELL_LINK_PHASE[l];
+        field.storage = (phase ? a.bile : a.blood) * t * a.volume;
         field.units = CELL_SINGLE ? k.amount[field.at] : 0;
         field.amount = CELL_SINGLE ? (double)(field.units > 0 ? field.units : 0) / k.scale
                                    : field.storage * (double)k.u[field.at];
         // A cell which fails gives its field nothing.
-        const int unlawed = CELL_LINK_UNLAWED[l];
-        if (unlawed >= 0) a.gave[(u64)unlawed * a.slots + s] = 0.0;
-    }
+        constexpr int unlawed = CELL_LINK_UNLAWED[l];
+        if constexpr (unlawed >= 0) a.gave[(u64)unlawed * a.slots + s] = 0.0;
+    });
+    // Per state its value, and for a linked state its field's amount over the volume.
     REAL y[CELL_N];
-    for (int k = 0; k < CELL_N; k++) y[k] = (REAL)0;
-    for (int j = 0; j < CELL_STORED_N; j++) y[CELL_STORED[j]] = a.y[(u64)j * a.slots + s];
-    for (int l = 0; l < CELL_LINKS; l++) {
-        y[CELL_LINK_STATE[l]] = (REAL)(fields[l].amount / a.volume);
-    }
+    double linked[CELL_N];
+    cell_for<0, CELL_N>([&](auto ki) { y[decltype(ki)::value] = (REAL)0; });
+    cell_for<0, CELL_STORED_N>([&](auto ji) {
+        constexpr int j = decltype(ji)::value;
+        constexpr int k = CELL_STORED[j];
+        y[k] = a.y[(u64)j * a.slots + s];
+    });
+    cell_for<0, CELL_LINKS>([&](auto li) {
+        constexpr int l = decltype(li)::value;
+        constexpr int k = CELL_LINK_STATE[l];
+        const double x = fields[l].amount / a.volume;
+        linked[k] = x;
+        y[k] = (REAL)x;
+    });
+    // The value of the state K in a law's sum: a linked state's from `linked`, another's from y.
+    const auto term = [&](auto ki) -> double {
+        constexpr int k = decltype(ki)::value;
+        if constexpr (CELL_LINKED[k]) {
+            return linked[k];
+        } else {
+            return (double)y[k];
+        }
+    };
     // The linked terms of each total are the fields' amounts in double, not y[link] (in single
     // its rounding to `float` would move the voxel's total every split step).
     double totals[CELL_LAWS > 0 ? CELL_LAWS : 1];
-    for (int j = 0; j < CELL_LAWS; j++) {
+    cell_for<0, CELL_LAWS>([&](auto ji) {
+        constexpr int j = decltype(ji)::value;
         double total = 0.0;
-        for (int i = CELL_LAW_START[j]; i < CELL_LAW_START[j + 1]; i++) {
-            const int k = CELL_LAW_STATE[i];
-            const int l = CELL_LINK_OF[k];
-            total += CELL_LAW_W[i] * (l >= 0 ? fields[l].amount / a.volume : (double)y[k]);
-        }
+        cell_for<CELL_LAW_START[j], CELL_LAW_START[j + 1]>([&](auto ii) {
+            constexpr int i = decltype(ii)::value;
+            constexpr double w = CELL_LAW_W[i];
+            total += w * term(CellIndex<CELL_LAW_STATE[i]>{});
+        });
         totals[j] = total;
-    }
+    });
     REAL h = a.h[s];
     int status = 0;
     int steps[2] = {0, 0};
@@ -256,61 +300,78 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
         atomicMin(&a.counts[CELL_FAILURE], (s << 32) | (u64)(u32)status);
         return counted;
     }
-    for (int k = 0; k < CELL_N; k++) {
-        if (CELL_SPECIES[k] && y[k] < (REAL)0) y[k] = (REAL)0;
-    }
-    for (int j = 0; j < CELL_LAWS; j++) {
-        double sum = 0.0;
-        for (int i = CELL_LAW_START[j]; i < CELL_LAW_START[j + 1]; i++) {
-            sum += CELL_LAW_W[i] * (double)y[CELL_LAW_STATE[i]];
+    cell_for<0, CELL_N>([&](auto ki) {
+        constexpr int k = decltype(ki)::value;
+        if constexpr (CELL_SPECIES[k]) {
+            if (y[k] < (REAL)0) y[k] = (REAL)0;
         }
+    });
+    cell_for<0, CELL_LAWS>([&](auto ji) {
+        constexpr int j = decltype(ji)::value;
+        constexpr int b = CELL_LAW_START[j], e = CELL_LAW_START[j + 1];
+        double sum = 0.0;
+        cell_for<b, e>([&](auto ii) {
+            constexpr int i = decltype(ii)::value;
+            constexpr int k = CELL_LAW_STATE[i];
+            constexpr double w = CELL_LAW_W[i];
+            sum += w * (double)y[k];
+        });
         if (sum > 0.0) {
             const double ratio = totals[j] / sum;
-            for (int i = CELL_LAW_START[j]; i < CELL_LAW_START[j + 1]; i++) {
-                const int k = CELL_LAW_STATE[i];
-                if (CELL_LINK_OF[k] < 0) y[k] = (REAL)((double)y[k] * ratio);
-            }
+            cell_for<b, e>([&](auto ii) {
+                constexpr int k = CELL_LAW_STATE[decltype(ii)::value];
+                if constexpr (!CELL_LINKED[k]) y[k] = (REAL)((double)y[k] * ratio);
+            });
             // The projection's move against the larger of the total and the law's floor, its
             // absolute tolerance: atol times the sum of its coefficients' magnitudes.
             double weights = 0.0;
-            for (int i = CELL_LAW_START[j]; i < CELL_LAW_START[j + 1]; i++) {
-                weights += fabs(CELL_LAW_W[i]);
-            }
+            cell_for<b, e>([&](auto ii) {
+                constexpr double w = CELL_LAW_W[decltype(ii)::value];
+                weights += fabs(w);
+            });
             const double least = a.atol * weights;
             const double moved = fabs(totals[j] - sum) / fmax(totals[j], least);
             counted.projection = fmax(counted.projection, moved);
         }
-    }
+    });
     // The links that do not close their law (or are in none) take the model's species as it is:
-    // not negative, its amount exact; each as its field then holds it.
-    double held[CELL_LINKS];
-    for (int l = 0; l < CELL_LINKS; l++) {
-        if (CELL_LINK_CLOSES[l]) continue;
-        const REAL value = y[CELL_LINK_STATE[l]];
-        const double after = a.volume * (double)value;
-        held[l] = cell_write_back(a, l, s, fields[l], after, value, &counted.taken[l]);
-    }
+    // not negative, its amount exact; each linked state as its field then holds it (`linked`).
+    cell_for<0, CELL_LINKS>([&](auto li) {
+        constexpr int l = decltype(li)::value;
+        if constexpr (!CELL_LINK_CLOSES[l]) {
+            constexpr int k = CELL_LINK_STATE[l];
+            const double after = a.volume * (double)y[k];
+            linked[k] = cell_write_back<l>(a, s, fields[l], after, y[k], &counted.taken[l]);
+        }
+    });
     // The closing link of each law what the law leaves for it: in fixed point each other link of
     // the law holds its rounded amount, which the next split step reads, so the closing field
     // takes the rounding and the voxel's pool keeps it.
-    for (int j = 0; j < CELL_LAWS; j++) {
-        const int c = CELL_LAW_CLOSING[j];
-        if (c < 0) continue;
-        const int closing = CELL_LINK_STATE[c];
-        double rest = 0.0, w_closing = 0.0;
-        for (int i = CELL_LAW_START[j]; i < CELL_LAW_START[j + 1]; i++) {
-            const int k = CELL_LAW_STATE[i];
-            if (k == closing) {
-                w_closing = CELL_LAW_W[i];
-            } else {
-                const int l = CELL_LINK_OF[k];
-                rest += CELL_LAW_W[i] * (l >= 0 ? held[l] : (double)y[k]);
-            }
+    cell_for<0, CELL_LAWS>([&](auto ji) {
+        constexpr int j = decltype(ji)::value;
+        constexpr int c = CELL_LAW_CLOSING[j];
+        if constexpr (c >= 0) {
+            constexpr int closing = CELL_LINK_STATE[c];
+            double rest = 0.0, w_closing = 0.0;
+            cell_for<CELL_LAW_START[j], CELL_LAW_START[j + 1]>([&](auto ii) {
+                constexpr int i = decltype(ii)::value;
+                constexpr int k = CELL_LAW_STATE[i];
+                constexpr double w = CELL_LAW_W[i];
+                if constexpr (k == closing) {
+                    w_closing = w;
+                } else {
+                    rest += w * term(CellIndex<k>{});
+                }
+            });
+            const double after = a.volume * (totals[j] - rest) / w_closing;
+            cell_write_back<c>(a, s, fields[c], after, y[closing], &counted.taken[c]);
         }
-        const double after = a.volume * (totals[j] - rest) / w_closing;
-        cell_write_back(a, c, s, fields[c], after, y[closing], &counted.taken[c]);
-    }
-    for (int j = 0; j < CELL_STORED_N; j++) a.y[(u64)j * a.slots + s] = y[CELL_STORED[j]];
+    });
+    cell_for<0, CELL_STORED_N>([&](auto ji) {
+        constexpr int j = decltype(ji)::value;
+        constexpr int k = CELL_STORED[j];
+        a.y[(u64)j * a.slots + s] = y[k];
+    });
     a.h[s] = h;
     return counted;
 }
@@ -331,9 +392,10 @@ extern "C" __global__ void couple(const Cells a) {
         counted.rejected += __shfl_down_sync(0xffffffffu, counted.rejected, offset);
         counted.projection =
             fmax(counted.projection, __shfl_down_sync(0xffffffffu, counted.projection, offset));
-        for (int l = 0; l < CELL_LINKS; l++) {
+        cell_for<0, CELL_LINKS>([&](auto li) {
+            constexpr int l = decltype(li)::value;
             counted.taken[l] += __shfl_down_sync(0xffffffffu, counted.taken[l], offset);
-        }
+        });
     }
     if (threadIdx.x % 32 == 0) {
         if (counted.accepted > 0) atomicAdd(&a.counts[CELL_ACCEPTED], counted.accepted);
@@ -342,12 +404,13 @@ extern "C" __global__ void couple(const Cells a) {
             atomicMax(&a.counts[CELL_PROJECTION], (u64)__double_as_longlong(counted.projection));
         }
         const u64 slot = (s / 32) % CELL_EXCHANGE_SLOTS;
-        for (int l = 0; l < CELL_LINKS; l++) {
+        cell_for<0, CELL_LINKS>([&](auto li) {
+            constexpr int l = decltype(li)::value;
             if (CELL_SINGLE && counted.taken[l] != 0) {
                 atomicAdd((unsigned long long*)&a.links[l].exchanged[slot],
                           (unsigned long long)counted.taken[l]);
             }
-        }
+        });
     }
 }
 

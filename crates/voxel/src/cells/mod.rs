@@ -33,11 +33,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use contracts::{ContractError, Phase, Precision};
 
 use crate::VoxelError;
-use crate::transport::{Transport, TransportPlan};
+use crate::transport::device_plan::FlowsIn;
+use crate::transport::{DeviceBlood, Transport, TransportPlan};
 
 pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
-pub use gpu::DeviceCells;
+pub use gpu::{DeviceCells, kernels_local_bytes};
 pub use model::{
     CELL_MAX_STEPS, CellCompartment, CellInitial, CellLaw, CellLink, CellModel, ModelInfo,
     ParameterInfo, SpeciesInfo,
@@ -230,15 +231,25 @@ impl Cells {
                  got {precision:?}"
             )));
         }
+        let fields_of = |transports: &[&mut Transport]| -> Vec<(DeviceBlood, FlowsIn)> {
+            (order.iter())
+                .map(|&t| {
+                    let (field, flows) =
+                        (transports[t].device_blood()).expect("a transport on a device");
+                    (field, flows.clone())
+                })
+                .collect()
+        };
+        // Every refusal before the fed fields' scales change their transports.
+        let fields = fields_of(transports);
+        DeviceCells::check(&model, &as_device_fields(&fields))?;
         scale_fed_fields(&model, &order, transports)?;
-        let fields: Vec<gpu::DeviceField<'_>> = (order.iter())
-            .map(|&t| {
-                transports[t]
-                    .device_blood()
-                    .expect("a transport on a device")
-            })
-            .collect();
-        Ok(Cells::Cuda(DeviceCells::new(model, &fields, shares)?))
+        let fields = fields_of(transports);
+        Ok(Cells::Cuda(DeviceCells::new(
+            model,
+            &as_device_fields(&fields),
+            shares,
+        )?))
     }
 
     /// The split step of every cell from `t0` s to `t1` s, exchanging with the fields of
@@ -297,10 +308,7 @@ impl Cells {
                     })
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(other_transport)?;
-                let fields: Vec<gpu::DeviceField<'_>> = fields
-                    .iter()
-                    .map(|(field, flows)| (*field, flows))
-                    .collect();
+                let fields = as_device_fields(&fields);
                 if !cells.takes(&fields) {
                     return Err(other_transport());
                 }
@@ -482,6 +490,14 @@ fn check_shares(model: &CellModel, shares: PhaseShares) -> Result<(), VoxelError
         )));
     }
     Ok(())
+}
+
+/// The linked fields `fields` (each a transport's field and its flows) as the cells on a device
+/// take them ([`gpu::DeviceField`]).
+fn as_device_fields(fields: &[(DeviceBlood, FlowsIn)]) -> Vec<gpu::DeviceField<'_>> {
+    (fields.iter())
+        .map(|(field, flows)| (*field, flows))
+        .collect()
 }
 
 /// The error of a step with transports other than the cells'.

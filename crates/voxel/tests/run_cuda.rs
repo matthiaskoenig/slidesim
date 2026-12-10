@@ -1039,7 +1039,7 @@ fn a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single(
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("cells-spt-double");
-    let study = spt_study(&dir, 60.0, 1.0, 4.0, 4.0, Precision::Double);
+    let study = spt_study(&dir, "beads", 60.0, 1.0, 4.0, 4.0, Precision::Double);
     let [(gpu, on_gpu), (_, on_cpu)] = cells_runs(&dir, &study);
     assert_eq!(gpu.device.precision, Precision::Double);
     assert!(on_cpu.contains_key("S.amount.cells") && !on_cpu.contains_key("P.residual"));
@@ -1050,7 +1050,7 @@ fn a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single(
     );
     assert!(worst.0 <= 1e-10, "{worst:?}");
     let dir = scratch("cells-spt-single");
-    let study = spt_study(&dir, 60.0, 1.0, 4.0, 4.0, Precision::Single);
+    let study = spt_study(&dir, "beads", 60.0, 1.0, 4.0, 4.0, Precision::Single);
     let out = dir.join("out");
     let summary = run(
         &study,
@@ -1064,6 +1064,36 @@ fn a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single(
     let made = *totals["P.amount.blood"].last().unwrap();
     eprintln!(
         "in single: the worst balance residual of S's law {worst:.3e}; P in the blood {made:.6e}"
+    );
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(made > 0.0, "the cells made no P");
+}
+
+#[test]
+fn a_cuda_spt_run_in_the_trees_mode_builds_one_flows_per_phase_for_its_two_fields() {
+    // Set 10 trees at 1000 um with the SPT model's two fields of the blood, S and P, on the device
+    // in single over 60 s: the run builds one flows for the phase, which both fields' transports
+    // share, so the cells take both (they refuse fields of the blood on two flows); S's balance,
+    // its law's with the cells and P, within 1e-12 at every curve time, and the cells made P.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dir = scratch("cells-spt-trees");
+    let study = spt_study(&dir, "trees", 60.0, 1.0, 4.0, 4.0, Precision::Single);
+    let out = dir.join("out");
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
+    assert_eq!(summary.device.precision, Precision::Single);
+    let fields: Vec<&str> = summary.transport.iter().map(|t| t.field.as_str()).collect();
+    assert_eq!(fields, ["S", "P"]);
+    let totals = totals(&out);
+    let worst = (totals["S.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+    let made = *totals["P.amount.blood"].last().unwrap();
+    eprintln!(
+        "trees in single: the worst residual of S's law {worst:.3e}; P in the blood {made:.6e}"
     );
     assert!(worst <= 1e-12, "{worst:e}");
     assert!(made > 0.0, "the cells made no P");
