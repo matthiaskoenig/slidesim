@@ -242,13 +242,14 @@ impl Cells {
         };
         // Every refusal before the fed fields' scales change their transports.
         let fields = fields_of(transports);
-        DeviceCells::check(&model, &as_device_fields(&fields))?;
+        let checked = DeviceCells::check(&model, &as_device_fields(&fields))?;
         scale_fed_fields(&model, &order, transports)?;
         let fields = fields_of(transports);
         Ok(Cells::Cuda(DeviceCells::new(
             model,
             &as_device_fields(&fields),
             shares,
+            checked,
         )?))
     }
 

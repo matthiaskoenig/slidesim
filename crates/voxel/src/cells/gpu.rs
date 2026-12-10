@@ -35,7 +35,7 @@ use cudarc::driver::{CudaEvent, CudaFunction, CudaStream, DeviceRepr, PushKernel
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-use contracts::Phase;
+use contracts::{Phase, Precision};
 
 use super::{
     CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, LITRES_PER_UM3,
@@ -215,6 +215,30 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
     fn states_address(&self) -> (u64, u64);
 }
 
+/// What [`DeviceCells::check`] found for [`DeviceCells::new`]: the module of the cells' kernels
+/// in the precision of their fields. Only `check` makes one.
+pub(crate) struct Checked {
+    /// The module of the cells' kernels ([`module`]).
+    module: Arc<Module>,
+    /// The precision of the fields checked.
+    precision: Precision,
+}
+
+impl Checked {
+    /// The module, for fields of `precision`.
+    ///
+    /// # Panics
+    ///
+    /// Where the fields checked were of another precision.
+    fn module_of(self, precision: Precision) -> Arc<Module> {
+        assert_eq!(
+            self.precision, precision,
+            "the cells are made of fields of the precision they were checked with"
+        );
+        self.module
+    }
+}
+
 impl DeviceCells {
     /// The cells of the tissue cells of the transports of the linked fields `fields` (one per
     /// link of `model`, in their order) with the cell model `model`, in the precision of the
@@ -224,48 +248,70 @@ impl DeviceCells {
     /// states from [`CellModel::initial`] in its voxel, its step 0; the tissue's phases
     /// `shares`, the blood's the porosity of the fields of the blood phase.
     ///
+    /// The cells checked by [`DeviceCells::check`] (`checked`, of the same model and of the
+    /// fields of the same transports), which neither checks the device's free memory nor looks
+    /// up their program again: the fields are read anew, as the scales of the fed fields may
+    /// have changed them since.
+    ///
     /// Errors: [`VoxelError::Contract`] for fields on flows of another precision, a field of the
     /// blood phase on other flows than the first's, fields of the bile phase on more than one
     /// flows or on flows of other tissue cells, and fields on another device
-    /// ([`super::other_device`]); [`VoxelError::Memory`] where the cells do not fit the device's
-    /// free memory ([`cells_bytes`]), checked before anything is allocated;
-    /// [`VoxelError::Cells`] for a constant of the model which is not finite;
-    /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// ([`super::other_device`]); [`VoxelError::Cuda`] where the driver fails.
     ///
     /// # Panics
     ///
-    /// Where `fields` is not one per link of `model`.
+    /// Where `fields` is not one per link of `model`, or they are of another precision than
+    /// `checked`.
     pub(crate) fn new(
         model: Arc<CellModel>,
         fields: &[DeviceField<'_>],
         shares: PhaseShares,
+        checked: Checked,
     ) -> Result<DeviceCells, VoxelError> {
         let inner: Box<dyn OnDevice> = match cells_flows(&model, fields) {
-            FlowsIn::Single(f) => {
-                Box::new(GpuCells::<f32>::new(model, Arc::clone(f), fields, shares)?)
-            }
-            FlowsIn::Double(f) => {
-                Box::new(GpuCells::<f64>::new(model, Arc::clone(f), fields, shares)?)
-            }
+            FlowsIn::Single(f) => Box::new(GpuCells::<f32>::new(
+                model,
+                Arc::clone(f),
+                fields,
+                shares,
+                checked.module_of(Precision::Single),
+            )?),
+            FlowsIn::Double(f) => Box::new(GpuCells::<f64>::new(
+                model,
+                Arc::clone(f),
+                fields,
+                shares,
+                checked.module_of(Precision::Double),
+            )?),
         };
         Ok(DeviceCells { inner })
     }
 
-    /// Runs the refusals of [`DeviceCells::new`] for `model` and `fields` (one per link, in their
-    /// order) without allocating: the fields' precisions, devices and flows, the cells' need of
-    /// the device's free memory and the build of their program (kept by the device). So the cells
-    /// are refused before anything changes the transports.
+    /// Runs the refusals of the cells of `model` and `fields` (one per link, in their order)
+    /// without allocating: the fields' precisions, devices and flows, the cells' need of the
+    /// device's free memory and the build of their program (kept by the device). So the cells
+    /// are refused before anything changes the transports; [`DeviceCells::new`] takes what it
+    /// found.
     ///
-    /// Errors: those of [`DeviceCells::new`].
+    /// Errors: [`VoxelError::Contract`] for fields on flows of another precision, a field of the
+    /// blood phase on other flows than the first's, fields of the bile phase on more than one
+    /// flows or on flows of other tissue cells, and fields on another device
+    /// ([`super::other_device`]); [`VoxelError::Memory`] where the cells do not fit the device's
+    /// free memory ([`cells_bytes`]); [`VoxelError::Cells`] for a constant of the model which is
+    /// not finite; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     ///
     /// # Panics
     ///
     /// Where `fields` is not one per link of `model`.
-    pub(crate) fn check(model: &CellModel, fields: &[DeviceField<'_>]) -> Result<(), VoxelError> {
-        match cells_flows(model, fields) {
-            FlowsIn::Single(f) => GpuCells::<f32>::check(model, f, fields),
-            FlowsIn::Double(f) => GpuCells::<f64>::check(model, f, fields),
-        }
+    pub(crate) fn check(
+        model: &CellModel,
+        fields: &[DeviceField<'_>],
+    ) -> Result<Checked, VoxelError> {
+        let (module, precision) = match cells_flows(model, fields) {
+            FlowsIn::Single(f) => (GpuCells::<f32>::check(model, f, fields)?, Precision::Single),
+            FlowsIn::Double(f) => (GpuCells::<f64>::check(model, f, fields)?, Precision::Double),
+        };
+        Ok(Checked { module, precision })
     }
 
     /// Whether the fields `fields` (one per link, in their order) are those of the transports
@@ -585,28 +631,30 @@ impl<R: CellsReal> GpuCells<R> {
         Ok((links, others))
     }
 
-    /// [`DeviceCells::check`] on the cells' flows `flows` in the precision of `R`.
+    /// [`DeviceCells::check`] on the cells' flows `flows` in the precision of `R`: the module of
+    /// the cells' kernels.
     fn check(
         model: &CellModel,
         flows: &Arc<Flows<R>>,
         fields: &[DeviceField<'_>],
-    ) -> Result<(), VoxelError> {
+    ) -> Result<Arc<Module>, VoxelError> {
         let device = &flows.device;
         GpuCells::<R>::links_of(model, flows, fields)?;
         device.ensure_fits(
             &cells_part(model),
             cells_bytes(&flows.sizes, model, R::PRECISION),
         )?;
-        module(model, device, R::PRECISION).map(|_| ())
+        module(model, device, R::PRECISION)
     }
 
     /// [`DeviceCells::new`] on the cells' flows `flows` (those of the first link of the blood
-    /// phase) in the precision of `R`.
+    /// phase) in the precision of `R`, the module of their kernels `module` ([`GpuCells::check`]).
     fn new(
         model: Arc<CellModel>,
         flows: Arc<Flows<R>>,
         fields: &[DeviceField<'_>],
         shares: PhaseShares,
+        module: Arc<Module>,
     ) -> Result<GpuCells<R>, VoxelError> {
         let device = flows.device.clone();
         let (links, others) = GpuCells::<R>::links_of(&model, &flows, fields)?;
@@ -615,11 +663,6 @@ impl<R: CellsReal> GpuCells<R> {
             .0]
             .0;
         let stored = model.stored.len();
-        device.ensure_fits(
-            &cells_part(&model),
-            cells_bytes(&flows.sizes, &model, R::PRECISION),
-        )?;
-        let module = module(&model, &device, R::PRECISION)?;
         let k = Kernels {
             start: module.function("start")?,
             couple: module.function("couple")?,
