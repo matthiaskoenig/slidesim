@@ -860,8 +860,8 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
 #[test]
 fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
     // A voxel inside the balls of 40 terminals (`crowded_wells`), all its links in its bin: more
-    // than the single precision walk takes at a time (`WALK_BATCH`, 4) and more links out of the
-    // cell than it keeps (`WALKED_OUT`, 4), so the cell walks its balls again. With the bolus, 20
+    // than the single precision walk takes at a time (`WALK_BATCH`, 16) and more links out of the
+    // cell than it keeps (`WALKED_OUT`, 16), so the cell walks its balls again. With the bolus, 20
     // steps: in double the device walking the balls gives the CPU's concentrations, amounts and
     // boundary totals bit for bit; in single walking gives the values and fixed-point amounts of
     // the stored links bit for bit, and the balance 0 after every step.
@@ -895,10 +895,9 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
         nodes.len()
     );
     assert_eq!(nodes.len(), CROWDED_TERMINALS, "a link from every ball");
-    assert!(
-        out > 4 && nodes.len() - out > 4,
-        "{out} links out of the voxel"
-    );
+    // More links than the walk takes at a time (`WALK_BATCH`), more out of the cell than it
+    // keeps (`WALKED_OUT`), 16 each.
+    assert!(nodes.len() > 16 && out > 16, "{out} links out of the voxel");
     let field = field(0.0, true, &["A_root"], 0.5);
     let options = VoxelOptions {
         inflow: vec![Inflow {

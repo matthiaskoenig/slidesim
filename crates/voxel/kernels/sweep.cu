@@ -793,17 +793,21 @@ __device__ __forceinline__ float new_value_fixed(Fixed& x, float uc, long long a
 }
 
 // The most out-flows of a tissue cell into its balls' nodes that the walk keeps while it walks
-// them; a cell with more walks them again once its value is known.
+// them; a cell with more walks them again once its value is known. On set 1000 trees at 100 um
+// a tissue cell has 2.6 links out on average, and with 4 kept one cell in ten walked again (a
+// step of 209.7 ms; 202.3 with 6, 186.6 with 8, 180.5 with 12, 16 or 24).
 #ifdef WALKED_OUT_KEPT
 constexpr int WALKED_OUT = WALKED_OUT_KEPT;  // the tests' (`testing::rewalk_every_out_link`)
 #else
-constexpr int WALKED_OUT = 4;
+constexpr int WALKED_OUT = 16;
 #endif
 
-// The wells of a bin, and the voxels of a ball's row, that the single precision walk takes at a
-// time: their loads issued side by side, a round of loads for each of them rather than one after
-// the other's (the walk's time is the latency of its chain of loads).
-constexpr u32 WALK_BATCH = 4;
+// The balls of a bin that the single precision walk takes at a time: their loads issued side by
+// side, a round of loads for all of them rather than one after the other's (the walk's time is
+// the latency of its chain of loads). On set 1000 trees at 100 um a bin lists at most 19 balls
+// for a voxel, 6.3 on average, and 16 at a time take a step of 160.6 ms (165.6 with 12, 170.6 with
+// 8, 180.5 with 4; with 32 the registers spill, 290 ms).
+constexpr u32 WALK_BATCH = 16;
 
 // Calls `f(n, slot, ql)` with the node, the node's slot and the flow of the link from the node
 // into the voxel (i, j, k) of the tissue fraction `t` and the pressure `pv` of each link of the

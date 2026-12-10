@@ -96,7 +96,7 @@ pub const CROWDED_TERMINALS: usize = 40;
 
 /// [`CROWDED_TERMINALS`] terminals within 120 um of the centre of one voxel
 /// ([`CROWDED_VOXEL_UM`]), each with a ball of 300 um, so that every ball holds that voxel whole:
-/// an arterial tree of 30 terminals and a venous one of 10 (every fourth), each a star of thin
+/// an arterial tree of 20 terminals and a venous one of 20 (every second), each a star of thin
 /// vessels from a fork, spread over the sphere's directions (a Fibonacci lattice), in a box of
 /// 2 mm of 100 um voxels; the arterial root at 1000 Pa, the venous at 500 Pa.
 pub fn crowded_wells() -> PerfusionProblem {
@@ -108,7 +108,7 @@ pub fn crowded_wells() -> PerfusionProblem {
         let dir = [r * theta.cos(), y, r * theta.sin()];
         std::array::from_fn(|a| CROWDED_VOXEL_UM[a] + 120.0 * dir[a])
     };
-    let venous = |i: usize| i % 4 == 0;
+    let venous = |i: usize| i.is_multiple_of(2);
     let (a_root, a_fork) = ([1050.0, 1050.0, 150.0], [1050.0, 1050.0, 600.0]);
     let (v_root, v_fork) = ([1050.0, 1950.0, 1050.0], [1050.0, 1500.0, 1050.0]);
     let star = |id: TreeId, root: [f64; 3], fork: [f64; 3]| {
