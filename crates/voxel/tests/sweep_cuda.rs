@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
+use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_store_well_links, early_depth, early_need,
     ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
@@ -27,6 +27,7 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
+use common::balls::{CROWDED_TERMINALS, CROWDED_VOXEL_UM, crowded_wells};
 use common::fnv1a;
 use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
@@ -853,6 +854,125 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
     for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
         assert!(s.0 == w.0, "step {}: the values", k + 1);
         assert!(s.1 == w.1, "step {}: the amounts", k + 1);
+    }
+}
+
+#[test]
+fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
+    // A voxel inside the balls of 40 terminals (`crowded_wells`), all its links in its bin: more
+    // than the single precision walk takes at a time (`WALK_BATCH`, 4) and more links out of the
+    // cell than it keeps (`WALKED_OUT`, 4), so the cell walks its balls again. With the bolus, 20
+    // steps: in double the device walking the balls gives the CPU's concentrations, amounts and
+    // boundary totals bit for bit; in single walking gives the values and fixed-point amounts of
+    // the stored links bit for bit, and the balance 0 after every step.
+    const STEPS: u32 = 20;
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let problem = crowded_wells();
+    let flow = on_threads(THREADS, || {
+        perfusion::solve(
+            &problem,
+            &Device::Cuda(dev.clone()),
+            Precision::Double,
+            1e-10,
+        )
+    })
+    .unwrap();
+    // The crowded voxel's links: one into it or out of it from each terminal's ball.
+    let grid = &problem.grid;
+    let at = CROWDED_VOXEL_UM.map(|x| (x / grid.voxel_um) as usize);
+    let crowded = (at[0] + grid.dims[0] * (at[1] + grid.dims[1] * at[2])) as u64;
+    let nodes: Vec<u32> = (common::wells_of(&problem).into_iter())
+        .filter(|w| w.voxels.contains(&crowded))
+        .map(|w| w.node)
+        .collect();
+    let p_voxel = flow.tissue_pa[crowded as usize];
+    let out = (nodes.iter())
+        .filter(|&&n| flow.node_pa[n as usize] < p_voxel)
+        .count();
+    eprintln!(
+        "the crowded voxel: {} links, {out} of them out of it",
+        nodes.len()
+    );
+    assert_eq!(nodes.len(), CROWDED_TERMINALS, "a link from every ball");
+    assert!(
+        out > 4 && nodes.len() - out > 4,
+        "{out} links out of the voxel"
+    );
+    let field = field(0.0, true, &["A_root"], 0.5);
+    let options = VoxelOptions {
+        inflow: vec![Inflow {
+            tag: "A_root".into(),
+            field: "ged".into(),
+            points: vec![[0.0, 0.5], [2.0, 0.5], [2.5, 0.0]],
+        }],
+        ..VoxelOptions::default()
+    };
+    let device = |links: VoxelWellLinks, precision: Precision| {
+        let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
+            .unwrap()
+            .with_precision(precision);
+        let flows = on_threads(THREADS, || {
+            DeviceFlows::build(&problem, perfusion, &dev, links)
+        })
+        .unwrap();
+        assert_eq!(flows.stores_well_links(), links == VoxelWellLinks::Stored);
+        Transport::on_device(&flows, &problem, &field, &options, DEFAULT_DT, precision).unwrap()
+    };
+    // In double: the device walking the balls and the CPU.
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options)
+            .unwrap()
+            .with_step(DEFAULT_DT)
+            .unwrap()
+    });
+    let mut cpu = Transport::new(plan.clone(), THREADS).unwrap();
+    let mut gpu = device(VoxelWellLinks::Walked, Precision::Double);
+    let sums = |transport: &Transport| {
+        let amounts = transport.amounts().unwrap();
+        let totals = transport.boundary().unwrap();
+        let mut sums = vec![amounts.tissue, amounts.lumen];
+        sums.extend(totals.inflow.iter().chain(&totals.outflow));
+        sums.push(totals.continuity);
+        bits(&sums)
+    };
+    for k in 1..=STEPS {
+        let t = f64::from(k) * DEFAULT_DT;
+        cpu.advance(t).unwrap();
+        gpu.advance(t).unwrap();
+        let (c, g) = (cpu.state().unwrap(), gpu.state().unwrap());
+        assert!(bits(&g) == bits(&c), "double, step {k}: the concentrations");
+        assert_eq!(
+            sums(&gpu),
+            sums(&cpu),
+            "double, step {k}: the amounts and totals"
+        );
+    }
+    assert!(
+        cpu.state().unwrap()[plan.cell_of_voxel(crowded as usize).unwrap()] > 0.0,
+        "the bolus reaches the crowded voxel"
+    );
+    // In single: walking the balls and the stored links.
+    let run = |links: VoxelWellLinks| {
+        let mut transport = device(links, Precision::Single);
+        let mut steps = Vec::new();
+        for k in 1..=STEPS {
+            transport.advance(f64::from(k) * DEFAULT_DT).unwrap();
+            assert_eq!(
+                transport.fixed_balance().unwrap(),
+                Some(0),
+                "{links:?}, step {k}"
+            );
+            let amounts = testing::fixed_amounts(&transport).unwrap().unwrap().1;
+            steps.push((bits(&transport.state().unwrap()), amounts));
+        }
+        steps
+    };
+    let stored = run(VoxelWellLinks::Stored);
+    let walked = run(VoxelWellLinks::Walked);
+    for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
+        assert!(s.0 == w.0, "single, step {}: the values", k + 1);
+        assert!(s.1 == w.1, "single, step {}: the amounts", k + 1);
     }
 }
 
