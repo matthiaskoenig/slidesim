@@ -834,6 +834,112 @@ pointers null), gives the table 112.12 ms; neither a compiler barrier in its pla
 old kernel argument's size (116.90), 10, 12 or 16 links at a time (119.66, 119.61, 120.92), the
 launch bound without its one block (116.98) nor the table's start loaded first (121.11) does.
 
+### The trees and the chain
+
+Today the vessel nodes share the chain with the tissue: a node's depth counts the tissue upwind of
+it and the tissue's counts the nodes, so the trees lengthen the chain beyond the tissue's own
+fronts (14 218 fronts on set 1000 trees at 100 um against the tissue's own 11 607). Two ways to take
+them off it were measured, by a model of the chain's time, before either was built (Ruling R4 of
+the scale plan).
+
+**The trees apart (branch S).** In each pass the A and P nodes are swept first, each tree in its
+own pressure order (`SweepOrder::of_tree`), then the tissue in its own (`SweepOrder::of_tissue`,
+depths from upwind tissue alone), then the V nodes (`Partition::trees_apart`; the slabs and blocks
+are unchanged, `Partition::whole(dims).trees_apart()` is the split on one card). A link against
+that order reads last pass's value: a ball voxel draining into an A or P node, and a V node feeding
+tissue (a venous ball with a voxel below its node's pressure). The passes follow the crossing rule
+(`FlowOrder::crossings`, `PartedSweep`):
+
+```text
+A or P node n: x_n = max over upwind: x_m (edge from node m), x_v + 1 (ball link from voxel v), 0 (root)
+tissue v in part Q: x_v = max over upwind: x_u + [part(u) != Q] (tissue u), x_n (A or P node n),
+                    x_n + 1 (V node n: a venous ball feeding tissue, which puts the V tree in the passes)
+V node n: x_n = max over upwind: x_m (edge), x_v (ball link from voxel v)
+passes = 1 + max over tissue v of x_v
+```
+
+The V tree is swept once after the last pass where no V node feeds tissue, else in every pass. On
+the CPU emulation (`partition::emulate`) the repeated passes settle to the one chain's bits in
+single and in double (`tests/tree_split.rs`: set 10 trees at 400 um whole and in three slabs, a
+venous ball feeding tissue).
+
+**Runs of nodes (branch R, Ruling R5).** A node whose only upwind node is \(m\) continues
+\(m\)'s run in \(m\)'s front, swept after \(m\) by the same thread:
+\(\text{depth}(n) = \max(\text{depth}(m), \max_{\text{other upwind } u} \text{depth}(u) + 1)\)
+(`SweepOrder::with_node_runs`). A run so holds
+a whole subtree below a node no voxel drains into: on set 1000 at 100 um its longest is the A tree
+whole (59 964 nodes, in the first front). `SweepOrder::with_node_chains` stops a run at a branching
+(a node continues its upwind node's run only where it is that node's only downwind node), so a run
+is the pieces of one vessel segment between two branchings (241 nodes at most there). A front
+holding a run of \(L\) nodes takes \(a + \max(b\,c, s\,(L - 1))\), \(s\) the time of one node on
+the run's thread (its chain of dependent loads), which no trace gives yet; the table gives the
+\(s\) at which the runs take today's time.
+
+**The model.** \(t = \sum_d (a + b\, c_d)\) over the fronts of every pass
+(`transport::chain_model`), with the fit of the walked chain after the walk's levers: a trace of set
+1000 trees at 100 um on the calibrated perfusion (below; Nsight Systems, the graph's kernels traced
+one by one, RTX 4090 GPU 4 of hu-gpu, single, 2026-12-11, step 2 of 3) gives \(a\) = 8.13 us and
+\(b\) = 0.419 ns walking the bins (chain 191.8 ms, \(R^2\) 0.72), \(a\) = 5.76 us and \(b\) = 0.261
+ns reading the table (chain 129.3 ms, \(R^2\) 0.78). The fits are poorer than before the calibration
+(0.96): the balls' links, about half of a step, make a front's time depend on more than its cells.
+The fronts of fewer than 256 cells, which all the trees' fronts are, take 3.3 us walking (3.15 us
+with the table), well below \(a\): the model overstates what the trees' own fronts cost. The split's
+chain with whole-part repeats is the mean passes on data times the A and P trees' and the tissue's
+fronts, plus the V tree's once; the partial one starts each repeat at the first front of each part
+that a cell computed in this pass or the one before (an upper bound of what reads a changed value).
+
+**Measured** with the example `tree_split` (32 threads of hu-gpu, the perfusion and the states
+before the measured steps on one RTX 4090 in single) on the calibrated perfusion, the shipped
+study `testdata/studies/voxels/vessels_10_ged_trees.study.json` (its terminal conductances per
+tree, \(k_{across}\) 2000), its vessels swapped for sets 1000 and 10000
+(`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of the
+first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit
+(the share against today's in brackets), and the serial cost per node at which the runs take
+today's time; set 10000 (a `gpu_a100` job of hu-hpc, the passes at 0, 5 and 30 s) waits in the
+queue:
+
+| | Set 10 | Set 1000 |
+| --- | --- | --- |
+| Tissue cells, nodes | 188 371 854, 11 067 | 181 760 302, 179 449 |
+| Fronts today, tissue alone | 16 865, 15 025 | 14 218, 11 607 |
+| Fronts of the A and P trees together, of V | 1852, 1324 | 2126, 1847 |
+| Fronts with node runs, with node chains | 15 030, 15 035 | 11 635, 11 716 |
+| Longest run: runs, chains (nodes) | 3928, 607 | 59 964, 241 |
+| Run cells beyond the first of each front's longest: runs, chains | 7798, 7643 | 112 569, 60 980 |
+| Ball voxels draining into A and P nodes, V nodes feeding tissue | 0, 0 (of 6 158 655 links) | 0, 0 (of 672 763 228) |
+| Passes: structural; on data max, mean | 1; 1, 1.000 (22 steps) | 1; 1, 1.000 (22 steps) |
+| Today (ms) | 216.0 | 191.8 (traced 191.8) |
+| Split, whole-part repeats = from the first front read | 227.0 (+5.1 %) | 202.9 (+5.8 %) |
+| Node runs; break-even \(s\) | 201.1 (-6.9 %); 1.9 us | 170.8 (-11.0 %); 254 ns |
+| Node chains; break-even \(s\) | 201.2 (-6.9 %); 1.95 us | 171.5 (-10.6 %); 478 ns |
+| The same with the table's fit: today, split, runs, chains | 146.2, 153.9, 135.7, 135.7 | 129.3, 137.2, 114.5, 114.9 |
+
+The study the earlier measurements of this page took for set 1000 trees at 100 um
+(`trees1000_100.study.json`: \(k_{across}\) 107.4 and the arterial terminal conductance alone, the
+perfusion before its calibration) sends some 58 times the liver's flow through the block and runs
+the portal tree backwards: 205 088 100 of its 672 763 228 well links (30.5 %) drain ball voxels
+into 1000 A and P nodes, the split takes 23 passes by structure and 4 to 5 on data (mean 4.3 over
+the first 5 s at \(\Delta t\) 0.5 s), and its chain is 7348 fronts (tissue alone 4267, node runs
+5087, node chains 5144). With its own walked fit (\(a\) 5.94 us, \(b\) 0.621 ns, \(R^2\) 0.96,
+chain 156.7 ms) the split models 659.9 ms against today's 156.6, node runs 143.2 and node chains
+143.5 ms: the same ranking.
+
+**The decision (Task 5's checkpoint, proposed).** The split (branch S) is not taken: on the
+calibrated perfusion no link crosses it (one pass by structure and on every measured step), yet its
+chain is longer than today's, since the trees' own chains (the A and P trees together 2126 fronts,
+the V tree 1847, on set 1000) are longer than what the trees add to today's (14 218 - 11 607 = 2611
+fronts): +5.8 % on set 1000 and +5.1 % on set 10. Even with the trees' small fronts at their
+measured 3.3 us in place of \(a\), the split (183.7 ms on set 1000) stays above the runs. Node
+runs (branch R) are below today's on both sets in the model, by 11.0 % on set 1000 and 6.9 % on
+set 10, as long as a node on a run's thread costs less than the break-even \(s\). The runs as
+Ruling R5 words them put the A tree whole (59 964 nodes) on one thread in the first front, and
+break even at 254 ns a node; the runs along the chains of the trees (`with_node_chains`) keep
+nearly all of the gain (-10.6 %) with runs of at most 241 nodes, and break even at 478 ns. Branch
+R with the chains' runs is proposed; its gate, the modelled chain within 10 %: the traced chain of
+set 1000 trees at 100 um on the calibrated perfusion at most 188.6 ms walking the bins (171.5 ms
+modelled, 191.8 ms today) and at most 126.4 ms reading the table (114.9 modelled, 129.3 today).
+Set 10000's row is to come from its job before Task 6 starts.
+
 ## Precision, balance and determinism
 
 On the CPU the transport runs in double precision, and its tests hold: the balance closes to 1e-12

@@ -14,6 +14,11 @@
 //! layer is its tissue cells ([`layer_weights`]). How many passes a sweep cut by a partition
 //! needs is counted by [`passes`].
 //!
+//! The nodes of the trees are swept in the chain with the tissue, a copy on every part, or apart
+//! from it ([`Partition::trees_apart`]): the A and P trees before the tissue of every part and
+//! the V tree after it, each in its own pressure order, the links against that order read
+//! across a cut.
+//!
 //! A voxel's position in the whole grid is 64-bit (the 20 um grid of the block holds 2.5e10
 //! voxels), its position inside a slab 32-bit ([`Slab::local`], [`Slab::global`]): a partition
 //! whose slab with its halo passes [`SLAB_VOXELS_MAX`] voxels is refused, naming the card.
@@ -26,6 +31,7 @@ use std::ops::Range;
 
 use contracts::ContractError;
 use rayon::prelude::*;
+use vessels::TreeId;
 
 pub use exchange::{Exchange, Gathered, HostExchange, Incoming, Outgoing, on_ranks};
 
@@ -77,6 +83,13 @@ pub(crate) fn one_card_slab(dims: [usize; 3]) -> Result<Slab, VoxelError> {
     let slab = Partition::whole(dims).slab(ONE_CARD);
     slab.fits_32_bits(ONE_CARD)?;
     Ok(slab)
+}
+
+/// Whether the nodes of `tree` are swept before the tissue where the trees are swept apart
+/// ([`Partition::trees_apart`]): those of the inflow trees, A and P, whose flow runs into the
+/// tissue; those of the draining trees, V and B, are swept after it.
+pub fn swept_before(tree: TreeId) -> bool {
+    matches!(tree, TreeId::A | TreeId::P)
 }
 
 /// An axis of the grid.
@@ -158,6 +171,8 @@ pub struct Partition {
     blocks: usize,
     /// The first layer of each part along the axis, and the end of the last: `parts + 1`.
     cuts: Vec<usize>,
+    /// Whether the trees are swept apart from the tissue ([`Partition::trees_apart`]).
+    trees_apart: bool,
 }
 
 /// The slab of one card: the layers `range` of the grid along `axis`, a box of whole voxels
@@ -317,6 +332,7 @@ impl Partition {
             cards,
             blocks,
             cuts,
+            trees_apart: false,
         };
         for card in 0..cards {
             partition.slab(card).fits_32_bits(card)?;
@@ -333,7 +349,31 @@ impl Partition {
             cards: 1,
             blocks: 1,
             cuts: vec![0, dims[DEFAULT_AXIS.index()]],
+            trees_apart: false,
         }
+    }
+
+    /// The partition with the trees swept apart from the tissue: in each pass the nodes of the
+    /// inflow trees (A and P, [`swept_before`]) are swept before every part's tissue and the
+    /// nodes of the draining trees (V, and B in the bile phase) after it, each tree in its own
+    /// pressure order ([`crate::transport::SweepOrder::of_tree`]), the tissue in its own
+    /// ([`crate::transport::SweepOrder::of_tissue`]); the slabs and blocks of the tissue are the
+    /// same. The trees are then parts of their own, of one copy each, whatever the cards: a link
+    /// against the order (a ball voxel draining into an A or P node, a V node feeding a ball
+    /// voxel) is read across a cut, as a tissue face between two parts is
+    /// ([`passes::count_crossings`]). `Partition::whole(dims).trees_apart()` is the one-card
+    /// split.
+    pub fn trees_apart(self) -> Partition {
+        Partition {
+            trees_apart: true,
+            ..self
+        }
+    }
+
+    /// Whether the trees are swept apart from the tissue ([`Partition::trees_apart`]), else
+    /// their nodes are swept in the chain with the tissue, a copy on every part.
+    pub fn has_trees_apart(&self) -> bool {
+        self.trees_apart
     }
 
     /// The axis of the cuts.

@@ -215,6 +215,8 @@ filter = """
                                | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
                                | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single_in_its_first_steps) \
                                | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
+| (binary_id(voxel::tree_split) & (test(=the_emulated_trees_apart_step_equals_the_chain_bit_for_bit) \
+                                  | test(=the_emulated_trees_apart_on_three_slabs_equals_the_chain_bit_for_bit))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                 | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
@@ -386,7 +388,9 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 #   process).
 # - the emulated sweep of the partitions of set 10 at 400 um in double and in single against the
 #   one-card sweep and its passes counted where the values differ against the full passes (90 s,
-#   18 s and 41 s locally; the sweep in single in its first 3 steps, 9 s, stays), and the
+#   18 s and 41 s locally; the sweep in single in its first 3 steps, 9 s, stays), the same with
+#   the trees swept apart, whole and in 3 slabs (49 s and 66 s on hu-gpu; the venous ball's
+#   emulation in double and single, below a second, stays), and the
 #   partitioned CPU sweep of set 10 cut 8 ways against the whole sweep (165 s locally; its twin
 #   of 2 cuts and 3 steps, 10 s, stays), and with volume sources cut 2 ways (29 s locally; its
 #   twin on the box with a part without tissue stays).
@@ -443,6 +447,8 @@ not (
   | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
       | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
       | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
+  | (binary_id(voxel::tree_split) & (test(=the_emulated_trees_apart_step_equals_the_chain_bit_for_bit) \
+      | test(=the_emulated_trees_apart_on_three_slabs_equals_the_chain_bit_for_bit)))
   | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
       | test(=a_partitioned_sweep_with_a_volume_source_equals_the_whole_bit_for_bit)))
   | (binary_id(voxel::cells_run) & test(=an_spt_run_with_two_fields_balances_to_rounding))
@@ -625,6 +631,8 @@ filter = """
                                   | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
                                   | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single_in_its_first_steps) \
                                   | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
+   | (binary_id(voxel::tree_split) & (test(=the_emulated_trees_apart_step_equals_the_chain_bit_for_bit) \
+                                     | test(=the_emulated_trees_apart_on_three_slabs_equals_the_chain_bit_for_bit))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                    | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
