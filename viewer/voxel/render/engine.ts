@@ -54,6 +54,8 @@ export interface PanelView {
    * `waitsForSample`), so that its first picture is in the range it keeps.
    */
   held?: boolean
+  /** Its image's sample is still to come: its coarsest level wanted whole (`onCoarseBrick`). */
+  sample?: boolean
   /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
   lines?: { image: string; levels: number[] }
   /** The iso view's levels of the image. */
@@ -677,11 +679,17 @@ export class VoxelEngine {
       if (!Number.isFinite(finest)) finest = 0
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
-    // the image's coarsest level whole, first: a few bricks, its sample (`onCoarseBrick`) with
-    // the first picture, whatever level the view draws
+    // a view whose image's sample is still to come (`sample`): the image's coarsest level whole,
+    // first, a few bricks (where written at its time), its sample (`onCoarseBrick`) with the
+    // first picture, whatever level the view draws
     const coarsest = img && img.levels.length - 1
-    // (where it is written at the view's time)
-    if (img && coarsest !== undefined && coarsest >= 0 && heldAt(img, coarsest, time)) {
+    if (
+      view.sample &&
+      img &&
+      coarsest !== undefined &&
+      coarsest >= 0 &&
+      heldAt(img, coarsest, time)
+    ) {
       const level = img.levels[coarsest]
       const [bx, by, bz] = level ? levelBricks(level) : [0, 0, 0]
       const whole: BrickKey[] = []

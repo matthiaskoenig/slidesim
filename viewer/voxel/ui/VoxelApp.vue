@@ -215,6 +215,7 @@ function viewOf(panel: PanelState): PanelView {
     colormap: panel.colormap,
     extinction: m ? defaultExtinction(m.grid) : 0,
     ...(waitsForSample(panel) ? { held: true } : {}),
+    ...(!panel.range && !sampleOf(panel.store, panel.image) ? { sample: true } : {}),
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
