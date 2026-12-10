@@ -40,6 +40,7 @@ const IMAGES: VoxelFixture = {
     { name: 'zonation', levels: 2, value: (_level, x) => x / 16 },
   ],
   provenance: exampleProvenance(GRID),
+  inputs: { 'inputs/voxel.study.json': '{"version": "study/1"}\n' },
 }
 
 /** A store the engine is writing: `ged` at the first two times only. */
@@ -47,7 +48,38 @@ const WRITING = (times: number): VoxelFixture => ({
   grid: GRID,
   times: TIMES,
   fields: [{ name: 'ged', levels: 2, value, written: (_level, t) => t < times }],
+  // the totals of the times written, NaN beyond
+  totals: {
+    time: TIMES,
+    series: { 'ged.amount': TIMES.map((_, t) => (t < times ? t + 1 : NaN)) },
+  },
 })
+
+/** The vessel trees of a store which has them: one piece of tree A. */
+const VESSELS: NonNullable<VoxelFixture['vessels']> = {
+  start: [0, 0, 0],
+  end: [100, 0, 0],
+  radius: [20],
+  tree: [0],
+  trees: ['A'],
+}
+/** A store the engine is writing, with the vessel trees. */
+const TREES = (times: number): VoxelFixture => ({ ...WRITING(times), vessels: VESSELS })
+
+/** Counts the requests of a source: a fetch wrapper, as `openVoxelSource` takes one. */
+function counting(): { fetch: (request: Request) => Promise<Response>; urls: string[] } {
+  const urls: string[] = []
+  return {
+    urls,
+    fetch: (request) => {
+      urls.push(request.url)
+      return fetch(request)
+    },
+  }
+}
+
+/** The paths the server answers with 500, once each. */
+const failing = new Set<string>()
 
 let dir: string
 let server: Served
@@ -56,8 +88,12 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-source-'))
   await fixtureVoxel(join(dir, 'images.zarr'), IMAGES)
   await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
+  await fixtureVoxel(join(dir, 'trees.zarr'), TREES(2))
+  await fixtureVoxel(join(dir, 'unrecorded.zarr'), WRITING(2))
   await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
-  server = await serve(dir)
+  server = await serve(dir, {
+    status: (path) => (failing.delete(path) ? 500 : undefined),
+  })
 })
 
 afterAll(async () => {
@@ -162,6 +198,62 @@ describe('the source of a result/3 store', () => {
     expect(changes).toBe(1)
   })
 
+  test('a_refresh_reads_the_totals_again', async () => {
+    const source = await openVoxelSource(`${server.url}writing.zarr`)
+    await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
+    await source.refresh()
+    const before = await source.totals?.()
+    expect(Array.from(before?.series[0]?.values ?? [])).toEqual([1, 2, NaN])
+    await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(3))
+    await source.refresh()
+    const after = await source.totals?.()
+    expect(Array.from(after?.series[0]?.values ?? [])).toEqual([1, 2, 3])
+  })
+
+  test('a_refresh_keeps_the_vessels_and_does_not_ask_for_them_again', async () => {
+    const trees = await openVoxelSource(`${server.url}trees.zarr`)
+    expect(trees.caps.vessels).toBe(true)
+    // the group's metadata fails once while the run writes its next time: no refusal, the trees
+    // stay
+    failing.add('/trees.zarr/vessels/zarr.json')
+    await fixtureVoxel(join(dir, 'trees.zarr'), TREES(3))
+    await trees.refresh()
+    expect(trees.written()).toBe(3)
+    expect(trees.meta.vessels).toBe(true)
+    failing.clear()
+    // a store without them is not asked for them again: each poll would be a 404 in the console
+    const requests = counting()
+    const bare = await openVoxelSource(`${server.url}writing.zarr`, { fetch: requests.fetch })
+    expect(bare.caps.vessels).toBe(false)
+    requests.urls.length = 0
+    await bare.refresh()
+    expect(requests.urls.length).toBeGreaterThan(0)
+    expect(requests.urls.filter((u) => u.endsWith('/vessels/zarr.json'))).toEqual([])
+  })
+
+  test('the_title_follows_the_record_once_it_is_written', async () => {
+    const source = await openVoxelSource(`${server.url}unrecorded.zarr`)
+    expect(source.title).toBe('unrecorded')
+    expect(await source.record()).toBeNull()
+    await fixtureVoxel(join(dir, 'unrecorded.zarr'), {
+      ...WRITING(3),
+      provenance: exampleProvenance(GRID),
+    })
+    await source.refresh()
+    expect(source.title).toBe('voxel')
+    expect((await source.record())?.kind).toBe('voxel')
+  })
+
+  test('an_aborted_read_of_the_record_or_the_totals_rejects', async () => {
+    const source = await openVoxelSource(`${server.url}images.zarr`)
+    const abort = new AbortController()
+    abort.abort()
+    let record: Promise<unknown> | undefined
+    expect(() => (record = source.record(abort.signal))).not.toThrow()
+    await expect(record).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(source.totals?.(abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   test('a_flat_store_is_two_dimensional', async () => {
     const source = await openVoxelSource(`${server.url}flat.zarr`)
     expect(source.dimension).toBe(2)
@@ -183,5 +275,8 @@ describe('the source of a result/3 store', () => {
     const record = await source.record()
     if (record?.kind !== 'voxel') throw new Error('no record of the voxel engine')
     expect(record.inputUrl('inputs/voxel.study.json')).toBeUndefined()
+    // its inputs are read through the readable
+    const study = await record.input('inputs/voxel.study.json')
+    expect(await study.text()).toBe('{"version": "study/1"}\n')
   })
 })

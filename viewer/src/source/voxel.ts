@@ -132,7 +132,10 @@ export async function openVoxelSource(
     kind: 'voxel',
     location,
     href: meta.href,
-    title: titleOf(meta),
+    // the record of the run names the study: it may come with a later refresh
+    get title() {
+      return titleOf(store.meta)
+    },
     dimension: meta.grid.dims[2] === 1 ? 2 : 3,
     box: boxOf(meta),
     times: Float64Array.from(meta.times),
@@ -164,18 +167,26 @@ export async function openVoxelSource(
       return lo <= hi ? [lo, hi] : undefined
     },
     vessels: () => store.vessels(),
-    totals: () => store.totals(),
-    record(signal) {
+    // one read of the totals is shared by every caller: an abort leaves it running for the others
+    async totals(signal) {
       signal?.throwIfAborted()
-      const provenance = store.meta.provenance
-      if (!provenance) return Promise.resolve(null)
-      return Promise.resolve({
-        kind: 'voxel' as const,
-        provenance,
-        inputUrl: (path: string) => store.inputUrl(path),
-        input: (path: string) => store.input(path),
-      })
+      const totals = await store.totals()
+      signal?.throwIfAborted()
+      return totals
     },
+    // an abort rejects, as every read of a source does, never throws
+    record: (signal) =>
+      Promise.resolve().then(() => {
+        signal?.throwIfAborted()
+        const provenance = store.meta.provenance
+        if (!provenance) return null
+        return {
+          kind: 'voxel' as const,
+          provenance,
+          inputUrl: (path: string) => store.inputUrl(path),
+          input: (path: string) => store.input(path),
+        }
+      }),
     on(_event, fn) {
       listeners.add(fn)
       return () => {

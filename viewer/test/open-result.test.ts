@@ -52,9 +52,25 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
+/** Counts the requests of a source: a fetch wrapper, as `openResult` takes one. */
+function counting(): { fetch: (request: Request) => Promise<Response>; urls: string[] } {
+  const urls: string[] = []
+  return {
+    urls,
+    fetch: (request) => {
+      urls.push(request.url)
+      return fetch(request)
+    },
+  }
+}
+
 describe('opening a result', () => {
   test('a_result2_store_opens_as_a_mesh_source', async () => {
-    const source = await openResult(`${server.url}mesh/result.zarr`)
+    const requests = counting()
+    const url = `${server.url}mesh/result.zarr`
+    const source = await openResult(url, { fetch: requests.fetch })
+    // the root is read once: to tell the kind, and as the mesh source's root attributes
+    expect(requests.urls.filter((u) => u === `${url}/zarr.json`)).toHaveLength(1)
     expect(source.kind).toBe('store')
     expect(source.dimension).toBe(2)
     expect(Array.from(source.times)).toEqual(TIMES)
@@ -62,7 +78,10 @@ describe('opening a result', () => {
   })
 
   test('a_result3_store_opens_as_a_voxel_source', async () => {
-    const source = await openResult(`${server.url}voxel.zarr`)
+    const requests = counting()
+    const url = `${server.url}voxel.zarr`
+    const source = await openResult(url, { fetch: requests.fetch })
+    expect(requests.urls.filter((u) => u === `${url}/zarr.json`)).toHaveLength(1)
     expect(source.kind).toBe('voxel')
     expect(Array.from(source.times)).toEqual(TIMES)
     expect(source.dimension).toBe(3)

@@ -8,7 +8,7 @@
 // asked for.
 import * as zarr from 'zarrita'
 import type { RequestFetch } from '../../src/source/index-fetch'
-import { NO_STORE, readerOf } from '../../src/source/location'
+import { NO_STORE, readerOf, type RootNode } from '../../src/source/location'
 import type { StoreLocation, Totals, Vessels } from '../../src/source/types'
 import {
   BRICK,
@@ -71,8 +71,8 @@ export interface OpenOptions {
    * images about twice the requests, before the first picture).
    */
   meta?: VoxelMeta
-  /** The root's attributes as read before (openResult reads them): not read again. */
-  root?: Record<string, unknown>
+  /** The root node as read before (openResult reads it to tell the kinds apart): not read again. */
+  root?: RootNode
 }
 
 export async function openVoxelStore(
@@ -111,7 +111,9 @@ export async function openVoxelStore(
   })
 
   const self: VoxelStore = {
-    meta: options.meta ?? (await readMeta(root, href, openArray, error, options.root)),
+    meta:
+      options.meta ??
+      (await readMeta(root, href, openArray, error, { attributes: options.root?.attributes })),
     refresh,
     chunk,
     vessels,
@@ -122,15 +124,16 @@ export async function openVoxelStore(
   }
 
   async function refresh(): Promise<boolean> {
-    const next = await readMeta(fresh, href, opener(fresh), error)
     const before = self.meta
+    // the vessel trees are written with the grid, before any output time: not asked for again
+    // (a store without them would answer each poll with a 404)
+    const next = await readMeta(fresh, href, opener(fresh), error, { vessels: before.vessels })
     if (JSON.stringify(next) === JSON.stringify(before)) return false
     const shape = (m: VoxelMeta) =>
       JSON.stringify([
         m.grid,
         m.times,
         m.mriLevel,
-        m.vessels,
         ...[...m.fields, ...m.properties].map((i) => [i.name, i.levels.map((l) => l.shape)]),
       ])
     if (shape(next) !== shape(before)) {
@@ -218,9 +221,14 @@ async function readMeta(
   href: string,
   openArray: OpenArray,
   error: (message: string) => Error,
-  attributes?: Record<string, unknown>,
+  known: {
+    /** The root's attributes, as read before. */
+    attributes?: Record<string, unknown> | undefined
+    /** Whether the store has the vessel trees, as read before. */
+    vessels?: boolean
+  } = {},
 ): Promise<VoxelMeta> {
-  const head = rootMeta(attributes ?? (await groupAttributes(root, '', error)), error)
+  const head = rootMeta(known.attributes ?? (await groupAttributes(root, '', error)), error)
   const T = head.times.length
   const image = async (name: string, kind: 'field' | 'property'): Promise<VoxelImage> => {
     const group = `${kind === 'field' ? 'fields' : 'properties'}/${name}`
@@ -253,10 +261,11 @@ async function readMeta(
     Promise.all(head.fields.map((n) => image(n, 'field'))),
     Promise.all(head.properties.map((n) => image(n, 'property'))),
     // whether the store has the vessel trees: their group's metadata alone
-    zarr.open.v3(root.resolve('vessels'), { kind: 'group' }).then(
-      () => true,
-      () => false,
-    ),
+    known.vessels ??
+      zarr.open.v3(root.resolve('vessels'), { kind: 'group' }).then(
+        () => true,
+        () => false,
+      ),
   ])
   return {
     href,

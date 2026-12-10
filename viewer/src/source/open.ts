@@ -26,7 +26,7 @@ export async function openResult(
   }
   if (version === 'result/2') return openZarrResult(location, { ...options, root })
   if (slidesim?.contract === 'result/3') {
-    return openVoxelSource(location, { ...options, root: root.attributes })
+    return openVoxelSource(location, { ...options, root })
   }
   const found =
     version !== undefined
