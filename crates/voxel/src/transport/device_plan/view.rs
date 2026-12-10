@@ -177,8 +177,8 @@ impl<R: Real> Flows<R> {
                     }
                 }
                 Some((
-                    download(d, &stored.csr.start, 0..c + 1, what)?,
-                    download(d, &stored.csr.index, 0..total, what)?,
+                    download(d, &stored.start, 0..c + 1, what)?,
+                    download(d, &stored.index, 0..total, what)?,
                     download(d, &stored.flow, 0..total, what)?,
                     segment_start,
                     download(d, &w.rows, 0..w.count, what)?,

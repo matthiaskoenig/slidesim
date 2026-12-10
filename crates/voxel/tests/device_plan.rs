@@ -3,7 +3,8 @@
 //! wavefront the host's bits (in single the host's flows rounded once, and with balls whose
 //! rows hold more than 32 links, more than a warp's), a flow against the
 //! pressures refused as a cycle naming its voxels, a run on the device's plan and one of a field
-//! not advected the CPU's bits, the well links walked from the balls the stored ones' bits, and
+//! not advected the CPU's bits, the compact table of the well links each voxel's wells in their
+//! order, the well links read from it and walked from the balls' bins the stored ones' bits, and
 //! the build within 64 bytes per voxel in single at its estimate, its buffers' bytes those
 //! counted.
 //!
@@ -12,9 +13,10 @@
 
 use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, early_need, flows_buffers, output_buffers, plan_build_bytes,
-    stores_well_links,
+    BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, early_need, flows_buffers, output_buffers,
+    plan_build_bytes, stores_well_links,
 };
+use voxel::fractions::SAMPLES;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
     BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
@@ -693,19 +695,81 @@ fn each_stored_link_into_a_node_is_held_once_by_the_cell_it_flows_from() {
 }
 
 #[test]
+fn compact_links_list_each_voxels_wells_in_order() {
+    // Set 10 trees at 400 um: the compact table of the well links built on the device lists per
+    // voxel the wells whose balls hold a sample of it, in the order of the wells, as the host's
+    // `Wells::for_each_covering` finds them, each with the voxel's samples inside the ball (some,
+    // at most all), in double and in single; its last start is the problem's count of links.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (problem, ..) = perfused("trees", 400.0);
+    let voxels = problem.grid.len();
+    for precision in [Precision::Double, Precision::Single] {
+        let (start, entry) = voxel::testing::compact_links(&dev, &problem, precision)
+            .unwrap()
+            .expect("set 10 trees has wells");
+        assert_eq!(
+            start.len(),
+            voxels + 1,
+            "{precision:?}: a start per voxel and the end"
+        );
+        assert_eq!(
+            start[voxels],
+            problem.wells.sizes().links,
+            "{precision:?}: the links"
+        );
+        assert!(!entry.is_empty(), "{precision:?}: no link");
+        let samples = SAMPLES as u32;
+        for v in 0..voxels {
+            let mut host = Vec::new();
+            (problem.wells)
+                .for_each_covering(v, problem.fractions.tissue(v), |w, _| host.push(w as u32));
+            let table = &entry[start[v] as usize..start[v + 1] as usize];
+            let wells: Vec<u32> = table.iter().map(|e| e >> 8).collect();
+            assert_eq!(wells, host, "{precision:?}: the wells of voxel {v}");
+            assert!(
+                table.iter().all(|e| (1..=samples).contains(&(e & 0xff))),
+                "{precision:?}: the samples inside the balls of voxel {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_compact_table_start_passes_32_bits() {
+    // The compact table of the well links holds its starts in 64 bits (the device's table
+    // downloads as such) and takes 8 bytes per voxel and the end and 4 per link, so that set
+    // 10000 trees at 100 um, 2e8 voxels and 6.7e9 links (past 32 bits), takes 2.84e10 bytes.
+    let _starts_in_64_bits: fn(&voxel::testing::CompactTable) -> &Vec<u64> = |table| &table.0;
+    let (voxels, links) = (200_000_000u64, 6_700_000_000u64);
+    assert!(links > u64::from(u32::MAX));
+    assert_eq!(
+        compact_link_bytes(voxels, links),
+        6_700_000_000 * 4 + (200_000_000 + 1) * 8
+    );
+}
+
+#[test]
 fn walked_well_links_step_as_the_stored_bit_for_bit() {
     // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
-    // whose sweep walks the wells' balls are those that store the well links, bit for bit, in
-    // double and in single: every flow into each cell, each residual, the links into the nodes
-    // per segment, the order, and a transport's diffusion bound, Courant number, rates, states
-    // and sums over a minute. Each way the flows hold the bytes of the buffers counted.
+    // whose sweep finds the well links from the balls, in their compact table or walking the
+    // balls' bins ([`voxel::testing::walk_the_bins`]), are those that store the well links, bit
+    // for bit, in double and in single: every flow into each cell, each residual, the links into
+    // the nodes per segment, the order, and a transport's diffusion bound, Courant number,
+    // rates, states and sums over a minute. Stored and with the table (a run's two ways) the
+    // flows hold the bytes of the buffers counted.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);
     let sizes = PlanSizes::of(&problem);
     for precision in [Precision::Double, Precision::Single] {
         let mut runs = Vec::new();
-        for links in [VoxelWellLinks::Stored, VoxelWellLinks::Walked] {
+        for (links, bins) in [
+            (VoxelWellLinks::Stored, false),
+            (VoxelWellLinks::Walked, false),
+            (VoxelWellLinks::Walked, true),
+        ] {
+            let _bins = bins.then(voxel::testing::walk_the_bins);
             let before = dev.live_bytes();
             let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
                 .unwrap()
@@ -736,11 +800,13 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
             let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
                 .chain(&output_buffers(&sizes))
                 .sum();
-            assert_eq!(
-                dev.live_bytes() - before,
-                exact,
-                "{precision:?}, {links:?}: the bytes held and those of the buffers counted"
-            );
+            if !bins {
+                assert_eq!(
+                    dev.live_bytes() - before,
+                    exact,
+                    "{precision:?}, {links:?}: the bytes held and those of the buffers counted"
+                );
+            }
             let view = flows.view().unwrap();
             let in_flows: Vec<_> = (view.in_flows.iter()).map(|f| rounded(f, |q| q)).collect();
             let mut transport =
@@ -768,29 +834,34 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
                 out_flows,
             ));
         }
-        let [stored, walked] = <[_; 2]>::try_from(runs).ok().unwrap();
-        assert!(
-            stored.0 == walked.0,
-            "{precision:?}: the cells by wavefront"
-        );
-        assert!(stored.1 == walked.1, "{precision:?}: the wavefronts");
-        assert!(
-            stored.2 == walked.2,
-            "{precision:?}: the flows into the cells"
-        );
-        assert!(stored.3 == walked.3, "{precision:?}: the residuals");
-        assert!(stored.4 == walked.4, "{precision:?}: the links per segment");
-        assert!(
-            stored.6 == walked.6,
-            "{precision:?}: the links out of the cells"
-        );
-        for (k, (s, w)) in stored.5.iter().zip(&walked.5).enumerate() {
-            let differing = s.iter().zip(w).filter(|(a, b)| a != b).count();
-            assert_eq!(
-                differing, 0,
-                "{precision:?}: the run's values {k} (bound and Courant, rates, then states and \
-                 sums at 5, 20 and 60 s)"
+        let [stored, table, bins] = <[_; 3]>::try_from(runs).ok().unwrap();
+        for (way, walked) in [("table", table), ("bins", bins)] {
+            assert!(
+                stored.0 == walked.0,
+                "{precision:?}, {way}: the cells by wavefront"
             );
+            assert!(stored.1 == walked.1, "{precision:?}, {way}: the wavefronts");
+            assert!(
+                stored.2 == walked.2,
+                "{precision:?}, {way}: the flows into the cells"
+            );
+            assert!(stored.3 == walked.3, "{precision:?}, {way}: the residuals");
+            assert!(
+                stored.4 == walked.4,
+                "{precision:?}, {way}: the links per segment"
+            );
+            assert!(
+                stored.6 == walked.6,
+                "{precision:?}, {way}: the links out of the cells"
+            );
+            for (k, (s, w)) in stored.5.iter().zip(&walked.5).enumerate() {
+                let differing = s.iter().zip(w).filter(|(a, b)| a != b).count();
+                assert_eq!(
+                    differing, 0,
+                    "{precision:?}, {way}: the run's values {k} (bound and Courant, rates, then \
+                     states and sums at 5, 20 and 60 s)"
+                );
+            }
         }
     }
 }

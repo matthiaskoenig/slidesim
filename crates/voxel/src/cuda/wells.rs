@@ -1,7 +1,7 @@
 //! The wells of the trees mode on a CUDA device ([`DeviceWells`]): the balls' boxes, rows and
 //! sample counts and the bins of [`Wells`], as `kernels/wells.cuh` reads them, with the kernels'
-//! argument ([`WellsArg`]) that points at them; and the well links in compressed rows
-//! ([`WellCsr`]), as the perfusion's operator and the transport's sweep read them.
+//! argument ([`WellsArg`]) that points at them; and the compact table of the voxels' well links
+//! ([`CompactLinks`]), as the perfusion's operator and the transport's sweep read them.
 
 use cudarc::driver::{CudaStream, DevicePtr, DeviceRepr};
 
@@ -19,11 +19,6 @@ const WELLS: &str = include_str!("../../kernels/wells.cuh");
 // A voxel's sample count is a byte on the device as on the host.
 const _: () = assert!(SAMPLES <= u8::MAX as usize);
 
-/// The bits of a voxel's link's entry below its well (`wells.cu`'s `INSIDE_BITS`): the voxel's
-/// samples inside the well's ball ([`WellCsr`]).
-pub(crate) const INSIDE_BITS: u32 = 8;
-const _: () = assert!(SAMPLES < 1 << INSIDE_BITS);
-
 /// The source of `kernels/wells.cuh` with the samples per voxel of the host's fractions
 /// ([`SAMPLES`]) as `WELL_SAMPLES`, which the kernels' weights `inside / WELL_SAMPLES * tissue`
 /// divide by.
@@ -31,9 +26,10 @@ pub(crate) fn wells_source() -> String {
     format!("#define WELL_SAMPLES {SAMPLES}u\n{WELLS}")
 }
 
-/// How the perfusion's solve on CUDA comes by the wells' links (the voxels' links in `WellCsr`,
-/// [`crate::WellSizes::links`]), each way with the same bits. The transport's sweep takes its
-/// own layout ([`contracts::VoxelWellLinks`], [`crate::transport::DeviceFlows::build`]).
+/// How the perfusion's solve on CUDA comes by the wells' links (the voxels' links in the compact
+/// table, `CompactLinks`, [`crate::WellSizes::links`]), each way with the same bits. The
+/// transport's sweep takes its own layout ([`contracts::VoxelWellLinks`],
+/// [`crate::transport::DeviceFlows::build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WellLinks {
     /// Found from the balls at each use.
@@ -41,8 +37,8 @@ pub enum WellLinks {
     /// Stored where the solve keeps them (within its bytes per voxel) and the card has room for
     /// them with a tenth of it free, else found from the balls: a run's way.
     WhereKept,
-    /// Stored wherever they fit 32 bits and the solve with them fits the card, whether or not
-    /// the solve keeps them: for the tests of the paths no run takes.
+    /// Stored wherever the solve with them fits the card, whether or not the solve keeps them:
+    /// for the tests of the paths no run takes.
     Stored,
 }
 
@@ -201,25 +197,33 @@ impl DeviceWells {
     }
 }
 
-/// The well links of the voxels or of the transport's slots in compressed rows on a device: row
-/// `r`'s links are `index[start[r]..start[r + 1]]`, a 32-bit entry each, 4 bytes per link and per
-/// row.
+/// The bits of an entry of the compact table of the well links below its well ([`CompactLinks`],
+/// `wells.cuh`'s `LINK_INSIDE_BITS`): the samples of the link's voxel inside the well's ball.
+pub(crate) const LINK_INSIDE_BITS: u32 = 8;
+const _: () = assert!(SAMPLES < 1 << LINK_INSIDE_BITS);
+
+/// The most wells whose links a compact table holds ([`CompactLinks`]): a link's well is held in
+/// the 24 bits above [`LINK_INSIDE_BITS`]. Set 1000 trees has 3003 wells, set 10000 about ten
+/// times as many.
+pub(crate) const LINK_WELLS_MAX: u64 = 1 << (32 - LINK_INSIDE_BITS);
+
+/// A compact table of well links on a device: row `r`'s links are the entries
+/// `entry[start[r]..start[r + 1]]`, 64-bit starts, so that no count of links is bound to 32 bits,
+/// and a 32-bit entry per link, its well above [`LINK_INSIDE_BITS`] and its voxel's samples inside
+/// the well's ball below: 8 bytes per row and 4 per link. A link's conductance `G w / W` follows
+/// from its ball and its voxel's tissue fraction, and its flow from the pressures, at each use
+/// (`kernels/wells.cu`, `kernels/sweep.cu`), with the bits of the links found from the balls.
 ///
-/// - The perfusion's (`crate::perfusion`'s CUDA solve), built from the balls: per voxel the
-///   links of the balls that hold a sample of it, in the order of the wells
-///   ([`crate::Wells::for_each_covering`]), each `well << 8 | inside` with `inside` the voxel's
-///   samples inside the ball (at most [`SAMPLES`]): the conductance `G w / W` follows from them
-///   and the voxel's tissue fraction as on the host.
-/// - The transport's ([`crate::transport::DeviceFlows::build`]), built from the perfusion's
-///   pressures: per slot of the sweep the links whose flow runs from the node into the slot's
-///   tissue cell, in the order of the wells, each the slot of the node; then, after every slot's,
-///   per segment of each row of each ball's box ([`crate::wells::segments`]) the links whose
-///   flow runs from the voxel into the node, in the order of the voxels, each the slot of the
-///   voxel, which the segments' own starts find (`FlowWells::segment_start`). A link of no
-///   flow is in neither; the flows are beside the links (`FlowWells::flow`).
-pub(crate) struct WellCsr {
+/// - The perfusion's, where its solve keeps it ([`crate::perfusion::cuda::compact_links`]): a
+///   row per voxel, the links of the wells whose balls hold a sample of it, in the order of the
+///   wells ([`crate::Wells::for_each_covering`]).
+/// - The transport's sweep's ([`crate::transport::DeviceFlows::build`]): a row per slot of the
+///   sweep, a tissue cell's its voxel's links as the perfusion's, a node's none, so that the
+///   cells of a wavefront read their rows side by side (a row per voxel, read through each slot's
+///   voxel, took a step on set 1000 trees at 100 um of 247.7 ms in place of 138.2).
+pub(crate) struct CompactLinks {
     /// Where each row's links start among the links, and the end of the last.
-    pub(crate) start: Buffer<u32>,
+    pub(crate) start: Buffer<u64>,
     /// The entry of each link.
-    pub(crate) index: Buffer<u32>,
+    pub(crate) entry: Buffer<u32>,
 }

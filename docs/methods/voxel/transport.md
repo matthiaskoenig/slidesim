@@ -768,6 +768,32 @@ balls a cell, and the integer atomics of the links out (some 13 ms). The walk no
 registers a thread (8 warps of a multiprocessor's 48, 24 before), and its time is the latency of
 its rounds of loads.
 
+**The compact table.** The walk missing 140 ms, the fallback of the scaling design was built: the
+well links in a compact table, 64-bit starts and a 32-bit entry per link (its well above 8 bits,
+its voxel's samples inside the ball below, so wells up to 2^24), each link's flow found again from
+the ball's `G / W`, the node's and the voxel's pressures at each use, with the bits of the stored
+links (`SWEEP_TREES_400_FLOAT_BITS` and the double pins unchanged; the table, the walk of the bins
+and the stored links give the same flows, residuals, states and sums on set 10 trees at 400 um in
+single and in double). The perfusion's solve keeps a table by voxel where it keeps its links; the
+sweep's is by slot, so the cells of a front read their rows side by side: read through each slot's
+voxel, a row per voxel took a step of 247.7 ms, by slot 138.2 ms. A cell reads 14 links at a time
+(their entries, then their balls' records of 32 bytes: `G / W`, the node's slot, index and
+pressure pair), keeps none of its links out but reads them again from the table (in the L1 cache)
+once its value is known, its nodes' values fetched into the L1 cache as it first meets them, and
+its row's start is loaded with its faces': 112.5 ms (138.2 at 4 at a time and 16 kept; 121.6 at
+12 at a time; 117.1 keeping none; 114.6 with the node's values fetched; 112.5 with the start
+loaded early and the kernel's least blocks stated, which gives it 176 registers in place of 168).
+Not kept: a record of 16 bytes, the node read from its slot's word (115.2 ms); the voxel's pressure
+loaded with the faces' (125.6 against 117.1); fewer registers forced at 8 at a time (127.0 ms at 96, 141.5 at 80, against 118.6).
+Three rounds alternating on GPU 1: stored on main 112.38, 112.30 and 112.54 ms (chains 100.59,
+100.61 and 100.57 ms), the walk of the bins (commit cb44cf6c) 159.87, 159.81 and 159.86 ms
+(chains 152.91, 152.86 and 152.97), the compact table 112.71, 112.64 and 112.67 ms (chains 107.73,
+107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains 100.59, 152.91 and 107.75 ms.
+The table misses the 112 ms by 0.67 ms (0.6 %) and is 47 ms faster than the walk. Its bytes: 8 per
+slot and 4 per link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8
+links), so a run of it holds 82.8 bytes per voxel at its peak (62.2 walking the bins), above the
+64; set 10000 trees at 100 um (6.7e9 links) takes about 28.4 GB for its table.
+
 ## Precision, balance and determinism
 
 On the CPU the transport runs in double precision, and its tests hold: the balance closes to 1e-12

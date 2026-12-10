@@ -1,70 +1,69 @@
 // The wells' terms of the perfusion solve (crates/voxel/src/perfusion/cuda.rs), from the balls
-// of `wells.cuh`, which the engine prepends (and `scan.cuh`, whose scans build the links'
-// compressed rows): compiled with `--fmad=false`, so each sum has the bits of the CPU's
+// of `wells.cuh`, which the engine prepends (and `scan.cuh`, whose scans build the compact
+// table's starts): compiled with `--fmad=false`, so each sum has the bits of the CPU's
 // (crates/voxel/src/perfusion/cpu.rs).
 //
-// The links of the voxels in compressed rows (the Rust `crate::cuda::wells::WellCsr`): voxel
-// `v`'s are `entry[start[v]..start[v + 1]]` in the order of the wells, each `w << 8 | inside`,
-// its ball and the voxel's samples inside it; a voxel's links are found from them where the
-// solve has them (`start` given), else from the balls.
+// The compact table of the well links of the voxels (the Rust `crate::cuda::wells::CompactLinks`):
+// voxel `v`'s links are the entries `entry[start[v]..start[v + 1]]`, of the wells whose balls hold
+// a sample of it, in the order of the wells, each its well and the voxel's samples inside the
+// ball (wells.cuh's `link_well`, `link_inside`), the starts 64-bit; a link's conductance follows
+// from them and the voxel's tissue fraction at each use. The perfusion's operator reads a voxel's
+// links from it where the solve keeps it (`start` given), else from the balls.
 //
 // The finest level of the operator (`Fine`) is read by the conjugate gradient's and the
 // multigrid's kernels (vector.cu and multigrid.cu, which follow this file in the engine's
 // source): each voxel's diagonal recomputed from its faces and its wells' links, but the
 // multigrid's in REAL where the solve keeps it.
 
-// The bits of a link's entry below its ball.
-constexpr u32 INSIDE_BITS = 8;
-static_assert(WELL_SAMPLES < (1u << INSIDE_BITS), "a voxel's samples inside a ball in a byte");
-
 // Calls `f(w, g)` with the ball and the conductance of each link of the voxel (i, j, k) at `at`
-// of the tissue fraction `tissue`, the balls in their order: from the links' compressed rows
-// `start` and `entry` where `start` is given, else from the balls (`for_each_covering`). The
-// conductance `G w / W` is the same from either.
+// of the tissue fraction `tissue`, the balls in their order: from the compact table `start` and
+// `entry` where `start` is given, else from the balls (`for_each_covering`). The conductance
+// `G w / W` is the same from either.
 template <typename F>
-__device__ __forceinline__ void for_each_voxel_link(const Wells& wells, const u32* start,
+__device__ __forceinline__ void for_each_voxel_link(const Wells& wells, const u64* start,
                                                     const u32* entry, u32 i, u32 j, u32 k,
                                                     u64 at, float tissue, F f) {
     if (start == nullptr) {
         for_each_covering(wells, i, j, k, tissue, [](u32) { return true; }, f);
         return;
     }
-    const u32 end = start[at + 1];
-    for (u32 e = start[at]; e < end; ++e) {
-        const u32 link = entry[e];
-        const u32 w = link >> INSIDE_BITS;
-        const double weight = well_weight(link & ((1u << INSIDE_BITS) - 1), tissue);
+    const u64 end = start[at + 1];
+    for (u64 e = start[at]; e < end; ++e) {
+        const u32 w = link_well(entry[e]);
+        const double weight = well_weight(link_inside(entry[e]), tissue);
         const Ball& b = wells.balls[w];
         f(w, b.conductance * weight / b.weight);
     }
 }
 
-// The links of each voxel into `start` at the voxel, scanned after into the rows' starts.
-extern "C" __global__ void link_counts(u32 nx, u32 ny, u32 nz, Wells wells,
-                                       LumenSamples tissue, u32* start) {
+// The links of each voxel into `start` at the voxel, scanned after into the compact table's
+// starts (`scan_tiles_wide`).
+extern "C" __global__ void compact_counts(u32 nx, u32 ny, u32 nz, Wells wells,
+                                          LumenSamples tissue, u64* start) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
     const u64 at = cell(i, j, k, nx, ny);
-    u32 count = 0;
+    u64 count = 0;
     const auto every = [](u32) { return true; };
     for_each_covering_ball(wells, (u32)i, j, k, fraction(tissue, at), every,
                            [&](u32, const Ball&, u32, double) { ++count; });
     start[at] = count;
 }
 
-// The links of each voxel from its row's start on, in the order of the wells.
-extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells,
-                                     LumenSamples tissue, const u32* start, u32* entry) {
+// The entries of each voxel's links from its start on, in the order of the wells: each its well
+// above LINK_INSIDE_BITS and the voxel's samples inside the ball below.
+extern "C" __global__ void compact_fill(u32 nx, u32 ny, u32 nz, Wells wells,
+                                        LumenSamples tissue, const u64* start, u32* entry) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
     const u64 at = cell(i, j, k, nx, ny);
-    u32 e = start[at];
+    u64 e = start[at];
     const auto every = [](u32) { return true; };
     for_each_covering_ball(wells, (u32)i, j, k, fraction(tissue, at), every,
                            [&](u32 w, const Ball&, u32 inside, double) {
-                               entry[e++] = w << INSIDE_BITS | inside;
+                               entry[e++] = w << LINK_INSIDE_BITS | inside;
                            });
 }
 
@@ -72,7 +71,7 @@ extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells,
 // crates/voxel/src/perfusion/cuda.rs), from which every kernel recomputes a voxel's diagonal:
 // the conductances of the voxels' faces towards +x, +y and +z in double (the problem's, those
 // beside a bead voxel among them), the voxels' bead tags (none without beads), and the wells
-// with the voxels' tissue fractions (none without wells) and their links in compressed rows
+// with the voxels' tissue fractions (none without wells) and their compact table of links
 // (`start` none where they are found from the balls). The multigrid reads the diagonal as REAL
 // from `diagonal` where the solve keeps it (none else, `store_diagonal`), the same values.
 struct Fine {
@@ -80,7 +79,7 @@ struct Fine {
     const double* face[3];
     const unsigned char* tags;
     LumenSamples tissue;
-    const u32* start;
+    const u64* start;
     const u32* entry;
     const REAL* diagonal;
     Wells wells;

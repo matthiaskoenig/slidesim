@@ -145,7 +145,7 @@ static DEVICES: RwLock<()> = RwLock::new(());
 /// test which neither measures the devices' free memory nor changes what the engine does for
 /// every test of its process holds it, so that no test which does runs at the same time; the
 /// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`], [`cap_free_memory`],
-/// [`rewalk_every_out_link`], [`guard_the_stage`]) hold [`device_alone`].
+/// [`rewalk_every_out_link`], [`walk_the_bins`], [`guard_the_stage`]) hold [`device_alone`].
 /// Tests run as threads of one process under `cargo test`, as processes of their own under
 /// nextest, where the guard waits for nothing. A test takes its guard right after
 /// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle
@@ -530,6 +530,52 @@ impl Drop for RewalkGuard {
     fn drop(&mut self) {
         crate::transport::gpu::REWALK.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// While the guard lives, the flows built on a CUDA device that find the well links from the
+/// balls walk the bins of the balls for them, as before the compact table of the links, in place
+/// of reading that table: the same links in the same order, the same bits.
+pub fn walk_the_bins() -> WalkBinsGuard {
+    crate::transport::device_plan::WALK_BINS.store(true, std::sync::atomic::Ordering::Relaxed);
+    WalkBinsGuard(())
+}
+
+/// The guard of [`walk_the_bins`].
+#[derive(Debug)]
+pub struct WalkBinsGuard(());
+
+impl Drop for WalkBinsGuard {
+    fn drop(&mut self) {
+        crate::transport::device_plan::WALK_BINS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A compact table of well links on the host: the 64-bit start of each row and the end of the
+/// last, and the entry of each link ([`compact_links`]).
+pub type CompactTable = (Vec<u64>, Vec<u32>);
+
+/// The compact table of the well links of the voxels of `problem` built on `device` in
+/// `precision` as the perfusion keeps it (`CompactLinks`), downloaded: each
+/// voxel's links' start and the end of the last (64-bit), and the entry of each link, its well
+/// above 8 bits and its voxel's samples inside the ball below; `None` without wells.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn compact_links(
+    device: &CudaDevice,
+    problem: &PerfusionProblem,
+    precision: Precision,
+) -> Result<Option<CompactTable>, VoxelError> {
+    let Some(wells) = crate::cuda::wells::DeviceWells::new(device, &problem.wells)? else {
+        return Ok(None);
+    };
+    let lumen = Buffer::from_host(device, problem.fractions.lumen_samples())?;
+    let table = cuda::compact_links(problem, device, precision, &wells, &lumen)?;
+    let voxels = problem.grid.len();
+    let what = "the compact table of the well links";
+    let start = crate::transport::device_plan::download(device, &table.start, 0..voxels + 1, what)?;
+    let links = start[voxels] as usize;
+    let entry = crate::transport::device_plan::download(device, &table.entry, 0..links, what)?;
+    Ok(Some((start, entry)))
 }
 
 /// The PTX of the sweep's kernels (`kernels/sweep.cu`) on `device` in `precision`, as a sweep

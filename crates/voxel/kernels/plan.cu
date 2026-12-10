@@ -779,6 +779,37 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_fill(const Plan a) {
     });
 }
 
+// The links of each tissue cell into `start` at its slot, as 64-bit counts: the wells whose balls
+// hold a sample of its voxel (`for_each_covering_ball`, the host's `Wells::for_each_covering`),
+// scanned after into the starts of the sweep's compact table of the well links (`table_fill`).
+extern "C" __global__ void __launch_bounds__(THREADS) table_counts(const Plan a, u64* start) {
+    const u64 v = thread_index();
+    if (v >= a.voxels || !is_free(a, v)) return;
+    u64 ijk[3];
+    ijk_of(a, v, ijk);
+    u64 count = 0;
+    const auto every = [](u32) { return true; };
+    for_each_covering_ball(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
+                           [&](u32, const Ball&, u32, double) { ++count; });
+    start[a.index[v]] = count;
+}
+
+// The links of each tissue cell from its slot's start on, in the order of the wells: each its
+// well above LINK_INSIDE_BITS and the voxel's samples inside the ball below (wells.cuh).
+extern "C" __global__ void __launch_bounds__(THREADS)
+    table_fill(const Plan a, const u64* start, u32* entry) {
+    const u64 v = thread_index();
+    if (v >= a.voxels || !is_free(a, v)) return;
+    u64 ijk[3];
+    ijk_of(a, v, ijk);
+    u64 e = start[a.index[v]];
+    const auto every = [](u32) { return true; };
+    for_each_covering_ball(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
+                           [&](u32 w, const Ball&, u32 inside, double) {
+                               entry[e++] = w << LINK_INSIDE_BITS | inside;
+                           });
+}
+
 // Per slot of `start` (its links out of its tissue cell into the balls' nodes, scanned, `cells`
 // slots and the end) 1 where it has some, else 0, and 0 past the last: what the list of the cells
 // with links out is scanned from (`out_list`).
