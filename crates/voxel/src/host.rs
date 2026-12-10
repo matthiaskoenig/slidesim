@@ -210,18 +210,23 @@ impl HostPhases {
 /// | set 10 trees, bile and its field           | 634.5 |
 /// | set 10 trees, bile, observed               | 360.8 |
 /// | set 10 trees, bile and its field, observed | 639.6 |
+/// | set 10 trees, a field of the V-cycle       | 419.3 |
+/// | set 10 trees, two fields of the V-cycle    | 826.7 |
 ///
-/// Observed is four regions and the MRI (no CT, no cells). The transport's phase is the peak of
-/// each run with one field, 300 about 11 % below the least, 336.8; a field's own the growth from
-/// one field to two, 307 on trees, of which 270 is 12 % below, and the transport's and a field's
-/// 570 together stay 10 % below the bile with its field, 634.5. The diffusion itself, measured
-/// alone on set 10 trees at 400 um (`measure_the_bytes_of_a_diffusion_by_jacobi_per_voxel` of
-/// voxel's diffusion tests), holds 111 bytes per voxel with Jacobi, the preconditioner of the
-/// vessel sets' fields at their step (its operator, storages and cells 45, its conjugate
-/// gradient's six vectors 48, the rest its held links and the allocator), 134 at the peak of its
-/// build; with the V-cycle, a field of kappa above 1 (a lobule), 180 and 203, the multigrid's
-/// levels the difference, which the figures leave out as they leave out what a field adds beyond
-/// the least.
+/// Observed is four regions and the MRI (no CT, no cells). The fields of the V-cycle diffuse at 3e5
+/// um^2/s at the step 0.4 s (kappa about 18), with a rest of the steps at every curve time (1 s): a
+/// field's multigrid adds 82.5 bytes per voxel to the run with one field (336.8), the figure
+/// `vcycle` 74 10 % below it; the rest's coefficients replace the step's, no second set. The
+/// transport's phase is the peak of each run with one field, 300 about 11 % below the least, 336.8;
+/// a field's own the growth from one field to two, 307 on trees, of which 270 is 12 % below, and
+/// the transport's and a field's 570 together stay 10 % below the bile with its field, 634.5. The
+/// diffusion itself, measured alone on set 10 trees at 400 um
+/// (`measure_the_bytes_of_a_diffusion_by_jacobi_per_voxel` of voxel's diffusion tests), holds 111
+/// bytes per voxel with Jacobi, the preconditioner of the vessel sets' fields at their step (its
+/// operator, storages and cells 45, its conjugate gradient's six vectors 48, the rest its held
+/// links and the allocator), 134 at the peak of its build; with the V-cycle, a field of kappa above
+/// 1 (a lobule), 180 and 203, the multigrid's levels the difference, which the figures leave out as
+/// they leave out what a field adds beyond the least.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 140,
     plan: 198,
@@ -231,7 +236,7 @@ pub const CPU_PHASES: HostPhases = HostPhases {
     cell_index: 4,
     observation: 3,
     bile: 32,
-    vcycle: 0,
+    vcycle: 74,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -491,6 +496,33 @@ mod tests {
         const {
             assert!(CPU_PHASES.bile > 0 && CUDA_PHASES.bile > 0);
             assert!(CUDA_PHASES.perfusion + CUDA_PHASES.bile > CUDA_PHASES.plan);
+        }
+    }
+
+    #[test]
+    fn the_phases_stay_below_the_peaks_measured_with_the_vcycle() {
+        // The lower of the two peaks of the runs measured with fields of the V-cycle and rests of
+        // the steps on set 10 trees at 200 um (CPU_PHASES): the estimate at least 10 % below
+        // each, the multigrid of each field counted.
+        let vcycle = |fields| HostRun {
+            voxels: 1,
+            fields,
+            cells: None,
+            observation: false,
+            bile: false,
+            vcycle: fields,
+        };
+        for (run, peak) in [(vcycle(1), 419.3), (vcycle(2), 826.7)] {
+            let counted = CPU_PHASES.per_voxel(&run);
+            assert!(
+                counted as f64 <= 0.9 * peak,
+                "{run:?}: {counted} against {peak}"
+            );
+            let jacobi = HostRun { vcycle: 0, ..run };
+            assert_eq!(
+                counted,
+                CPU_PHASES.per_voxel(&jacobi) + CPU_PHASES.vcycle * run.fields as u64
+            );
         }
     }
 
