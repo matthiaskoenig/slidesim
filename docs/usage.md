@@ -303,9 +303,9 @@ at every output time and every `voxel.curve_dt`: the amounts, the inflow and out
 balance) and the summary [`voxel-summary/2`](contracts.md#voxel-summary2). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
 with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
-in the trees mode with how the sweep holds the well links, `(well links stored)` wherever the card
-has room for them with a tenth of it free, else `(well links walked)` from the wells' balls at each
-use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at any
+in the trees mode with the way the sweep came by the well links, `(well links from their table)`
+wherever the run with their compact table leaves a tenth of the card free, else `(well links from
+the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at any
 value) and the balance residual:
 
 ```text
@@ -423,27 +423,29 @@ The memory a run needs grows with the voxels of its box. On a GPU in single prec
 of a run takes at most 64 bytes per voxel of the card: the perfusion's solve, the build of the
 transport's flows and plan, the steps and the output, the graph of a step included and the CUDA
 context (0.4 GB) aside. The run logs the bytes its buffers held at the build's peak and during the
-steps (`the steps' peak on the device`). The well links of the trees mode are stored where the run
-with them leaves a tenth of the card free, else walked from the wells' balls at each use
-([Transport](methods/voxel/transport.md#on-the-gpu)); the limit bounds the layout of a card without
-room to spare: walked, or stored where walking them would take more. Measured on an RTX 4090 of
-hu-gpu (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
+steps (`the steps' peak on the device`). The well links of the trees mode are read from their
+compact table where the run with it leaves a tenth of the card free, else found walking the bins
+of the wells' balls at each use, with the same bits; the perfusion's solve chooses so for its own
+table ([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins,
+the way of a card without room for the table. Measured on an RTX 4090 of hu-gpu
+(`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
 `crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one
-time), in bytes per voxel with the graph's, and the least of the card free in any phase:
+time, the solve and the sweep each way), in bytes per voxel with the graph's, and the least of the
+card free in any phase:
 
 | Case | Well links | Perfusion | Plan build | Sweep | Output | Least free |
 | --- | --- | --- | --- | --- | --- | --- |
-| set 10 trees, 200 um (2.5e7 voxels) | stored (the limit's layout) | 60.5 | 59.9 | 59.9 | 59.9 | 92 % |
-| set 10 trees, 200 um | walked (no run takes it) | 60.5 | 64.8 | 64.8 | 64.8 | 92 % |
-| set 1000 trees, 100 um (2e8 voxels) | walked (the limit's layout) | 61.8 | 62.1 | 62.1 | 62.1 | 49 % |
-| set 1000 trees, 100 um | stored (the run's choice on this card) | 61.8 | 99.4 | 99.4 | 99.4 | 19 % |
+| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.8 | 63.8 | 63.8 | 92 % |
+| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 71.5 | 71.5 | 71.5 | 91 % |
+| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.2 | 61.2 | 61.2 | 49 % |
+| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 81.8 | 81.8 | 81.8 | 32 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
 the output hold the build's peak and add nothing; the graph of a step takes 1.85 of these bytes per
-voxel at 200 um and 0.26 at 100 um. Set 10 stores its 8.2e5 well links on any card (walking them
-takes 5 bytes per voxel more than their table). Set 1000 at 100 um stores its 6.7e8 (3.35 per voxel,
-from 3003 balls of 4000 um) on one RTX 4090, 19.9 GB, and walks them on a card with less room, 12.4
-GB, at about three times the step's time (330 ms against 112). At 64 bytes per voxel with a tenth of the card free, an RTX 4090
+voxel at 200 um and 0.26 at 100 um. Set 1000 at 100 um reads the table of its 6.7e8 well links
+(3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.4 GB at the sweep, and walks the
+bins on a card with less room, 12.2 GB, at about 1.4 times the step's time (163 ms against 117).
+At 64 bytes per voxel with a tenth of the card free, an RTX 4090
 holds some 3.5e8 voxels. The cells of the gadoxetate model and the observation take their own
 budget of at most 30 bytes per voxel beside these (four stored states and the step in `float` per
 voxel of tissue): measured on set 10 with beads at 200 um, they add 20.3 to the steps' 57.8 bytes

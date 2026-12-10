@@ -1114,7 +1114,8 @@ the model loads, before the run touches its outputs.
 
 The summary of a run of the voxel engine: `<out>/summary.json` of `slidesim run` of a voxel study.
 One Rust definition, `contracts::VoxelSummary` (its documentation has every key), and the schema
-`schemas/voxel-summary-2.schema.json`; unknown keys are not part of it.
+`schemas/voxel-summary-2.schema.json`; unknown keys are not part of it. `voxel-summary/2` follows
+`/1` (v0.1.1), whose `well_links` named `stored` and `walked` and whose cells had one field a phase.
 
 - `version`: `voxel-summary/2`.
 - `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
@@ -1154,10 +1155,11 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   curve time is shortened to it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the
   cells, at least `dt`; `null` where nothing diffuses, no cell having a diffusive face, so no bound
   holds), the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
-  solved together after the cells upwind of them), how its sweep on a CUDA device holds the well
-  links of the trees mode, `well_links`: `stored` in compressed rows wherever the card has room for
-  them with a tenth of it free, else `walked` from the wells' balls at each use (fewer bytes per
-  voxel, a slower step); `null` on the CPU and with beads, the `courant` number of the step (`dt
+  solved together after the cells upwind of them), the way its sweep on a CUDA device came by the
+  well links of the trees mode, `well_links`: `table`, their compact table, wherever the run with
+  it leaves a tenth of the card free and the table holds the wells (fewer than 2^24), else `bins`,
+  walking the bins of the wells' balls at each use (fewer bytes per voxel, a slower step), the
+  same bits either way; `null` on the CPU and with beads, the `courant` number of the step (`dt
   max (sum Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at
   any value),
   the largest balance `residual` over the output and curve times (the totals' `<id>.residual`) and

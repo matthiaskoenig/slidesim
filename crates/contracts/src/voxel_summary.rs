@@ -270,9 +270,10 @@ pub struct VoxelTransportSummary {
     /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
     /// cells solved together after the cells upwind of them.
     pub depth: u64,
-    /// How the sweep on a CUDA device holds the well links of the trees mode: stored wherever
-    /// the card has room for them with a tenth of it free, else walked from the wells' balls;
-    /// `None` (`null`) on the CPU and without wells (the beads mode).
+    /// How the sweep on a CUDA device came by the well links of the trees mode: from their
+    /// compact table wherever the run with it leaves a tenth of the card free and the table holds
+    /// the wells, else walking the bins of the wells' balls, with the same bits; `None` (`null`)
+    /// on the CPU and without wells (the beads mode).
     pub well_links: Option<VoxelWellLinks>,
     /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
     /// each: how many times its own blood volume the fastest cell takes in during a step, which
@@ -291,16 +292,16 @@ pub struct VoxelTransportSummary {
     pub timings: VoxelTransportTimings,
 }
 
-/// How the sweep of a voxel run on a CUDA device holds the well links of the trees mode, the
-/// links between the wells' nodes and the voxels of their balls.
+/// The way the sweep of a voxel run on a CUDA device came by the well links of the trees mode,
+/// the links between the wells' nodes and the voxels of their balls; each link's flow is found
+/// from the pressures at each use, with the same bits either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VoxelWellLinks {
-    /// In compressed rows, each link's flow and cell kept: the faster step.
-    Stored,
-    /// Walked from the wells' balls at each use, a link's flow from the pressures: fewer bytes
-    /// per voxel, a slower step.
-    Walked,
+    /// Read from their compact table, a well and its voxel's samples per link: the faster step.
+    Table,
+    /// Found walking the bins of the wells' balls: fewer bytes per voxel, a slower step.
+    Bins,
 }
 
 /// The wall time in s of the transport of one field.

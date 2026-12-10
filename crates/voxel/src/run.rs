@@ -414,8 +414,8 @@ fn run_solving_to(
             None
         };
         let observation_setup = observing.elapsed().as_secs_f64();
-        // Whether the flows on a CUDA device store the well links, as the early check chooses.
-        let mut stores_links = false;
+        // The way the flows on a CUDA device come by the well links, as the early check chooses.
+        let mut links = VoxelWellLinks::Bins;
         if let Device::Cuda(gpu) = &on {
             // The solves, the transports' arrays, the cells' and the observation's on the device,
             // each phase's from its problem's cells and faces and the observation's from its
@@ -431,7 +431,7 @@ fn run_solving_to(
                 .filter(|o| o.takes_curves())
                 .map(Observation::device_sizes);
             let bile = bile_problem.as_ref();
-            stores_links = ensure_fields_fit(
+            links = ensure_fields_fit(
                 &problem,
                 bile,
                 &study.fields,
@@ -485,7 +485,7 @@ fn run_solving_to(
                 device_peak = gpu.peak_bytes();
                 let building = Instant::now();
                 on_flows(Phase::Blood);
-                let built = device_flows(&problem, perfusion, gpu, Phase::Blood, stores_links)?;
+                let built = device_flows(&problem, perfusion, gpu, Phase::Blood, links)?;
                 blood_build = building.elapsed().as_secs_f64();
                 Some(built)
             }
@@ -527,13 +527,7 @@ fn run_solving_to(
                     device_peak = device_peak.max(gpu.peak_bytes());
                     let building = Instant::now();
                     on_flows(Phase::Bile);
-                    bile_flows = Some(device_flows(
-                        bile,
-                        on_device,
-                        gpu,
-                        Phase::Bile,
-                        stores_links,
-                    )?);
+                    bile_flows = Some(device_flows(bile, on_device, gpu, Phase::Bile, links)?);
                     bile_build = building.elapsed().as_secs_f64();
                 }
                 Some(solved)
@@ -1001,8 +995,9 @@ struct BilePhase<'a> {
 
 /// The flows of the transport of `phase` on the CUDA device `gpu` ([`DeviceFlows::build`])
 /// from the solve `perfusion` of `problem`, the phase's, there, whose arrays the build frees, the
-/// well links stored where `stores_links` (the run's early check's choice,
-/// [`crate::cuda::memory::ensure_run_fits`]) and the plan can store them, else walked; logs the
+/// well links found the way `links` says (the run's early check's choice,
+/// [`crate::cuda::memory::ensure_run_fits`]: their compact table where it holds the plan's
+/// wells, else the bins walked); logs the
 /// build's time and its peak on the device, from the solve's arrays it starts with: what it held
 /// at once and what the driver gave up.
 ///
@@ -1012,14 +1007,10 @@ fn device_flows(
     perfusion: perfusion::DevicePerfusion,
     gpu: &CudaDevice,
     phase: Phase,
-    stores_links: bool,
+    links: VoxelWellLinks,
 ) -> Result<DeviceFlows, VoxelError> {
     let free = gpu.free_memory()? + perfusion.bytes();
     gpu.reset_peak_bytes();
-    let links = match stores_links {
-        true => VoxelWellLinks::Stored,
-        false => VoxelWellLinks::Walked,
-    };
     let built = DeviceFlows::build(problem, perfusion, gpu, links)?;
     let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
     let per_voxel = |b: u64| b as f64 / problem.grid.len() as f64;

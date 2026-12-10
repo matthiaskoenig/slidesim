@@ -359,8 +359,8 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     None => "nothing diffuses".to_string(),
                 };
                 let links = match t.well_links {
-                    Some(contracts::VoxelWellLinks::Stored) => " (well links stored)",
-                    Some(contracts::VoxelWellLinks::Walked) => " (well links walked)",
+                    Some(contracts::VoxelWellLinks::Table) => " (well links from their table)",
+                    Some(contracts::VoxelWellLinks::Bins) => " (well links from the bins)",
                     None => "",
                 };
                 println!(

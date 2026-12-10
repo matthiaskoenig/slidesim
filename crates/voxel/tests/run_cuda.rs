@@ -116,9 +116,9 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             let summary = run(&study, out, &RunOptions::new(DeviceChoice::Cuda, Some(1))).unwrap();
             assert_eq!(summary.device.precision, contracts::Precision::Single);
             for transport in &summary.transport {
-                // The trees' well links stored: walking them would take more.
-                let stored = (mode == "trees").then_some(VoxelWellLinks::Stored);
-                assert_eq!(transport.well_links, stored, "{mode}: the well links");
+                // The trees' well links from their compact table, which the card has room for.
+                let table = (mode == "trees").then_some(VoxelWellLinks::Table);
+                assert_eq!(transport.well_links, table, "{mode}: the well links");
                 assert!(
                     transport.residual <= 1e-6,
                     "{mode}: balance residual {:e}",
@@ -175,16 +175,16 @@ fn a_single_precision_run_is_the_same_on_every_run() {
 }
 
 #[test]
-fn a_run_short_of_room_for_the_stored_links_walks_them() {
-    // Set 10 trees at 200 um with balls of 20000 um, some 3 links per voxel, so that walking them
-    // takes fewer bytes than storing them, by more than the pool's step the early check counts
-    // in. On the whole card the run stores the well links; with the device's free memory capped
-    // a byte below the stored need and a tenth of the card (the early check's own count) it
-    // walks them, its balance closed and its summary naming `walked`, and its store and numbers
-    // are the stored run's bit for bit.
+fn a_run_short_of_room_for_the_table_walks_the_bins() {
+    // Set 10 trees at 200 um with balls of 20000 um, some 3 links per voxel, so that walking the
+    // bins takes fewer bytes than the compact table of the well links, by more than the pool's
+    // step the early check counts in. On the whole card the run reads the table; with the
+    // device's free memory capped a byte below the table's need and a tenth of the card (the
+    // early check's own count) it walks the bins, its balance closed and its summary naming
+    // `bins`, and its store and numbers are the table's run's bit for bit.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
-    let dir = scratch("walked");
+    let dir = scratch("bins");
     let path = study(&dir, "trees", 200.0);
     let scene_path = dir.join("vessels_10_ged_trees.scene.json");
     let mut scene: Value =
@@ -211,15 +211,15 @@ fn a_run_short_of_room_for_the_stored_links_walks_them() {
             .as_ref()
             .is_none_or(|v| v.regions.is_empty() && v.mri.is_none())
     );
-    let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
-    let (stored, walked) = (need(true), need(false));
+    let need = |table| early_need(&sizes, 1, None, None, Precision::Single, table);
+    let (table, bins) = (need(true), need(false));
     eprintln!(
-        "{:.2} links per voxel: stored {stored} bytes, walked {walked}",
+        "{:.2} links per voxel: the table {table} bytes, the bins {bins}",
         sizes.well_links as f64 / sizes.voxels as f64
     );
-    assert!(walked < stored, "walking takes fewer bytes");
-    let summaries = [(false, "stored"), (true, "walked")].map(|(capped, name)| {
-        let _cap = capped.then(|| testing::cap_free_memory(stored + dev.total_memory() / 10 - 1));
+    assert!(bins < table, "the bins take fewer bytes");
+    let summaries = [(false, "table"), (true, "bins")].map(|(capped, name)| {
+        let _cap = capped.then(|| testing::cap_free_memory(table + dev.total_memory() / 10 - 1));
         run(
             &path,
             &dir.join(name),
@@ -230,17 +230,17 @@ fn a_run_short_of_room_for_the_stored_links_walks_them() {
     let [on_the_card, short] = summaries;
     assert_eq!(
         on_the_card.transport[0].well_links,
-        Some(VoxelWellLinks::Stored)
+        Some(VoxelWellLinks::Table)
     );
-    assert_eq!(short.transport[0].well_links, Some(VoxelWellLinks::Walked));
+    assert_eq!(short.transport[0].well_links, Some(VoxelWellLinks::Bins));
     let residual = short.transport[0].residual;
     assert!(residual <= 1e-12, "the balance residual {residual:e}");
     let [first, second] =
-        ["stored", "walked"].map(|name| store_files(&dir.join(name).join(RESULT_STORE)));
+        ["table", "bins"].map(|name| store_files(&dir.join(name).join(RESULT_STORE)));
     assert_eq!(first, second, "the stores");
-    let mut walked_numbers = numbers(&dir.join("walked"));
-    walked_numbers["transport"][0]["well_links"] = Value::from("stored");
-    assert_eq!(numbers(&dir.join("stored")), walked_numbers, "the numbers");
+    let mut bins_numbers = numbers(&dir.join("bins"));
+    bins_numbers["transport"][0]["well_links"] = Value::from("table");
+    assert_eq!(numbers(&dir.join("table")), bins_numbers, "the numbers");
 }
 
 /// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
@@ -277,8 +277,8 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         (c.dt, c.steps, c.bound_dt, c.depth)
     );
     // The well links named on the device alone.
-    let stored = Some(VoxelWellLinks::Stored);
-    assert_eq!((g.well_links, c.well_links), (stored, None));
+    let table = Some(VoxelWellLinks::Table);
+    assert_eq!((g.well_links, c.well_links), (table, None));
     // The device's Courant number is of its flows in single precision, rounded once from the
     // host's.
     assert!(
@@ -549,7 +549,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
             let (_, on_device) =
                 perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
             let flows =
-                DeviceFlows::build(&problem, on_device, &dev, VoxelWellLinks::Stored).unwrap();
+                DeviceFlows::build(&problem, on_device, &dev, VoxelWellLinks::Table).unwrap();
             (problem, flows)
         });
         let mut transport = Transport::on_device(
@@ -607,8 +607,9 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
     // device, without and with a volume source (a secretion on every other voxel): from the
     // flows built, which hold the run's one pyramid, through ten steps of a transport with an
     // output's levels made after the fifth (every level, read once the steps are done), the
-    // device holds at most BYTES_PER_VOXEL_MAX bytes per voxel at its peak, the graph of a step
-    // among them: the output's live bytes counted with the sweep's, not beside them.
+    // well links found walking the bins (the way BYTES_PER_VOXEL_MAX bounds), the device holds at
+    // most BYTES_PER_VOXEL_MAX bytes per voxel at its peak, the graph of a step among them: the
+    // output's live bytes counted with the sweep's, not beside them.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     // in a process of its own, this one's other tests off the device meanwhile: a graph captured
@@ -635,7 +636,7 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
         // The perfusion's pressures and conductances (32 bytes per voxel), which the build frees.
         let before = dev.live_bytes() - 32 * problem.grid.len() as u64;
         let flows = pool
-            .install(|| DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored))
+            .install(|| DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Bins))
             .unwrap();
         let sizes = PlanSizes {
             source: sourced,
@@ -1451,12 +1452,12 @@ fn the_bile_phase_counts_what_it_adds() {
         let added = (with.checked_sub(without)).unwrap_or_else(|| {
             panic!("{precision:?}: the steps' peak with the bile {with} below without {without}")
         });
-        // The counts of the bile's flows, as the run builds them: its well links stored, as a
-        // run of this grid chooses on an idle card (`ensure_run_fits`).
+        // The counts of the bile's flows, as the run builds them: its well links from their
+        // compact table, as a run of this grid chooses on an idle card (`ensure_run_fits`).
         let counts = common::bile::on_threads(THREADS, || {
             let (_, on_device) =
                 perfusion::solve_on_device(&phases.bile, &dev, precision, 1e-10).unwrap();
-            DeviceFlows::build(&phases.bile, on_device, &dev, VoxelWellLinks::Stored)
+            DeviceFlows::build(&phases.bile, on_device, &dev, VoxelWellLinks::Table)
                 .unwrap()
                 .counts()
         });
@@ -1729,10 +1730,11 @@ fn a_bile_run_past_its_fixed_point_fails_naming_the_field() {
 #[test]
 fn a_single_bile_run_with_cells_closes_its_balance_and_follows_the_double_run() {
     // `two_link_bile_study` over 60 s on the device in single and in double: in single the bile's
-    // transport takes its fixed point with its volume source, its stored well links (the links
-    // out of the tissue into B's terminals booked after the wavefronts, `book_links_out`), the
-    // two-link cells' exchange into its slots and the observation's amounts, and its scale set
-    // for what the cells feed it (`BILE_ENRICHMENT`). Both phases store their well links; each
+    // transport takes its fixed point with its volume source, its well links from their compact
+    // table (the links out of the tissue into B's terminals booked by the tissue cells,
+    // `book_link_out`), the two-link cells' exchange into its slots and the observation's
+    // amounts, and its scale set for what the cells feed it (`BILE_ENRICHMENT`). Both phases read
+    // the table; each
     // field's balance residual, at every curve time and in the summary, is at most 1e-12 (the
     // bile's is the blood's, the balance of the law over both fields and the cells); no amount
     // leaves the fixed point's range (the run's check at each stop, which would fail it); and
@@ -1758,7 +1760,7 @@ fn a_single_bile_run_with_cells_closes_its_balance_and_follows_the_double_run() 
         for transport in &summary.transport {
             assert_eq!(
                 transport.well_links,
-                Some(VoxelWellLinks::Stored),
+                Some(VoxelWellLinks::Table),
                 "{precision:?}: {} of the {} phase",
                 transport.field,
                 transport.phase.name()
