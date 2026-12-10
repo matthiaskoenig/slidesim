@@ -188,20 +188,36 @@ impl HostPhases {
 /// steps' 234 are still 13 % below the run's 269.0. The perfusion's peak grew with the
 /// observation by at most 1.4, the plan's by at most 3.3.
 ///
-/// The implicit diffusion of each field adds 100 bytes per voxel to the transport's phase and to
-/// each field's own, about 10 % below its measure (`measure_the_bytes_of_a_diffusion_by_jacobi_
-/// per_voxel` of voxel's diffusion tests, set 10 trees at 400 um on 2026-12-10, after the table
-/// above): 111 bytes per voxel held by Jacobi, the preconditioner of the vessel sets' fields at
-/// their step (its operator, its storages and the cells of the voxels, 45; its conjugate
-/// gradient's six vectors, 48; the rest the held links and the allocator), 134 at the peak of its
-/// build; by the V-cycle, a field of kappa above 1 (a lobule), 180 held and 203 at the peak, the
-/// multigrid's levels the difference, which the figures leave out as they leave out what a field
-/// adds beyond the least.
+/// The implicit diffusion of each field (the table above was measured before it) adds to the
+/// transport's phase and to each field's own: measured on hu-gpu on 2026-12-10 with the test
+/// `measure_the_host_peak_of_a_study` of voxel's transport tests (the run's peak, set 10 at 200
+/// um, 2 s on 32 threads, two runs each, the lower of the two, in bytes per voxel):
+///
+/// | run                                        |  peak |
+/// |--------------------------------------------|------:|
+/// | set 10 trees                               | 336.8 |
+/// | set 10 trees, two fields                   | 643.8 |
+/// | set 10 trees, bile                         | 353.9 |
+/// | set 10 trees, bile and its field           | 634.5 |
+/// | set 10 trees, bile, observed               | 360.8 |
+/// | set 10 trees, bile and its field, observed | 643.5 |
+///
+/// Observed is four regions and the MRI (no CT, no cells). The transport's phase is the peak of
+/// each run with one field, 300 about 11 % below the least, 336.8; a field's own the growth from
+/// one field to two, 307 on trees, of which 270 is 12 % below, and the transport's and a field's
+/// 570 together stay 10 % below the bile with its field, 634.5. The diffusion itself, measured
+/// alone on set 10 trees at 400 um (`measure_the_bytes_of_a_diffusion_by_jacobi_per_voxel` of
+/// voxel's diffusion tests), holds 111 bytes per voxel with Jacobi, the preconditioner of the
+/// vessel sets' fields at their step (its operator, storages and cells 45, its conjugate
+/// gradient's six vectors 48, the rest its held links and the allocator), 134 at the peak of its
+/// build; with the V-cycle, a field of kappa above 1 (a lobule), 180 and 203, the multigrid's
+/// levels the difference, which the figures leave out as they leave out what a field adds beyond
+/// the least.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 140,
     plan: 198,
-    transport: 287,
-    field: 252,
+    transport: 300,
+    field: 270,
     cell_value: 8,
     cell_index: 4,
     observation: 3,
@@ -469,7 +485,8 @@ mod tests {
     #[test]
     fn the_phases_stay_below_the_peaks_measured_with_the_bile() {
         // The lowest of the two peaks of each run measured with the bile phase on set 10 trees at
-        // 200 um (CPU_PHASES, CUDA_PHASES), its highest phase: the phases' figures are at least
+        // 200 um (CPU_PHASES, CUDA_PHASES; on the CPU with the implicit diffusion), its highest
+        // phase: the phases' figures are at least
         // 10 % below it, and the bile's term at least 10 % below what it added to the
         // perfusion's phase (the bile's solve over the blood's solve without the bile).
         let bile = |fields, observation| HostRun {
@@ -480,10 +497,10 @@ mod tests {
             bile: true,
         };
         for (phases, run, peak) in [
-            (CPU_PHASES, bile(1, false), 231.3),
-            (CPU_PHASES, bile(2, false), 418.7),
-            (CPU_PHASES, bile(1, true), 243.0),
-            (CPU_PHASES, bile(2, true), 417.7),
+            (CPU_PHASES, bile(1, false), 353.9),
+            (CPU_PHASES, bile(2, false), 634.5),
+            (CPU_PHASES, bile(1, true), 360.8),
+            (CPU_PHASES, bile(2, true), 643.5),
             (CUDA_PHASES, bile(1, false), 90.2),
             (CUDA_PHASES, bile(2, false), 90.3),
             (CUDA_PHASES, bile(1, true), 93.2),
