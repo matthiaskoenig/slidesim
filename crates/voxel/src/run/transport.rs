@@ -7,11 +7,11 @@ use std::time::Duration;
 use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals, VoxelWellLinks};
 
 use crate::cells::{CellAmounts, CellModel};
-use crate::cuda::memory::{ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
+use crate::cuda::memory::{FieldNeed, ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
 use crate::perfusion::PerfusionSolution;
 use crate::store::Total;
 use crate::transport::plan::{check_dt, field_coefficients};
-use crate::transport::{PlanSizes, Transport, TransportPlan, check_sizes};
+use crate::transport::{PlanSizes, Transport, TransportPlan, check_sizes, diffusing_of};
 use crate::{PerfusionProblem, VoxelError};
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
@@ -58,11 +58,12 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
 /// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
-/// `free` of the card's `total` in `precision`, and returns the way their flows come by the well
-/// links, their compact table wherever that leaves a tenth of the card free or takes no more than
-/// the bins ([`ensure_run_fits`]), else the bins walked: each
-/// phase's perfusion solve ([`solve_bytes`]), the build of its flows and the transports of its
-/// fields of `fields`, the bile's solve and build beside the blood's flows, the cells of the cell
+/// `free` of the card's `total` in `precision` at the step `dt` s, and returns the way their
+/// flows come by the well links, their compact table wherever that leaves a tenth of the card free
+/// or takes no more than the bins ([`ensure_run_fits`]), else the bins walked: each phase's
+/// perfusion solve ([`solve_bytes`]), the build of its flows and the transports of its fields of
+/// `fields`, each with its implicit diffusion ([`diffusing_of`]), the bile's solve and build
+/// beside the blood's flows, the cells of the cell
 /// model `cells` where the run has them and the observation of the counts `observe` where it takes
 /// curves, which the run makes before the perfusion. Every field's transport has the same cells
 /// and faces on its phase's flows, and the run holds them all at once with the cells and the
@@ -80,12 +81,16 @@ pub(super) fn ensure_fields_fit(
     fields: &[FieldSpec],
     cells: Option<&CellModel>,
     observe: Option<ObserveSizes>,
-    precision: Precision,
+    (precision, dt): (Precision, f64),
     [free, total]: [u64; 2],
 ) -> Result<VoxelWellLinks, VoxelError> {
-    let of_phase = |phase: Phase| -> Vec<&str> {
+    let grid = &problem.grid;
+    let of_phase = |phase: Phase| -> Vec<FieldNeed> {
         (fields.iter().filter(|f| f.phase == phase))
-            .map(|f| f.id.as_str())
+            .map(|f| FieldNeed {
+                id: f.id.as_str(),
+                diffusing: diffusing_of(f, grid.voxel_um, grid.dims, dt),
+            })
             .collect()
     };
     let (blood_fields, bile_fields) = (of_phase(Phase::Blood), of_phase(Phase::Bile));
@@ -651,7 +656,8 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        EARLY_DEPTH_PER_SPAN, FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed,
+        Diffusing, EARLY_DEPTH_PER_SPAN, FieldNeed, FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK,
+        PhaseNeed,
         cells_bytes, early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes,
         plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
     };
@@ -705,7 +711,8 @@ mod tests {
             let room = FlowCounts::room(&sizes);
             let flows = flows_bytes(&sizes, &room, precision);
             let output = output_bytes(&sizes);
-            let one = sweep_bytes(&sizes, depth, precision);
+            // Each field diffuses, preconditioned by Jacobi at its step.
+            let one = sweep_bytes(&sizes, depth, Diffusing::Jacobi, precision);
             for (fields, cells, observe, named) in [
                 (
                     vec![field("ged")],
@@ -759,7 +766,7 @@ mod tests {
                 for wavefronts in [1, depth / 2, depth] {
                     let late = flows
                         + output
-                        + n * transport_bytes(&sizes, &room, wavefronts, precision)
+                        + n * transport_bytes(&sizes, &room, wavefronts, JACOBI, precision)
                         + coupled;
                     assert!(
                         arrays >= late,
@@ -772,7 +779,12 @@ mod tests {
                     + observe.map_or(0, |o| observe_bytes(&o));
                 // The greater in the pool's steps, as the pool rounds the sum of its buffers.
                 let bound = build.max(arrays).next_multiple_of(POOL_CHUNK);
-                let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+                let ids: Vec<FieldNeed> = (fields.iter())
+                    .map(|f| FieldNeed {
+                        id: f.id.as_str(),
+                        diffusing: JACOBI,
+                    })
+                    .collect();
                 let fit = |cells, observe: Option<ObserveSizes>, free| {
                     ensure_run_fits(
                         &blood(&sizes, &ids),
@@ -818,9 +830,12 @@ mod tests {
         }
     }
 
+    /// The diffusion of the tests' fields, preconditioned by Jacobi at their steps.
+    const JACOBI: Diffusing = Diffusing::Jacobi;
+
     /// The blood's phase of a problem of `sizes` without beads whose solve takes nothing, its
     /// fields `fields`.
-    fn blood<'a>(sizes: &PlanSizes, fields: &'a [&'a str]) -> PhaseNeed<'a> {
+    fn blood<'a>(sizes: &PlanSizes, fields: &'a [FieldNeed<'a>]) -> PhaseNeed<'a> {
         PhaseNeed {
             sizes: *sizes,
             solve: 0,
@@ -869,6 +884,10 @@ mod tests {
     /// The threads of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`]'s pool.
     const TEST_THREADS: usize = 2;
 
+    /// The step of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`] in s, at which
+    /// its fields' diffusion at 1000 um takes Jacobi.
+    const DT: f64 = 1.0;
+
     /// The body of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`], on its pool.
     fn bile_study_refused() {
         let phases = set_10_bile();
@@ -913,7 +932,8 @@ mod tests {
                 flows_bytes(sizes, &room(sizes, table), precision) + output_bytes(sizes)
             };
             let transport = |sizes: &PlanSizes, table: bool| {
-                transport_bytes(sizes, &room(sizes, table), early_depth(sizes), precision)
+                let depth = early_depth(sizes);
+                transport_bytes(sizes, &room(sizes, table), depth, JACOBI, precision)
             };
             let build = |sizes: &PlanSizes, table: bool| {
                 plan_build_bytes(sizes, &room(sizes, table), precision)
@@ -958,7 +978,10 @@ mod tests {
                 let blood_need = PhaseNeed {
                     sizes: blood,
                     solve: blood_solve,
-                    fields: &["ged"],
+                    fields: &[FieldNeed {
+                        id: "ged",
+                        diffusing: JACOBI,
+                    }],
                 };
                 let refused = ensure_run_fits(
                     &blood_need,
@@ -1008,7 +1031,7 @@ mod tests {
                         &fields,
                         None,
                         observe,
-                        precision,
+                        (precision, DT),
                         [free, free],
                     )
                 };
@@ -1055,7 +1078,7 @@ mod tests {
                         &fields,
                         None,
                         observe,
-                        precision,
+                        (precision, DT),
                         [free, free],
                     )
                 };
@@ -1115,7 +1138,13 @@ mod tests {
             assert!(observe >= POOL_CHUNK, "{observe}");
             let fit = |observed: Option<&ObserveSizes>, free: u64| {
                 ensure_run_fits(
-                    &blood(&sizes, &["ged"]),
+                    &blood(
+                        &sizes,
+                        &[FieldNeed {
+                            id: "ged",
+                            diffusing: JACOBI,
+                        }],
+                    ),
                     None,
                     None,
                     observed,

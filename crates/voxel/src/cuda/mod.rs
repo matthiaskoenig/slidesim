@@ -38,6 +38,11 @@ pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
 /// that sums over the voxels is put after.
 pub(crate) const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
 
+/// The source of the geometric multigrid's coarse levels and of its kernels' templates over a
+/// level's operator (`kernels/multigrid.cu`): the perfusion's and the implicit diffusion's, each
+/// with its finest level's operator after it.
+pub(crate) const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
+
 /// The blocks of a fixed-order extremum's first pass (the transport's bounds, the build's
 /// depth), and the threads of its second.
 pub(crate) const EXTREMUM_BLOCKS: u32 = 1024;

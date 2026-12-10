@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, Coefficient, ContractError, FieldRuntime, GridMeta,
-    ImageInfo, MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
-    RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
+    MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord,
+    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
     VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
@@ -350,14 +350,12 @@ fn run_solving_to(
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
     let dims = spec.dims()?;
+    // The fields whose diffusion may take the V-cycle, counted as a device counts them.
     let vcycle = (study.fields.iter())
-        .filter(|field| match field.diffusion {
-            Coefficient::Constant(d) => {
-                let kappa =
-                    crate::transport::full_voxel_kappa(d, spec.voxel_um, dims, study.time.dt);
-                kappa > crate::transport::KAPPA_VCYCLE
-            }
-            _ => false,
+        .filter(|field| {
+            let diffusing =
+                crate::transport::diffusing_of(field, spec.voxel_um, dims, study.time.dt);
+            diffusing == crate::cuda::memory::Diffusing::VCycle
         })
         .count();
     let host_run = HostRun {
@@ -449,7 +447,7 @@ fn run_solving_to(
                 &study.fields,
                 cells,
                 observe,
-                precision,
+                (precision, study.time.dt),
                 [free, total],
             )?;
             // The observation's program built and its arrays made on the device now, before the

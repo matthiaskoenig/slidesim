@@ -14,11 +14,13 @@
 //! compact table, or the bins of the wells' balls), with the same bits; per node its storage and
 //! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
 //! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
-//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces and
-//! of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions, and
-//! the values at a step's start and at its end, two buffers that swap at each step, read back in
-//! the order of the cells. A field that is not advected steps every slot in one launch, its flows
-//! (and its source) unread.
+//! their boxes. Of its own the sweep holds the field's diffusive conductances of the boundary faces
+//! in `REAL`, computed on the device from the bead links' tissue fractions, and the values at a
+//! step's start and at its end, two buffers that swap at each step, read back in the order of the
+//! cells. A field that is not advected steps every slot in one launch, its flows (and its source)
+//! unread. The sweep carries no diffusion: a field that diffuses solves its implicit diffusion
+//! after each step's graph ([`DeviceDiffusion`]), its iterate in the buffer of the values at the
+//! step's start.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -42,19 +44,25 @@ use rayon::prelude::*;
 use super::device_plan::{
     BALL, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
 };
+use super::diffusion::DiffusionTally;
+use super::diffusion_gpu::DeviceDiffusion;
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
 use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{
-    Buffer, Released, link_bit_words, stage_words, transport_bytes, transport_part,
+    Buffer, Diffusing, Released, link_bit_words, stage_words, transport_bytes, transport_part,
 };
 use crate::cuda::wells::wells_source;
-use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
+use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, MULTIGRID, REDUCE, Real, cuda_error, linear};
 use crate::reduce::{Accumulator, LANES, Neumaier, brick_count, chunks, tree_combine};
 
 /// The source of the sweep's kernels, compiled per precision.
 const SOURCE: &str = include_str!("../../kernels/sweep.cu");
+
+/// The source of the implicit diffusion's kernels ([`DeviceDiffusion`]), compiled after the
+/// sweep's and the multigrid's into the sweep's module.
+const DIFFUSION: &str = include_str!("../../kernels/diffusion.cu");
 
 /// The threads of a block of the sweep's kernels but the wavefronts' (`sweep.cu`'s
 /// `SWEEP_THREADS`).
@@ -197,10 +205,15 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// The free device memory in bytes the capture of the graph took from the driver.
     fn graph_memory(&self) -> u64;
 
-    /// The field's diffusion bound in s, the least `0.45 S_c / sum D` over the tissue cells
-    /// (infinite where nothing diffuses), and the greatest rate `q_in / S` over the cells in 1/s
-    /// (0 where the field is not advected), each a fixed-order extremum on the device.
-    fn bounds(&self) -> (f64, f64);
+    /// The greatest rate `q_in / S` over the cells in 1/s (0 where the field is not advected), a
+    /// fixed-order extremum on the device.
+    fn rate(&self) -> f64;
+
+    /// The tally of the implicit diffusion's steps so far, `None` where the field does not
+    /// diffuse ([`super::Transport::diffusion`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    fn diffusion(&self) -> Result<Option<DiffusionTally>, VoxelError>;
 
     /// The sums of the in-flows into the balls' nodes and of their terms of each task of the
     /// last step (32 rows of a well's box), by the task's well and chunk
@@ -211,7 +224,7 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError>;
 
     /// The rate `q_in / S` of each cell in 1/s in the order of [`DeviceTransport::state`] (0
-    /// where the field is not advected), whose greatest is [`DeviceTransport::bounds`]'s.
+    /// where the field is not advected), whose greatest is [`DeviceTransport::rate`].
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
     fn rates(&self) -> Result<Vec<f64>, VoxelError>;
@@ -272,10 +285,11 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
 /// [`Sweep`]'s buffers of the same names); an address of 0 for a buffer the flows have none of.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-struct ArraysArg {
+pub(crate) struct ArraysArg {
     cells: u64,
     boundaries: u64,
-    bound_n: u64,
+    /// The boundary faces.
+    pub(crate) bound_n: u64,
     porosity: f64,
     volume: f64,
     open: f64,
@@ -288,7 +302,6 @@ struct ArraysArg {
     bead_links: u64,
     walk: u64,
     flow: u64,
-    diffusive: u64,
     amount: u64,
     residual: u64,
     source_voxels: u64,
@@ -317,8 +330,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 43 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 43 * 8);
+// The kernels' `Arrays` holds 42 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 42 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -429,7 +442,11 @@ pub(crate) const TABLE_BATCH: u32 = 14;
 /// The source of the sweep's kernels, the files it takes before `sweep.cu` included, and its
 /// NVRTC options.
 fn sweep_source() -> (String, Vec<String>) {
-    let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
+    let source = format!(
+        "{REDUCE}\n{}\n{}\n{SOURCE}\n{MULTIGRID}\n{DIFFUSION}",
+        wells_source(),
+        beads_source()
+    );
     let kept = match REWALK.load(Ordering::Relaxed) {
         true => 0,
         false => WALKED_OUT,
@@ -726,9 +743,9 @@ struct Kernels {
     set_amounts: CudaFunction,
     /// The values of some slots.
     gather: CudaFunction,
-    /// The field's diffusive conductances.
+    /// The field's diffusive conductances of the boundary faces.
     field_faces: CudaFunction,
-    /// The field's diffusion bound and greatest rate per block.
+    /// The field's greatest diffusion rate and greatest rate per block.
     field_bounds: CudaFunction,
     /// The rate of each cell, for the tests.
     cell_rates: CudaFunction,
@@ -855,9 +872,6 @@ pub(crate) struct Sweep<R: Real> {
     /// The even amount of each node in single precision (`sweep.cu`'s `node_even`), 0 between
     /// steps; a single value in double.
     even: Buffer<i64>,
-    /// The diffusive conductance of each slot's tissue face towards `+x`, `+y`, `+z` (an axis
-    /// after the other) in um^3/s; 0 where there is no face.
-    diffusive: Buffer<R>,
     /// The diffusive conductance of each boundary face in um^3/s.
     bound_diffusive: Buffer<R>,
     /// The balls' buffers in the trees mode.
@@ -889,6 +903,10 @@ pub(crate) struct Sweep<R: Real> {
     sums: Mutex<Buffer<f64>>,
     /// The values of the nodes, gathered from their slots.
     node_values: Mutex<Buffer<R>>,
+    /// The check of a volume source's sink ([`DeviceTransport::uncarried_sink`]): the first voxel
+    /// whose sink the step does not carry, then that sink's two values as `f64` bits. Held with
+    /// the sweep, so that a check takes no buffer of its own at a step.
+    sink_check: Mutex<Buffer<u64>>,
     /// The step's buffer: the bits of the step, the addresses of the values at its start and at
     /// its end (in single precision also the fixed point's constants, [`step_head`]), the bits of
     /// each boundary's inflow at the start and then at the end.
@@ -909,8 +927,8 @@ pub(crate) struct Sweep<R: Real> {
     /// The free device memory the capture of the graph took, its instantiation and upload
     /// included.
     graph_memory: u64,
-    /// The field's diffusion bound in s, the least over the tissue cells.
-    bound: f64,
+    /// The implicit diffusion after each step's sweep, `None` where the field does not diffuse.
+    diffusion: Option<DeviceDiffusion<R>>,
     /// The greatest rate `q_in / S` over the cells in 1/s, 0 where the field is not advected.
     rate: f64,
     /// The device memory of the buffers and the graph given back when they are dropped: the
@@ -931,14 +949,18 @@ impl<R: Real> std::fmt::Debug for Sweep<R> {
 
 impl<R: Real> Sweep<R> {
     /// The sweep of the field of the tissue coefficients `coefficients` (advected where
-    /// `advect`) on `flows`, every cell at `initial`, a step captured into a graph, the field's
-    /// diffusive conductances computed on the device; its diffusion bound and its greatest rate
-    /// ([`Sweep::bounds`]) computed there as fixed-order extrema. Its output's levels are made by
-    /// the flows' one pyramid ([`Flows::pyramid`]).
+    /// `advect`) on `flows` at the step `dt` s, every cell at `initial`, a step captured into a
+    /// graph, the field's diffusive conductances of the boundary faces computed on the device;
+    /// its greatest rate ([`DeviceTransport::rate`]) and its greatest diffusion rate computed
+    /// there as fixed-order extrema, and with the latter its implicit diffusion
+    /// ([`DeviceDiffusion`]) where the field diffuses. Its output's levels are made by the flows'
+    /// one pyramid ([`Flows::pyramid`]).
     ///
-    /// Errors: [`VoxelError::Memory`] where the sweep does not fit the device's free memory
-    /// beside its flows ([`transport_bytes`]), checked before anything is allocated;
-    /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// Errors: [`VoxelError::Memory`] where the sweep and its diffusion do not fit the device's
+    /// free memory beside its flows ([`transport_bytes`]), checked before anything is allocated
+    /// (the V-cycle's levels where a step first takes them); [`VoxelError::Cuda`] where NVRTC or
+    /// the driver fail.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         flows: Arc<Flows<R>>,
         coefficients: TissueCoefficients,
@@ -946,6 +968,7 @@ impl<R: Real> Sweep<R> {
         initial: f64,
         bounds: FixedBounds,
         field: &str,
+        dt: f64,
     ) -> Result<Sweep<R>, VoxelError> {
         let device = flows.device.clone();
         // With the trees apart and wells a pass before each part of the tissue's wavefronts and
@@ -959,9 +982,20 @@ impl<R: Real> Sweep<R> {
             true => step_launches(&flows),
             false => 1,
         };
+        // The V-cycle's levels are checked where a step first takes them.
+        let diffusing = match coefficients.open > 0.0 {
+            true => Diffusing::Jacobi,
+            false => Diffusing::No,
+        };
         device.ensure_fits(
             &transport_part(field),
-            transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
+            transport_bytes(
+                &flows.sizes,
+                &flows.counts,
+                launches,
+                diffusing,
+                R::PRECISION,
+            ),
         )?;
         let (source, options) = sweep_source();
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
@@ -1023,7 +1057,6 @@ impl<R: Real> Sweep<R> {
         ];
         let amount = Buffer::zeros(&device, if single { cells } else { 1 })?;
         let even = Buffer::zeros(&device, if single { nodes } else { 1 })?;
-        let diffusive = Buffer::zeros(&device, 3 * cells)?;
         let balls = match &flows.wells {
             Some(w) => Some(BallBuffers {
                 task_sums: Buffer::zeros(&device, if single { 0 } else { 2 * w.task_count })?,
@@ -1062,7 +1095,6 @@ impl<R: Real> Sweep<R> {
             current: 0,
             amount,
             even,
-            diffusive,
             bound_diffusive: Buffer::zeros(&device, bound_n)?,
             balls,
             chain: wavefront != "wavefront",
@@ -1076,6 +1108,7 @@ impl<R: Real> Sweep<R> {
             sums: Mutex::new(Buffer::zeros(&device, 2 * parts)?),
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
             step: Buffer::zeros(&device, head + 2 * boundaries)?,
+            sink_check: Mutex::new(Buffer::zeros(&device, 3)?),
             step_host: vec![0; head + 2 * boundaries],
             stage: stage_scratch(&device, stage_words(&flows.counts) as usize, stage_guard)?,
             stage_guard,
@@ -1083,7 +1116,7 @@ impl<R: Real> Sweep<R> {
             parts_arg: PartsArg::default(),
             graph: None,
             graph_memory: 0,
-            bound: f64::INFINITY,
+            diffusion: None,
             rate: 0.0,
             flows,
             _released: Released(device.clone()),
@@ -1109,7 +1142,6 @@ impl<R: Real> Sweep<R> {
             bead_links: f.bead_links.as_ref().map_or(0, |b| address(b, stream)),
             walk: found.map_or(0, |w| address(&w.walk, stream)),
             flow: address(&f.flow, stream),
-            diffusive: address(&sweep.diffusive, stream),
             amount: if single {
                 address(&sweep.amount, stream)
             } else {
@@ -1168,7 +1200,7 @@ impl<R: Real> Sweep<R> {
             node_slots: address(&f.node_slots, stream),
             brick_first: address(&f.brick_first, stream),
         };
-        sweep.coefficients()?;
+        let diffusion_rate = sweep.coefficients()?;
         if let Some(flags) = &link_flags {
             sweep.flag_links(flags)?;
         }
@@ -1176,6 +1208,17 @@ impl<R: Real> Sweep<R> {
             sweep.write_constants()?;
             sweep.start_amounts()?;
         }
+        let shape = (cells, bound_n, dims);
+        sweep.diffusion = DeviceDiffusion::new(
+            &device,
+            &module,
+            &sweep.arrays,
+            field,
+            coefficients,
+            diffusion_rate,
+            dt,
+            shape,
+        )?;
         // The sweep holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
@@ -1186,21 +1229,20 @@ impl<R: Real> Sweep<R> {
         Ok(sweep)
     }
 
-    /// The field's diffusive conductances of the slots' faces and the boundary faces, its
-    /// diffusion bound and its greatest rate, on the device.
+    /// The field's diffusive conductances of the boundary faces and its greatest rate on the
+    /// device. Returns its greatest diffusion rate `sum D / S` over the tissue cells in 1/s, 0
+    /// where it does not diffuse.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
-    fn coefficients(&mut self) -> Result<(), VoxelError> {
+    fn coefficients(&mut self) -> Result<f64, VoxelError> {
         let stream = self.device.stream();
         let arrays = &self.arrays;
-        let n = self.flows.cells.max(self.flows.bound_of_host.len());
-        let (d, bd) = (arrays.diffusive, arrays.bound_diffusive);
+        let bd = arrays.bound_diffusive;
         launch!(
             stream,
             self.k.field_faces,
-            linear(n, SWEEP_THREADS),
+            linear(self.flows.bound_of_host.len(), SWEEP_THREADS),
             arrays,
-            &d,
             &bd
         )?;
         let partial = Buffer::<f64>::zeros(&self.device, 2 * EXTREMUM_BLOCKS as usize)?;
@@ -1218,9 +1260,8 @@ impl<R: Real> Sweep<R> {
             "the bounds",
         )?;
         let pairs = parts.as_chunks::<2>().0;
-        self.bound = pairs.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         self.rate = pairs.iter().map(|p| p[1]).fold(0.0, f64::max);
-        Ok(())
+        Ok(pairs.iter().map(|p| p[0]).fold(0.0, f64::max))
     }
 
     /// Writes the constants of the fixed point into the step's buffer, on the host and on the
@@ -1847,6 +1888,12 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         }
         .map_err(|e| cuda_error("the graph of a step", e))?;
         self.current = 1 - self.current;
+        if let Some(diffusion) = &mut self.diffusion {
+            // The values at the step's start, the sweep done with them, hold the iterate.
+            let x = address(&self.u[1 - self.current], &stream);
+            let u = address(&self.u[self.current], &stream);
+            diffusion.step(&self.arrays, x, u, h)?;
+        }
         Ok(())
     }
 
@@ -2024,8 +2071,15 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         self.graph_memory
     }
 
-    fn bounds(&self) -> (f64, f64) {
-        (self.bound, self.rate)
+    fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    fn diffusion(&self) -> Result<Option<DiffusionTally>, VoxelError> {
+        self.diffusion
+            .as_ref()
+            .map(DeviceDiffusion::tally)
+            .transpose()
     }
 
     fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
@@ -2073,8 +2127,10 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         }
         let stream = self.device.stream();
         let voxels = f.voxel_slot.len() as u64;
-        let first = Buffer::from_host(&self.device, &[u64::MAX])?;
-        let (slots, at) = (address(&f.voxel_slots, stream), address(&first, stream));
+        let mut check = (self.sink_check.lock()).unwrap_or_else(|e| e.into_inner());
+        (stream.memcpy_htod(&[u64::MAX], &mut check.slice.slice_mut(0..1)))
+            .map_err(|e| cuda_error("the sink's check to the device", e))?;
+        let (slots, at) = (address(&f.voxel_slots, stream), address(&check, stream));
         launch!(
             stream,
             self.k.sinks,
@@ -2085,7 +2141,7 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             &dt,
             &at
         )?;
-        let voxel = download(&self.device, &first, 0..1, "the first sink")?[0];
+        let voxel = download(&self.device, &check, 0..1, "the first sink")?[0];
         if voxel == u64::MAX {
             match carried.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, longest)) => *longest = longest.max(dt),
@@ -2093,10 +2149,10 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             }
             return Ok(None);
         }
-        let out = Buffer::<f64>::zeros(&self.device, 2)?;
+        // The sink's two values in the check's words after the voxel's.
         let (slot, o) = (
             u64::from(f.voxel_slot[voxel as usize]),
-            address(&out, stream),
+            address(&check, stream) + 8,
         );
         launch!(
             stream,
@@ -2106,8 +2162,9 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             &slot,
             &o
         )?;
-        let values = download(&self.device, &out, 0..2, "the sink")?;
-        Ok(Some((voxel as usize, values[0], values[1])))
+        let values = download(&self.device, &check, 1..3, "the sink")?;
+        let [low, high] = [values[0], values[1]].map(f64::from_bits);
+        Ok(Some((voxel as usize, low, high)))
     }
 
     fn drop_graph(&mut self) {
@@ -2203,8 +2260,20 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         let inflow = compensated(&download(&self.device, &self.inflow, 0..2 * faces, what)?);
         let outflow = compensated(&download(&self.device, &self.outflow, 0..2 * faces, what)?);
         // As the CPU: per boundary, a compensated sum over its faces in the order of their keys.
-        let inflow = boundary_totals(n, order, of, |f| inflow[f].value());
-        let outflow = boundary_totals(n, order, of, |f| outflow[f].value());
+        let mut inflow = boundary_totals(n, order, of, |f| inflow[f].value());
+        let mut outflow = boundary_totals(n, order, of, |f| outflow[f].value());
+        // As the CPU: the held links' amounts per boundary alike, added to the sweep's.
+        let held = self.diffusion.as_ref().map(|d| d.held_totals(faces));
+        if let Some((entered, left)) = held.transpose()?.flatten() {
+            let entered = boundary_totals(n, order, of, |f| entered[f].value());
+            let left = boundary_totals(n, order, of, |f| left[f].value());
+            for (total, x) in inflow.iter_mut().zip(entered) {
+                *total += x;
+            }
+            for (total, x) in outflow.iter_mut().zip(left) {
+                *total += x;
+            }
+        }
         let continuity = tree_combine(&self.continuity_parts()?).value();
         Ok((inflow, outflow, continuity))
     }

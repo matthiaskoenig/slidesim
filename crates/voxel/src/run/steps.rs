@@ -497,7 +497,7 @@ pub(super) fn steps(
             field: field.run.spec.id.clone(),
             phase: field.run.spec.phase,
             dt: transport.dt(),
-            diffusion: transport.diffusion().map(|d| VoxelDiffusionSummary {
+            diffusion: transport.diffusion()?.map(|d| VoxelDiffusionSummary {
                 kappa: d.kappa,
                 preconditioner: match d.preconditioner {
                     Preconditioner::Jacobi => VoxelPreconditioner::Jacobi,

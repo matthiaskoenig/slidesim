@@ -55,8 +55,8 @@ use crate::cuda::wells::{
     CompactLinks, DeviceWells, WellLinks, WellsArg, check_table, table_holds, wells_source,
 };
 use crate::cuda::{
-    COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
-    linear,
+    COARSEST_THREADS, CudaDevice, MULTIGRID, Module, REDUCE, Real, check_launch_dims, cuda_error,
+    grid3, linear,
 };
 use crate::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use crate::partition::{Slab, one_card_slab};
@@ -66,8 +66,9 @@ use crate::{PerfusionProblem, VoxelError, WellSizes};
 /// The source of the conjugate gradient's vectors and operator.
 const VECTOR: &str = include_str!("../../kernels/vector.cu");
 
-/// The source of the multigrid.
-const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
+/// The source of the multigrid's finest level of the perfusion, after the multigrid's
+/// ([`MULTIGRID`]).
+const MULTIGRID_FINE: &str = include_str!("../../kernels/multigrid_fine.cu");
 
 /// The threads of a block of the kernels over a vector.
 const BLOCK: u32 = 256;
@@ -301,12 +302,13 @@ fn copy_on_device(device: &CudaDevice, from: u64, to: u64, bytes: usize) -> Resu
 
 /// The module of the solve's kernels on `device` in `precision`: the wells' (`wells.cu`, after
 /// `wells.cuh` and the scans), the conjugate gradient's (`vector.cu`) and the multigrid's
-/// (`multigrid.cu`), which read the finest level of the operator through the wells' helpers.
+/// (`multigrid.cu`, its finest level from the operator through the wells' helpers in
+/// `multigrid_fine.cu`).
 ///
 /// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
 fn perfusion_module(device: &CudaDevice, precision: Precision) -> Result<Arc<Module>, VoxelError> {
     let source = format!(
-        "{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}\n{VECTOR}\n{MULTIGRID}",
+        "{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}\n{VECTOR}\n{MULTIGRID}\n{MULTIGRID_FINE}",
         wells_source()
     );
     let items = scan_items();
@@ -2074,7 +2076,9 @@ mod tests {
     use contracts::{Precision, VoxelWellLinks};
 
     use super::{WellSizes, takes_table};
-    use crate::cuda::memory::{PhaseNeed, ensure_run_fits, run_need, well_links_way};
+    use crate::cuda::memory::{
+        Diffusing, FieldNeed, PhaseNeed, ensure_run_fits, run_need, well_links_way,
+    };
     use crate::transport::PlanSizes;
 
     /// Wells of `wells` balls and `links` links.
@@ -2176,7 +2180,10 @@ mod tests {
             binned: 20_000_000_000,
             ..set_10000
         };
-        let fields = ["ged"];
+        let fields = [FieldNeed {
+            id: "ged",
+            diffusing: Diffusing::Jacobi,
+        }];
         for wells in [set_10000, few_links] {
             let blood = PhaseNeed {
                 sizes: plan(wells),

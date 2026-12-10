@@ -726,7 +726,9 @@ pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
 /// The sums of the in-flows into each ball's node from one of its wells and of their terms
 /// `q u'` per 32 rows of the well's box in the last step of `transport` in double, by well and
 /// chunk: on a CUDA device the sums of its tasks of the balls, on the CPU those of its sweep's
-/// rows in the device's chunks, the parts of the nodes' sums.
+/// rows in the device's chunks from the values after the step, the parts of the nodes' sums (the
+/// same values where the field does not diffuse: its implicit diffusion moves them after the
+/// sweep).
 ///
 /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
 pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {

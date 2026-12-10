@@ -47,6 +47,7 @@
 
 pub(crate) mod device_plan;
 pub mod diffusion;
+pub(crate) mod diffusion_gpu;
 pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod parts;
@@ -77,7 +78,7 @@ pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
 pub use diffusion::{
     DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
     DIFFUSION_RTOL_SINGLE, DiffusedStep, Diffusion, DiffusionStats, DiffusionTally, KAPPA_VCYCLE,
-    Preconditioner, full_voxel_kappa,
+    Preconditioner, diffusing_of, full_voxel_kappa,
 };
 pub use order::{OrderTimes, SweepOrder, TreesApart};
 pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};
@@ -645,6 +646,7 @@ impl Transport {
                 initial,
                 bounds,
                 &field.id,
+                dt,
             )?),
             FlowsIn::Double(f) => Box::new(gpu::Sweep::new(
                 f.clone(),
@@ -653,9 +655,10 @@ impl Transport {
                 initial,
                 bounds,
                 &field.id,
+                dt,
             )?),
         };
-        let (_, rate) = state.bounds();
+        let rate = state.rate();
         if let Some((voxel, q_in, source)) = state.uncarried_sink(dt)? {
             return Err(plan::sink_error(dims, voxel, q_in, source, dt));
         }
@@ -688,7 +691,10 @@ impl Transport {
     /// sliver of a step, and no step above its step).
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time;
-    /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails, and
+    /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails,
+    /// [`VoxelError::Diffusion`] where a step's implicit diffusion does not reach its tolerance
+    /// ([`VoxelError::FixedPoint`] in single precision on a CUDA device where an amount left the
+    /// fixed point's range before it, as [`Transport::check_fixed_point`] names it), and
     /// [`VoxelError::Passes`] where a step of a partitioned sweep does not settle (the time then
     /// stays where it was, the state is undefined).
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
@@ -731,10 +737,25 @@ impl Transport {
                 state.step(pool, plan, diffusion.as_deref_mut(), t, h)?;
                 count(t, h, &|| Ok(()))
             })?,
-            Backend::Cuda { state, .. } => steps_to(start, t_end, dt, |t, h| {
-                state.step(boundaries, t, h)?;
-                count(t, h, &|| state.synchronize())
-            })?,
+            Backend::Cuda { state, .. } => {
+                let (field, checked) = (&self.field, self.checked);
+                steps_to(start, t_end, dt, |t, h| {
+                    match state.step(boundaries, t, h) {
+                        // A diffusion broken by an amount past the fixed point's range (a value
+                        // gone NaN or past the scale) names that range, its cause.
+                        Err(VoxelError::Diffusion { .. }) if state.fixed_overflow()? => {
+                            return Err(VoxelError::FixedPoint {
+                                field: field.clone(),
+                                from: checked,
+                                to: t + h,
+                                c_max: state.concentration_bound().unwrap_or(f64::NAN),
+                            });
+                        }
+                        other => other?,
+                    }
+                    count(t, h, &|| state.synchronize())
+                })?
+            }
         }
         self.time = t_end;
         Ok(())
@@ -841,13 +862,14 @@ impl Transport {
         self.dt
     }
 
-    /// The implicit diffusion of the steps so far on the CPU ([`DiffusionTally`]): its diffusion
-    /// number, its preconditioner and its iterations; `None` where the field does not diffuse
-    /// and on a CUDA device.
-    pub fn diffusion(&self) -> Option<DiffusionTally> {
+    /// The implicit diffusion of the steps so far ([`DiffusionTally`]): its diffusion number,
+    /// its preconditioner, its iterations and its floor; `None` where the field does not diffuse.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy from the device fails.
+    pub fn diffusion(&self) -> Result<Option<DiffusionTally>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { diffusion, .. } => diffusion.as_ref().map(|d| d.tally()),
-            Backend::Cuda { .. } => None,
+            Backend::Cpu { diffusion, .. } => Ok(diffusion.as_ref().map(|d| d.tally())),
+            Backend::Cuda { state, .. } => state.diffusion(),
         }
     }
 

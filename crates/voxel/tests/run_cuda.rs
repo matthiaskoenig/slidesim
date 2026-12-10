@@ -22,9 +22,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, POOL_CHUNK, PhaseNeed,
-    cells_bytes, early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes,
-    output_buffers, solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE,
+    POOL_CHUNK, PhaseNeed, cells_bytes, early_need, ensure_run_fits, flows_buffers,
+    observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -33,7 +33,7 @@ use voxel::run::{
 };
 use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{self, cuda_or_skip, device_pyramid};
-use voxel::transport::{DeviceFlows, PlanSizes, Transport};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport, diffusing_of};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -210,7 +210,9 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
             .as_ref()
             .is_none_or(|v| v.regions.is_empty() && v.mri.is_none())
     );
-    let need = |table| early_need(&sizes, 1, None, None, Precision::Single, table);
+    let field = &study_spec.fields[0];
+    let diffusing = diffusing_of(field, spec.voxel_um, sizes.dims, study_spec.time.dt);
+    let need = |table| early_need(&sizes, &[diffusing], None, None, Precision::Single, table);
     let (table, bins) = (need(true), need(false));
     eprintln!(
         "{:.2} links per voxel: the table {table} bytes, the bins {bins}",
@@ -1427,6 +1429,17 @@ fn peaks_of_a_bile_run(precision: Precision, with_bile: bool) -> (u64, u64) {
     peaks()
 }
 
+/// The diffusion of the bile run's fields at 400 um and a step of 1 s: Jacobi's.
+const JACOBI: Diffusing = Diffusing::Jacobi;
+
+/// A field `id` of the bile run as its early check counts it, diffusing by Jacobi ([`JACOBI`]).
+fn field(id: &str) -> FieldNeed<'_> {
+    FieldNeed {
+        id,
+        diffusing: JACOBI,
+    }
+}
+
 #[test]
 fn the_bile_phase_counts_what_it_adds() {
     // Set 10 trees at 400 um with the blood's field over 5 s, in single and in double precision,
@@ -1466,7 +1479,7 @@ fn the_bile_phase_counts_what_it_adds() {
         let sink = blood.voxels.div_ceil(64) * 8;
         let counted: u64 = (flows_buffers(&bile, &counts, precision).iter())
             .chain(&output_buffers(&bile))
-            .chain(&transport_buffers(&bile, &counts, precision))
+            .chain(&transport_buffers(&bile, &counts, JACOBI, precision))
             .sum::<u64>()
             + sink;
         // The run's own early check of the run with the bile: the need of its largest part, the
@@ -1477,8 +1490,8 @@ fn the_bile_phase_counts_what_it_adds() {
             fields,
         };
         let early = match ensure_run_fits(
-            &need(&phases.blood, &["ged"]),
-            Some(&need(&phases.bile, &["ged_bile"])),
+            &need(&phases.blood, &[field("ged")]),
+            Some(&need(&phases.bile, &[field("ged_bile")])),
             None,
             None,
             precision,

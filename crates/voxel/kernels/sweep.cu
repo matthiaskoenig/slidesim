@@ -17,8 +17,9 @@
 // six neighbours, in the order of its row (the faces towards -z, -y, -x, +x, +y, +z), are the slots
 // of its voxel's neighbours in the grid (`voxel_slot`, NONE where a voxel is no cell), and its bead
 // links follow from its voxel (the records of beads.cuh); a tissue face keeps its signed flow (from
-// its lower cell to its upper one) and its diffusive conductance at its lower cell's slot, an array
-// per axis, so a cell reads its faces towards -axis at its neighbours'. A tissue cell's volume
+// its lower cell to its upper one) at its lower cell's slot, an array per axis, so a cell reads its
+// faces towards -axis at its neighbours'. The sweep carries no diffusion: the implicit diffusion
+// follows it on the tissue cells (diffusion.cu, after this file). A tissue cell's volume
 // source, where the flows have one, follows from its voxel's bit and its fraction (`volume_source`,
 // common.cuh). The well links are found at each use (`Arrays::walk`): a tissue cell's from their
 // compact table by slot (`Walk::link_start`), or walking the wells' balls' bins for them, the same
@@ -125,7 +126,6 @@ struct Arrays {
     const u32* bead_links;       // the records of the bead links (beads.cuh), or none
     const Walk* walk;            // what the well links are found with, or none (no wells)
     const REAL* flow;            // per axis and slot: the signed flow of its face towards +axis
-    const REAL* diffusive;       // per axis and slot: the diffusive conductance of that face
     long long* amount;           // per slot in single: its amount in fixed point (see below)
     const REAL* residual;        // the continuity residual, rounded to REAL: in double per cell
                                  // in the order of the bricks (`Parts::brick_first`, then the
@@ -165,7 +165,7 @@ struct Arrays {
                                  // amount, a compensated sum; in single CONTINUITY_SLOTS i64 of
                                  // fixed point that the warps' sums are spread over
 };
-static_assert(sizeof(Arrays) == 43 * 8, "the Rust ArraysArg");
+static_assert(sizeof(Arrays) == 42 * 8, "the Rust ArraysArg");
 
 // The parts of the sums over the cells (reduce.cuh), for the kernels that take them alone (the
 // wavefronts' launches keep the smaller `Arrays`): the Rust `transport::gpu::PartsArg`, field for
@@ -390,13 +390,12 @@ __device__ __forceinline__ void walked_row(const Arrays& a, u32 w, u32 r, const 
 }
 
 // The new value of the cell in slot `s` of the value `uc`, storage `storage`, out-flows `q_out`
-// and sums `adv` and `dif` at the step `h`, written to `next`: the CPU's `uc + h (adv + dif -
-// q_out uc) / (S + h q_out)`, 0 below 0. Without a volume source `q_out` is the sum of the
-// in-flows `q_in`.
+// and sum `adv` at the step `h`, written to `next`: the CPU's `uc + h (adv - q_out uc) / (S + h
+// q_out)`, 0 below 0. Without a volume source `q_out` is the sum of the in-flows `q_in`.
 __device__ __forceinline__ void finish(u64 s, REAL uc, double storage, double q_out, double adv,
-                                       double dif, double h, REAL* next) {
+                                       double h, REAL* next) {
     const double ucd = (double)uc;
-    double increment = h * (adv + dif - q_out * ucd);
+    double increment = h * (adv - q_out * ucd);
     const double den = storage + h * q_out;
     double value = ucd + increment / den;
     if (value < 0.0) value = 0.0;
@@ -441,7 +440,7 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, const Aroun
         sourced ? volume_source(a.source_voxels, a.source_rate, a.volume, v, ts) : (REAL)0;
     const u32* nb = around.nb;
     const u32 beads = around.beads, first = around.first;
-    REAL q[6], d[6], un[6], nn[6];
+    REAL q[6], nn[6];
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         const bool below = k < 3;
@@ -450,8 +449,6 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, const Aroun
         // A face towards -axis is kept at the neighbour, one towards +axis at the cell.
         const u64 lower = below ? other : s;
         q[k] = ADVECT ? a.flow[axis * C + lower] : (REAL)0;
-        d[k] = a.diffusive[axis * C + lower];
-        un[k] = u[other];
         nn[k] = next[other];
     }
     // The well links first, in the order of the wells, from 0: the pass's sums, or the cell's.
@@ -459,7 +456,7 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, const Aroun
     if constexpr (ADVECT && IN == IN_SUMMED) {
         if (summed != nullptr) in = *summed;
     }
-    double q_in = in.x, adv = in.y, dif = 0;
+    double q_in = in.x, adv = in.y;
     if constexpr (ADVECT && IN == IN_CELL) {
         if (a.walk != nullptr) {
             walked_links(a, s, v, ts, [&](double ql, u32 slot) {
@@ -472,13 +469,11 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, const Aroun
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE) continue;
-        if (q[k] == (REAL)0 && d[k] == (REAL)0) continue;
         const double into = k < 3 ? (double)q[k] : -(double)q[k];
         if (into > 0.0) {
             q_in += into;
             adv += into * (double)nn[k];
         }
-        if (d[k] > (REAL)0) dif += (double)d[k] * ((double)un[k] - (double)uc);
     }
     // The bead links, in the order of the row: their boundary faces' flows into the cell (the
     // flow from the bead below, against the flow to the bead above: the CPU's `into`).
@@ -486,18 +481,15 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, const Aroun
     for (int k = 0; k < 6; ++k) {
         if (!(beads >> k & 1u)) continue;
         const u32 f = bead_link_at(beads, first, k);
-        const REAL qf = ADVECT ? a.bound_flow[f] : (REAL)0, df = a.bound_diffusive[f];
-        if (qf == (REAL)0 && df == (REAL)0) continue;
-        const u32 b = a.bound_of[f];
+        const REAL qf = ADVECT ? a.bound_flow[f] : (REAL)0;
         const double into = (double)qf;
         if (into > 0.0) {
             q_in += into;
-            adv += into * inflow_end(a, b);
+            adv += into * inflow_end(a, a.bound_of[f]);
         }
-        if (df > (REAL)0) dif += (double)df * (inflow_start(a, b) - (double)uc);
     }
     const double q_out = sourced ? q_in + (double)source : q_in;
-    finish(s, uc, tissue_storage(a, ts), q_out, adv, dif, h, next);
+    finish(s, uc, tissue_storage(a, ts), q_out, adv, h, next);
 }
 
 // The in-flows of the node `n` over its edges (`roots` false) or its roots (true), added to
@@ -525,7 +517,7 @@ __device__ void node_cell(const Arrays& a, u64 s, u64 n, double h, const REAL* u
         node_inflows(a, n, false, next, q_in, adv);
         node_inflows(a, n, true, next, q_in, adv);
     }
-    finish(s, uc, storage, q_in, adv, 0.0, h, next);
+    finish(s, uc, storage, q_in, adv, h, next);
 }
 
 // The values `q` and `adv` of the 32 lanes of a warp summed in the tree of `tree_combine`, in
@@ -642,7 +634,7 @@ __device__ void node_balls(const Arrays& a, u64 s, u64 n, double h, const REAL* 
         adv += well.y;
     }
     node_inflows(a, n, true, next, q_in, adv);
-    finish(s, u[s], a.node_storage[n], q_in, adv, 0.0, h, next);
+    finish(s, u[s], a.node_storage[n], q_in, adv, h, next);
 }
 
 // --- Single precision: the amounts in fixed point. ---
@@ -650,13 +642,13 @@ __device__ void node_balls(const Arrays& a, u64 s, u64 n, double h, const REAL* 
 // In single precision a step computes in float alone (no double precision on its path) and keeps
 // each cell's amount `A_c` in i64 fixed point, a unit `2^-e` mM um^3 with `e` fixed per field
 // (the host's `transport::gpu::fixed_scale`). Every amount the step moves is an integer `rint(k
-// x)` of a float `x` (a flow times a value, or a diffusive conductance times a difference of
-// values) and `k = h 2^e`, computed by the two cells it moves between from the same float
-// operands, so the one's gain is the other's loss to the unit, and the balance closes exactly:
+// x)` of a float `x` (a flow times a value; the implicit diffusion after the sweep a diffusive
+// conductance times a difference of values, diffusion.cu) and `k = h 2^e`, computed by the two
+// cells it moves between from the same float operands, so the one's gain is the other's loss to
+// the unit, and the balance closes exactly:
 //
-// - a cell's sum `num = A_c + sum_in a_f + sum_dif a_f` over its in-flows (each `a_f = rint(k q_f
-//   v_f)`, `q_f v_f` the float product its `adv` adds) and its diffusive faces (`a_f = rint(k D_f
-//   (w_f - u_c))`, antisymmetric: the other cell's is its negative to the bit);
+// - a cell's sum `num = A_c + sum_in a_f` over its in-flows (each `a_f = rint(k q_f v_f)`, `q_f
+//   v_f` the float product its `adv` adds);
 // - its new value in float by the CPU's increment form, the remainder `A_c - rint(2^e S u_c)` of
 //   its amount over its storage times its value added to the increment, so a cell's value
 //   follows its amount (no rounding of a value is lost) and a constant field keeps its bits; a
@@ -811,15 +803,14 @@ __device__ __forceinline__ float volume_source_f(const u64* voxels, float src, u
 }
 
 // The new value in float of a cell of the value `uc`, amount `amount` and storage `storage` with
-// the out-flows `q_out` and the sums `adv` and `dif`: `uc + (h (adv + dif - q_out uc) + r) / (S
-// + h q_out)`, 0 below 0, `r = (A_c - rint(2^e S uc)) 2^-e` the remainder of its amount over its
-// storage times its value.
+// the out-flows `q_out` and the sum `adv`: `uc + (h (adv - q_out uc) + r) / (S + h q_out)`, 0
+// below 0, `r = (A_c - rint(2^e S uc)) 2^-e` the remainder of its amount over its storage times
+// its value.
 __device__ __forceinline__ float new_value_fixed(Fixed& x, float uc, long long amount,
-                                                 float storage, float q_out, float adv,
-                                                 float dif) {
+                                                 float storage, float q_out, float adv) {
     const long long held = units(x, storage * uc, x.two_e);
     const float r = (float)(amount - held) * x.inv_two_e;
-    float increment = x.h * ((adv + dif) - q_out * uc);
+    float increment = x.h * (adv - q_out * uc);
     increment = increment + r;
     const float den = storage + x.h * q_out;
     const float value = uc + increment / den;
@@ -1026,7 +1017,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
     }
     const u32* nb = around.nb;
     const u32 beads = around.beads, first = around.first;
-    float q[6], d[6], un[6], nn[6];
+    float q[6], nn[6];
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         const bool below = k < 3;
@@ -1034,11 +1025,9 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
         const u64 other = nb[k] != NONE ? nb[k] : s;
         const u64 lower = below ? other : s;
         q[k] = ADVECT ? a.flow[axis * C + lower] : 0.0f;
-        d[k] = a.diffusive[axis * C + lower];
-        un[k] = u[other];
         nn[k] = next[other];
     }
-    float q_in = in.q, adv = in.adv, dif = 0.0f, carried = 0.0f, below = 0.0f;
+    float q_in = in.q, adv = in.adv, carried = 0.0f;
     long long num = amount + in.units;
     // The well links first, in the order of the wells: into the cell, the node's amount taken from
     // it; those out of it kept, with their nodes, their slots and the nodes' values at the step's
@@ -1088,7 +1077,6 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE) continue;
-        if (q[k] == 0.0f && d[k] == 0.0f) continue;
         const float into = k < 3 ? q[k] : -q[k];
         if (into > 0.0f) {
             q_in += into;
@@ -1097,26 +1085,16 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
             carried += fabsf(f);
             num += units_unchecked(f, x.k);
         }
-        if (d[k] > 0.0f) {
-            const float f = d[k] * (un[k] - uc);
-            dif += f;
-            num += units_unchecked(f, x.k);
-            if (k < 3) below += fabsf(f);
-        }
     }
     // The faces' products checked at once, by a sum of their magnitudes: a sum in float of terms
     // at least 0 is at least each of them, as its product with `k` is at least theirs (a rounding
     // is monotonic), and NaN where one is. The in-flows' `f` are summed in `carried` (in magnitude,
-    // so the bound holds whatever the values' signs); the diffusion's, `d (un - uc)`, in `below`
-    // over the faces below the cell alone: the cell across a face above takes the same product
-    // with its sign flipped (the same `d`, the values swapped) and checks it there, so checking
-    // the faces above instead (`k >= 3`) would check every face as well. The out-flows' products,
-    // each the in-flow of the cell downwind, which checks it, are not checked here.
+    // so the bound holds whatever the values' signs). The out-flows' products, each the in-flow of
+    // the cell downwind, which checks it, are not checked here.
     //
-    // The sum may fail the check earlier than its terms would, never later: it is at most nine
-    // times the largest (six in-flows, three diffusions). Within `c_max` the in-flows move at
-    // most what `fixed_scale` allows a face (2^60 units: a cell's in-flow is at most the field's)
-    // and the diffusion a small share of it, so it fails only far past `c_max`.
+    // The sum may fail the check earlier than its terms would, never later: it is at most six
+    // times the largest. Within `c_max` the in-flows move at most what `fixed_scale` allows a face
+    // (2^60 units: a cell's in-flow is at most the field's), so it fails only far past `c_max`.
     //
     // No input the tests can build fails this check alone: a product past the range takes a
     // cell's amount out of it (`check_range` below, or downwind) unless the saturated integers
@@ -1125,29 +1103,22 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
     // guarantee local, with no such argument, at one check on the wavefronts' chain in place of up
     // to eighteen (with a check of each the step on set 10 trees at 200 um took 22.8 ms in place
     // of 21.7).
-    bound(x, carried + below, x.k);
+    bound(x, carried, x.k);
     // The bead links, in the order of the row: their boundary faces' flows into the cell.
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (!(beads >> k & 1u)) continue;
         const u32 f = bead_link_at(beads, first, k);
-        const float qf = ADVECT ? a.bound_flow[f] : 0.0f, df = a.bound_diffusive[f];
-        if (qf == 0.0f && df == 0.0f) continue;
-        const u32 b = a.bound_of[f];
+        const float qf = ADVECT ? a.bound_flow[f] : 0.0f;
         if (qf > 0.0f) {
             q_in += qf;
-            const float g = qf * inflow_end_f(a, b);
+            const float g = qf * inflow_end_f(a, a.bound_of[f]);
             adv += g;
-            num += units(x, g, x.k);
-        }
-        if (df > 0.0f) {
-            const float g = df * (inflow_start_f(a, b) - uc);
-            dif += g;
             num += units(x, g, x.k);
         }
     }
     const float q_out = sourced ? q_in + source : q_in;
-    const float value = new_value_fixed(x, uc, amount, x.sv * ts, q_out, adv, dif);
+    const float value = new_value_fixed(x, uc, amount, x.sv * ts, q_out, adv);
     next[s] = value;
     // The amounts the cell's own out-flows carry at its new value: its tissue faces', each the
     // `into` of the cell downwind (`-into` here) times this value as it computes it, the same
@@ -1836,13 +1807,12 @@ __device__ __forceinline__ void add_i128(u64* p, long long x) {
 
 // The amounts of the step at the boundary face `f` in single precision: its blood entering at
 // the inflow at the step's end or leaving at its cell's new value (taken from the cell's amount
-// here), and its diffusion from the values at the step's start, each the cell's own to the unit,
-// added to the face's totals, an i128 each.
+// here), the cell's own to the unit, added to the face's totals, an i128 each (the diffusion's
+// through a held link is `dif_book`'s, diffusion.cu).
 __device__ __forceinline__ void book_face_fixed(const Arrays& a, u64 f) {
     Fixed x = fixed_of(a);
     const u32 s = a.bound_cell[f], b = a.bound_of[f];
     const float q = a.advect ? (float)a.bound_flow[f] : 0.0f;
-    const float d = a.bound_diffusive[f];
     long long in = 0, out = 0;
     if (q > 0.0f) {
         in += units(x, q * inflow_end_f(a, b), x.k);
@@ -1850,15 +1820,6 @@ __device__ __forceinline__ void book_face_fixed(const Arrays& a, u64 f) {
         const long long moved = units(x, (-q) * ((const float*)a.step[2])[s], x.k);
         out += moved;
         take_from(a, s, moved);
-    }
-    if (d > 0.0f) {
-        const float uc = ((const float*)a.step[1])[s];
-        const long long moved = units(x, d * (inflow_start_f(a, b) - uc), x.k);
-        if (moved >= 0) {
-            in += moved;
-        } else {
-            out -= moved;
-        }
     }
     add_i128((u64*)a.inflow + 2 * f, in);
     add_i128((u64*)a.outflow + 2 * f, out);
@@ -1877,7 +1838,6 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_faces(const Arr
     const double h = step_h(a);
     const u32 s = a.bound_cell[f], b = a.bound_of[f];
     const double q = a.advect ? (double)a.bound_flow[f] : 0.0;
-    const REAL d = a.bound_diffusive[f];
     double* inflow = (double*)a.inflow;
     double* outflow = (double*)a.outflow;
     Neumaier in = {inflow[2 * f], inflow[2 * f + 1]};
@@ -1886,14 +1846,6 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_faces(const Arr
         neumaier_add(&in, h * (q * inflow_end(a, b)));
     } else if (q < 0.0) {
         neumaier_add(&out, h * (-q * (double)step_next(a)[s]));
-    }
-    if (d > (REAL)0) {
-        const double amount = h * ((double)d * (inflow_start(a, b) - (double)step_u(a)[s]));
-        if (amount >= 0.0) {
-            neumaier_add(&in, amount);
-        } else {
-            neumaier_add(&out, -amount);
-        }
     }
     inflow[2 * f] = in.sum;
     inflow[2 * f + 1] = in.compensation;
@@ -2075,53 +2027,39 @@ __device__ __forceinline__ double hmean(float x, float y) {
     return 0.0;
 }
 
-// The diffusive conductance of each slot's tissue face towards +x, +y, +z (to the cell of its
-// upper neighbour, 0 where there is none) and of each boundary face, each `open hmean(t_lower,
-// t_upper)` in double rounded to REAL once (the host's `TissueCoefficients::diffusive`; a bead
-// link's harmonic mean the plan's, 0 for a venous bead and a root): a thread per slot and per
-// boundary face.
+// The diffusive conductance of each boundary face, `open hmean(t_cell, t_outside)` in double
+// rounded to REAL once (the host's `TissueCoefficients::diffusive`; a bead link's harmonic mean
+// the plan's, 0 for a venous bead and a root): a thread per boundary face.
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
-    field_faces(const Arrays a, REAL* diffusive, REAL* bound_diffusive) {
+    field_faces(const Arrays a, REAL* bound_diffusive) {
     const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
-    const u64 C = a.cells;
-    if (i < C) {
-        const u32 w = a.word[i];
-        if (!(w & NODE)) {
-            const float t = slot_tissue(w);
-            u32 ijk[3], nb[6];
-            neighbours_of(a, a.voxel[i], ijk, nb);
-            for (int axis = 0; axis < 3; ++axis) {
-                const u32 up = nb[3 + axis];
-                if (up != NONE) {
-                    const float tu = slot_tissue(a.word[up]);
-                    diffusive[axis * C + i] = (REAL)(a.open * hmean(t, tu));
-                }
-            }
-        }
-    }
     if (i < a.bound_n) bound_diffusive[i] = (REAL)(a.open * a.bound_hmean[i]);
 }
 
-// The diffusion bound of the tissue cell in slot `s` of the tissue fraction `t`, `0.45 S /
-// sum D` (infinite where nothing diffuses): the sum over its tissue faces in the order of its row
-// (towards -z, -y, -x, +x, +y, +z), then over its bead links in that order, each conductance in
-// double (the host's `diffusion_bound`).
-__device__ __forceinline__ double bound_of_cell(const Arrays& a, u64 s, float t) {
+// The diffusion rate `sum D / S` in 1/s of the tissue cell in slot `s` of the tissue fraction
+// `t`, all in double: the conductances `open hmean(t_lower, t_upper)` of its faces to the tissue
+// cells beside it in the order -x, +x, -y, +y, -z, +z, then its held links' (its bead links of a
+// conductance above 0, in the order of its row), over its storage (the CPU's `diffusive_sum` over
+// `storage`, which the diffusion's `kappa = h max_c rate_c` takes).
+__device__ __forceinline__ double diffusion_rate_of_cell(const Arrays& a, u64 s, float t) {
     const u32 v = a.voxel[s];
     u32 ijk[3], nb[6], first;
     neighbours_of(a, v, ijk, nb);
     const u32 beads = bead_mask(a, v, first);
     double sum = 0.0;
-    for (int k = 0; k < 6; ++k) {
-        if (nb[k] == NONE) continue;
-        const float other = slot_tissue(a.word[nb[k]]);
-        sum += a.open * (k < 3 ? hmean(other, t) : hmean(t, other));
+    // The row's order is -z, -y, -x, +x, +y, +z: the axes' faces below (2 - d) then above (3 + d).
+    for (int d = 0; d < 3; ++d) {
+        const u32 below = nb[2 - d], above = nb[3 + d];
+        if (below != NONE) sum += a.open * hmean(slot_tissue(a.word[below]), t);
+        if (above != NONE) sum += a.open * hmean(t, slot_tissue(a.word[above]));
     }
+    double held = 0.0;
     for (int k = 0; k < 6; ++k) {
-        if (beads >> k & 1u) sum += a.open * a.bound_hmean[bead_link_at(beads, first, k)];
+        if (!(beads >> k & 1u)) continue;
+        const double d = a.open * a.bound_hmean[bead_link_at(beads, first, k)];
+        if (d > 0.0) held += d;
     }
-    if (!(sum > 0.0)) return __longlong_as_double(0x7ff0000000000000ll);
-    return 0.45 * tissue_storage(a, t) / sum;
+    return (sum + held) / tissue_storage(a, t);
 }
 
 // The sum of the in-flows of the tissue cell in slot `s` of the tissue fraction `t` in the order
@@ -2195,33 +2133,36 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     rates[s] = a.advect ? rate_of_cell(a, s, a.word[s]) : 0.0;
 }
 
-// The least diffusion bound of the tissue cells and the greatest rate of the cells (0 where the
-// field is not advected) over the slots, in a fixed shape: a thread over the slots its index
-// apart by the threads of all, the block's in a tree, per block into `partial[2 b]` and
-// `partial[2 b + 1]` (the host takes the least and the greatest over the blocks).
+// The greatest diffusion rate of the tissue cells (`diffusion_rate_of_cell`, 0 where the field
+// does not diffuse) and the greatest rate of the cells (0 where the field is not advected) over
+// the slots, in a fixed shape: a thread over the slots its index apart by the threads of all, the
+// block's in a tree, per block into `partial[2 b]` and `partial[2 b + 1]` (the host takes the
+// greatest over the blocks; a maximum has the same bits in any order).
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     field_bounds(const Arrays a, double* partial) {
-    __shared__ double least[SWEEP_THREADS];
+    __shared__ double diffusion[SWEEP_THREADS];
     __shared__ double most[SWEEP_THREADS];
-    double bound = __longlong_as_double(0x7ff0000000000000ll), rate = 0.0;
+    double spread = 0.0, rate = 0.0;
     for (u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x; s < a.cells;
          s += (u64)gridDim.x * SWEEP_THREADS) {
         const u32 w = a.word[s];
-        if (!(w & NODE)) bound = fmin(bound, bound_of_cell(a, s, slot_tissue(w)));
+        if (!(w & NODE) && a.open > 0.0) {
+            spread = fmax(spread, diffusion_rate_of_cell(a, s, slot_tissue(w)));
+        }
         if (a.advect) rate = fmax(rate, rate_of_cell(a, s, w));
     }
-    least[threadIdx.x] = bound;
+    diffusion[threadIdx.x] = spread;
     most[threadIdx.x] = rate;
     __syncthreads();
     for (u32 half = SWEEP_THREADS / 2; half > 0; half >>= 1) {
         if (threadIdx.x < half) {
-            least[threadIdx.x] = fmin(least[threadIdx.x], least[threadIdx.x + half]);
+            diffusion[threadIdx.x] = fmax(diffusion[threadIdx.x], diffusion[threadIdx.x + half]);
             most[threadIdx.x] = fmax(most[threadIdx.x], most[threadIdx.x + half]);
         }
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        partial[2 * blockIdx.x] = least[0];
+        partial[2 * blockIdx.x] = diffusion[0];
         partial[2 * blockIdx.x + 1] = most[0];
     }
 }

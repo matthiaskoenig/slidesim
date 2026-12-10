@@ -168,7 +168,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     transport.set_state(&spike).unwrap();
     let t = 150.0;
     transport.advance(t).unwrap();
-    let diffusion = transport.diffusion().expect("the field diffuses");
+    let diffusion = transport.diffusion().unwrap().expect("the field diffuses");
     assert_eq!(
         diffusion.preconditioner,
         Preconditioner::VCycle,

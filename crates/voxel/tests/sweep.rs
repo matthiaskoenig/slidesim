@@ -342,7 +342,7 @@ fn without_advection_the_step_is_backward_euler_diffusion() {
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
     let u = random_state(plan.cells(), 13);
     let mut transport = cpu(on_one_thread(|| plan.with_step(1.0)).unwrap());
-    assert_eq!(transport.diffusion(), None);
+    assert_eq!(transport.diffusion().unwrap(), None);
     transport.set_state(&u).unwrap();
     transport.advance(10.0).unwrap();
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();

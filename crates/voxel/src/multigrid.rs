@@ -121,35 +121,51 @@ pub(crate) struct OperatorView<'a> {
 impl OperatorView<'_> {
     /// [`Operator::diagonal`].
     pub(crate) fn diagonal(&self) -> Vec<f64> {
-        let [nx, ny, nz] = self.dims;
-        let layer = nx * ny;
-        let mut diag = vec![0.0; layer * nz];
-        diag.par_chunks_mut(layer).enumerate().for_each(|(k, out)| {
-            let stride = [1, nx, layer];
-            for j in 0..ny {
-                for i in 0..nx {
-                    let at = i + nx * j + layer * k;
-                    if !self.unknown[at] {
-                        continue;
-                    }
-                    let ijk = [i, j, k];
-                    let mut sum = 0.0;
-                    for d in 0..3 {
-                        if ijk[d] > 0 && self.unknown[at - stride[d]] {
-                            sum += self.face[d][at - stride[d]];
-                        }
-                        if ijk[d] + 1 < self.dims[d] && self.unknown[at + stride[d]] {
-                            sum += self.face[d][at];
-                        }
-                    }
-                    sum += self.held[at];
-                    sum += self.volume.get(at).copied().unwrap_or(0.0);
-                    out[i + nx * j] = sum;
-                }
-            }
-        });
-        diag
+        diagonal_of(self.dims, self.face, self.held, self.volume, self.unknown)
     }
+}
+
+/// The diagonal of each voxel of a grid of `dims` voxels in the precision `R`, 0 for a voxel that
+/// is no unknown of `unknown`: from 0 its faces' conductances `face` to the neighbouring unknowns
+/// in the order `-x, +x, -y, +y, -z, +z`, then its held part `held`, then its volume part
+/// `volume` (empty for none), each sum in `R`, one layer of voxels at a time on the threads of the
+/// rayon pool ([`Operator::diagonal`] in double; the implicit diffusion's in single, which a
+/// device repeats in `float`).
+pub(crate) fn diagonal_of<R: Real>(
+    dims: [usize; 3],
+    face: &[Vec<R>; 3],
+    held: &[R],
+    volume: &[R],
+    unknown: &[bool],
+) -> Vec<R> {
+    let [nx, ny, nz] = dims;
+    let layer = nx * ny;
+    let mut diag = vec![R::ZERO; layer * nz];
+    diag.par_chunks_mut(layer).enumerate().for_each(|(k, out)| {
+        let stride = [1, nx, layer];
+        for j in 0..ny {
+            for i in 0..nx {
+                let at = i + nx * j + layer * k;
+                if !unknown[at] {
+                    continue;
+                }
+                let ijk = [i, j, k];
+                let mut sum = R::ZERO;
+                for d in 0..3 {
+                    if ijk[d] > 0 && unknown[at - stride[d]] {
+                        sum += face[d][at - stride[d]];
+                    }
+                    if ijk[d] + 1 < dims[d] && unknown[at + stride[d]] {
+                        sum += face[d][at];
+                    }
+                }
+                sum += held[at];
+                sum += volume.get(at).copied().unwrap_or(R::ZERO);
+                out[i + nx * j] = sum;
+            }
+        }
+    });
+    diag
 }
 
 /// The multigrid of an [`Operator`] on the voxels of a grid ([`Multigrid::of_operator`]), the
@@ -179,7 +195,7 @@ struct Level<R: Real> {
 }
 
 /// The precision of a multigrid's levels and cycles: `f64`, or `f32` for single precision
-/// ([`Multigrid::to_single`]).
+/// (the implicit diffusion's, `Multigrid::of_finest`).
 pub trait Real:
     Copy
     + Default
@@ -273,37 +289,83 @@ impl Multigrid<f64> {
                 && (op.volume.is_empty() || op.volume.len() == n),
             "an operator's arrays are a value per voxel"
         );
-        let all = level_dims(dims);
-        let mut finest = Level::zero(dims);
-        finest.diag = op.diagonal();
-        let layer = dims[0] * dims[1];
-        let unknown = op.unknown;
-        let [f0, f1, f2] = &mut finest.face;
-        (
-            f0.par_chunks_mut(layer),
-            f1.par_chunks_mut(layer),
-            f2.par_chunks_mut(layer),
+        let face = open_faces(dims, op.face, op.unknown);
+        Multigrid::of_finest(
+            dims,
+            face,
+            op.diagonal(),
+            op.held.to_vec(),
+            op.volume.to_vec(),
         )
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(k, (f0, f1, f2))| {
-                let stride = [1, dims[0], layer];
-                for j in 0..dims[1] {
-                    for i in 0..dims[0] {
-                        let at = i + dims[0] * (j + dims[1] * k);
-                        let ijk = [i, j, k];
-                        for (d, face) in [&mut *f0, &mut *f1, &mut *f2].into_iter().enumerate() {
-                            let open =
-                                ijk[d] + 1 < dims[d] && unknown[at] && unknown[at + stride[d]];
-                            if open {
-                                face[i + dims[0] * j] = op.face[d][at];
-                            }
+    }
+}
+
+/// The faces of `face` of a grid of `dims` voxels that join two unknowns of `unknown` (0
+/// elsewhere and on the upper faces), one layer of voxels at a time on the threads of the rayon
+/// pool: the finest level's.
+pub(crate) fn open_faces<R: Real>(
+    dims: [usize; 3],
+    face: &[Vec<R>; 3],
+    unknown: &[bool],
+) -> [Vec<R>; 3] {
+    let n: usize = dims.iter().product();
+    let layer = dims[0] * dims[1];
+    let mut open: [Vec<R>; 3] = std::array::from_fn(|_| vec![R::ZERO; n]);
+    let [f0, f1, f2] = &mut open;
+    (
+        f0.par_chunks_mut(layer),
+        f1.par_chunks_mut(layer),
+        f2.par_chunks_mut(layer),
+    )
+        .into_par_iter()
+        .enumerate()
+        .for_each(|(k, (f0, f1, f2))| {
+            let stride = [1, dims[0], layer];
+            for j in 0..dims[1] {
+                for i in 0..dims[0] {
+                    let at = i + dims[0] * (j + dims[1] * k);
+                    let ijk = [i, j, k];
+                    for (d, out) in [&mut *f0, &mut *f1, &mut *f2].into_iter().enumerate() {
+                        let joined = ijk[d] + 1 < dims[d] && unknown[at] && unknown[at + stride[d]];
+                        if joined {
+                            out[i + dims[0] * j] = face[d][at];
                         }
                     }
                 }
-            });
-        let mut held = op.held.to_vec();
-        let mut volume = op.volume.to_vec();
+            }
+        });
+    open
+}
+
+impl<R: Real> Multigrid<R> {
+    /// The multigrid of the finest level of `dims` voxels of the faces `face` (0 where they do
+    /// not join two unknowns, [`open_faces`]) and the diagonal `diag` (0 for a voxel that is no
+    /// unknown), with the faces to held voxels `held` and the volume terms `volume` (empty for
+    /// none) of its diagonal, in the precision `R`, built on the threads of the rayon pool it is
+    /// called in: each coarser level from the one before as the module says, its sums in double
+    /// of the finer level's coefficients as `R` holds them, each rounded to `R` once. In double
+    /// the multigrid of the operator ([`Multigrid::of_operator`]); in single precision the
+    /// coefficients of every level are those of a device that builds each level from the one
+    /// before it held in `float` (the implicit diffusion's single precision,
+    /// [`crate::transport::Diffusion`]).
+    pub(crate) fn of_finest(
+        dims: [usize; 3],
+        face: [Vec<R>; 3],
+        diag: Vec<R>,
+        held: Vec<R>,
+        volume: Vec<R>,
+    ) -> Multigrid<R> {
+        let all = level_dims(dims);
+        let n: usize = dims.iter().product();
+        let finest = Level {
+            dims,
+            diag,
+            face,
+            x: vec![R::ZERO; n],
+            b: vec![R::ZERO; n],
+            scratch: vec![R::ZERO; n],
+        };
+        let (mut held, mut volume) = (held, volume);
         let mut levels = vec![finest];
         for _ in 1..all.len() {
             let fine = levels.last().expect("the finest level");
@@ -315,25 +377,6 @@ impl Multigrid<f64> {
             levels.push(coarse);
         }
         Multigrid { levels }
-    }
-
-    /// The multigrid in single precision: every level's coefficients rounded to `float` from the
-    /// double build, its cycles' arithmetic in `float` (the implicit diffusion's single
-    /// precision, [`crate::transport::Diffusion`], which a device repeats).
-    pub fn to_single(&self) -> Multigrid<f32> {
-        let single = |v: &[f64]| -> Vec<f32> { v.par_iter().map(|&x| x as f32).collect() };
-        Multigrid {
-            levels: (self.levels.iter())
-                .map(|l| Level {
-                    dims: l.dims,
-                    diag: single(&l.diag),
-                    face: std::array::from_fn(|d| single(&l.face[d])),
-                    x: vec![0.0; l.len()],
-                    b: vec![0.0; l.len()],
-                    scratch: vec![0.0; l.len()],
-                })
-                .collect(),
-        }
     }
 }
 
@@ -586,34 +629,31 @@ impl<R: Real> Level<R> {
     }
 }
 
-impl Level<f64> {
+impl<R: Real> Level<R> {
     /// The next coarser level, its faces' conductances half the sum of the fine faces on each
     /// (up to 4), and its diagonal terms outside the faces: the held faces `held` (to held
     /// voxels) as the sum of the children's times `held_scale`, the volume terms `well` (empty
-    /// for none) as their sum.
-    fn coarsen(
-        &self,
-        held: &[f64],
-        held_scale: f64,
-        well: &[f64],
-    ) -> (Level<f64>, Vec<f64>, Vec<f64>) {
+    /// for none) as their sum. Every sum in double of this level's values as `R` holds them,
+    /// each result rounded to `R` once: in double the operator's own coarsening, in single that
+    /// of a device which holds each level in `float` (`kernels/multigrid.cu`'s `coarsen`).
+    fn coarsen(&self, held: &[R], held_scale: f64, well: &[R]) -> (Level<R>, Vec<R>, Vec<R>) {
         let [nx, ny, nz] = self.dims;
         let cdims = self.dims.map(|n| n.div_ceil(2));
         let [cx, cy, _] = cdims;
         let mut coarse = Level::zero(cdims);
-        let mut coarse_held = vec![0.0; coarse.len()];
-        let mut coarse_well = vec![0.0; if well.is_empty() { 0 } else { coarse.len() }];
+        let mut coarse_held = vec![R::ZERO; coarse.len()];
+        let mut coarse_well = vec![R::ZERO; if well.is_empty() { 0 } else { coarse.len() }];
         let layer = self.layer();
         let fine = |i: usize, j: usize, k: usize| i + nx * j + layer * k;
         // The value of fine cell (i, j, k), 0 outside the level.
-        let value = |values: &[f64], i: usize, j: usize, k: usize| {
+        let value = |values: &[R], i: usize, j: usize, k: usize| {
             if i < nx && j < ny && k < nz {
-                values[fine(i, j, k)]
+                values[fine(i, j, k)].wide()
             } else {
                 0.0
             }
         };
-        let children = |values: &[f64], ic: usize, jc: usize, kc: usize| {
+        let children = |values: &[R], ic: usize, jc: usize, kc: usize| {
             let mut sum = 0.0;
             for c in 0..2 {
                 for b in 0..2 {
@@ -631,7 +671,7 @@ impl Level<f64> {
                 .for_each(|(kc, out)| {
                     for jc in 0..cy {
                         for ic in 0..cx {
-                            out[ic + cx * jc] = children(well, ic, jc, kc);
+                            out[ic + cx * jc] = R::of(children(well, ic, jc, kc));
                         }
                     }
                 });
@@ -661,10 +701,10 @@ impl Level<f64> {
                                 faces[2] += value(&self.face[2], i + a, j + b, k + 1);
                             }
                         }
-                        c0[at] = 0.5 * faces[0];
-                        c1[at] = 0.5 * faces[1];
-                        c2[at] = 0.5 * faces[2];
-                        held_c[at] = held_scale * children(held, ic, jc, kc);
+                        c0[at] = R::of(0.5 * faces[0]);
+                        c1[at] = R::of(0.5 * faces[1]);
+                        c2[at] = R::of(0.5 * faces[2]);
+                        held_c[at] = R::of(held_scale * children(held, ic, jc, kc));
                     }
                 }
             });
@@ -681,14 +721,15 @@ impl Level<f64> {
                         let at = ic + cx * jc + cl * kc;
                         let ijk = [ic, jc, kc];
                         let stride = [1, cx, cl];
-                        let mut sum = coarse_held[at] + coarse_well.get(at).copied().unwrap_or(0.0);
+                        let well = coarse_well.get(at).map_or(0.0, |w| w.wide());
+                        let mut sum = coarse_held[at].wide() + well;
                         for d in 0..3 {
                             if ijk[d] > 0 {
-                                sum += face[d][at - stride[d]];
+                                sum += face[d][at - stride[d]].wide();
                             }
-                            sum += face[d][at];
+                            sum += face[d][at].wide();
                         }
-                        diag[ic + cx * jc] = sum;
+                        diag[ic + cx * jc] = R::of(sum);
                     }
                 }
             });

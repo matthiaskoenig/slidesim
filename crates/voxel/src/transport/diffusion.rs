@@ -40,9 +40,11 @@
 //!
 //! In single precision the solve runs in float as a device runs it, so that the CPU's copy of
 //! the single path (the emulated sweep, [`crate::partition::emulate`]) is a device's bits: the
-//! coefficients (the faces' conductances, the diagonal, the storages over the step) and the
-//! multigrid's levels rounded to float from their double build ([`Multigrid::to_single`]), the
-//! vectors, the operator, the V-cycle and Jacobi in float operation for operation; the dot
+//! faces' and the held links' conductances and the storages over the step rounded to float from
+//! double, the diagonal a float sum of them in its order ([`Operator::diagonal`]'s), each coarser
+//! level of the multigrid built in double from the one before as float holds it and rounded to
+//! float once (`Multigrid::of_finest`), the vectors, the operator, the V-cycle and Jacobi in
+//! float operation for operation; the dot
 //! products of two floats in double, each product exact, summed in the brick shape of
 //! [`crate::reduce`]; `alpha` and `beta` in double, rounded to float where they scale a vector.
 //! The true residual of float values cannot fall far below `eps_f (1 + 2 kappa)` of `||b||` (1e-4
@@ -52,18 +54,23 @@
 //! fixed point (`transport::gpu::fixed_scale`, a unit `2^-e` mM um^3), `rint(k x)` of its float
 //! term `x = D_f (u''_c - w_f)` and `k = dt 2^e` as a device's sweep rounds its amounts (R2): the
 //! amounts given and taken are integers, so the balance stays exact in fixed point, and a cell's
-//! value is its amount over its storage in float.
+//! value moves by the units it gave and took over its storage in float. Its value is not its
+//! amount over its storage: the sweep keeps a cell's remainder, its amount less its value times
+//! its storage, from one step to the next (`new_value_fixed`), up to 1e-5 of the value at a
+//! front; a value set from the amount lost that lag, and set 10 trees at 400 um drifted 1.7e-5
+//! from double's over 20 s, against 8.3e-7 with the value moved.
 //!
 //! Every sum and every cell's operations run in a fixed order and every vector operation per
 //! voxel, so the results are the same bit for bit on any number of threads.
 
-use contracts::{ContractError, Precision};
+use contracts::{Coefficient, ContractError, FieldSpec, Precision};
 use rayon::prelude::*;
 
 use super::plan::{FaceKind, NONE, TransportPlan};
 use super::{BoundaryTotals, gpu};
 use crate::VoxelError;
-use crate::multigrid::{Multigrid, OperatorView, Real};
+use crate::cuda::memory::Diffusing;
+use crate::multigrid::{Multigrid, OperatorView, Real, diagonal_of, open_faces};
 
 /// The single precision's float.
 type R32 = f32;
@@ -76,9 +83,12 @@ pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
 
 /// The factor `c` of the floor of the tolerance in double, `c eps (1 + 2 kappa)` relative to
 /// `||b||`: the true residual of the solution in double cannot fall far below `eps ||A|| ||x||`,
-/// which is about `eps (1 + 2 kappa) ||b||`, so at a large diffusion number (1e4 and above) the
-/// tolerance rises to it.
-pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 1.0;
+/// which is about `eps (1 + 2 kappa) ||b||`, and the residual computed of a row of seven terms
+/// carries a few such roundings, so the tolerance rises to eight times that bound where it lies
+/// above [`DIFFUSION_RTOL_DOUBLE`]: at a diffusion number above about 280 (the lobule's 1680 stops
+/// at 6e-12, a kappa of 1e6 at 3.6e-9), where a floor at the bound itself left the solve within a
+/// rounding of never meeting it.
+pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 8.0;
 
 /// The tolerance of the diffusion's solve in single precision.
 pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
@@ -147,6 +157,8 @@ struct HeldLink {
     boundary: u32,
     /// The diffusive conductance in um^3/s.
     d: f64,
+    /// The boundary face of the link, by its index in [`TransportPlan::boundary_faces`].
+    face: u32,
 }
 
 /// The fixed point of single precision.
@@ -210,6 +222,29 @@ pub fn full_voxel_kappa(d: f64, h: f64, dims: [usize; 3], dt: f64) -> f64 {
     dt * 2.0 * axes * d / (h * h)
 }
 
+/// What the implicit diffusion of `field` holds at the step `dt` s on a grid of `dims` voxels of
+/// edge `h` um, as a run counts it before it builds anything: nothing where its diffusion
+/// coefficient is 0; the V-cycle's levels where its diffusion number may take them, twice a full
+/// voxel's ([`full_voxel_kappa`], a partial voxel's being up to twice it) above
+/// [`KAPPA_VCYCLE`]; else Jacobi's arrays alone. A coefficient that is a table over a map counts
+/// at its table's largest output (`contracts::voxel_field` refuses one today), so the count never
+/// falls below what the run holds.
+pub fn diffusing_of(field: &FieldSpec, h: f64, dims: [usize; 3], dt: f64) -> Diffusing {
+    let d = match &field.diffusion {
+        Coefficient::Constant(d) => *d,
+        Coefficient::Table(table) => (table.points.iter())
+            .map(|&[_, output]| output)
+            .fold(0.0, f64::max),
+    };
+    if d.is_nan() || d <= 0.0 {
+        Diffusing::No
+    } else if 2.0 * full_voxel_kappa(d, h, dims, dt) > KAPPA_VCYCLE {
+        Diffusing::VCycle
+    } else {
+        Diffusing::Jacobi
+    }
+}
+
 /// The implicit diffusion of the steps of a transport's field on the CPU ([`Diffusion::new`]),
 /// at its step.
 #[derive(Debug)]
@@ -237,10 +272,9 @@ pub struct Diffusion {
     /// The sum of the conductances of each voxel's inflow held links in the order of its row, 0
     /// where it has none: the operator's held part.
     held: Vec<f64>,
-    /// The faces' conductances in double, which the solver in single holds in float: for the
-    /// coefficients at another step ([`Diffusion::set_step`]); `None` in double, whose solver
-    /// holds them.
-    face_double: Option<[Vec<f64>; 3]>,
+    /// The held part of each voxel's diagonal in single precision, the float sum of its inflow
+    /// held links' conductances in float in the order of its row (empty in double).
+    held_single: Vec<f32>,
     /// The greatest `sum_f D_f / S_c` over the cells in 1/s: the diffusion number per s.
     rate: f64,
     /// The preconditioner given in place of the diffusion number's choice (the measures of
@@ -253,6 +287,9 @@ pub struct Diffusion {
     link_offsets: Vec<u32>,
     /// The tissue fraction of each voxel, for the storages of single precision (empty in double).
     tissue: Vec<f32>,
+    /// The amount in mM um^3 that entered through each held link (in the order of the links) in
+    /// the last step, below 0 where it left.
+    entering: Vec<f64>,
     /// The solver.
     precise: Precise,
 }
@@ -352,6 +389,7 @@ impl Diffusion {
                         voxel: v,
                         boundary: face.boundary,
                         d: face.diffusive,
+                        face: f - n_faces as u32,
                     });
                 }
             }
@@ -383,12 +421,11 @@ impl Diffusion {
             .filter(|&v| unknown[v])
             .map(|v| diffusive_sum(&view, v) / storage[v])
             .reduce(|| 0.0, f64::max);
-        let (precise, rtol, tissue, face_double) = match precision {
+        let (precise, rtol, tissue) = match precision {
             Precision::Double => (
                 Precise::Double(Solver::new(face, n)),
                 DIFFUSION_RTOL_DOUBLE,
                 Vec::new(),
-                None,
             ),
             Precision::Single => {
                 let e = gpu::fixed_scale(&gpu::FixedBounds::of_plan(plan))?;
@@ -402,13 +439,27 @@ impl Diffusion {
                     .into_par_iter()
                     .map(|v| plan.fractions.tissue(v))
                     .collect();
-                let single = std::array::from_fn(|d| R32::of_vec(face[d].clone()));
+                let single = face.map(R32::of_vec);
                 (
                     Precise::Single(Solver::new(single, n), fixed),
                     DIFFUSION_RTOL_SINGLE,
                     tissue,
-                    Some(face),
                 )
+            }
+        };
+        // In single precision the held part of the diagonal is a float sum of the held links'
+        // conductances in float, as a device sums them.
+        let held_single = match precision {
+            Precision::Double => Vec::new(),
+            Precision::Single => {
+                let mut held = vec![0.0f32; n];
+                for (c, &v) in voxel_of.iter().enumerate() {
+                    let from = link_offsets[c] as usize..link_offsets[c + 1] as usize;
+                    for link in &links[from] {
+                        held[v as usize] += link.d as R32;
+                    }
+                }
+                held
             }
         };
         let mut diffusion = Diffusion {
@@ -423,12 +474,13 @@ impl Diffusion {
             storage,
             storage_min,
             held,
-            face_double,
+            held_single,
             rate,
             forced: preconditioner,
             links,
             link_offsets,
             tissue,
+            entering: Vec::new(),
             precise,
         };
         diffusion.set_step(dt);
@@ -457,27 +509,33 @@ impl Diffusion {
             None => kappa > KAPPA_VCYCLE,
         };
         let volume: Vec<f64> = self.storage.par_iter().map(|&s| s / h).collect();
-        let face = match (&self.precise, &self.face_double) {
-            (Precise::Double(solver), _) => &solver.face,
-            (Precise::Single(..), Some(face)) => face,
-            (Precise::Single(..), None) => unreachable!("single precision keeps its faces"),
-        };
-        let view = OperatorView {
-            dims: self.dims,
-            face,
-            held: &self.held,
-            volume: &volume,
-            unknown: &self.unknown,
-        };
-        let diag = view.diagonal();
-        let multigrid = vcycle.then(|| Multigrid::of_view(view));
+        let (dims, unknown) = (self.dims, &self.unknown[..]);
         match &mut self.precise {
-            Precise::Double(solver) => solver.set(diag, volume, multigrid),
-            Precise::Single(solver, _) => solver.set(
-                R32::of_vec(diag),
-                R32::of_vec(volume),
-                multigrid.map(|m| m.to_single()),
-            ),
+            Precise::Double(solver) => {
+                let view = OperatorView {
+                    dims,
+                    face: &solver.face,
+                    held: &self.held,
+                    volume: &volume,
+                    unknown,
+                };
+                let diag = view.diagonal();
+                let multigrid = vcycle.then(|| Multigrid::of_view(view));
+                solver.set(diag, volume, multigrid);
+            }
+            Precise::Single(solver, _) => {
+                // Every coefficient in float as a device holds it: the storages over the step
+                // rounded from double, the diagonal a float sum of the float terms, each level of
+                // the multigrid from the one before in float.
+                let volume = R32::of_vec(volume);
+                let held = &self.held_single;
+                let diag = diagonal_of(dims, &solver.face, held, &volume, unknown);
+                let multigrid = vcycle.then(|| {
+                    let face = open_faces(dims, &solver.face, unknown);
+                    Multigrid::of_finest(dims, face, diag.clone(), held.clone(), volume.clone())
+                });
+                solver.set(diag, volume, multigrid);
+            }
         }
         (self.dt, self.kappa) = (h, kappa);
     }
@@ -534,7 +592,9 @@ impl Diffusion {
         match fixed {
             None => {
                 let (stats, r_norm) = self.solve(u, inflow_at_end)?;
-                let (floored, floored_amount) = self.apply_double(u, inflow_at_end, totals, r_norm);
+                let (floored, floored_amount, entering) =
+                    self.apply_double(u, inflow_at_end, totals, r_norm);
+                self.entering = entering;
                 Ok(DiffusionStats {
                     floored,
                     floored_amount,
@@ -555,8 +615,8 @@ impl Diffusion {
 
     /// [`Diffusion::step`] in single precision on the fixed-point amounts `amounts` of the tissue
     /// cells (a unit `2^-e` mM um^3), which the step's fluxes change in integers: the amounts of
-    /// the emulated sweep of a device ([`crate::partition::emulate`]). Each value becomes its
-    /// cell's amount over its storage in float.
+    /// the emulated sweep of a device ([`crate::partition::emulate`]). Each value moves by the
+    /// units its cell gave and took over its storage in float.
     ///
     /// Errors: those of [`Diffusion::step`].
     ///
@@ -572,7 +632,8 @@ impl Diffusion {
         totals: &mut BoundaryTotals,
     ) -> Result<DiffusionStats, VoxelError> {
         let (stats, _) = self.solve(u, inflow_at_end)?;
-        let floored = self.apply_fixed(u, amounts, inflow_at_end, totals);
+        let (floored, entering) = self.apply_fixed(u, amounts, inflow_at_end, totals);
+        self.entering = entering;
         Ok(DiffusionStats { floored, ..stats })
     }
 
@@ -665,7 +726,7 @@ impl Diffusion {
         inflow_at_end: &[f64],
         totals: &mut BoundaryTotals,
         r_norm: f64,
-    ) -> (u64, f64) {
+    ) -> (u64, f64, Vec<f64>) {
         let Precise::Double(solver) = &self.precise else {
             unreachable!("the solve in double");
         };
@@ -701,22 +762,24 @@ impl Diffusion {
                 (1u64, amount)
             })
             .reduce(|| (0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-        self.book(totals, |link| -(dt * (link.d * (x[link.voxel] - w(link)))));
-        (floored, floored_amount)
+        let entering = self.book(totals, |link| -(dt * (link.d * (x[link.voxel] - w(link)))));
+        (floored, floored_amount, entering)
     }
 
     /// Applies the solution in single precision: each face's flux in units of the fixed point,
     /// `rint(k D (u''_c - w_f))` in float with `k = dt 2^e` and the conductances in float, taken
-    /// from each cell's amount in the order of its row; its value its amount over its storage in
-    /// float (0 below 0, the amount kept: the balance stays exact); the held links' units booked
-    /// into `totals`. Returns the cells floored.
+    /// from each cell's amount in the order of its row; its value moved by the units it moved over
+    /// its storage in float, `u' + (m 2^-e) / S` (0 below 0, the amount kept: the balance stays
+    /// exact), so that the amount's remainder over its value, which the sweep carries from step to
+    /// step, stays the sweep's; the held links' units booked into `totals`. Returns the cells
+    /// floored and the amount that entered through each held link.
     fn apply_fixed(
         &self,
         u: &mut [f64],
         amounts: &mut [i64],
         inflow_at_end: &[f64],
         totals: &mut BoundaryTotals,
-    ) -> u64 {
+    ) -> (u64, Vec<f64>) {
         let Precise::Single(solver, fixed) = &self.precise else {
             unreachable!("a step in fixed point is one of single precision");
         };
@@ -724,26 +787,34 @@ impl Diffusion {
         let x = &solver.x;
         let w = |link: &HeldLink| inflow_at_end[link.boundary as usize] as f32;
         let flux = |d: f32, a: f32, b: f32| units(d * (a - b), k);
-        self.each_cell(amounts, |c, v, amount| {
-            self.faces_of(&solver.face, v, |d, nb| *amount -= flux(d, x[v], x[nb]));
-            for link in self.links_of(c) {
-                *amount -= flux(link.d as f32, x[v], w(link));
+        let tissue = self.voxel_of.len();
+        let values = u[..tissue].par_chunks_mut(BLOCK);
+        (values
+            .zip(amounts[..tissue].par_chunks_mut(BLOCK))
+            .enumerate())
+        .for_each(|(k, (values, amounts))| {
+            for (i, (u, amount)) in values.iter_mut().zip(amounts).enumerate() {
+                let c = k * BLOCK + i;
+                let v = self.voxel_of[c] as usize;
+                let mut moved = 0;
+                self.faces_of(&solver.face, v, |d, nb| moved -= flux(d, x[v], x[nb]));
+                for link in self.links_of(c) {
+                    moved -= flux(link.d as f32, x[v], w(link));
+                }
+                *amount += moved;
+                let storage = fixed.sv * self.tissue[v];
+                *u = f64::from(*u as f32 + (moved as f32 * fixed.inv_two_e) / storage);
             }
-        });
-        let amounts = &*amounts;
-        self.each_cell(u, |c, v, u| {
-            let storage = fixed.sv * self.tissue[v];
-            *u = f64::from((amounts[c] as f32 * fixed.inv_two_e) / storage);
         });
         let floored = (u[..self.voxel_of.len()].par_iter_mut())
             .filter(|u| **u < 0.0)
             .map(|u| *u = 0.0)
             .count() as u64;
         let unit = 2f64.powi(-fixed.e);
-        self.book(totals, |link| {
+        let entering = self.book(totals, |link| {
             -(flux(link.d as f32, x[link.voxel], w(link)) as f64) * unit
         });
-        floored
+        (floored, entering)
     }
 
     /// The held links of the tissue cell `c`, in the order of its row.
@@ -753,13 +824,13 @@ impl Diffusion {
 
     /// Books each held link's amount into its boundary's totals, `entering(link)` the amount
     /// that entered its cell through it: inflow where at least 0, else outflow, each boundary's
-    /// links summed in the order of their keys.
-    fn book(&self, totals: &mut BoundaryTotals, entering: impl Fn(&HeldLink) -> f64) {
+    /// links summed in the order of their keys. Returns each link's amount.
+    fn book(&self, totals: &mut BoundaryTotals, entering: impl Fn(&HeldLink) -> f64) -> Vec<f64> {
         let boundaries = totals.inflow.len();
         let mut inflow = vec![Neumaier::default(); boundaries];
         let mut outflow = vec![Neumaier::default(); boundaries];
-        for link in &self.links {
-            let amount = entering(link);
+        let amounts: Vec<f64> = self.links.iter().map(entering).collect();
+        for (link, &amount) in self.links.iter().zip(&amounts) {
             let b = link.boundary as usize;
             if amount >= 0.0 {
                 inflow[b].add(amount);
@@ -773,6 +844,7 @@ impl Diffusion {
         for (total, sum) in totals.outflow.iter_mut().zip(outflow) {
             *total += sum.value();
         }
+        amounts
     }
 }
 
@@ -1080,8 +1152,10 @@ pub struct DiffusionTally {
 /// The diffusion of the steps of a transport on the CPU, one diffusion taken to the step of each
 /// step ([`Diffusion::set_step`]: a rest of the steps, a step shortened to an output or a curve
 /// time or one of two halves, rebuilds the step's coefficients alone, and the next whole step
-/// those of the plan's step); the amounts its held links moved since time 0 per boundary,
-/// compensated sums over the steps; and its iterations.
+/// those of the plan's step); the amounts its held links moved since time 0, per held link (a
+/// boundary face) a compensated sum over the steps of what entered and one of what left, which a
+/// boundary's totals sum in the order of their keys ([`TransportPlan::boundary_order`]) as the
+/// sweep's faces are summed; and its iterations.
 #[derive(Debug)]
 pub(crate) struct DiffusionSteps {
     /// The diffusion, at the step of the last step taken.
@@ -1090,10 +1164,17 @@ pub(crate) struct DiffusionSteps {
     kappa: f64,
     /// The preconditioner at the plan's step.
     preconditioner: Preconditioner,
-    /// The amount that entered through each boundary's held links since time 0 in mM um^3.
+    /// The amount that entered through each boundary face since time 0 in mM um^3, 0 but at the
+    /// held links.
     inflow: Vec<Neumaier>,
-    /// The amount that left through each boundary's held links since time 0 in mM um^3.
+    /// The amount that left through each boundary face since time 0 in mM um^3.
     outflow: Vec<Neumaier>,
+    /// The boundary of each boundary face.
+    boundary: Vec<u32>,
+    /// The boundary faces in the order a boundary's totals sum them.
+    order: Vec<u32>,
+    /// The boundaries.
+    boundaries: usize,
     /// The steps diffused.
     steps: u64,
     /// Their iterations in all.
@@ -1118,13 +1199,16 @@ impl DiffusionSteps {
         let Some(diffusion) = Diffusion::new(plan, plan.dt, precision)? else {
             return Ok(None);
         };
-        let n = plan.boundaries.len();
+        let faces = plan.boundary_faces.len();
         Ok(Some(DiffusionSteps {
             kappa: diffusion.kappa,
             preconditioner: diffusion.preconditioner(),
             diffusion,
-            inflow: vec![Neumaier::default(); n],
-            outflow: vec![Neumaier::default(); n],
+            inflow: vec![Neumaier::default(); faces],
+            outflow: vec![Neumaier::default(); faces],
+            boundary: plan.boundary_faces.iter().map(|f| f.boundary).collect(),
+            order: plan.boundary_order(),
+            boundaries: plan.boundaries.len(),
             steps: 0,
             iterations: 0,
             max_iterations: 0,
@@ -1211,13 +1295,18 @@ impl DiffusionSteps {
         Ok(DiffusedStep { stats, totals })
     }
 
-    /// Books the step `step` into the totals since time 0 and the tally.
+    /// Books the step `step`, the diffusion's last, into the held links' totals since time 0
+    /// (each link's amount into its face's inflow where at least 0, else into its outflow) and
+    /// the tally.
     fn book(&mut self, step: &DiffusedStep) {
-        for (sum, x) in self.inflow.iter_mut().zip(&step.totals.inflow) {
-            sum.add(*x);
-        }
-        for (sum, x) in self.outflow.iter_mut().zip(&step.totals.outflow) {
-            sum.add(*x);
+        let links = &self.diffusion.links;
+        for (link, &amount) in links.iter().zip(&self.diffusion.entering) {
+            let f = link.face as usize;
+            if amount >= 0.0 {
+                self.inflow[f].add(amount);
+            } else {
+                self.outflow[f].add(-amount);
+            }
         }
         let stats = &step.stats;
         self.steps += 1;
@@ -1228,13 +1317,18 @@ impl DiffusionSteps {
     }
 
     /// Adds the amounts the held links moved since time 0 to each boundary's `inflow` and
-    /// `outflow`.
+    /// `outflow`: per boundary a compensated sum of its faces' in the order of their keys
+    /// ([`super::sweep::boundary_totals`]).
     pub(crate) fn add_totals(&self, inflow: &mut [f64], outflow: &mut [f64]) {
-        for (total, sum) in inflow.iter_mut().zip(&self.inflow) {
-            *total += sum.value();
+        let of = |f: usize| self.boundary[f] as usize;
+        let n = self.boundaries;
+        let entered = super::sweep::boundary_totals(n, &self.order, of, |f| self.inflow[f].value());
+        let left = super::sweep::boundary_totals(n, &self.order, of, |f| self.outflow[f].value());
+        for (total, x) in inflow.iter_mut().zip(entered) {
+            *total += x;
         }
-        for (total, sum) in outflow.iter_mut().zip(&self.outflow) {
-            *total += sum.value();
+        for (total, x) in outflow.iter_mut().zip(left) {
+            *total += x;
         }
     }
 

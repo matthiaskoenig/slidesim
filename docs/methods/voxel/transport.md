@@ -408,11 +408,12 @@ beads at 100 um on an RTX 4090 (single, no booking):
 | slots in wavefront order, a face at both its cells | 80 ms | 92 B |
 | slots in wavefront order, a face once at its lower cell | 80 ms | 68 B |
 
-A face is kept once, at its lower cell (its flow signed from the lower to the upper cell and its
-diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its
-neighbours'. A slot holds a word (its tissue fraction, or the node's index), its voxel, the flow
-and conductance of its three faces towards \(+x\), \(+y\), \(+z\) and its value, its new value
-and, in single, its amount in fixed point (an `i64`). A cell's neighbours are the slots of its voxel's neighbours in the
+A face is kept once, at its lower cell (its flow signed from the lower to the upper cell), and a
+cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its neighbours'. A slot holds a
+word (its tissue fraction, or the node's index), its voxel, the flow of its three faces towards
+\(+x\), \(+y\), \(+z\) and its value, its new value and, in single, its amount in fixed point (an
+`i64`). The sweep carries no diffusion: the implicit diffusion follows it ([The implicit
+diffusion](#the-implicit-diffusion-on-the-device) below). A cell's neighbours are the slots of its voxel's neighbours in the
 run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored. Gathered
 through the map, they cost a round of dependent loads per cell (a step 11 % longer with beads and
 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
@@ -432,7 +433,8 @@ alternating runs of 40 steps on an RTX 4090 in single:
 The bead links are numbered by their cell's voxel and direction, and a record of 32 bytes per 28
 voxels (the first bead link of the 28, then per voxel a byte of the directions of its bead links)
 gives a cell its own from its voxel in one load; the face of a bead link is the boundary face's.
-Recomputing the conductances from the tissue fractions instead of storing them took 43 % more time.
+When the sweep still carried an explicit diffusion, recomputing its conductances from the tissue
+fractions instead of storing them took 43 % more time.
 
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
@@ -641,6 +643,67 @@ check counts them, and so does a run's check before the perfusion's solve, from 
 source (the secretion of the bile phase). The least free memory of set 1000's run, the minimum of
 samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph included), was
 about 3.3 GB of the card's 25.3 GB, 13 %.
+
+### The implicit diffusion on the device
+
+After the graph of a step, a field that diffuses solves its backward Euler diffusion on the device
+(`transport/diffusion_gpu.rs`, `kernels/diffusion.cu`), the CPU's solve operation for operation:
+the conjugate gradient with its scalars in double on the host, the same preconditioner by the same
+diffusion number (Jacobi up to `KAPPA_VCYCLE`, else one V-cycle of the tissue multigrid), the same
+stop rules. Its vectors are a value per voxel of the grid, 0 where the voxel is no tissue cell: the
+residual and the search direction, and under the V-cycle the preconditioned residual (under Jacobi
+\(z = r / \text{diag}\) is recomputed where it is read). The iterate is a value per slot in the
+buffer of the values at the step's start, which the sweep is done with, so the solve holds no
+copy of the field. The right-hand side and the product \(A p\) are recomputed where they are read.
+
+**The fine level stores no coefficient.** A byte per voxel holds its samples in the lumen (of 64,
+or none for a voxel without a tissue cell) and a bit for a cell with bead links. A face's
+conductance comes from a table per pair of samples, \(\text{open}\, \text{hmean}(t, t')\) in double
+rounded to `REAL` once, the CPU's; a cell's storage over the step from a table per samples,
+rebuilt when the step changes; its held links' conductances from its bead links, as the sweep
+reads them. A cell's diagonal is their sum in `REAL` in the CPU's order: the faces to the tissue
+cells beside it towards \(-x, +x, -y, +y, -z, +z\), then its held links in the order of its row,
+then its storage over the step. The CPU builds the same coefficients in single precision the same
+way, in `float`, so the two hold the same bits. The V-cycle's coarse levels hold their
+coefficients, built on the device from the finest level when the step changes (in double sums
+rounded to `REAL` once, as the CPU's), and its kernels are the perfusion's multigrid's
+(`kernels/multigrid.cu`), generic over the level they read.
+
+**The sums.** Every dot product is a plain sum in double of the products of two `REAL` values
+(exact for `float`), in the brick shape of `reduce::grid_sums`: a warp per brick of 16^3 voxels,
+lane \(j\) over the voxels \(j, j + 32, \ldots\) in ascending order, the lanes merged in order,
+the bricks combined in the fixed tree. The kernels fuse each vector update with the sums that
+follow it (the residual's norm and, under Jacobi, \(r \cdot z\) of the new residual in the pass
+that updates it), so an iteration under Jacobi is three passes over the grid and two reads of two
+sums by the host. In double the device's values, amounts, boundary totals and iteration counts
+equal the CPU's to the bit (set 10 in both modes at 1000 and 400 um at the default step, a pulse
+in a block of 32^3 voxels of 5 um and a box between bead faces at 700 um^2/s and 10 s, the
+V-cycle).
+
+**The balance in single.** The solution is applied in flux form: in double each cell's amount
+\(S u'\) less its faces' and its held links' fluxes \(\Delta t\, D\, (x_c - x_n)\), its value
+that amount over its storage; in single each face's flux is rounded once to the field's fixed
+point, \(\text{rint}(k\, D\, (x_c - x_n))\) in `float`, the same integer for the two cells it
+moves between, taken from each cell's amount, and a held link's units are booked into its boundary
+face's totals, so the balance closes exactly as the sweep's does. A cell's value moves by the units
+it gave and took over its storage, \(u' + m\, 2^{-e} / S\) in `float`, rather than becoming its
+amount over its storage: the sweep carries a cell's remainder, its amount less its storage times
+its value, from one step to the next, up to 1e-5 of the value at a front, and a value set from
+the amount lost that lag (set 10 trees at 400 um then drifted 1.7e-5 from double's over 20 s,
+8.3e-7 with the value moved). A value below 0, which only the solve's tolerance leaves, is set to
+0, in single the amount kept. The step's kernels in single,
+the V-cycle's smoothing, restriction, prolongation and coarsest solve among them, have no
+instruction in double but the dot products' and the coarse levels' build (a test reads the PTX).
+
+**Memory.** Under Jacobi the diffusion takes 9 bytes per voxel in single (two vectors in `float`
+and the byte of samples), and the sweep no longer keeps a field's diffusive conductances of three
+faces per cell (12 bytes a cell). Where a step takes the V-cycle, the preconditioned residual and
+the coarse levels add about 7.4 bytes per voxel in single, allocated at the first step that takes
+it. A run counts the V-cycle in its early check where twice a full voxel's diffusion number (a
+partial voxel's is up to twice it) is above `KAPPA_VCYCLE`. Measured on an RTX 4090 in single, set
+10 trees at 200 um holds 57.2 bytes per voxel at the steps' peak with the graph, and set 1000
+trees at 100 um 60.4 with its well links walked (92.2 stored), within the 64 of
+`BYTES_PER_VOXEL_MAX`.
 
 ### The wavefront chain
 
