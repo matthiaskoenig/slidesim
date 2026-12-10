@@ -498,8 +498,8 @@ impl TransportPlan {
     /// The plan of the transport of `field` through `problem`, the problem of the field's phase
     /// (the blood's, or the bile's for a field of the bile phase), with its steady flows `flow`
     /// ([`crate::perfusion::solve`]), without a step yet: [`TransportPlan::with_step`] sets the
-    /// step a transport takes. Its last pass builds the order of the sweep from the pressures of `flow`
-    /// ([`TransportPlan::order`]).
+    /// step a transport takes. Its last pass builds the order of the sweep from the pressures of
+    /// `flow` ([`TransportPlan::order`]).
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
     /// conductance and the pressures, an edge's and a root's), as do the well links (each

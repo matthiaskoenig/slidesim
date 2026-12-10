@@ -18,15 +18,15 @@
 //!
 //! The solve runs on the voxels of the grid, a voxel that is no tissue cell no unknown, every
 //! vector a value per voxel: the conjugate gradient from `u'` with its dot products the sums of
-//! [`crate::reduce`] in their brick shape (those of one pass together, [`grid_sums`]), preconditioned by one
-//! V-cycle of the tissue multigrid of the system ([`Multigrid::of_operator`]) where the step
-//! couples the cells, `kappa = dt max_c sum_f D_f / S_c` above [`KAPPA_VCYCLE`], else by the
-//! diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step) converge
-//! in a few iterations of it and pay no V-cycle. The diagonal is the operator's ([`Operator::diagonal`]); a row `(A x)_c
-//! = diag_c x_c - sum_f D_f x_nb` sums its neighbours in the order `-x, +x, -y, +y, -z, +z`. The
-//! solve stops at `||r|| <= rtol ||b||` of the true residual `r = b - A x` in double
-//! ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at most
-//! [`DIFFUSION_MAX_ITERATIONS`] iterations ([`VoxelError::Diffusion`]).
+//! [`crate::reduce`] in their brick shape (those of one pass together, [`grid_sums`]),
+//! preconditioned by one V-cycle of the tissue multigrid of the system ([`Multigrid::of_operator`])
+//! where the step couples the cells, `kappa = dt max_c sum_f D_f / S_c` above [`KAPPA_VCYCLE`],
+//! else by the diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step)
+//! converge in a few iterations of it and pay no V-cycle. The diagonal is the operator's
+//! ([`Operator::diagonal`]); a row `(A x)_c = diag_c x_c - sum_f D_f x_nb` sums its neighbours in
+//! the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||` of the true
+//! residual `r = b - A x` in double ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at
+//! most [`DIFFUSION_MAX_ITERATIONS`] iterations ([`VoxelError::Diffusion`]).
 //!
 //! The solution is applied in flux form: each face moves `F_f = dt D_f (u''_c - w_f)` out of its
 //! cell, the cell's amount `S_c u'_c - sum_f F_f` over its row in its order (the tissue faces
@@ -922,10 +922,10 @@ pub struct DiffusionTally {
     pub mean_iterations: f64,
 }
 
-/// The diffusion of the steps of a transport on the CPU: at the plan's step and at the other
-/// step of a rest of the steps (a step shortened to an output or a curve time, or one of two
-/// halves), built when it comes and dropped at the next whole step; the amounts its held links moved since time 0 per
-/// boundary, compensated sums over the steps; and its iterations.
+/// The diffusion of the steps of a transport on the CPU: at the plan's step and at the other step
+/// of a rest of the steps (a step shortened to an output or a curve time, or one of two halves),
+/// built when it comes and dropped at the next whole step; the amounts its held links moved since
+/// time 0 per boundary, compensated sums over the steps; and its iterations.
 #[derive(Debug)]
 pub(crate) struct DiffusionSteps {
     /// The diffusion at the plan's step.

@@ -1,9 +1,10 @@
 //! The geometric multigrid of the tissue's voxels, on the CPU in double: a preconditioner of the
 //! systems on the voxels of a grid with two-point couplings between neighbours, which an
 //! [`Operator`] describes. The perfusion's pressures (the tissue block, the nodes of the trees held
-//! at 0, the beads and the wells as diagonal terms, [`Multigrid::new`]) and the transport's implicit
-//! diffusion (the faces' diffusive conductances, the arterial and portal bead links as held faces,
-//! the storages over the step as volume terms, [`crate::transport::Diffusion`]) share it.
+//! at 0, the beads and the wells as diagonal terms, [`Multigrid::new`]) and the transport's
+//! implicit diffusion (the faces' diffusive conductances, the arterial and portal bead links as
+//! held faces, the storages over the step as volume terms, [`crate::transport::Diffusion`]) share
+//! it.
 //!
 //! Cell centred with coarsening by 2 along each axis ([`level_dims`]): a level of `n` cells along
 //! an axis has `ceil(n / 2)` coarse cells along it, the last of which has a single child where
