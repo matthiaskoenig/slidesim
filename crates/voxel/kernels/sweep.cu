@@ -809,7 +809,7 @@ constexpr int WALKED_OUT = 16;
 // 8, 180.5 with 4; with 32 the registers spill, 290 ms).
 constexpr u32 WALK_BATCH = 16;
 
-// Calls `f(n, slot, ql)` with the node, the node's slot and the flow of the link from the node
+// Calls `f(w, slot, ql)` with the well, its node's slot and the flow of the link from the node
 // into the voxel (i, j, k) of the tissue fraction `t` and the pressure `pv` of each link of the
 // voxel in single precision (`link_flow_single`; 0 left out), the wells in their order
 // (`for_each_covering_inside`), WALK_BATCH balls of the bin at a time, each read from the bins'
@@ -819,7 +819,12 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
                                               float2 pv, F f) {
     const Wells& wells = wk.wells;
     if (wells.count == 0 || !(t > 0.0f)) return;
-    const u64 bin = bin_of(wells, i, j, k);
+    const u32 e = wells.edge;
+    const u32 bi = i / e, bj = j / e, bk = k / e;
+    const u64 bin = bi + (u64)wells.bins[0] * (bj + (u64)wells.bins[1] * bk);
+    // The voxel's centre from the bin's lower corner.
+    const float x = (float)(i - bi * e) + 0.5f, y = (float)(j - bj * e) + 0.5f,
+                z = (float)(k - bk * e) + 0.5f;
     const u32 end = wells.bin_offsets[bin + 1];
     for (u32 at = wells.bin_offsets[bin]; at < end; at += WALK_BATCH) {
         WalkBall b[WALK_BATCH];
@@ -830,14 +835,15 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
-            inside[q] =
-                at + q < end ? walk_inside(wells, b[q], i, j, k, wk.inner2, wk.outer2) : 0u;
+            inside[q] = at + q < end
+                            ? walk_inside(wells, b[q], x, y, z, i, j, k, wk.inner2, wk.outer2)
+                            : 0u;
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
             if (inside[q] == 0) continue;
             const float ql = link_flow_single(b[q].gw, inside[q], t, b[q].p, pv);
-            if (ql != 0.0f) f(b[q].node, b[q].slot, ql);
+            if (ql != 0.0f) f(b[q].ball, b[q].slot, ql);
         }
     }
 }
@@ -970,7 +976,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
         voxel_ijk(a, v, ijk);
         pv = ((const float2*)wk.p)[v];
         walk_covering(wk, ijk[0], ijk[1], ijk[2], ts, pv,
-                      [&](u32 n, u32 slot, float ql) {
+                      [&](u32 w, u32 slot, float ql) {
                           if (ql > 0.0f) {
                               q_in += ql;
                               const float f = ql * next[slot];
@@ -981,7 +987,7 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
                           } else if (ql < 0.0f) {
                               if (outs < WALKED_OUT) {
                                   out_flow[outs] = -ql;
-                                  out_node[outs] = n;
+                                  out_node[outs] = wk.wells.balls[w].node;
                                   out_slot[outs] = slot;
                                   out_u[outs] = u[slot];
                               }
@@ -1027,8 +1033,9 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
             // More links out of the cell than kept: all of them walked again.
             const Walk& wk = *a.walk;
             walk_covering(wk, ijk[0], ijk[1], ijk[2], ts, pv,
-                          [&](u32 n, u32 slot, float ql) {
+                          [&](u32 w, u32 slot, float ql) {
                               if (ql < 0.0f) {
+                                  const u32 n = wk.wells.balls[w].node;
                                   out += book_link_out(a, x, -ql, value, n, slot, u[slot]);
                               }
                           });

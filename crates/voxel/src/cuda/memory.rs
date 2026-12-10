@@ -461,7 +461,7 @@ pub(crate) const WALK_BYTES: u64 = 7 * 8 + 72;
 
 /// The bytes of a ball of an entry of the bins as the single precision walk reads it
 /// (`wells.cuh`'s `WalkBall`).
-pub(crate) const WALK_BALL_BYTES: u64 = 48;
+pub(crate) const WALK_BALL_BYTES: u64 = 32;
 
 /// The bytes of the buffers of the wells of the flows of a plan of `sizes` in `precision` where
 /// the sweep walks the balls ([`FlowCounts::stored_links`] false): the wells' balls, rows, sample
