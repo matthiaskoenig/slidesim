@@ -283,24 +283,39 @@ three; the first trace of a page also compiles its shader, 0.6 s).
 
 ### The reference runs
 
-Four runs of the voxel engine keep what a store holds today: the run's record, its inputs, the
-description of every image and the velocities. They were made on 2026-12-09 from main at
-`b3d0c88c`, on hu-gpu, each on one RTX 4090 in single precision (`--device cuda --threads 32`),
-and live on the workstation in `/datam2/workspaces/slidesim-reference/<name>/`, each with its
-`result.zarr`, `summary.json` and `run.log` (the run's progress and `/usr/bin/time -v`). They are
-too large for the repository and the site. The wall time and the GPU are those of the store's
-record ([About this run](#the-voxel-viewer)); the size is that of the store's files.
+Seven runs of the voxel engine keep what a store holds today: the run's record, its inputs, the
+description of every image and the velocities. Each is the bile study
+(`testdata/studies/voxels/vessels_10_ged_trees_bile.study.json`) or a variant of it, run on one
+card. They live on the workstation in `/datam2/workspaces/slidesim-reference/<name>/`, each with
+its `result.zarr`, `summary.json` and `run.log` (the run's progress and `/usr/bin/time -v`). They
+are too large for the repository and the site. The wall time, the GPU and the precision are those
+of the store's record ([About this run](#the-voxel-viewer)); the size is that of the store's files.
 
-| Name          | What                                                                                                                                                                                                                       | Voxels                        | Store   | Wall time   | GPU      |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------- | ----------- | -------- |
-| `bile-200um`  | Set 10 with trees and the bile phase (`testdata/studies/voxels/vessels_10_ged_trees_bile.study.json` at 200 um): `ged`, `ged_bile`, the cells and the MRI over 1800 s, 181 output times, every image from level 1 at each time and from level 0 at 0, 600, 1200 and 1800 s | 25 000 000 (500 x 500 x 100)  | 9.7 GB  | 5 min 54 s  | RTX 4090 |
-| `trees-200um` | The same without the bile phase: no `bile`, no `ged_bile`, the cell model `gdeobdtpa_liver.xml` (that of `vessels_10_ged_trees_cells.study.json`)                                                                       | 25 000 000 (500 x 500 x 100)  | 7.3 GB  | 2 min 56 s  | RTX 4090 |
-| `docs-1000um` | The example of the site's voxel viewer as `.github/workflows/docs.yml` makes it: the bile study at 1000 um over its first 600 s, 61 output times, the MRI and the images at level 1 (CI runs it on the CPU)                 | 200 000 (100 x 100 x 20)      | 35 MB   | 12.3 s      | RTX 4090 |
+Three were made on 2026-12-09 from main at `b3d0c88c` on hu-gpu (`--device cuda --threads 32`):
 
-The bile study at 100 um (`bile-100um`, 200 million voxels) needs about 37 GB of device memory
-([The voxel engine](usage.md#the-voxel-engine)), more than an RTX 4090 has, and is not among them
-yet: it runs on a card of 80 GB ([On a Slurm cluster](slurm.md)). The timing gates take it from
-`bile-100um` there once it is.
+| Name          | What                                                                                                                                                                                                                       | Voxels                        | Store   | Wall time   | GPU      | Precision |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------- | ----------- | -------- | --------- |
+| `bile-200um`  | Set 10 with trees and the bile phase (the bile study at 200 um): `ged`, `ged_bile`, the cells and the MRI over 1800 s, 181 output times, every image from level 1 at each time and from level 0 at 0, 600, 1200 and 1800 s | 25 000 000 (500 x 500 x 100)  | 9.7 GB  | 5 min 54 s  | RTX 4090 | single    |
+| `trees-200um` | The same without the bile phase: no `bile`, no `ged_bile`, the cell model `gdeobdtpa_liver.xml` (that of `vessels_10_ged_trees_cells.study.json`)                                                                       | 25 000 000 (500 x 500 x 100)  | 7.3 GB  | 2 min 56 s  | RTX 4090 | single    |
+| `docs-1000um` | The example of the site's voxel viewer as `.github/workflows/docs.yml` makes it: the bile study at 1000 um over its first 600 s, 61 output times, the MRI and the images at level 1 (CI runs it on the CPU)                 | 200 000 (100 x 100 x 20)      | 35 MB   | 12.3 s      | RTX 4090 | single    |
+
+Four were made on 2026-12-09 and 10 from main at `b3f2aef8` on hu-hpc, the cluster of
+[On a Slurm cluster](slurm.md) (`scripts/slurm/submit.sh run` with 16 CPUs, `--threads 16`): the
+bile study as `bile-200um` has it, its images and times alike, on the vessel sets of 10, 100,
+1000 and 10 000 terminals per tree (`VESSELS`):
+
+| Name                  | What                     | Voxels                          | Store   | Wall time     | GPU                   | Precision |
+| --------------------- | ------------------------ | ------------------------------- | ------- | ------------- | --------------------- | --------- |
+| `bile-100um`          | Set 10 at 100 um         | 200 000 000 (1000 x 1000 x 200) | 74.2 GB | 33 min 20 s   | A100 80 GB PCIe       | single    |
+| `bile-set100-100um`   | Set 100 at 100 um        | 200 000 000 (1000 x 1000 x 200) | 75.1 GB | 34 min 18 s   | A100 80 GB PCIe       | single    |
+| `bile-set1000-100um`  | Set 1000 at 100 um       | 200 000 000 (1000 x 1000 x 200) | 75.3 GB | 44 min 9 s    | A100 80 GB PCIe       | single    |
+| `bile-set10000-200um` | Set 10 000 at 200 um     | 25 000 000 (500 x 500 x 100)    | 9.8 GB  | 35 min 35 s   | A100 80 GB PCIe       | single    |
+
+At 100 um the runs need 24.3 to 34.3 GiB of device memory at their peak (set 10 to set 1000), more
+than the 24.8 GB an RTX 4090 has free (its early check refuses set 10 at 26.6 GB). Set 10 000 at
+200 um takes as long as set 10 at 100 um with an eighth of the voxels: its transport runs 2038 s
+of 2135 s. Set 10 000 does not run at 100 um today: its 6.7e9 well links exceed the 32-bit index
+of a card's slab, which the approved plan of the scale-up (`docs/superpowers/specs/2026-12-10-voxel-scale-design.md`, #77) removes.
 
 To open one, serve the directory and the viewer's page, in `viewer/`:
 
@@ -313,7 +328,7 @@ To open one, serve the directory and the viewer's page, in `viewer/`:
 ```
 
 and open `http://localhost:5173/voxel.html?store=http://127.0.0.1:8010/bile-200um/result.zarr`
-(or `trees-200um`, `docs-1000um`; several stores comma separated). **Open folder** opens a
+(or another run's name; several stores comma separated). **Open folder** opens a
 store's `result.zarr` without a server.
 
 ## What it shows
