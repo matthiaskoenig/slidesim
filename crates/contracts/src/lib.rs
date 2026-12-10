@@ -1,6 +1,6 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
 //! output contracts `result/2` and `summary.json` of the finite elements and `result/3` and
-//! `voxel-summary/1` of the voxel engine. A scene of `format: "voxels"` and the `voxel` options
+//! `voxel-summary/2` of the voxel engine. A scene of `format: "voxels"` and the `voxel` options
 //! of a study are run by the voxel engine, every other scene by the finite elements.
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,

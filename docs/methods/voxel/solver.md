@@ -273,21 +273,24 @@ GPU:
   host keeps them, the samples of each voxel in the lumen, a byte per voxel
   ([Geometry](geometry.md#volume-fractions)), from which each kernel takes the fraction's `float`
   \(1 - m / 64\) as the host does, bit for bit;
-- the voxels' well links are built once on the device from the balls, in compressed rows: per
-  voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
+- the voxels' well links are built once on the device from the balls, in their compact table: per
+  voxel a 64-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change
-  (4 bytes per voxel and per link, 3.5 GB for the 6.7e8 links of set 1000 in the trees mode at 100
-  um). The solve stores them only where a tenth of the card's memory stays free after it, from
-  the memory free when it starts (the CUDA context and other processes taken), and in single
-  precision only where it stays within 64 bytes per voxel with them and with its diagonal (which
-  comes first); else it finds the links from
-  the balls at each use ([no list of links](perfusion.md#trees-mode-terminals-as-wells)), with
-  the same bits, as the room the estimate does not count (the modules, the driver's reservations,
-  other processes) is worth more than the links' speed. Set 1000 at 100 um takes 12.4 GB in
-  single precision with its diagonal (61.8 bytes per voxel) and would take about 79 bytes per
-  voxel with its links too, so it finds them from the balls; in double it takes 18.1 GB with them
-  and stores them. Set 10 at 200 um would take about 65 bytes per voxel with its links in single,
-  and finds them from the balls too;
+  (8 bytes per voxel and 4 per link, 4.3 GB for the 6.7e8 links of set 1000 in the trees mode at
+  100 um, 20.7 bytes per voxel). The solve builds it where a tenth of the card's memory stays free
+  after the solve with it, from the memory free when it starts (the CUDA context and other
+  processes taken), and where the table holds the wells (fewer than \(2^{24}\)), in either
+  precision, the rule the transport's sweep keeps too ([Transport](transport.md)); else it finds
+  the links walking the bins of the balls at each use ([no list of
+  links](perfusion.md#trees-mode-terminals-as-wells)), with the same bits, as the room the
+  estimate does not count (the modules, the driver's reservations, other processes) is worth more
+  than the links' speed. Set 1000 at 100 um takes 12.4 GB in single precision with its diagonal
+  (61.8 bytes per voxel) and 16.5 GB with its table too (82.5 bytes per voxel), which a card of
+  24 GB holds with more than a tenth free; on a card of 64 bytes per voxel it walks the bins.
+  With the table the perfusion phase of a run of set 1000 at 100 um in single on one RTX 4090
+  takes 4.82 s (4.83, 4.82 and 4.81 s in three rounds) against 5.29 s walking the bins (main of
+  2026-12-10, c06bdc31: 5.29, 5.28 and 5.29 s, the rounds alternating), the same store bit for
+  bit;
 - the imbalance's check runs on the device but for the nodes' rows: the pressures gathered at the
   bead faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
@@ -299,9 +302,10 @@ GPU:
   fixed tree, a shape that does not depend on how the grid is cut between cards;
 - the memory a solve needs is computed from the grid before anything is allocated, about 56
   bytes per voxel in single precision and 71 in double, with wells their arrays (a byte per
-  voxel, 4 more for the diagonal in single precision, and the balls) and their links on top,
-  within the run's limit of 64 bytes per voxel per card in single precision; a problem too large
-  for the device stops with the memory needed and free.
+  voxel, 4 more for the diagonal in single precision, and the balls) and their compact table on
+  top where the card has room for it, the bins walked within the run's limit of 64 bytes per
+  voxel per card in single precision; a problem too large for the device stops with the memory
+  needed and free.
 
 A single-precision preconditioner inside a double-precision Krylov iteration is a form of mixed
 precision iterative refinement ([Göddeke et al. 2007](#references); [Carson and Higham

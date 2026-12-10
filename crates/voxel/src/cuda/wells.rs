@@ -26,20 +26,20 @@ pub(crate) fn wells_source() -> String {
     format!("#define WELL_SAMPLES {SAMPLES}u\n{WELLS}")
 }
 
-/// How the perfusion's solve on CUDA comes by the wells' links (the voxels' links in the compact
-/// table, `CompactLinks`, [`crate::WellSizes::links`]), each way with the same bits. The
-/// transport's sweep takes its own layout ([`contracts::VoxelWellLinks`],
-/// [`crate::transport::DeviceFlows::build`]).
+/// How the perfusion's solve on CUDA comes by the wells' links: from their compact table
+/// (`CompactLinks`, [`crate::WellSizes::links`]) or walking the bins of the wells' balls at each
+/// use, each way with the same bits. The transport's sweep takes the way of its run
+/// ([`contracts::VoxelWellLinks`], [`crate::transport::DeviceFlows::build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WellLinks {
-    /// Found from the balls at each use.
-    FromBalls,
-    /// Stored where the solve keeps them (within its bytes per voxel) and the card has room for
-    /// them with a tenth of it free, else found from the balls: a run's way.
-    WhereKept,
-    /// Stored wherever the solve with them fits the card, whether or not the solve keeps them:
-    /// for the tests of the paths no run takes.
-    Stored,
+    /// A run's way: the table where the solve with it leaves a tenth of the card free and the
+    /// table holds the wells ([`crate::cuda::memory::table_fits`], `table_holds`), else the
+    /// bins.
+    Fit,
+    /// The table wherever the solve with it fits the card, for the tests of a way.
+    Table,
+    /// The bins walked, for the tests of a way.
+    Bins,
 }
 
 /// A ball's box and conductance as the kernels read it: `wells.cuh`'s `Ball`.
@@ -47,19 +47,19 @@ pub enum WellLinks {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct BallArg {
     /// [`crate::Well::origin`].
-    origin: [u32; 3],
+    pub(crate) origin: [u32; 3],
     /// [`crate::Well::size`].
-    size: [u32; 3],
+    pub(crate) size: [u32; 3],
     /// The box's first row in the rows.
     rows: u64,
     /// The box's first sample count.
     samples: u64,
     /// [`crate::Well::conductance`].
-    conductance: f64,
+    pub(crate) conductance: f64,
     /// [`crate::Well::weight`].
-    weight: f64,
+    pub(crate) weight: f64,
     /// [`crate::Well::node`].
-    node: u32,
+    pub(crate) node: u32,
     /// Padding to 8 bytes.
     unused: u32,
 }
@@ -183,6 +183,17 @@ impl DeviceWells {
         }))
     }
 
+    /// The balls as the device holds them, for a readback of what the kernels read.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn balls(&self, device: &CudaDevice) -> Result<Vec<BallArg>, VoxelError> {
+        let mut balls = vec![BallArg::default(); self.shape.count as usize];
+        (device.stream().memcpy_dtoh(&self.balls.slice, &mut balls))
+            .map_err(|e| super::cuda_error("the wells' balls from the device", e))?;
+        device.synchronize()?;
+        Ok(balls)
+    }
+
     /// The kernels' argument of the wells on `stream`.
     pub(crate) fn arg(&self, stream: &CudaStream) -> WellsArg {
         // The context does not track the streams' events (`CudaDevice::open`): the address alone.
@@ -208,7 +219,7 @@ const _: () = assert!(SAMPLES < 1 << LINK_INSIDE_BITS);
 pub(crate) const LINK_WELLS_MAX: u64 = 1 << (32 - LINK_INSIDE_BITS);
 
 /// Whether a compact table holds the links of `wells` wells ([`LINK_WELLS_MAX`]): where it does
-/// not, the links are found from the balls' bins at each use, with the same bits.
+/// not, the links are found walking the balls' bins at each use, with the same bits.
 pub(crate) fn table_holds(wells: u64) -> bool {
     wells < LINK_WELLS_MAX
 }

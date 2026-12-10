@@ -247,7 +247,7 @@ left ([The voxel engine](../../usage.md#the-voxel-engine)).
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
 opened, a failed solve on it fails the run; there is no fallback then. The summary records the
-device and the precision used ([voxel-summary/1](../../contracts.md#voxel-summary1)). The scene's
+device and the precision used ([voxel-summary/2](../../contracts.md#voxel-summary2)). The scene's
 keys, the study's `voxel` options and the checks of a study are in
 [the contracts](../../contracts.md#the-voxel-engine), the command line in
 [Usage](../../usage.md#the-voxel-engine).
