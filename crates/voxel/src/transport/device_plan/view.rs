@@ -1,15 +1,19 @@
 //! The flows of the transport on the device read back in the order of the cells
 //! ([`DeviceFlows::view`]), to compare with the host's plan.
 
+use contracts::Precision;
+
 use super::{
-    BALL, DeviceFlows, FACES, FlowLinks, Flows, FlowsIn, NODE, SLOT_BEADS, StoredLinks, download,
-    slot_tissue,
+    BALL, DeviceFlows, FACES, Flows, FlowsIn, NODE, SLOT_BEADS, WalkedLinks, download, slot_tissue,
 };
 use crate::VoxelError;
 use crate::cuda::Real;
 use crate::cuda::memory::BEAD_GROUP;
+use crate::cuda::wells::LINK_INSIDE_BITS;
+use crate::partition::ALIGN;
 use crate::reduce;
 use crate::transport::plan::NONE;
+use crate::wells::{link_flow_single, segment_count, weight};
 
 /// Where a flow into a cell comes from ([`FlowsView::in_flows`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +51,9 @@ pub struct FlowsView {
     /// `q_in` of the node, in the order of the nodes; empty in double
     /// ([`crate::transport::TransportPlan::node_in_flows_single`]).
     pub node_in_flows: Vec<f32>,
-    /// In single precision with the well links stored (or walked, as a build that stores them
-    /// stores them) the flows of each cell's links out of it into the balls' nodes in um^3/s as
-    /// the cell holds them, with which it takes their amounts itself, in the order of the wells;
-    /// empty in double and without wells.
+    /// In single precision the flows of each cell's links out of it into the balls' nodes in
+    /// um^3/s as the cell finds them, with which it books their amounts itself, in the order of
+    /// the wells; empty in double and without wells.
     pub out_flows: Vec<Vec<f64>>,
 }
 
@@ -99,7 +102,123 @@ fn neighbour(dims: [usize; 3], v: usize, k: usize) -> Option<usize> {
     }
 }
 
+/// The well links of the flows as the sweep finds them, read back by slot
+/// ([`Flows::well_links`]).
+struct LinksView {
+    /// Per slot the links into its tissue cell: the node's slot and the flow, in the order of the
+    /// wells.
+    into_cells: Vec<Vec<(u32, f64)>>,
+    /// Per well the links out of the tissue cells into its node: the cell's slot and the flow, in
+    /// the order of the voxels (the rows of its box, each left to right).
+    into_nodes: Vec<Vec<(u32, f64)>>,
+    /// Per well the number of its links into its node per segment of its box's rows
+    /// ([`crate::wells::segments`]), its rows in their order.
+    segments: Vec<Vec<u32>>,
+    /// In single precision per slot the flows of the links out of its tissue cell, in the order
+    /// of the wells; empty in double.
+    out_of_cells: Vec<Vec<f64>>,
+}
+
 impl<R: Real> Flows<R> {
+    /// The well links of the flows found with `walked` (of `wells` wells) as the sweep finds
+    /// them: each tissue cell's from the compact table by slot (the flows', or one made for the
+    /// readback where the sweep walks the bins, [`Flows::walked_table`]), each flow from the
+    /// pressures and the ball as the sweep's kernels compute it (in double `g (p_n - p_v)`, in
+    /// single `link_flow_single` from the pressures' pairs of floats), rounded to `REAL`.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+    fn well_links(
+        &self,
+        walked: &WalkedLinks,
+        wells: usize,
+        word: &[u32],
+        voxel: &[u32],
+    ) -> Result<LinksView, VoxelError> {
+        let d = &self.device;
+        let what = "the well links from the device";
+        let made = self.walked_table(walked, wells, word)?;
+        let table = made.as_ref().or(walked.table.as_ref()).ok_or_else(|| {
+            VoxelError::Cuda("the flows' well links have no compact table to read".into())
+        })?;
+        let c = self.cells;
+        let start = download(d, &table.start, 0..c + 1, what)?;
+        let entry = download(d, &table.entry, 0..start[c] as usize, what)?;
+        let voxels = self.sizes.voxels as usize;
+        let pressure = download(d, &walked.pressure, 0..voxels, what)?;
+        let well_p = download(d, &walked.well_p, 0..wells, what)?;
+        let balls = walked.wells.balls(d)?;
+        let single = R::PRECISION == Precision::Single;
+        let gw = match single {
+            true => download(d, &walked.gw, 0..wells, what)?,
+            false => Vec::new(),
+        };
+        // A pressure as the walk holds it in single precision: its pair of floats in its word.
+        let pair = |p: f64| {
+            let bits = p.to_bits();
+            (
+                f32::from_bits(bits as u32),
+                f32::from_bits((bits >> 32) as u32),
+            )
+        };
+        let [nx, ny, _] = self.sizes.dims;
+        let mut view = LinksView {
+            into_cells: vec![Vec::new(); c],
+            into_nodes: vec![Vec::new(); wells],
+            segments: Vec::with_capacity(wells),
+            out_of_cells: vec![Vec::new(); if single { c } else { 0 }],
+        };
+        for s in 0..c {
+            if word[s] & NODE != 0 {
+                continue;
+            }
+            let (v, t) = (voxel[s] as usize, slot_tissue(word[s]));
+            for &e in &entry[start[s] as usize..start[s + 1] as usize] {
+                let (w, inside) = ((e >> LINK_INSIDE_BITS) as usize, e & 0xff);
+                let b = &balls[w];
+                let q = match single {
+                    true => f64::from(link_flow_single(
+                        gw[w],
+                        inside,
+                        t,
+                        pair(well_p[w]),
+                        pair(pressure[v]),
+                    )),
+                    false => {
+                        b.conductance * weight(inside, t) / b.weight * (well_p[w] - pressure[v])
+                    }
+                };
+                let held = |q: f64| R::from_f64(q).to_f64();
+                if q > 0.0 {
+                    let slot = self.node_slot[b.node as usize];
+                    view.into_cells[s].push((slot, held(q)));
+                } else if q < 0.0 {
+                    view.into_nodes[w].push((s as u32, held(-q)));
+                    if single {
+                        view.out_of_cells[s].push(held(-q));
+                    }
+                }
+            }
+        }
+        // Each well's links into its node in the order of the voxels, counted per segment of its
+        // box's rows.
+        for (w, b) in balls.iter().enumerate() {
+            let links = &mut view.into_nodes[w];
+            links.sort_by_key(|&(s, _)| voxel[s as usize]);
+            let [ox, oy, oz] = b.origin.map(|n| n as usize);
+            let per_row = segment_count(ox, b.size[0] as usize);
+            let rows = (b.size[1] * b.size[2]) as usize;
+            let mut counts = vec![0u32; rows * per_row];
+            for &(s, _) in links.iter() {
+                let v = voxel[s as usize] as usize;
+                let (y, z) = (v / nx % ny - oy, v / (nx * ny) - oz);
+                let row = y + b.size[1] as usize * z;
+                counts[row * per_row + (v % nx) / ALIGN - ox / ALIGN] += 1;
+            }
+            view.segments.push(counts);
+        }
+        Ok(view)
+    }
+
     /// The cell of each slot: the tissue cells in the order of their voxels, then the nodes.
     fn slot_cells(&self) -> Vec<u32> {
         let mut cells = vec![0u32; self.cells];
@@ -148,46 +267,26 @@ impl<R: Real> Flows<R> {
         let node_from = download(d, &self.node_from, 0..entries, what)?;
         let node_flow = download(d, &self.node_flow, 0..entries, what)?;
         let slot_cell = self.slot_cells();
-        let mut out_flows = Vec::new();
         let links = match &self.wells {
             Some(w) => {
-                let walked;
-                let stored: &StoredLinks<R> = match &w.links {
-                    FlowLinks::Stored(stored) => stored,
-                    FlowLinks::Walked(links) => {
-                        walked = self.walked_as_stored(links, w.count)?;
-                        &walked
-                    }
-                };
-                let segments = stored.segment_start.slice.len();
-                let segment_start = download(d, &stored.segment_start, 0..segments, what)?;
-                let total = *segment_start.last().unwrap_or(&0) as usize;
-                if let Some(out) = &stored.out {
-                    let n = out.count;
-                    let cells = download(d, &out.cells, 0..n, what)?;
-                    let start = download(d, &out.start, 0..n + 1, what)?;
-                    let flows = download(d, &out.flow, 0..start[n] as usize, what)?;
-                    out_flows = vec![Vec::new(); c];
-                    for (i, &s) in cells.iter().enumerate() {
-                        out_flows[slot_cell[s as usize] as usize] = (flows
-                            [start[i] as usize..start[i + 1] as usize])
-                            .iter()
-                            .map(|q| q.to_f64())
-                            .collect();
-                    }
-                }
+                let links = self.well_links(&w.links, w.count, &word, &voxel)?;
                 Some((
-                    download(d, &stored.start, 0..c + 1, what)?,
-                    download(d, &stored.index, 0..total, what)?,
-                    download(d, &stored.flow, 0..total, what)?,
-                    segment_start,
-                    download(d, &w.rows, 0..w.count, what)?,
+                    links,
                     download(d, &w.node_start, 0..n + 1, what)?,
                     download(d, &w.node_wells, 0..w.count, what)?,
                 ))
             }
             None => None,
         };
+        let mut out_flows = Vec::new();
+        if let Some((links, ..)) = &links
+            && !links.out_of_cells.is_empty()
+        {
+            out_flows = vec![Vec::new(); c];
+            for (s, flows) in links.out_of_cells.iter().enumerate() {
+                out_flows[slot_cell[s] as usize].clone_from(flows);
+            }
+        }
         // The residuals ([`Flows::residual`]): in double in the order of the bricks, each brick's
         // tissue cells by their position in it, then the nodes; in single by slot.
         let mut continuity = vec![0.0; c];
@@ -243,9 +342,9 @@ impl<R: Real> Flows<R> {
                         into.push((Upwind::Cell(slot_cell[other as usize]), q));
                     }
                 }
-                if let Some((start, index, q, ..)) = &links {
-                    for e in start[s] as usize..start[s + 1] as usize {
-                        into.push((Upwind::Cell(slot_cell[index[e] as usize]), q[e].to_f64()));
+                if let Some((links, ..)) = &links {
+                    for &(from, q) in &links.into_cells[s] {
+                        into.push((Upwind::Cell(slot_cell[from as usize]), q));
                     }
                 }
                 // The bead links of a cell whose word has the bit, as the sweep finds them.
@@ -270,22 +369,15 @@ impl<R: Real> Flows<R> {
                     let from = Upwind::Cell(slot_cell[node_from[e] as usize]);
                     into.push((from, node_flow[e].to_f64()));
                 }
-                if let (
-                    true,
-                    Some((_, index, q, segment_start, rows, node_well_start, node_wells)),
-                ) = (w & BALL != 0, &links)
+                if let (true, Some((links, node_well_start, node_wells))) = (w & BALL != 0, &links)
                 {
                     for &well in &node_wells
                         [node_well_start[node] as usize..node_well_start[node + 1] as usize]
                     {
-                        let r = rows[well as usize];
-                        let first = r.first as usize;
-                        let end = first + r.count as usize * r.segments as usize;
-                        for e in segment_start[first] as usize..segment_start[end] as usize {
-                            into.push((Upwind::Cell(slot_cell[index[e] as usize]), q[e].to_f64()));
+                        for &(from, q) in &links.into_nodes[well as usize] {
+                            into.push((Upwind::Cell(slot_cell[from as usize]), q));
                         }
-                        segment_links[cell]
-                            .extend((first..end).map(|g| segment_start[g + 1] - segment_start[g]));
+                        segment_links[cell].extend_from_slice(&links.segments[well as usize]);
                     }
                 }
                 for e in node_split[node] as usize..node_start[node + 1] as usize {

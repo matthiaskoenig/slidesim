@@ -1,4 +1,4 @@
-//! `voxel-summary/1`: the summary `<out>/summary.json` of a run of the voxel engine.
+//! `voxel-summary/2`: the summary `<out>/summary.json` of a run of the voxel engine.
 //!
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{GridMeta, Phase, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
-pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/1";
+pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/2";
 
 /// The device a voxel run asks for (`slidesim run --device`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -44,8 +44,8 @@ pub enum VoxelDevice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelSummary {
-    /// The version, exactly `voxel-summary/1`.
-    #[schemars(extend("const" = "voxel-summary/1"))]
+    /// The version, exactly `voxel-summary/2`.
+    #[schemars(extend("const" = "voxel-summary/2"))]
     pub version: String,
     /// The device asked for and the one used.
     pub device: DeviceSummary,
@@ -269,9 +269,10 @@ pub struct VoxelTransportSummary {
     /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
     /// cells solved together after the cells upwind of them.
     pub depth: u64,
-    /// How the sweep on a CUDA device holds the well links of the trees mode: stored wherever
-    /// the card has room for them with a tenth of it free, else walked from the wells' balls;
-    /// `None` (`null`) on the CPU and without wells (the beads mode).
+    /// How the sweep on a CUDA device came by the well links of the trees mode: from their
+    /// compact table wherever the run with it leaves a tenth of the card free and the table holds
+    /// the wells, else walking the bins of the wells' balls, with the same bits; `None` (`null`)
+    /// on the CPU and without wells (the beads mode).
     pub well_links: Option<VoxelWellLinks>,
     /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
     /// each: how many times its own blood volume the fastest cell takes in during a step, which
@@ -287,16 +288,16 @@ pub struct VoxelTransportSummary {
     pub timings: VoxelTransportTimings,
 }
 
-/// How the sweep of a voxel run on a CUDA device holds the well links of the trees mode, the
-/// links between the wells' nodes and the voxels of their balls.
+/// The way the sweep of a voxel run on a CUDA device came by the well links of the trees mode,
+/// the links between the wells' nodes and the voxels of their balls; each link's flow is found
+/// from the pressures at each use, with the same bits either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VoxelWellLinks {
-    /// In compressed rows, each link's flow and cell kept: the faster step.
-    Stored,
-    /// Walked from the wells' balls at each use, a link's flow from the pressures: fewer bytes
-    /// per voxel, a slower step.
-    Walked,
+    /// Read from their compact table, a well and its voxel's samples per link: the faster step.
+    Table,
+    /// Found walking the bins of the wells' balls: fewer bytes per voxel, a slower step.
+    Bins,
 }
 
 /// The wall time in s of the transport of one field.

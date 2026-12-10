@@ -145,7 +145,7 @@ static DEVICES: RwLock<()> = RwLock::new(());
 /// test which neither measures the devices' free memory nor changes what the engine does for
 /// every test of its process holds it, so that no test which does runs at the same time; the
 /// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`], [`cap_free_memory`],
-/// [`rewalk_every_out_link`], [`walk_the_bins`], [`guard_the_stage`]) hold [`device_alone`].
+/// [`rewalk_every_out_link`], [`guard_the_stage`]) hold [`device_alone`].
 /// Tests run as threads of one process under `cargo test`, as processes of their own under
 /// nextest, where the guard waits for nothing. A test takes its guard right after
 /// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle
@@ -430,6 +430,21 @@ pub fn perfusion_timed(
     Ok((solution, times))
 }
 
+/// The steady perfusion of `problem` on `device` in `precision` converged to `rtol` with its
+/// arrays on the device ([`crate::perfusion::solve_on_device`]), the voxels' well links come by
+/// as `links` says.
+///
+/// Errors: those of [`crate::perfusion::solve_on_device`].
+pub fn perfusion_on_device(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+    links: WellLinks,
+) -> Result<(PerfusionSolution, crate::perfusion::DevicePerfusion), VoxelError> {
+    cuda::solve_on_device(problem, device, precision, &Tolerances::new(rtol), links)
+}
+
 /// The imbalance of the flows and the magnitudes `S` of the residual's terms, which scale the
 /// rounding floor of the imbalance's tolerance ([`crate::perfusion::Tolerances`]), at the
 /// pressures of `solution` of `problem` (those of its unknowns, 0 at the other voxels): as the
@@ -556,13 +571,6 @@ pub fn sweep_kernel_resources(
     crate::transport::gpu::sweep_kernel_resources(device, precision, name)
 }
 
-/// How the flows `flows` on a CUDA device come by their well links: `"stored"` in compressed
-/// rows, `"table"` from their compact table, `"bins"` walking the balls' bins, `"none"` without
-/// wells.
-pub fn well_links_way(flows: &crate::transport::DeviceFlows) -> &'static str {
-    flows.links_way()
-}
-
 /// The exclusive scan of the 64-bit `counts` on `device` (`Scan::run_wide`, the compact table's
 /// starts): each count's start, and the total after the last.
 ///
@@ -571,30 +579,12 @@ pub fn scan_wide(device: &CudaDevice, counts: &[u64]) -> Result<Vec<u64>, VoxelE
     crate::perfusion::cuda::scan_wide(device, counts)
 }
 
-/// While the guard lives, the flows built on a CUDA device that find the well links from the
-/// balls walk the bins of the balls for them, as before the compact table of the links, in place
-/// of reading that table: the same links in the same order, the same bits.
-pub fn walk_the_bins() -> WalkBinsGuard {
-    crate::transport::device_plan::WALK_BINS.store(true, std::sync::atomic::Ordering::Relaxed);
-    WalkBinsGuard(())
-}
-
-/// The guard of [`walk_the_bins`].
-#[derive(Debug)]
-pub struct WalkBinsGuard(());
-
-impl Drop for WalkBinsGuard {
-    fn drop(&mut self) {
-        crate::transport::device_plan::WALK_BINS.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 /// A compact table of well links on the host: the 64-bit start of each row and the end of the
 /// last, and the entry of each link ([`compact_links`]).
 pub type CompactTable = (Vec<u64>, Vec<u32>);
 
 /// The compact table of the well links of the voxels of `problem` built on `device` in
-/// `precision` as the perfusion keeps it (`CompactLinks`), downloaded: each
+/// `precision` as the perfusion reads it (`CompactLinks`), downloaded: each
 /// voxel's links' start and the end of the last (64-bit), and the entry of each link, its well
 /// above 8 bits and its voxel's samples inside the ball below; `None` without wells.
 ///

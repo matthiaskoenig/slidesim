@@ -1,9 +1,9 @@
 //! The one-card memory gate: a study's run on one CUDA device in single precision takes at most
 //! [`BYTES_PER_VOXEL_MAX`] bytes of the device per voxel in every phase (the perfusion's solve,
 //! the build of the transport's plan, the sweep and the output), the step's graph included, and
-//! leaves a tenth of the card free, with the well links laid out as on a card without room to
-//! spare for the stored links: walked from the balls, unless storing them takes no more
-//! (`voxel::cuda::memory::stores_well_links`), the layout the limit bounds.
+//! leaves a tenth of the card free, with the well links found as on a card without room for their
+//! compact table: walking the bins of the balls, in the solve and in the sweep, the way the limit
+//! bounds (a card with room takes the table, `voxel::cuda::memory::table_fits`).
 //!
 //! The test is heavy (set 1000 trees at 100 um takes some 13 GB of a card) and runs on hu-gpu,
 //! on the study named by `SLIDESIM_STUDY`, ignored but for `--run-ignored`; without a CUDA device
@@ -15,10 +15,9 @@ use std::time::Instant;
 use contracts::{FieldSpec, MeshSource, Precision, Scene, Study, VoxelOptions, VoxelWellLinks};
 use vessels::VesselTrees;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, can_store_well_links, early_need, stores_well_links,
+    BYTES_PER_VOXEL_MAX, PhaseNeed, ensure_run_fits, solve_bytes, table_fits,
 };
-use voxel::perfusion;
-use voxel::testing::cuda_or_skip;
+use voxel::testing::{self, WellLinks, cuda_or_skip};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{CudaDevice, PerfusionProblem, VoxelError};
 
@@ -130,8 +129,9 @@ impl Case {
         })
     }
 
-    /// The phases of a run of the case on `device` in single precision with the well links
-    /// `links`: the perfusion solved on the device, the build of the transport's plan (its flows
+    /// The phases of a run of the case on `device` in single precision with the well links found
+    /// the way `links` says, in the solve and in the sweep: the perfusion solved on the device,
+    /// the build of the transport's plan (its flows
     /// and the transport, the flows dropped after, as the run does), [`STEPS`] steps and the
     /// output of one time (the totals, the field's levels from level 0 read, the lumen). The
     /// step's graph takes at least `first_graph` bytes, the graph of an earlier run of the
@@ -143,11 +143,25 @@ impl Case {
         first_graph: u64,
     ) -> Result<Vec<Phase>, VoxelError> {
         let (problem, pool, single) = (&self.problem, &self.pool, Precision::Single);
+        let solve_links = match links {
+            VoxelWellLinks::Table => WellLinks::Table,
+            VoxelWellLinks::Bins => WellLinks::Bins,
+        };
         let ((_, perfusion), solve) = Phase::measure(
             device,
             "perfusion",
             |_| 0,
-            || pool.install(|| perfusion::solve_on_device(problem, device, single, PERFUSION_RTOL)),
+            || {
+                pool.install(|| {
+                    testing::perfusion_on_device(
+                        problem,
+                        device,
+                        single,
+                        PERFUSION_RTOL,
+                        solve_links,
+                    )
+                })
+            },
         )?;
         let (mut transport, build) = Phase::measure(
             device,
@@ -156,9 +170,10 @@ impl Case {
             || {
                 let flows =
                     pool.install(|| DeviceFlows::build(problem, perfusion, device, links))?;
+                let wells = !problem.wells.is_empty();
                 assert_eq!(
-                    flows.stores_well_links(),
-                    links == VoxelWellLinks::Stored,
+                    flows.well_links(),
+                    wells.then_some(links),
                     "the flows' well links as asked"
                 );
                 let (field, options) = (&self.field, &self.options);
@@ -217,15 +232,14 @@ impl Case {
 #[ignore = "heavy: hu-gpu, SLIDESIM_STUDY"]
 fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     // The study SLIDESIM_STUDY (its voxels at SLIDESIM_STUDY_UM um where given) in single
-    // precision on one card with the well links as a run lays them out on a card without room to
-    // spare for the stored links, the layout BYTES_PER_VOXEL_MAX bounds (walked, unless storing
-    // them takes no more: `stores_well_links` at no free memory): in each phase (the perfusion,
-    // the build of the plan, a sweep of 20 steps, the output of one time) the engine's buffers at
-    // their peak with the step's graph take at most BYTES_PER_VOXEL_MAX bytes per voxel, and the
-    // card keeps a tenth of its memory free. Then, for the report alone, the same phases with the
-    // other layout where the plan has well links (stored, a run's choice where they fit the card
-    // with a tenth of it free, which the limit does not bound; or walked, which no run takes where
-    // storing them takes no more).
+    // precision on one card with the well links found as a run finds them on a card without room
+    // for their compact table, walking the bins, the way BYTES_PER_VOXEL_MAX bounds: a card of
+    // BYTES_PER_VOXEL_MAX bytes per voxel holds the run so and its solve and its flows walk the
+    // bins (`ensure_run_fits`, `table_fits`), a card of this one's memory with room for the table
+    // reads it. In each phase (the perfusion, the build of the plan, a sweep of 20 steps, the
+    // output of one time) the engine's buffers at their peak with the step's graph take at most
+    // BYTES_PER_VOXEL_MAX bytes per voxel, and the card keeps a tenth of its memory free. Then,
+    // for the report alone, the same phases reading the table where the plan has well links.
     let Some(device) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let Some(case) = Case::from_env() else { return };
@@ -233,11 +247,31 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     let total = device.total_memory();
     let before = device.live_bytes();
     let sizes = PlanSizes::of(&case.problem);
-    let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
-    let (bounded, other) = match stores_well_links(&sizes, need(true), need(false), 0, total) {
-        true => (VoxelWellLinks::Stored, VoxelWellLinks::Walked),
-        false => (VoxelWellLinks::Walked, VoxelWellLinks::Stored),
+    let single = Precision::Single;
+    let blood = PhaseNeed {
+        sizes,
+        solve: solve_bytes(&case.problem, false, single).unwrap(),
+        fields: &["field"],
     };
+    let way = |card: u64| ensure_run_fits(&blood, None, None, None, single, card, card);
+    let budget = BYTES_PER_VOXEL_MAX * voxels;
+    let solve_table = solve_bytes(&case.problem, true, single).unwrap();
+    if sizes.wells.wells > 0 {
+        // The early check's need is an estimate above the measured phases: where it passes the
+        // budget, no way fits such a card, the bins' least of all.
+        match way(budget) {
+            Ok(links) => assert_eq!(links, VoxelWellLinks::Bins, "{}", case.name),
+            Err(e) => eprintln!("{}: a card of {budget} bytes holds no way: {e}", case.name),
+        }
+        assert!(
+            !table_fits(solve_table, budget, budget),
+            "{}: the solve with the table, {solve_table} bytes, on a card of {budget}",
+            case.name
+        );
+        assert_eq!(way(total).unwrap(), VoxelWellLinks::Table, "{}", case.name);
+        assert!(table_fits(solve_table, total, total), "{}", case.name);
+    }
+    let (bounded, other) = (VoxelWellLinks::Bins, VoxelWellLinks::Table);
     eprintln!(
         "| case | links | phase | engine B/voxel | graph B/voxel | B/voxel | least free | time |"
     );
@@ -245,7 +279,7 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     let gated = case.phases(&device, bounded, 0).unwrap();
     case.print(&format!("{bounded:?}, gated"), &gated, total);
     assert_eq!(device.live_bytes(), before, "the run freed all");
-    if sizes.wells.wells > 0 && (other == VoxelWellLinks::Walked || can_store_well_links(&sizes)) {
+    if sizes.wells.wells > 0 {
         // A second capture in the process takes the driver's memory the first graph gave back,
         // which the free memory does not show: the graphs are of the same launches, and the
         // first's memory counts for both.

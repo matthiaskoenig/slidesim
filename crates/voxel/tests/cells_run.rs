@@ -395,7 +395,7 @@ fn a_failed_cell_model_leaves_no_store() {
     );
 }
 
-/// The summary of a run with cells reads back as `voxel-summary/1`.
+/// The summary of a run with cells reads back as `voxel-summary/2`.
 #[test]
 fn the_summary_of_a_run_with_cells_reads_back() {
     let dir = dir("summary");

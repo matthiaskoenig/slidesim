@@ -269,7 +269,9 @@ fn check_tolerances(tolerances: &Tolerances) -> Result<(), VoxelError> {
 /// built from there ([`DevicePerfusion`], [`crate::transport::DeviceFlows::build`]). The solve
 /// keeps its voxels' pressures on the device (the host's, with the bead voxels at their beads'
 /// pressures and NaN where no unknown) and the problem's face conductances its operator held, 32
-/// bytes per voxel in double, and frees its other buffers. The solution comes without its faces'
+/// bytes per voxel in double, and frees its other buffers. Its wells' links come by as a run's
+/// ([`crate::cuda::wells::WellLinks::Fit`]): from their compact table where the solve with it
+/// leaves a tenth of the card free, else walking the bins. The solution comes without its faces'
 /// flows ([`PerfusionSolution::face_flux`] empty), which the device computes, and with every
 /// other field.
 ///
@@ -282,7 +284,13 @@ pub fn solve_on_device(
 ) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
     let tolerances = Tolerances::new(rtol);
     check_tolerances(&tolerances)?;
-    cuda::solve_on_device(problem, device, precision, &tolerances)
+    cuda::solve_on_device(
+        problem,
+        device,
+        precision,
+        &tolerances,
+        crate::cuda::wells::WellLinks::Fit,
+    )
 }
 
 /// The entries a deterministic sum adds up one after the other; the sums of the blocks are added

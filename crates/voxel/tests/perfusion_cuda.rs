@@ -298,13 +298,13 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
     }
 }
 
-/// The way of the wells' links of a solve with the links found from the balls at each use where
-/// `from_balls`, else stored where a run stores them.
+/// The way of the wells' links of a solve: found walking the bins of the balls at each use where
+/// `from_balls`, else read from their compact table.
 fn way(from_balls: bool) -> WellLinks {
     if from_balls {
-        WellLinks::FromBalls
+        WellLinks::Bins
     } else {
-        WellLinks::WhereKept
+        WellLinks::Table
     }
 }
 
@@ -322,11 +322,11 @@ fn way(from_balls: bool) -> WellLinks {
 const TREES_400_PRESSURES: u64 = 0x47ca_3c11_0546_081e;
 
 #[test]
-fn the_well_csr_matvec_keeps_the_bits() {
+fn the_table_and_the_bins_keep_the_pinned_pressures() {
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let problem = set_10_problem("trees", 400.0);
-    // The links found from the balls at each use, as where they do not fit, and stored.
+    // The links found walking the bins at each use, and read from their compact table.
     for from_balls in [true, false] {
         let what = format!("set 10 trees at 400 um, GPU double, from the balls {from_balls}");
         let solution = on_one_thread(|| {
@@ -485,14 +485,14 @@ const THREADS: usize = 8;
 
 #[test]
 fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
-    // Set 10 trees at 200 um (2.5e7 voxels, 33 wells, 8.2e5 links): in single precision the
+    // Set 10 trees at 200 um (2.5e7 voxels, 33 wells, 8.2e5 links): in single precision, the
+    // links found walking the bins as on a card without room for their compact table, the
     // engine's buffers take at most BYTES_PER_VOXEL_MAX bytes per voxel at the solve's peak, the
-    // finest level's diagonal kept and the links found from the balls; in double the links are
-    // stored. In both the estimate the solve checks against the free memory counts the buffers,
-    // at most 2 % above (the links' 4.2 bytes per voxel of some 80 in double among them).
+    // finest level's diagonal kept; in double the links are read from their table. In both the
+    // estimate the solve checks against the free memory counts the buffers, at most 2 % above
+    // (the table's 8.1 bytes per voxel of some 84 in double among them).
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
-    let gpu = Device::Cuda(dev.clone());
     let pool = ThreadPoolBuilder::new()
         .num_threads(THREADS)
         .build()
@@ -502,12 +502,18 @@ fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
     for precision in [Precision::Single, Precision::Double] {
         dev.reset_peak_bytes();
         let start = Instant::now();
-        let solution = pool
-            .install(|| perfusion::solve(&problem, &gpu, precision, RTOL))
+        let table = precision == Precision::Double;
+        let links = if table {
+            WellLinks::Table
+        } else {
+            WellLinks::Bins
+        };
+        let (solution, _) = pool
+            .install(|| testing::perfusion_timed(&problem, &dev, precision, RTOL, links))
             .unwrap();
         let seconds = start.elapsed().as_secs_f64();
         let peak = dev.peak_bytes();
-        let estimate = solve_bytes(&problem, true, precision).unwrap();
+        let estimate = solve_bytes(&problem, table, precision).unwrap();
         eprintln!(
             "set 10 trees at 200 um, {precision:?}: {} iterations, residual {:.3e}, imbalance \
              {:.3e} in {seconds:.3} s; the buffers {peak} bytes at the peak ({:.2} per voxel), \
@@ -534,11 +540,11 @@ fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
 }
 
 #[test]
-fn the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate() {
-    // No run stores the links in single precision today: with them set 10 trees at 200 um would
-    // pass BYTES_PER_VOXEL_MAX bytes per voxel, and a run finds them from the balls. Stored all
-    // the same, the solve keeps every bit of the walking path, and the estimate with the links
-    // counts its buffers at most 2 % above the peak.
+fn the_table_in_single_keeps_the_bits_of_the_bins_and_peaks_at_its_estimate() {
+    // In single precision a solve reads the links from their compact table where it leaves a
+    // tenth of the card free (`WellLinks::Fit`), else it walks the bins. Each way keeps every bit
+    // of the other, and the estimate with the table counts its buffers at most 2 % above the
+    // peak, the least a solve takes (without it) below it.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let pool = ThreadPoolBuilder::new()
@@ -549,7 +555,7 @@ fn the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate() {
     assert!(problem.bead_tag.is_empty(), "trees have no beads");
     let voxels = problem.grid.len() as f64;
     let mut solved = Vec::new();
-    for links in [WellLinks::FromBalls, WellLinks::Stored] {
+    for links in [WellLinks::Bins, WellLinks::Table] {
         dev.reset_peak_bytes();
         let (solution, times) = pool
             .install(|| testing::perfusion_timed(&problem, &dev, Precision::Single, RTOL, links))
@@ -567,26 +573,30 @@ fn the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate() {
         );
         solved.push((solution, peak));
     }
-    let [(walking, _), (stored, peak)] = <[_; 2]>::try_from(solved).unwrap();
-    assert_eq!(solution_bits(&stored), solution_bits(&walking));
-    let kept = solve_bytes(&problem, true, Precision::Single).unwrap();
-    let estimate = perfusion_bytes(
-        problem.grid.dims,
-        &problem.wells.sizes(),
-        None,
-        false,
-        Precision::Single,
+    let [(bins, _), (table, peak)] = <[_; 2]>::try_from(solved).unwrap();
+    assert_eq!(solution_bits(&table), solution_bits(&bins));
+    let least = solve_bytes(&problem, false, Precision::Single).unwrap();
+    let estimate = solve_bytes(&problem, true, Precision::Single).unwrap();
+    assert_eq!(
+        estimate,
+        perfusion_bytes(
+            problem.grid.dims,
+            &problem.wells.sizes(),
+            None,
+            false,
+            Precision::Single,
+        )
     );
     eprintln!(
-        "the estimate with the links {estimate} ({:.2} per voxel, {:.4} of the peak), a run's \
-         without them {kept} ({:.2} per voxel)",
+        "the estimate with the table {estimate} ({:.2} per voxel, {:.4} of the peak), without \
+         it {least} ({:.2} per voxel)",
         estimate as f64 / voxels,
         estimate as f64 / peak as f64,
-        kept as f64 / voxels,
+        least as f64 / voxels,
     );
     assert!(
-        kept < estimate,
-        "a run keeps the links: {kept} against {estimate}"
+        least < estimate,
+        "the table takes {least} against {estimate}"
     );
     assert!(
         estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
@@ -867,7 +877,8 @@ fn gpu_perfusion_timings_on_set_10() {
             &cpu,
             Precision::Double,
         );
-        // The wells' links stored, and found from the balls at each use (trees only).
+        // The wells' links read from their compact table, and found walking the bins at each use
+        // (trees only).
         let ways = if mode == "trees" { 2 } else { 1 };
         for (precision, from_balls) in [Precision::Double, Precision::Single]
             .into_iter()
@@ -886,9 +897,9 @@ fn gpu_perfusion_timings_on_set_10() {
                 })
                 .unwrap();
             let links = if from_balls {
-                "links from the balls"
+                "links from the bins"
             } else {
-                "links stored"
+                "links from their table"
             };
             eprintln!(
                 "{what}, GPU {precision:?}, {links} ({threads} host threads): {} iterations, \

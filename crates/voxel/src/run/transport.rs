@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals};
+use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals, VoxelWellLinks};
 
 use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
@@ -54,8 +54,9 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
 /// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
-/// `free` of the card's `total` in `precision`, and returns whether their flows store the well
-/// links, which they do wherever that leaves a tenth of the card free ([`ensure_run_fits`]): each
+/// `free` of the card's `total` in `precision`, and returns the way their flows come by the well
+/// links, their compact table wherever that leaves a tenth of the card free ([`ensure_run_fits`]),
+/// else the bins walked: each
 /// phase's perfusion solve ([`solve_bytes`]), the build of its flows and the transports of its
 /// fields of `fields`, the bile's solve and build beside the blood's flows, the cells of the cell
 /// model `cells` where the run has them and the observation of the counts `observe` where it takes
@@ -73,7 +74,7 @@ pub(super) fn ensure_fields_fit(
     observe: Option<ObserveSizes>,
     precision: Precision,
     [free, total]: [u64; 2],
-) -> Result<bool, VoxelError> {
+) -> Result<VoxelWellLinks, VoxelError> {
     let of_phase = |phase: Phase| -> Vec<&str> {
         (fields.iter().filter(|f| f.phase == phase))
             .map(|f| f.id.as_str())
@@ -554,9 +555,9 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, can_store_well_links,
-        cells_bytes, early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes,
-        plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
+        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes, early_depth,
+        ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes, solve_bytes,
+        sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -809,19 +810,17 @@ mod tests {
             beads: false,
         };
         for precision in [Precision::Single, Precision::Double] {
-            // The flows of a phase with its well links stored where `stored` and it can store
-            // them, else walked.
-            let room = |sizes: &PlanSizes, stored: bool| {
-                FlowCounts::room_with(sizes, stored && can_store_well_links(sizes))
+            // The flows of a phase with its well links read from their compact table where
+            // `table` and it holds them, else found walking the bins.
+            let room = |sizes: &PlanSizes, table: bool| FlowCounts::room_with(sizes, table);
+            let held = |sizes: &PlanSizes, table: bool| {
+                flows_bytes(sizes, &room(sizes, table), precision) + output_bytes(sizes)
             };
-            let held = |sizes: &PlanSizes, stored: bool| {
-                flows_bytes(sizes, &room(sizes, stored), precision) + output_bytes(sizes)
+            let transport = |sizes: &PlanSizes, table: bool| {
+                transport_bytes(sizes, &room(sizes, table), early_depth(sizes), precision)
             };
-            let transport = |sizes: &PlanSizes, stored: bool| {
-                transport_bytes(sizes, &room(sizes, stored), early_depth(sizes), precision)
-            };
-            let build = |sizes: &PlanSizes, stored: bool| {
-                plan_build_bytes(sizes, &room(sizes, stored), precision)
+            let build = |sizes: &PlanSizes, table: bool| {
+                plan_build_bytes(sizes, &room(sizes, table), precision)
             };
             let (blood_solve, bile_solve) = (
                 solve_bytes(blood_problem, false, precision).unwrap(),
@@ -830,27 +829,24 @@ mod tests {
             for observe in [None, Some(observed)] {
                 let o = observe.map_or(0, |o| observe_bytes(&o));
                 let pool = |bytes: u64| (bytes + o).next_multiple_of(POOL_CHUNK);
-                // The layout of the well links the run takes where its free memory is the
-                // card's: stored where that takes no more than walking (`ensure_run_fits`).
-                let layout = |need: &dyn Fn(bool) -> u64| need(true).min(need(false));
+                // The way to the well links the run takes where its free memory is the card's and
+                // all of it needed: the bins, the table leaving no tenth of the card free
+                // (`ensure_run_fits`).
+                let layout = |need: &dyn Fn(bool) -> u64| need(false);
                 // The blood's field alone: its flows are held through the bile's solve, the part
                 // of the largest need.
-                let solves = |stored| [blood_solve, held(&blood, stored) + bile_solve];
-                let steps = |stored| held(&blood, stored) + transport(&blood, stored);
-                let transport_need = |stored| pool(build(&blood, stored).max(steps(stored)));
-                let need = layout(&|stored| {
-                    pool(*solves(stored).iter().max().unwrap()).max(transport_need(stored))
+                let solves = |table| [blood_solve, held(&blood, table) + bile_solve];
+                let steps = |table| held(&blood, table) + transport(&blood, table);
+                let transport_need = |table| pool(build(&blood, table).max(steps(table)));
+                let need = layout(&|table| {
+                    pool(*solves(table).iter().max().unwrap()).max(transport_need(table))
                 });
-                // The layout the run takes: stored where that needs no more than walked.
-                let run_need = |stored| {
-                    pool(*solves(stored).iter().max().unwrap()).max(transport_need(stored))
-                };
-                let stored = run_need(true) <= run_need(false);
+                let table = false;
                 // The run names the largest part by its bytes before the pool's steps, the first
                 // of equal ones: at this grid the blood's transport, above the bile's solve
                 // beside the blood's flows (the synthetic larger solve below names that one).
-                let solve = *solves(stored).iter().max().unwrap();
-                let transport_bytes = build(&blood, stored).max(steps(stored));
+                let solve = *solves(table).iter().max().unwrap();
+                let transport_bytes = build(&blood, table).max(steps(table));
                 assert!(
                     solve < transport_bytes,
                     "{precision:?}: the solves' {solve}, the transport's {transport_bytes}"
@@ -944,13 +940,13 @@ mod tests {
                 // beside them. At 1000 um the builds and the steps are the largest part, named
                 // as the transport of both phases' fields.
                 let fields = [ged.clone(), ged_bile.clone()];
-                let both = |stored| {
-                    let steps = steps(stored) + held(&bile, stored) + transport(&bile, stored);
-                    let beside = held(&blood, stored) + build(&bile, stored);
-                    pool(build(&blood, stored).max(beside).max(steps))
+                let both = |table| {
+                    let steps = steps(table) + held(&bile, table) + transport(&bile, table);
+                    let beside = held(&blood, table) + build(&bile, table);
+                    pool(build(&blood, table).max(beside).max(steps))
                 };
                 let need = layout(&both);
-                let solves = layout(&|stored| pool(*solves(stored).iter().max().unwrap()));
+                let solves = layout(&|table| pool(*solves(table).iter().max().unwrap()));
                 assert!(
                     need > solves,
                     "{precision:?}: the transport's {need}, the solves' {solves}"

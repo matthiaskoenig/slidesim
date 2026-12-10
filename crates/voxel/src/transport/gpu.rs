@@ -10,14 +10,15 @@
 //! its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours), the
 //! signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in `REAL`
 //! and, where the perfusion has one, the voxels' bits of its volume source, with beads the records
-//! of the bead links, in the trees mode its well links, stored or walked from the wells' balls at
-//! each use with the same bits; per node its storage and its in-flowing edges and roots; per
-//! boundary face its cell's slot, boundary and flow; the wavefronts as ranges of slots, and the
-//! nodes whose balls flow into them as tasks of 32 rows of their boxes. Of its own the sweep holds
-//! the field's diffusive conductances of the same faces and of the boundary faces in `REAL`,
-//! computed on the device from the slots' tissue fractions, and the values at a step's start and at
-//! its end, two buffers that swap at each step, read back in the order of the cells. A field that
-//! is not advected steps every slot in one launch, its flows (and its source) unread.
+//! of the bead links, in the trees mode what the sweep finds its well links with at each use (their
+//! compact table, or the bins of the wells' balls), with the same bits; per node its storage and
+//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
+//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
+//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces and
+//! of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions, and
+//! the values at a step's start and at its end, two buffers that swap at each step, read back in
+//! the order of the cells. A field that is not advected steps every slot in one launch, its flows
+//! (and its source) unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -38,7 +39,7 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::device_plan::{
-    BALL, FlowLinks, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
+    BALL, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
 };
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
@@ -271,11 +272,7 @@ struct ArraysArg {
     node_storage: u64,
     node_in_flow: u64,
     node_even: u64,
-    link_start: u64,
-    link_index: u64,
-    link_flow: u64,
     well_rows: u64,
-    segment_start: u64,
     node_well_start: u64,
     node_wells: u64,
     tasks: u64,
@@ -295,8 +292,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 46 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 46 * 8);
+// The kernels' `Arrays` holds 42 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 42 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -647,9 +644,6 @@ struct Kernels {
     still: CudaFunction,
     /// The boundary faces' amounts of a step.
     book_faces: CudaFunction,
-    /// The amounts of the stored links out of the tissue cells into the balls' nodes, taken from
-    /// the cells' own after the wavefronts, in single precision.
-    book_links_out: CudaFunction,
     /// The compensation's amounts of a step per brick and chunk.
     book_continuity: CudaFunction,
     /// The continuity's or the exchange's slots folded into their totals, in single precision.
@@ -814,11 +808,8 @@ impl<R: Real> Sweep<R> {
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
         // In single precision walking the wells' balls has its own kernel, and reading their
         // compact table another.
-        let walked = flows.wells.as_ref().and_then(|w| match &w.links {
-            FlowLinks::Walked(walked) => Some(walked.table.is_some()),
-            FlowLinks::Stored(_) => None,
-        });
-        let wavefront = match (R::PRECISION, walked) {
+        let table = flows.wells.as_ref().map(|w| w.links.table.is_some());
+        let wavefront = match (R::PRECISION, table) {
             (contracts::Precision::Single, Some(true)) => "wavefront_table",
             (contracts::Precision::Single, Some(false)) => "wavefront_walked",
             _ => "wavefront",
@@ -827,7 +818,6 @@ impl<R: Real> Sweep<R> {
             wavefront: module.function(wavefront)?,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
-            book_links_out: module.function("book_links_out")?,
             book_continuity: module.function("book_continuity")?,
             amount_bricks: module.function("amount_bricks")?,
             set_amounts: module.function("set_amounts")?,
@@ -910,14 +900,7 @@ impl<R: Real> Sweep<R> {
         let stream = device.stream();
         let f = &sweep.flows;
         let w = f.wells.as_ref();
-        let stored = w.and_then(|w| match &w.links {
-            FlowLinks::Stored(stored) => Some(stored),
-            FlowLinks::Walked(_) => None,
-        });
-        let walked = w.and_then(|w| match &w.links {
-            FlowLinks::Stored(_) => None,
-            FlowLinks::Walked(walked) => Some(walked),
-        });
+        let walked = w.map(|w| &w.links);
         let b = sweep.balls.as_ref();
         sweep.arrays = ArraysArg {
             cells: cells as u64,
@@ -958,11 +941,7 @@ impl<R: Real> Sweep<R> {
             } else {
                 0
             },
-            link_start: stored.map_or(0, |w| address(&w.start, stream)),
-            link_index: stored.map_or(0, |w| address(&w.index, stream)),
-            link_flow: stored.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            segment_start: stored.map_or(0, |w| address(&w.segment_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),
@@ -1362,27 +1341,6 @@ impl<R: Real> Sweep<R> {
                     &stage_stride,
                     &next_start,
                     &next_cells
-                )?;
-            }
-            // In single precision with the well links stored, the cells' links out into the
-            // balls' nodes, whose amounts the nodes' tasks added to theirs.
-            let out = (self.flows.wells.as_ref()).and_then(|w| match &w.links {
-                FlowLinks::Stored(stored) => stored.out.as_ref(),
-                FlowLinks::Walked(_) => None,
-            });
-            if let Some(out) = out.filter(|o| o.count > 0) {
-                let n = out.count as u64;
-                let (cells, start) = (address(&out.cells, stream), address(&out.start, stream));
-                let flow = address(&out.flow, stream);
-                launch!(
-                    stream,
-                    self.k.book_links_out,
-                    linear(out.count, SWEEP_THREADS),
-                    arrays,
-                    &cells,
-                    &start,
-                    &flow,
-                    &n
                 )?;
             }
         } else {
