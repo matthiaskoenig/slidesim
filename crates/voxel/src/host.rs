@@ -187,11 +187,21 @@ impl HostPhases {
 /// 257.2; the observation's 3 is above the growth of 0.0 measured once on set 1000, where the
 /// steps' 234 are still 13 % below the run's 269.0. The perfusion's peak grew with the
 /// observation by at most 1.4, the plan's by at most 3.3.
+///
+/// The implicit diffusion of each field adds 100 bytes per voxel to the transport's phase and to
+/// each field's own, about 10 % below its measure (`measure_the_bytes_of_a_diffusion_by_jacobi_
+/// per_voxel` of voxel's diffusion tests, set 10 trees at 400 um on 2026-12-10, after the table
+/// above): 111 bytes per voxel held by Jacobi, the preconditioner of the vessel sets' fields at
+/// their step (its operator, its storages and the cells of the voxels, 45; its conjugate
+/// gradient's six vectors, 48; the rest the held links and the allocator), 134 at the peak of its
+/// build; by the V-cycle, a field of kappa above 1 (a lobule), 180 held and 203 at the peak, the
+/// multigrid's levels the difference, which the figures leave out as they leave out what a field
+/// adds beyond the least.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 140,
     plan: 198,
-    transport: 187,
-    field: 152,
+    transport: 287,
+    field: 252,
     cell_value: 8,
     cell_index: 4,
     observation: 3,

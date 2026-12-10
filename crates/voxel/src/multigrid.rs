@@ -167,6 +167,9 @@ pub trait Real:
 
     /// The value in double, exact.
     fn wide(self) -> f64;
+
+    /// `values` rounded to the precision: themselves in double, no copy.
+    fn of_vec(values: Vec<f64>) -> Vec<Self>;
 }
 
 impl Real for f64 {
@@ -179,6 +182,10 @@ impl Real for f64 {
     fn wide(self) -> f64 {
         self
     }
+
+    fn of_vec(values: Vec<f64>) -> Vec<f64> {
+        values
+    }
 }
 
 impl Real for f32 {
@@ -190,6 +197,10 @@ impl Real for f32 {
 
     fn wide(self) -> f64 {
         f64::from(self)
+    }
+
+    fn of_vec(values: Vec<f64>) -> Vec<f32> {
+        values.par_iter().map(|&x| x as f32).collect()
     }
 }
 

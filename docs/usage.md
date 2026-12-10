@@ -287,13 +287,11 @@ voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too litt
 refused; only then does the run read the vessel set and replace the outputs of an earlier run in
 `DIR`, `result.zarr` and `summary.json`. It solves the steady perfusion, then transports each field
 of the study through it from time 0 to `time.end` on the same device in steps of `time.dt`
-([Transport](methods/voxel/transport.md#in-a-run)). The transport is an implicit sweep over the
-wavefronts of the flows' upwind graph: the flows allow any step, and only the explicit diffusion
-bounds it, at `0.45 min S / sum D` (a cell's blood volume over the diffusive conductances of its
-faces; 10 s for gadoxetate in the full voxels of 200 um, 2.5 s at 100 um, falling with the square of
-the voxel, and lower where partial tissue voxels meet). A run checks every field's bound before the
-perfusion is solved and refuses a `time.dt` above any of them, naming the field, its bound and the
-voxel of its worst cell. The shipped voxel studies step with 0.25 s, at which the amounts of set 10
+([Transport](methods/voxel/transport.md#in-a-run)). Each step is an implicit sweep over the
+wavefronts of the flows' upwind graph, then one backward Euler step of the diffusion solved by the
+conjugate gradient (preconditioned by the diagonal where the diffusion number `dt max D / S` is at
+most 1, as for the vessel sets at their step, else by a V-cycle of the tissue multigrid): both take
+any step. The shipped voxel studies step with 0.25 s, at which the amounts of set 10
 stay within 3 % of a run at a 16th of the step. The transport stops at every output and curve time:
 whole steps, then the rest in one step, or in two equal ones where it is one to two steps. It writes
 the store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
@@ -315,7 +313,7 @@ bytes and a slower step), the Courant number of the step (which the sweep allows
 the balance residual:
 
 ```text
-transport of ged: 1200 steps of 2.500e-1 s (diffusion number 4.500e-4, 2 iterations at most, 2.0 mean (jacobi)), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 2.245e-16
+transport of ged: 1200 steps of 2.500e-1 s (diffusion number 2.812e-3, 3 iterations at most, 2.5 mean (jacobi)), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 1.033e-15
 ```
 
 A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree

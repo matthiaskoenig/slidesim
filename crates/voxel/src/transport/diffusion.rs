@@ -18,7 +18,7 @@
 //!
 //! The solve runs on the voxels of the grid, a voxel that is no tissue cell no unknown, every
 //! vector a value per voxel: the conjugate gradient from `u'` with its dot products the sums of
-//! [`crate::reduce`] in their brick shape ([`grid_sum`] of [`Plain`]), preconditioned by one
+//! [`crate::reduce`] in their brick shape (those of one pass together, [`grid_sums`]), preconditioned by one
 //! V-cycle of the tissue multigrid of the system ([`Multigrid::of_operator`]) where the step
 //! couples the cells, `kappa = dt max_c sum_f D_f / S_c` above [`KAPPA_VCYCLE`], else by the
 //! diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step) converge
@@ -65,7 +65,7 @@ use crate::VoxelError;
 use crate::multigrid::{Multigrid, Operator, Real};
 use crate::partition::emulate::units;
 use crate::perfusion::BLOCK;
-use crate::reduce::{Accumulator, Neumaier, Plain, grid_sum};
+use crate::reduce::{Accumulator, Neumaier, grid_sums};
 
 /// The tolerance of the diffusion's solve in double precision: `||r|| <= rtol ||b||`.
 pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
@@ -199,6 +199,8 @@ pub struct Diffusion {
     kappa: f64,
     /// The tissue cell of each voxel, [`NONE`] where it is none.
     cell: Vec<u32>,
+    /// The voxel of each tissue cell.
+    voxel_of: Vec<u32>,
     /// Whether each voxel is a tissue cell, an unknown.
     unknown: Vec<bool>,
     /// The storage of each voxel's tissue cell in um^3, 0 where it is none.
@@ -288,10 +290,10 @@ impl Diffusion {
         let dims = plan.dims;
         let n = plan.voxel_cell.len();
         let cell = plan.voxel_cell.clone();
-        let mut voxel_of = vec![0usize; plan.tissue_cells];
+        let mut voxel_of = vec![0u32; plan.tissue_cells];
         for (v, &c) in cell.iter().enumerate() {
             if c != NONE {
-                voxel_of[c as usize] = v;
+                voxel_of[c as usize] = v as u32;
             }
         }
         // The tissue faces' conductances, each at its voxel below along its axis.
@@ -303,7 +305,7 @@ impl Diffusion {
                 FaceKind::TissueZ => 2,
                 FaceKind::Edge => unreachable!("the tissue faces come first"),
             };
-            let below = voxel_of[f.up as usize].min(voxel_of[f.down as usize]);
+            let below = voxel_of[f.up as usize].min(voxel_of[f.down as usize]) as usize;
             face[d][below] = f.diffusive;
         }
         // The inflow held links of each tissue cell in the order of its row, and their sums.
@@ -312,6 +314,7 @@ impl Diffusion {
         let mut link_offsets = Vec::with_capacity(plan.tissue_cells + 1);
         let mut held = vec![0.0; n];
         for (c, &v) in voxel_of.iter().enumerate() {
+            let v = v as usize;
             link_offsets.push(links.len() as u32);
             let (_, bounds) = plan.row(c);
             for &f in bounds {
@@ -388,6 +391,7 @@ impl Diffusion {
             rtol,
             kappa,
             cell,
+            voxel_of,
             unknown,
             storage,
             links,
@@ -453,14 +457,12 @@ impl Diffusion {
                 Ok(stats)
             }
             Some(fixed) => {
-                let mut amounts = vec![0i64; self.link_offsets.len() - 1];
-                let of_values = self.each_cell_voxel(|c, v| {
-                    let storage = fixed.sv * self.tissue[v];
-                    (c, units(storage * u[c] as f32, fixed.two_e))
-                });
-                for (c, amount) in of_values {
-                    amounts[c] = amount;
-                }
+                let mut amounts: Vec<i64> = (self.voxel_of.par_iter().enumerate())
+                    .map(|(c, &v)| {
+                        let storage = fixed.sv * self.tissue[v as usize];
+                        units(storage * u[c] as f32, fixed.two_e)
+                    })
+                    .collect();
                 self.step_fixed(u, &mut amounts, inflow_at_end, totals)
             }
         }
@@ -489,12 +491,16 @@ impl Diffusion {
         Ok(stats)
     }
 
-    /// `f(c, v)` of each tissue cell `c` and its voxel `v`, collected in the order of the voxels.
-    fn each_cell_voxel<T: Send>(&self, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
-        (self.cell.par_iter().enumerate())
-            .filter(|(_, c)| **c != NONE)
-            .map(|(v, &c)| f(c as usize, v))
-            .collect()
+    /// Sets each tissue cell's `values[c]` to `f(c, v, values[c])` of the cell `c` and its voxel
+    /// `v`, on the threads of the rayon pool.
+    fn each_cell<T: Send>(&self, values: &mut [T], f: impl Fn(usize, usize, &mut T) + Sync) {
+        let tissue = self.voxel_of.len();
+        (values[..tissue].par_chunks_mut(BLOCK).enumerate()).for_each(|(k, values)| {
+            for (i, value) in values.iter_mut().enumerate() {
+                let c = k * BLOCK + i;
+                f(c, self.voxel_of[c] as usize, value);
+            }
+        });
     }
 
     /// Solves the step's system from the values `u` after the sweep in the diffusion's
@@ -560,18 +566,15 @@ impl Diffusion {
         };
         let (x, dt) = (&solver.x, self.dt);
         let w = |link: &HeldLink| inflow_at_end[link.boundary as usize];
-        let values = self.each_cell_voxel(|c, v| {
-            let mut amount = self.storage[v] * u[c];
+        self.each_cell(u, |c, v, u| {
+            let mut amount = self.storage[v] * *u;
             self.faces_of(&solver.face, v, |d, nb| amount -= dt * (d * (x[v] - x[nb])));
             for link in self.links_of(c) {
                 amount -= dt * (link.d * (x[v] - w(link)));
             }
             let value = amount / self.storage[v];
-            (c, if value < 0.0 { 0.0 } else { value })
+            *u = if value < 0.0 { 0.0 } else { value };
         });
-        for (c, value) in values {
-            u[c] = value;
-        }
         self.book(totals, |link| -(dt * (link.d * (x[link.voxel] - w(link)))));
     }
 
@@ -593,20 +596,18 @@ impl Diffusion {
         let x = &solver.x;
         let w = |link: &HeldLink| inflow_at_end[link.boundary as usize] as f32;
         let flux = |d: f32, a: f32, b: f32| units(d * (a - b), k);
-        let new = self.each_cell_voxel(|c, v| {
-            let mut amount = amounts[c];
-            self.faces_of(&solver.face, v, |d, nb| amount -= flux(d, x[v], x[nb]));
+        self.each_cell(amounts, |c, v, amount| {
+            self.faces_of(&solver.face, v, |d, nb| *amount -= flux(d, x[v], x[nb]));
             for link in self.links_of(c) {
-                amount -= flux(link.d as f32, x[v], w(link));
+                *amount -= flux(link.d as f32, x[v], w(link));
             }
-            let storage = fixed.sv * self.tissue[v];
-            let value = (amount as f32 * fixed.inv_two_e) / storage;
-            (c, amount, if value < 0.0 { 0.0 } else { value })
         });
-        for (c, amount, value) in new {
-            amounts[c] = amount;
-            u[c] = f64::from(value);
-        }
+        let amounts = &*amounts;
+        self.each_cell(u, |c, v, u| {
+            let storage = fixed.sv * self.tissue[v];
+            let value = (amounts[c] as f32 * fixed.inv_two_e) / storage;
+            *u = f64::from(if value < 0.0 { 0.0 } else { value });
+        });
         let unit = 2f64.powi(-fixed.e);
         self.book(totals, |link| {
             -(flux(link.d as f32, x[link.voxel], w(link)) as f64) * unit
@@ -663,13 +664,13 @@ impl<R: Real> Solver<R> {
     /// Jacobi.
     fn of(op: Operator, vcycle: bool, to_r: impl Fn(Multigrid<f64>) -> Multigrid<R>) -> Solver<R> {
         let n = op.unknown.len();
-        let round = |v: &[f64]| -> Vec<R> { v.par_iter().map(|&x| R::of(x)).collect() };
         let diag = op.diagonal();
         let multigrid = vcycle.then(|| Box::new(to_r(Multigrid::of_operator(&op))));
+        let Operator { face, volume, .. } = op;
         Solver {
-            face: std::array::from_fn(|d| round(&op.face[d])),
-            diag: round(&diag),
-            volume: round(&op.volume),
+            face: face.map(R::of_vec),
+            diag: R::of_vec(diag),
+            volume: R::of_vec(volume),
             multigrid,
             x: vec![R::ZERO; n],
             b: vec![R::ZERO; n],
@@ -694,32 +695,42 @@ impl<R: Real> Solver<R> {
         verify: bool,
     ) -> (bool, u32, f64) {
         self.load(grid, u, inflow_at_end);
-        let b_norm = norm(grid, &self.b);
+        self.true_residual(grid);
+        let [b2, r2] = dots(grid, [(&self.b, &self.b), (&self.r, &self.r)]);
+        let b_norm = b2.sqrt();
         let tolerance = rtol * b_norm;
         let relative = |r: f64| if b_norm > 0.0 { r / b_norm } else { r };
-        self.true_residual(grid);
-        let mut r_norm = norm(grid, &self.r);
+        let mut r_norm = r2.sqrt();
         let mut iterations = 0;
         if r_norm <= tolerance {
             return (true, iterations, relative(r_norm));
         }
-        self.precondition(grid);
+        let mut rz = self.precondition(grid);
         copy(&self.z, &mut self.p);
-        let mut rz = dot(grid, &self.r, &self.z);
         loop {
             if iterations == DIFFUSION_MAX_ITERATIONS {
                 return (false, iterations, relative(r_norm));
             }
             iterations += 1;
             matvec(grid, &self.face, &self.diag, &self.p, &mut self.q);
-            let pq = dot(grid, &self.p, &self.q);
+            let [pq] = dots(grid, [(&self.p, &self.q)]);
             if !(pq > 0.0 && rz.is_finite()) {
                 return (false, iterations, relative(r_norm));
             }
             let alpha = rz / pq;
             axpy(R::of(alpha), &self.p, &mut self.x);
             axpy(R::of(-alpha), &self.q, &mut self.r);
-            r_norm = norm(grid, &self.r);
+            let rz_next;
+            (r_norm, rz_next) = match self.multigrid {
+                // Jacobi: the residual's norm and its product with the preconditioned residual in
+                // one pass, the preconditioned residual made first.
+                None => {
+                    self.jacobi(grid);
+                    let [r2, rz] = dots(grid, [(&self.r, &self.r), (&self.r, &self.z)]);
+                    (r2.sqrt(), Some(rz))
+                }
+                Some(_) => (dots(grid, [(&self.r, &self.r)])[0].sqrt(), None),
+            };
             if r_norm <= tolerance {
                 if !verify {
                     return (true, iterations, relative(r_norm));
@@ -727,17 +738,18 @@ impl<R: Real> Solver<R> {
                 // The recurrence's residual drifts from the true one: the true one decides, and
                 // where it is not within the tolerance the conjugate gradient restarts from it.
                 self.true_residual(grid);
-                r_norm = norm(grid, &self.r);
+                r_norm = dots(grid, [(&self.r, &self.r)])[0].sqrt();
                 if r_norm <= tolerance {
                     return (true, iterations, relative(r_norm));
                 }
-                self.precondition(grid);
+                rz = self.precondition(grid);
                 copy(&self.z, &mut self.p);
-                rz = dot(grid, &self.r, &self.z);
                 continue;
             }
-            self.precondition(grid);
-            let rz_next = dot(grid, &self.r, &self.z);
+            let rz_next = match rz_next {
+                Some(rz) => rz,
+                None => self.precondition(grid),
+            };
             let beta = R::of(rz_next / rz);
             rz = rz_next;
             // p = z + beta p.
@@ -794,45 +806,44 @@ impl<R: Real> Solver<R> {
             });
     }
 
-    /// The preconditioned residual `z = M r`: the residual over the diagonal (0 where the voxel
-    /// is no unknown), or one V-cycle on it from zero.
-    fn precondition(&mut self, grid: &Grid) {
+    /// The preconditioned residual `z = M r`: the residual over the diagonal, or one V-cycle on
+    /// it from zero. Returns `r . z`.
+    fn precondition(&mut self, grid: &Grid) -> f64 {
         match &mut self.multigrid {
-            None => {
-                let unknown = grid.unknown;
-                (self.z.par_chunks_mut(BLOCK).enumerate())
-                    .zip(self.r.par_chunks(BLOCK).zip(self.diag.par_chunks(BLOCK)))
-                    .for_each(|((k, z), (r, diag))| {
-                        for (i, ((z, &r), &diag)) in z.iter_mut().zip(r).zip(diag).enumerate() {
-                            *z = if unknown[k * BLOCK + i] {
-                                r / diag
-                            } else {
-                                R::ZERO
-                            };
-                        }
-                    });
-            }
+            None => self.jacobi(grid),
             Some(multigrid) => {
                 self.z.par_iter_mut().for_each(|z| *z = R::ZERO);
                 multigrid.vcycle(&self.r, &mut self.z);
             }
         }
+        dots(grid, [(&self.r, &self.z)])[0]
+    }
+
+    /// The residual over the diagonal, `z = r / diag`, 0 where the voxel is no unknown.
+    fn jacobi(&mut self, grid: &Grid) {
+        let unknown = grid.unknown;
+        (self.z.par_chunks_mut(BLOCK).enumerate())
+            .zip(self.r.par_chunks(BLOCK).zip(self.diag.par_chunks(BLOCK)))
+            .for_each(|((k, z), (r, diag))| {
+                for (i, ((z, &r), &diag)) in z.iter_mut().zip(r).zip(diag).enumerate() {
+                    *z = if unknown[k * BLOCK + i] {
+                        r / diag
+                    } else {
+                        R::ZERO
+                    };
+                }
+            });
     }
 }
 
-/// The dot product of `a` and `b` over the unknowns of `grid`: each product in double (exact of
-/// two floats), summed in the shape of [`crate::reduce`].
-fn dot<R: Real>(grid: &Grid, a: &[R], b: &[R]) -> f64 {
-    grid_sum::<Plain>(grid.dims, |v| {
+/// The dot products of the pairs `pairs` over the unknowns of `grid` in one pass: each product
+/// in double (exact of two floats), each summed in the shape of [`crate::reduce`], the bits of
+/// its own [`crate::reduce::grid_sum`] of [`crate::reduce::Plain`].
+fn dots<R: Real, const N: usize>(grid: &Grid, pairs: [(&[R], &[R]); N]) -> [f64; N] {
+    grid_sums::<N>(grid.dims, |v| {
         let v = v as usize;
-        grid.unknown[v].then(|| a[v].wide() * b[v].wide())
+        grid.unknown[v].then(|| pairs.map(|(a, b)| a[v].wide() * b[v].wide()))
     })
-    .value()
-}
-
-/// The 2-norm of `a` over the unknowns of `grid`.
-fn norm<R: Real>(grid: &Grid, a: &[R]) -> f64 {
-    dot(grid, a, a).sqrt()
 }
 
 /// The sum of the conductances of the voxel `v`'s faces and held links of `op`.
@@ -911,9 +922,9 @@ pub struct DiffusionTally {
     pub mean_iterations: f64,
 }
 
-/// The diffusion of the steps of a transport on the CPU: at the plan's step and at the last
-/// other step a rest of the steps took (a step shortened to an output or a curve time, or one
-/// of two halves), built when it first comes; the amounts its held links moved since time 0 per
+/// The diffusion of the steps of a transport on the CPU: at the plan's step and at the other
+/// step of a rest of the steps (a step shortened to an output or a curve time, or one of two
+/// halves), built when it comes and dropped at the next whole step; the amounts its held links moved since time 0 per
 /// boundary, compensated sums over the steps; and its iterations.
 #[derive(Debug)]
 pub(crate) struct DiffusionSteps {
@@ -966,6 +977,8 @@ impl DiffusionSteps {
     /// Errors: those of [`Diffusion::new`].
     fn at(&mut self, plan: &TransportPlan, h: f64) -> Result<&mut Diffusion, VoxelError> {
         if h.to_bits() == self.at_dt.dt.to_bits() {
+            // A rest's diffusion is dropped with the rest: it holds as many bytes as the step's.
+            self.rest = None;
             return Ok(&mut self.at_dt);
         }
         if self

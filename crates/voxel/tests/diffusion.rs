@@ -449,3 +449,89 @@ fn measure_the_preconditioners_cost_by_kappa() {
         }
     }
 }
+
+/// The process's resident and peak resident memory in bytes (`VmRSS`, `VmHWM`).
+fn resident() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let field = |name: &str| -> u64 {
+        let line = status.lines().find(|l| l.starts_with(name)).unwrap();
+        line.split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            * 1024
+    };
+    (field("VmRSS:"), field("VmHWM:"))
+}
+
+/// What a field's diffusion with `preconditioner` holds and peaks at in bytes per voxel of the
+/// grid, on set 10 trees at 400 um: the growth of the resident memory from before its build to
+/// after its first step (every vector written, the step's values among them), and of the peak
+/// from a reset just before the build; in double. Alone in its process, which a test run gives.
+fn bytes_of_a_diffusion(preconditioner: Preconditioner) {
+    let case = *(Case::ALL.iter())
+        .find(|c| c.mode == "trees" && c.voxel_um == 400.0 && c.bolus)
+        .unwrap();
+    let (problem, flow, field) = common::transport::set_10_flow_at("trees", 400.0);
+    let plan = plan_at(&problem, &flow, &field, &case.options(), DEFAULT_DT);
+    let voxels = problem.grid.len() as f64;
+    let u = vec![0.5; plan.cells()];
+    let end: Vec<f64> = plan.boundaries().iter().map(|b| b.inflow.at(1.0)).collect();
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let (rss, _) = resident();
+    let mut diffusion = on_one_thread(|| {
+        Diffusion::with_preconditioner(&plan, DEFAULT_DT, Precision::Double, preconditioner)
+    })
+    .unwrap()
+    .unwrap();
+    let mut next = u.clone();
+    let mut totals = BoundaryTotals {
+        inflow: vec![0.0; end.len()],
+        outflow: vec![0.0; end.len()],
+        continuity: 0.0,
+    };
+    on_one_thread(|| diffusion.step(&mut next, &end, &mut totals)).unwrap();
+    let (after, peak) = resident();
+    eprintln!(
+        "{preconditioner:?}: {:.1} bytes per voxel held, {:.1} at the peak ({voxels:e} voxels)",
+        (after as f64 - rss as f64) / voxels,
+        (peak as f64 - rss as f64) / voxels
+    );
+}
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone"]
+fn measure_the_bytes_of_a_diffusion_by_jacobi_per_voxel() {
+    bytes_of_a_diffusion(Preconditioner::Jacobi);
+}
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone"]
+fn measure_the_bytes_of_a_diffusion_by_the_vcycle_per_voxel() {
+    bytes_of_a_diffusion(Preconditioner::VCycle);
+}
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone, on a release build"]
+fn measure_the_step_with_and_without_the_diffusion() {
+    // The wall time of a transport's step on 8 CPU threads, set 10 at 400 um in both modes over
+    // 10 s of the bolus at the shipped step: the field of 300 um^2/s against the same field
+    // without diffusion, the sweep's alone.
+    for mode in ["beads", "trees"] {
+        let case = *(Case::ALL.iter())
+            .find(|c| c.mode == mode && c.voxel_um == 400.0 && c.bolus)
+            .unwrap();
+        let (problem, flow, field) = common::transport::set_10_flow_at(mode, 400.0);
+        for d in [300.0, 0.0] {
+            let mut field = field.clone();
+            field.diffusion = Coefficient::Constant(d);
+            let plan = plan_at(&problem, &flow, &field, &case.options(), DEFAULT_DT);
+            let mut transport = Transport::new(plan, 8).unwrap();
+            let start = std::time::Instant::now();
+            transport.advance(10.0).unwrap();
+            let ms = start.elapsed().as_secs_f64() * 1e3 / transport.steps() as f64;
+            eprintln!("set 10 {mode} at 400 um, diffusion {d}: {ms:.1} ms per step");
+        }
+    }
+}
