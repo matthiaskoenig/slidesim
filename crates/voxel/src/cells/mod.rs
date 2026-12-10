@@ -11,7 +11,7 @@
 //! [`coupling::couple`] in every tissue voxel: on the CPU in blocks of cells on a pool of
 //! threads, in double ([`CpuCells`]); on a CUDA device one thread per cell, in the precision of
 //! the transport ([`DeviceCells`]), in double within 1e-10 of the CPU, for one link of the blood
-//! and at most one of the bile in its law ([`gpu::device_links`]).
+//! and at most one of the bile in its law (`cells::gpu::device_links`).
 //!
 //! The model's compartments are the voxel's phases in units of the voxel's volume `h^3`: the
 //! blood `phi t`, the hepatocytes `(1 - phi - beta) t` and the bile `beta t` of the tissue
@@ -85,7 +85,7 @@ pub struct CellAmounts {
     /// change of the field's amount in each voxel over the cells' step, `S u' - S u`, each split
     /// step's per fixed brick of the grid. The field's balance counts it: no law of the model
     /// keeps what the cells take of it. Empty on a CUDA device, whose cells couple no link in no
-    /// law ([`gpu::device_links`]).
+    /// law (`cells::gpu::device_links`).
     pub exchanged: Vec<f64>,
 }
 
@@ -132,7 +132,7 @@ impl Cells {
     /// [`CellModel::initial`] in its voxel (a species' concentration times its compartment's
     /// size, [`size`]), its step 0. In single precision on a CUDA device each linked field which
     /// does not close its law first takes the scale of its fixed-point amounts for what the
-    /// cells feed it ([`scale_fed_fields`]).
+    /// cells feed it (`scale_fed_fields`).
     ///
     /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two
     /// of one field, none of a linked field, fields of the blood phase of different porosities,
@@ -143,7 +143,7 @@ impl Cells {
     /// the CPU, single precision on the CPU (which runs the transport and the cells in double)
     /// and on a CUDA device another precision than the flows'; [`VoxelError::Cells`] where the
     /// host build of the model fails, and on a device for links its kernel does not couple yet
-    /// ([`gpu::device_links`]) or a constant of the model which is not finite;
+    /// (`cells::gpu::device_links`) or a constant of the model which is not finite;
     /// [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`] where the
     /// cells do not fit the device's free memory ([`crate::cuda::memory::cells_bytes`]), checked
     /// before they allocate; [`VoxelError::Cuda`] where NVRTC or the driver fail.
