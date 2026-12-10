@@ -251,22 +251,33 @@ export function useVoxelShell(
         return
       }
       const t = shared.t.value
-      const p = e.playback(
-        viewsAt(t),
-        next.map((n) => viewsAt(n, 0)),
-        speed,
-        coarser,
-        next.length,
-      )
+      const nextViews = next.map((n) => viewsAt(n, 0))
+      /** The plan with the time shown drawn `shown` levels coarser than at rest. */
+      const planWith = (shown: number) =>
+        e.playback(viewsAt(t, shown), nextViews, speed, coarser, next.length)
+      let p = planWith(levelAt(t))
+      // the time shown stays as drawn at rest until the first step, unless it leaves the next
+      // times no room (four slices of a time written at the finest level fill an atlas of 256
+      // MiB): then it gives way at once, to the least level at which the next times fit beside
+      // it, and the plan is made with it there, so that the first step waits for the next time
+      // whole and the plan fits from Play on (the coarsest where none does)
+      if (starting && !p.fits) {
+        const deepest = Math.max(
+          0,
+          ...options
+            .panels()
+            .map((m) => (imageOf(source.meta, source.imageOf(m.key))?.levels.length ?? 1) - 1),
+        )
+        for (let d = shownCoarser.value + 1; d <= deepest; d++) {
+          p = planWith(d)
+          shownCoarser.value = d
+          if (p.fits) break
+        }
+      }
+      starting = false
       coarser = p.coarser
       fits = p.fits
       ahead = next.slice(0, p.ahead)
-      // the time shown stays as drawn at rest until the first step, unless it leaves the next
-      // times no room (four slices of a time written at the finest level fill an atlas of 256
-      // MiB): then it is drawn at the plan's level from the start, its finer bricks giving way,
-      // so that the first step waits for the next time whole instead of showing it in part
-      if (starting && !p.fits) shownCoarser.value = Math.max(shownCoarser.value, p.coarser)
-      starting = false
       // a time queued keeps its level unless the plan's is coarser (its bricks are a part of those)
       const kept = new Set(ahead)
       for (const n of [...queued.keys()]) if (!kept.has(n)) queued.delete(n)

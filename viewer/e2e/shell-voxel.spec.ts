@@ -78,6 +78,15 @@ test.beforeAll(async () => {
     ...fixture(small),
     times: Array.from({ length: 12 }, (_, t) => 10 * t),
   })
+  // three levels of 256 x 192 x 8 voxels: a z slice wants 12 bricks an image at level 0, 4 at
+  // level 1 and 1 at level 2 (playback's levels to choose from)
+  const deep = fixture([256, 192, 8])
+  await fixtureVoxel(join(dir, 'deep.zarr'), {
+    ...deep,
+    times: Array.from({ length: 6 }, (_, t) => 10 * t),
+    fields: deep.fields.map((f) => ({ ...f, levels: 3 })),
+    properties: (deep.properties ?? []).map((f) => ({ ...f, levels: 3 })),
+  })
   // a dose: nothing at the first time, the most at the third, less after it
   const dose = fixture(small)
   const peak = [0, 2, 5, 1]
@@ -649,12 +658,14 @@ test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
   expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBeGreaterThan(0)
 })
 
-test('a_time_shown_that_fills_the_atlas_gives_way_to_playback', async ({ page }) => {
-  // four z slices of long.zarr at its finest level want 20 bricks, more than an atlas of 20 MiB
-  // keeps (the time shown in part, the next time cut): on play the time shown is drawn at
-  // playback's level, so the next time loads whole and the first steps wait for it
+/**
+ * Opens `deep.zarr` at its first time, four z slices in an atlas of 40 MiB (36 bricks with room to
+ * turn over): at rest the time shown wants 48 bricks (held in part); playing, the time shown a
+ * level coarser (16) leaves the next time room for its 16 at that level too.
+ */
+async function openDeep(page: Page): Promise<void> {
   await page.goto(
-    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=20` +
+    `/?result=${encodeURIComponent(`${server.url}deep.zarr`)}&budget=40` +
       '&time=0&vars=ged,cells.ged,ged_bile,mri',
   )
   await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
@@ -664,27 +675,63 @@ test('a_time_shown_that_fills_the_atlas_gives_way_to_playback', async ({ page })
       timeout: 30_000,
     })
     .toBe(0)
-  await play(page).click()
-  // each time stepped to: its bricks there at playback's level in the frame it is seen in
-  const early = await page.evaluate(async () => {
+}
+
+/**
+ * The next `n` steps playback takes, each checked in the frame it is seen in: the times stepped to
+ * whose bricks had not all arrived at playback's level, and those of which a panel's bricks were
+ * left out of the atlas (drawn in part), and the notes of the budget said meanwhile.
+ */
+async function nextSteps(
+  page: Page,
+  n: number,
+): Promise<{ early: number[]; cut: number[]; budget: string[] }> {
+  return page.evaluate(async (n) => {
     const v = window.voxelEngine
     if (!v) throw new Error('no engine')
     const seen: number[] = []
-    const out: number[] = []
+    const early: number[] = []
+    const cut: number[] = []
+    const budget = new Set<string>()
     let last = v.time()
     const end = performance.now() + 20_000
-    while (seen.length < 3 && performance.now() < end) {
+    while (seen.length < n && performance.now() < end) {
       await new Promise((done) => requestAnimationFrame(done))
+      const note = v.playback().note
+      if (note.includes('GPU budget')) budget.add(note)
       const t = v.time()
       if (t === last) continue
       last = t
       seen.push(t)
-      if (!v.readyAt(t)) out.push(t)
+      if (!v.readyAt(t)) early.push(t)
+      if ([0, 1, 2, 3].some((i) => v.cutOf(i) > 0)) cut.push(t)
     }
-    if (seen.length < 3) throw new Error(`${String(seen.length)} steps in 20 s`)
-    return out
-  })
-  expect(early).toEqual([])
+    if (seen.length < n) throw new Error(`${String(seen.length)} steps in 20 s`)
+    return { early, cut, budget: [...budget] }
+  }, n)
+}
+
+test('a_time_shown_that_fills_the_atlas_gives_way_to_playback', async ({ page }) => {
+  // on play the time shown gives way to the least level at which the next time fits beside it
+  // (level 1 of 0 to 2, not the coarsest), so the next time loads whole, the first steps wait for
+  // it, and the plan holds from Play on (no note of the budget)
+  await openDeep(page)
+  await play(page).click()
+  expect(await page.evaluate(() => window.voxelEngine?.playback().coarser)).toBe(1)
+  expect(await nextSteps(page, 3)).toEqual({ early: [], cut: [], budget: [] })
+})
+
+test('every_step_shows_its_time_whole_after_a_new_speed_and_a_time_picked', async ({ page }) => {
+  // a step only to a time whose bricks have arrived at playback's level, none left out: after a
+  // new speed (a new plan) and a time the user picks while playing (shown at the plan's level)
+  await openDeep(page)
+  await play(page).click()
+  const whole = { early: [], cut: [], budget: [] }
+  expect(await nextSteps(page, 2)).toEqual(whole)
+  await speed(page).selectOption('5')
+  expect(await nextSteps(page, 3)).toEqual(whole)
+  await page.evaluate(() => window.voxelEngine?.setTime(1))
+  expect(await nextSteps(page, 3)).toEqual(whole)
 })
 
 test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
