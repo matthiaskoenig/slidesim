@@ -1071,13 +1071,19 @@ field `<id>`, in this order (amounts in mM um^3):
 | `<id>.amount.lumen` | the amount in the lumen of the trees of the field's phase, A, P and V or B (0 with beads) |
 | `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the field's phase, the amount that entered and left through it since time 0: of the blood the tags of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), of the bile `B_root`, whose inflow is 0 and whose outflow is the excreted amount; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
-| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the field's phase, the lumen and, for a field whose link closes a law of the cell model, the cells (`<id>.amount.cells`, at time 0 too) and every other linked field of the law (its amounts, inflow, outflow and continuity times the ratio of their coefficients in the law), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s, 1.4e-16 with the SPT model's two fields over 600 s), growing with the voxels and the steps; none for a linked field whose link does not close its law (its closing field's counts it) or which is in no law |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the field's phase, the lumen and, for a field whose link closes a law of the cell model, the cells (`<id>.amount.cells`, at time 0 too) and every other linked field of the law (its amounts, inflow, outflow and continuity times the ratio of their coefficients in the law), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s, 1.4e-16 with the SPT model's two fields over 600 s), growing with the voxels and the steps; less, for a field whose linked species is in no law, the amount the cells gave it (`<id>.exchanged.cells`); none for a linked field whose link does not close its law (its closing field's counts it) |
 
 With cells, after the totals of each field `<id>` whose link closes a law of the model:
 
 | Name | Meaning |
 | --- | --- |
 | `<id>.amount.cells` | the field's amount in the cells: over the tissue voxels, the states of the law its link closes but the linked species, each weighted by its coefficient over the closing species' |
+
+after the totals of each field `<id>` whose linked species is in no law of the model:
+
+| Name | Meaning |
+| --- | --- |
+| `<id>.exchanged.cells` | the amount the cells gave the field since time 0, below 0 where they took: each split step the change of the field's amount in each voxel over the cells' step, summed per fixed brick of the grid; the field's `<id>.residual` counts it |
 
 and after the totals of the field of the first closing link (else of the first link):
 

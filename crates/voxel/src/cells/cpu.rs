@@ -40,6 +40,15 @@ pub struct CpuCells {
     voxels: Vec<u64>,
     /// Per cell its step and then its stored states, a cell after the other.
     cells: Vec<f64>,
+    /// The links in no law ([`super::CellLink::law`]), by their places among the model's links:
+    /// the fields whose exchange with the cells the cells book.
+    unlawed: Vec<usize>,
+    /// Per link of `unlawed` the amount each cell gave its field in the last split step, `A' -
+    /// A` in mM um^3.
+    exchange: Vec<Vec<f64>>,
+    /// Per link of `unlawed` the amount the cells gave its field since time 0, the sum of each
+    /// split step's fixed-brick sum ([`grid_sum`]).
+    exchanged: Vec<Neumaier>,
     /// The counts of the steps so far.
     stats: CellStats,
 }
@@ -114,7 +123,14 @@ impl CpuCells {
                 };
             }
         }
+        let unlawed: Vec<usize> = (model.links.iter().enumerate())
+            .filter(|(_, l)| l.law.is_none())
+            .map(|(l, _)| l)
+            .collect();
         Ok(CpuCells {
+            exchange: vec![vec![0.0; voxels.len()]; unlawed.len()],
+            exchanged: vec![Neumaier::default(); unlawed.len()],
+            unlawed,
             model,
             integrator,
             plans,
@@ -138,7 +154,9 @@ impl CpuCells {
 
     /// The step of every cell from `t0` s to `t1` s with the concentrations `fields` of the
     /// tissue cells of the linked fields, one per link in their order ([`couple`]), the cells in
-    /// blocks on the pool, each block with its working arrays.
+    /// blocks on the pool, each block with its working arrays; for each link in no law the
+    /// amount each cell gave its field, `S u' - S u`, summed per fixed brick of the grid into
+    /// what the cells gave it since time 0 ([`CellAmounts::exchanged`]).
     ///
     /// Errors: [`VoxelError::CellStep`] naming the lowest failing voxel;
     /// [`VoxelError::Solver`] for a status the integrator does not define. After an error the
@@ -170,6 +188,18 @@ impl CpuCells {
         let (blood_plan, bile_plan) = (of_phase(Phase::Blood), of_phase(Phase::Bile));
         let volume = plan.grid.voxel_volume_um3();
         let cells = &mut self.cells;
+        let unlawed = &self.unlawed;
+        // Per block of cells the block of each link's exchange in no law.
+        let mut exchange_chunks: Vec<_> = (self.exchange.iter_mut())
+            .map(|e| e.chunks_mut(BLOCK))
+            .collect();
+        let exchange_blocks: Vec<Vec<&mut [f64]>> = (0..voxels.len().div_ceil(BLOCK))
+            .map(|_| {
+                (exchange_chunks.iter_mut())
+                    .map(|c| c.next().expect("a block of each exchange"))
+                    .collect()
+            })
+            .collect();
         // Per block of cells the block of each field.
         let mut chunks: Vec<_> = fields.into_iter().map(|u| u.chunks_mut(BLOCK)).collect();
         let field_blocks: Vec<Vec<&mut [f64]>> = (0..voxels.len().div_ceil(BLOCK))
@@ -182,8 +212,9 @@ impl CpuCells {
         let blocks: Vec<Block> = self.pool.install(|| {
             (cells.par_chunks_mut(BLOCK * width))
                 .zip(field_blocks)
+                .zip(exchange_blocks)
                 .enumerate()
-                .map(|(b, (cells, mut fields))| {
+                .map(|(b, ((cells, mut fields), mut exchange))| {
                     let mut block = Block::default();
                     let mut scratch = CellScratch::new(model);
                     // The fields in double: no rounding for the registers to keep.
@@ -200,6 +231,14 @@ impl CpuCells {
                             ],
                         };
                         let (h, stored) = cell.split_first_mut().expect("a cell's step");
+                        // The amount of each field in no law before the step.
+                        let held = |fields: &[&mut [f64]], k: usize| {
+                            let l = unlawed[k];
+                            plans[l].storage[c] * fields[l][i]
+                        };
+                        for (k, e) in exchange.iter_mut().enumerate() {
+                            e[i] = held(&fields, k);
+                        }
                         let links = (fields.iter_mut())
                             .zip(registers.iter_mut())
                             .map(|(u, register)| LinkState {
@@ -216,6 +255,9 @@ impl CpuCells {
                             break;
                         }
                         block.projection = block.projection.max(coupled.projection);
+                        for (k, e) in exchange.iter_mut().enumerate() {
+                            e[i] = held(&fields, k) - e[i];
+                        }
                     }
                     block
                 })
@@ -224,6 +266,22 @@ impl CpuCells {
         if let Some((c, status)) = blocks.iter().filter_map(|b| b.failure).min() {
             let voxel = plan.grid.ijk(voxels[c] as usize);
             return Err(failure(model, voxel, t0, t1, status));
+        }
+        // What the cells gave each field in no law, per fixed brick of the grid.
+        let plan = &self.plans[0];
+        let (dims, exchange) = (plan.dims, &self.exchange);
+        let sums: Vec<Neumaier> = self.pool.install(|| {
+            (exchange.iter())
+                .map(|e| {
+                    grid_sum::<Neumaier>(dims, |v| {
+                        let c = plan.voxel_cell[v as usize];
+                        (c != NONE).then(|| e[c as usize])
+                    })
+                })
+                .collect()
+        });
+        for (total, sum) in self.exchanged.iter_mut().zip(sums) {
+            total.merge(sum);
         }
         let stats = &mut self.stats;
         stats.split_steps += 1;
@@ -267,7 +325,12 @@ impl CpuCells {
                     volume * sum.value()
                 })
                 .collect();
-            CellAmounts { states, coupled }
+            let exchanged = self.exchanged.iter().map(|e| e.value()).collect();
+            CellAmounts {
+                states,
+                coupled,
+                exchanged,
+            }
         })
     }
 

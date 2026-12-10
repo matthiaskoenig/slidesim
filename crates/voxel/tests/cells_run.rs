@@ -664,21 +664,20 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
     assert!(worst <= 1e-12, "{worst:e}");
 }
 
-#[test]
-fn an_spt_run_with_two_fields_balances_to_rounding() {
-    // Set 10 beads at 1000 um with the SPT model of the lobule studies, S_ext linked to the field
-    // S and P_ext to P (`pattern` 7, `protein_ext` 1), S at 5 mM and P at 0 at A_terminal and
-    // P_terminal, 600 s at a step of 0.25 s and split steps of 5 s, on the CPU: S closes the law
-    // S_ext + S + P + P_ext, so its balance counts the cells and P, to rounding at every curve
-    // time; P reports S's balance and has no amount in the cells of its own; the cells make P,
-    // which the blood carries.
-    let dir = dir("spt");
+/// Set 10 beads at 1000 um with the SPT model of the lobule studies, S_ext linked to the field S
+/// and P_ext to P (`pattern` 7, `protein_ext` 1), S at 5 mM and P at 0 at A_terminal and
+/// P_terminal, to `end` s at the step `dt` s and split steps of `split` s, curves every `curve`
+/// s, on the CPU, in the directory of the test `name`: S closes the law S_ext + S + P + P_ext,
+/// so its balance counts the cells and P, to rounding at every curve time; P reports S's balance
+/// and has no amount in the cells of its own; the cells make P, which the blood carries.
+fn an_spt_run_balances(name: &str, end: f64, dt: f64, split: f64, curve: f64) {
+    let dir = dir(name);
     let (spec, study_dir) = spt_cells();
     let model = study_dir.join(&spec.model).canonicalize().unwrap();
     let study = shipped_study(&dir, "beads", VOXEL_UM, |study| {
         let mut cells = serde_json::to_value(&spec).unwrap();
         cells["model"] = Value::from(model.display().to_string());
-        cells["split_step"] = Value::from(5.0);
+        cells["split_step"] = Value::from(split);
         study["cells"] = cells;
         // The shipped field, its blood entering at A_terminal and P_terminal at `inflow` mM.
         let field = |id: &str, inflow: f64| {
@@ -690,10 +689,10 @@ fn an_spt_run_with_two_fields_balances_to_rounding() {
             field
         };
         study["fields"] = json!([field("S", 5.0), field("P", 0.0)]);
-        study["time"]["dt"] = Value::from(0.25);
-        study["time"]["end"] = Value::from(600.0);
-        study["time"]["outputs"] = json!([0.0, 600.0]);
-        study["voxel"] = json!({"precision": "double", "curve_dt": 30.0});
+        study["time"]["dt"] = Value::from(dt);
+        study["time"]["end"] = Value::from(end);
+        study["time"]["outputs"] = json!([0.0, end]);
+        study["voxel"] = json!({"precision": "double", "curve_dt": curve});
     });
     let out = dir.join("run");
     let summary = run(
@@ -719,7 +718,7 @@ fn an_spt_run_with_two_fields_balances_to_rounding() {
     assert_eq!(summary.transport[1].residual, worst, "P's is S's");
     let p_blood = total(&out, "P.amount.blood");
     eprintln!(
-        "P in the blood at 600 s {:.6e} mM um^3",
+        "P in the blood at {end} s {:.6e} mM um^3",
         p_blood.last().unwrap()
     );
     assert!(*p_blood.last().unwrap() > 0.0, "the cells made no P");
@@ -728,5 +727,103 @@ fn an_spt_run_with_two_fields_balances_to_rounding() {
         .map(|l| (l.field.as_str(), l.species.as_str(), l.closes))
         .collect();
     assert_eq!(links, [("S", "S_ext", true), ("P", "P_ext", false)]);
+    assert!(worst > 0.0 && worst <= 1e-12, "{worst:e}");
+}
+
+#[test]
+fn an_spt_run_with_two_fields_balances_to_rounding() {
+    // 600 s at a step of 0.25 s and split steps of 5 s.
+    an_spt_run_balances("spt", 600.0, 0.25, 5.0, 30.0);
+}
+
+#[test]
+fn a_short_spt_run_with_two_fields_balances_to_rounding() {
+    // The fast tier's twin: 120 s at a step of 1 s and split steps of 4 s.
+    an_spt_run_balances("spt_short", 120.0, 1.0, 4.0, 20.0);
+}
+
+/// The SBML of a cell model whose linked species `S` (in `Vb`) decays at `k Vb [S]`, `k` 0.5 per
+/// min, the hepatocytes `Vc` empty: `S` is in no conservation law.
+fn decaying() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="decay"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies><species id="S" compartment="Vb" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/></listOfSpecies><listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters><listOfReactions><reaction id="decay" reversible="false"><listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>Vb</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#
+    )
+}
+
+#[test]
+fn a_field_linked_in_no_law_balances_with_the_cells_exchange() {
+    // Set 10 beads at 1000 um, its field ged linked to a species S which decays in the blood: S
+    // is in no law, so ged takes what the model leaves in S and the cells take the rest. Its
+    // balance counts the amount the cells gave it (`ged.exchanged.cells`, below 0: they took),
+    // and closes to rounding at every curve time; without that term it would not close by far.
+    let dir = dir("no_law");
+    std::fs::write(dir.join("decay.xml"), decaying()).unwrap();
+    let model = dir.join("decay.xml");
+    let study = shipped_study(&dir, "beads", VOXEL_UM, |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = json!([{"species": "S", "field": "ged"}]);
+        cells["volumes"] = json!({"blood": "Vb", "cells": "Vc"});
+        cells["parameters"] = json!([]);
+        cells["outputs"] = json!([]);
+        cells["split_step"] = Value::from(5.0);
+        study["cells"] = cells;
+        study["time"]["dt"] = Value::from(0.25);
+        study["time"]["end"] = Value::from(60.0);
+        study["time"]["outputs"] = json!([0.0, 60.0]);
+        study["voxel"] = json!({"precision": "double", "curve_dt": 5.0});
+    });
+    let out = dir.join("run");
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
+    let store = out.join(RESULT_STORE).join("totals");
+    assert!(!store.join("ged.amount.cells").exists(), "S closes no law");
+    let residual = total(&out, "ged.residual");
+    let worst = residual.iter().fold(0.0f64, |m, r| m.max(r.abs()));
+    let gave = total(&out, "ged.exchanged.cells");
+    // The balance without the cells' exchange, from the totals.
+    let tags = ["A_terminal", "P_terminal", "V_terminal"];
+    let sum = |what: &str| -> Vec<f64> {
+        let mut values = vec![0.0; gave.len()];
+        for tag in tags {
+            for (v, x) in values
+                .iter_mut()
+                .zip(total(&out, &format!("ged.{what}.{tag}")))
+            {
+                *v += x;
+            }
+        }
+        values
+    };
+    let (inflow, outflow) = (sum("inflow"), sum("outflow"));
+    let (blood, lumen) = (
+        total(&out, "ged.amount.blood"),
+        total(&out, "ged.amount.lumen"),
+    );
+    let continuity = total(&out, "ged.continuity");
+    let last = gave.len() - 1;
+    let start = blood[0] + lumen[0];
+    let without = (blood[last] + lumen[last] - start - inflow[last] + outflow[last]
+        - continuity[last])
+        / (start + inflow[last]);
+    eprintln!(
+        "the worst residual {worst:.3e}; the cells gave {:.6e} of an inflow of {:.6e} mM um^3; \
+         the balance without them {without:.3e}",
+        gave[last], inflow[last]
+    );
+    assert_eq!(gave[0], 0.0);
+    assert!(
+        gave[last] < -1e-3 * inflow[last],
+        "the cells took nothing: {gave:?}"
+    );
+    assert!(without.abs() > 1e-3, "{without:e}");
+    assert_eq!(residual.len(), gave.len());
     assert!(worst <= 1e-12, "{worst:e}");
+    assert_eq!(summary.transport[0].residual, worst);
+    assert!(worst > 0.0, "a residual computed, not one of nothing");
 }

@@ -825,7 +825,7 @@
           "description": "The phase of the tissue the field lives in, the field's `phase`."
         },
         "residual": {
-          "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`. With the cells linked to a field of the blood phase and one of the\nbile phase, the balance of the two fields and the cells, which the blood's field's\n`<field>.residual` holds; the bile's field reports it too, having none of its own.",
+          "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`. For a field whose link closes a conservation law of the cell model,\nthe balance of the law: the field's amounts and the cells' and every other linked field of\nthe law (in the closing field's units), which reports it too, having none of its own (the\nbile's field of the gadoxetate variant reports the blood's, `P` of the SPT model `S`'s).\nFor a field whose linked species is in no law, the field's own balance less the amount\nthe cells gave it, `<field>.exchanged.cells`.",
           "format": "double",
           "type": "number"
         },

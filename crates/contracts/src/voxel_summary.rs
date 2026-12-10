@@ -280,9 +280,12 @@ pub struct VoxelTransportSummary {
     pub courant: f64,
     /// The largest balance residual over the curve times, in magnitude: `|amount(t) -
     /// amount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'
-    /// `<field>.residual`. With the cells linked to a field of the blood phase and one of the
-    /// bile phase, the balance of the two fields and the cells, which the blood's field's
-    /// `<field>.residual` holds; the bile's field reports it too, having none of its own.
+    /// `<field>.residual`. For a field whose link closes a conservation law of the cell model,
+    /// the balance of the law: the field's amounts and the cells' and every other linked field of
+    /// the law (in the closing field's units), which reports it too, having none of its own (the
+    /// bile's field of the gadoxetate variant reports the blood's, `P` of the SPT model `S`'s).
+    /// For a field whose linked species is in no law, the field's own balance less the amount
+    /// the cells gave it, `<field>.exchanged.cells`.
     pub residual: f64,
     /// The wall time of the transport of the field.
     pub timings: VoxelTransportTimings,

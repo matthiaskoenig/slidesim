@@ -275,14 +275,15 @@ pub(super) fn steps(
             let (of_cells, balance) = match (&cells, link) {
                 (Some(c), Some(l)) => {
                     let of_cells = CellCurves::new(&c.model, l, c.home() == l);
-                    let balance = match c.model.closes(l) {
-                        true => Balance::Law(
+                    let balance = match (c.model.closes(l), c.model.links[l].law) {
+                        (_, None) => Balance::Own,
+                        (true, _) => Balance::Law(
                             (0..c.fields.len())
                                 .filter(|&k| k != l && c.closing_of(k) == Some(l))
                                 .map(|k| ids[c.fields[k]].clone())
                                 .collect(),
                         ),
-                        false => Balance::Linked,
+                        (false, _) => Balance::Linked,
                     };
                     (Some(of_cells), balance)
                 }

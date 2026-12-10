@@ -1106,14 +1106,7 @@ fn spt_voxel(
         volume,
         storage: [storage, 0.0],
     };
-    let mut stored: Vec<f64> = (model.stored.iter())
-        .map(|&k| match model.initial[k] {
-            CellInitial::Concentration(c) => {
-                c * voxel::cells::size(model, SHARES, k, f64::from(tissue), volume)
-            }
-            CellInitial::Value(v) => v,
-        })
-        .collect();
+    let mut stored = started(model, voxel);
     let reference = projected(
         model,
         &integrator,
@@ -1144,6 +1137,21 @@ fn spt_voxel(
     ([u_s, u_p], stored, reference, voxel)
 }
 
+/// The stored states of a cell of `model` at its start in the voxel `voxel` of the phases
+/// [`SHARES`]: a species at its initial concentration times its compartment's size, another state
+/// at its value.
+fn started(model: &CellModel, voxel: Voxel) -> Vec<f64> {
+    let t = f64::from(voxel.tissue);
+    (model.stored.iter())
+        .map(|&k| match model.initial[k] {
+            CellInitial::Concentration(c) => {
+                c * voxel::cells::size(model, SHARES, k, t, voxel.volume)
+            }
+            CellInitial::Value(v) => v,
+        })
+        .collect()
+}
+
 /// The law of the SPT model's links, `S_ext + S + P + P_ext`, in mM um^3 of the voxel `voxel`:
 /// the fields `fields` (mM) in its blood and the stored states `stored`.
 fn spt_law(model: &CellModel, voxel: Voxel, fields: [f64; 2], stored: &[f64]) -> f64 {
@@ -1166,20 +1174,8 @@ fn two_blood_links_keep_each_field_and_the_law() {
     // is, `volume y[P_ext]` (its concentration that over its storage), bit for bit; S takes what
     // the law leaves.
     let model = spt_model();
-    let (before_fields, before_stored) = {
-        let volume = VOXEL_UM.powi(3);
-        let stored: Vec<f64> = (model.stored.iter())
-            .map(|&k| match model.initial[k] {
-                CellInitial::Concentration(c) => {
-                    c * voxel::cells::size(&model, SHARES, k, 0.9f32.into(), volume)
-                }
-                CellInitial::Value(v) => v,
-            })
-            .collect();
-        ([5.0, 0.0], stored)
-    };
     let (after, stored, (y, totals), voxel) = spt_voxel(&model, 5.0, 0.0, 120.0);
-    let before = spt_law(&model, voxel, before_fields, &before_stored);
+    let before = spt_law(&model, voxel, [5.0, 0.0], &started(&model, voxel));
     let law = model.links[0].law.unwrap();
     assert!(
         ((totals[law] * voxel.volume - before) / before).abs() <= 1e-15,
@@ -1210,8 +1206,8 @@ fn the_closing_link_at_0_keeps_the_law() {
     // Review Focus 2: no S in the voxel's blood and 5 mM of P, which the cells take up and give
     // back: the law's pool sits in P, and the remainder S_ext takes, `volume (T - S - P -
     // P_ext')`, is rounding about 0. It is at least -1e-15 of the pool, a remainder below 0 is
-    // read as 0 (S's concentration 0, never below), and S's exchange booked is its amount before
-    // less after; the law holds to 1e-15 of the pool.
+    // read as 0 (S's concentration 0, never below; its exchange, its amount before less after,
+    // is then 0 - 0); the law holds to 1e-15 of the pool.
     let model = spt_model();
     let (after, stored, (y, totals), voxel) = spt_voxel(&model, 0.0, 5.0, 120.0);
     let law = model.links[0].law.unwrap();
@@ -1241,20 +1237,7 @@ fn the_closing_link_at_0_keeps_the_law() {
         remainder / voxel.storage[0]
     };
     assert_eq!(after[0].to_bits(), expected.to_bits(), "S: {:e}", after[0]);
-    // The exchange of S booked: its amount before (0) less its amount after.
-    let booked = 0.0 - voxel.storage[0] * after[0];
-    assert_eq!(booked, -voxel.storage[0] * expected);
-    let before = spt_law(&model, voxel, [0.0, 5.0], &{
-        let volume = voxel.volume;
-        (model.stored.iter())
-            .map(|&k| match model.initial[k] {
-                CellInitial::Concentration(c) => {
-                    c * voxel::cells::size(&model, SHARES, k, f64::from(voxel.tissue), volume)
-                }
-                CellInitial::Value(v) => v,
-            })
-            .collect::<Vec<f64>>()
-    });
+    let before = spt_law(&model, voxel, [0.0, 5.0], &started(&model, voxel));
     let after_law = spt_law(&model, voxel, after, &stored);
     let relative = ((after_law - before) / before).abs();
     assert!(relative <= 1e-15, "{relative:e}");

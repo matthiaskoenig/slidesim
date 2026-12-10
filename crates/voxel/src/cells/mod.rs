@@ -80,6 +80,13 @@ pub struct CellAmounts {
     /// the closing field's amount and every other linked field's of the law
     /// ([`CellModel::link_weight`] times its amount), the amount of the law the cells conserve.
     pub coupled: Vec<f64>,
+    /// Per link in no law ([`CellLink::law`]), in the order of the links, the amount the cells
+    /// gave its field since time 0 (below 0 where they took): the sum over the split steps of the
+    /// change of the field's amount in each voxel over the cells' step, `S u' - S u`, each split
+    /// step's per fixed brick of the grid. The field's balance counts it: no law of the model
+    /// keeps what the cells take of it. Empty on a CUDA device, whose cells couple no link in no
+    /// law ([`gpu::device_links`]).
+    pub exchanged: Vec<f64>,
 }
 
 /// The counts of the cells' split steps so far.

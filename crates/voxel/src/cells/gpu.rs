@@ -741,6 +741,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         Ok(CellAmounts {
             states: (0..count - 1).map(sum).collect(),
             coupled: vec![sum(count - 1)],
+            exchanged: Vec::new(),
         })
     }
 

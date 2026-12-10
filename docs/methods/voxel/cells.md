@@ -240,7 +240,12 @@ field's amount in the cells, \(H \sum_v \sum_{k \in j,\, k \text{ not linked}} (
 y_k\), and its `<id>.residual` counts every other linked field of the law at its amounts,
 boundaries and continuity times \(w_l / w_c\) (`P`'s in `S`'s units, the bile's in the blood's).
 The other linked fields have no `.amount.cells` and no residual of their own, and the summary
-gives them the closing field's; a field linked in no law has none (the cells make and take it).
+gives them the closing field's. A field linked in no law keeps a balance of its own: no law
+keeps what the cells take of it, so each split step the cells book what they gave it in each
+voxel, \(S u' - S u\), summed per fixed brick of the grid, and its `<id>.residual` is
+`amount - amount(0) - inflow + outflow - continuity - exchanged` with `<id>.exchanged.cells`
+that amount since time 0 (below 0 where they took; a decaying species: 1.4e-16, where the
+balance without the term is off by 6e-2).
 Each linked field's transport holds its own order of the tissue voxels; on a CUDA device the
 cells keep, per voxel of the blood's field, the slot of the bile's field of the same voxel, 4
 bytes per voxel. The cells on a CUDA device couple one link of the blood which closes its law and
