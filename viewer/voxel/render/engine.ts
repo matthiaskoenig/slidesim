@@ -166,6 +166,8 @@ export interface EngineStats {
    * pixel (a moving view's frame).
    */
   resolved: number
+  /** The tubes' colours set ready made (worked out ahead for playback's times ahead, or kept). */
+  coloursReady: number
   failed: number
   /** Why the last brick failed. */
   lastFailure: string
@@ -251,6 +253,12 @@ const ISO_BRICKS = 160
 
 /** The lumen values of the vessels kept (store, field and time each): playback's times ahead too. */
 const VESSEL_VALUES_KEPT = 40
+
+/**
+ * The tubes' colours kept (a panel's vessels at a time): those of playback's times ahead, a second
+ * of them at 10/s and a little (2.3 MB each for the 576 000 pieces of set 10 000).
+ */
+const TUBE_COLOURS_KEPT = 12
 /** The frames a page table not wanted is kept (about 2 s at 60 frames a second). */
 const TABLE_FRAMES_KEPT = 120
 
@@ -329,6 +337,15 @@ export class VoxelEngine {
   readonly #vessels = new Map<number, Read<Vessels | undefined>>()
   /** The lumen values of the vessels per store, field and time: the last few, as promises. */
   readonly #vesselValues = new Kept<Read<Float32Array | undefined>>(VESSEL_VALUES_KEPT)
+  /**
+   * The tubes' colours of the pieces per panel's vessels key (`#vesselsKey`), in the tubes' bands'
+   * order: those of the times ahead worked out when the page is idle, so that a step only writes
+   * them (576 000 pieces of set 10 000 took 6 to 12 ms of the step's frame, more on a loaded CPU).
+   */
+  readonly #tubeColours = new Kept<Uint32Array>(TUBE_COLOURS_KEPT)
+  /** The vessels keys whose colours are being worked out ahead. */
+  readonly #colouring = new Set<string>()
+  #coloursReady = 0
   readonly #format: GPUTextureFormat
   #frames = 0
   /**
@@ -492,6 +509,7 @@ export class VoxelEngine {
       vessels,
       tubes,
       resolved,
+      coloursReady: this.#coloursReady,
       failed: this.#failed,
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
@@ -1220,8 +1238,12 @@ export class VoxelEngine {
         const p = this.#panels.get(id)
         if (!p) continue
         keyParts.push(this.#wanted(view, p.canvas.width, p.canvas.height).key)
-        // the vessels' lumen values of the times ahead too, read meanwhile
-        if (view.vessels?.colour === 'lumen' && view.view !== 'slice') this.#lumenOf(view)
+        // the vessels' lumen values of the times ahead too, read meanwhile, and their tubes'
+        // colours worked out once the page is idle
+        if (view.vessels?.colour === 'lumen' && view.view !== 'slice') {
+          this.#lumenOf(view)
+          this.#colourAhead(p, view)
+        }
       }
     }
     // the bricks wanted and their order are made again only where a view changed (a step, the
@@ -1745,11 +1767,7 @@ export class VoxelEngine {
     const store = this.stores[view.store]
     if (!drawn || !store) return
     const lumen = drawn.colour === 'lumen'
-    const key = JSON.stringify([
-      view.store,
-      drawn,
-      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
-    ])
+    const key = this.#vesselsKey(view)
     if (p.vesselsKey === key || p.vesselsPending === key) return
     let vessels = this.#vessels.get(view.store)
     if (!vessels) {
@@ -1764,9 +1782,20 @@ export class VoxelEngine {
       const colours = (order?: Uint32Array) =>
         v && pieceColours(v, lumenValues, view.range, view.log, view.colormap, order)
       if (drawn.style === 'tubes') {
-        p.tubes ??= new VesselTubes(this.device, this.#format)
-        // in the tubes' bands' order: no second pass over the pieces
-        p.tubes.set(v, grid, v && colours(p.tubes.order(v)))
+        const tubes = (p.tubes ??= new VesselTubes(this.device, this.#format))
+        // in the tubes' bands' order: no second pass over the pieces; worked out ahead where
+        // playback's times ahead had them
+        const made = (v: Vessels) => {
+          const kept = this.#tubeColours.get(key, this.#frames)
+          if (kept) {
+            this.#coloursReady++
+            return kept
+          }
+          const made = colours(tubes.order(v))
+          if (made) this.#tubeColours.set(key, made, this.#frames)
+          return made
+        }
+        tubes.set(v, grid, v && made(v))
       } else {
         p.vessels.set(v, colours())
         p.linesWithin = v ? piecesWithin(v, grid) : 0
@@ -1794,6 +1823,54 @@ export class VoxelEngine {
         if (lumen) this.#vesselValues.delete(valuesKey)
         this.#lastFailure = `the vessels: ${String(error instanceof Error ? error.message : error)}`
       },
+    )
+  }
+
+  /** What panel's vessels drawn with `view` are of: the store, the style, the colours' inputs. */
+  #vesselsKey(view: PanelView): string {
+    const drawn = view.vessels
+    const lumen = drawn?.colour === 'lumen'
+    return JSON.stringify([
+      view.store,
+      drawn,
+      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
+    ])
+  }
+
+  /**
+   * The tubes' colours of panel `p`'s vessels drawn with `view` (a time ahead), worked out once
+   * their vessels and lumen values have arrived and the page is idle (a frame keeps its time).
+   */
+  #colourAhead(p: PanelGpu, view: PanelView): void {
+    const tubes = p.tubes
+    if (view.vessels?.style !== 'tubes' || !tubes) return
+    const key = this.#vesselsKey(view)
+    if (this.#colouring.has(key) || this.#tubeColours.has(key)) return
+    const vessels = this.#vessels.get(view.store)
+    if (!vessels) return
+    this.#colouring.add(key)
+    const values = this.#lumenOf(view)
+    const idle = (fn: () => void) => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 })
+      else setTimeout(fn, 0)
+    }
+    Promise.all([vessels.promise, values.promise]).then(
+      ([v, lumenValues]) => {
+        idle(() => {
+          this.#colouring.delete(key)
+          if (!v || this.#tubeColours.has(key)) return
+          const colours = pieceColours(
+            v,
+            lumenValues,
+            view.range,
+            view.log,
+            view.colormap,
+            tubes.order(v),
+          )
+          this.#tubeColours.set(key, colours, this.#frames)
+        })
+      },
+      () => this.#colouring.delete(key),
     )
   }
 

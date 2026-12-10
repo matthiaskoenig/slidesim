@@ -853,6 +853,28 @@ test('every_step_shows_its_time_whole_after_a_new_speed_and_a_time_picked', asyn
   expect(await nextSteps(page, 3)).toEqual(whole)
 })
 
+test('playback_colours_the_tubes_of_the_times_ahead_before_their_steps', async ({ page }) => {
+  // the tubes' colours of each time ahead worked out while the page is idle: a step sets them
+  // ready made instead of working them out in its frame
+  await page.goto(
+    `/?result=${encodeURIComponent(`${server.url}long.zarr`)}&budget=64` +
+      '&time=0&view=3d&mode=volume&vars=ged',
+  )
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await settled(page, 'field:ged@0')
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.tubes ?? 0), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  expect(await page.evaluate(() => window.voxelEngine?.stats()?.coloursReady)).toBe(0)
+  await speed(page).selectOption('1')
+  await play(page).click()
+  await expect.poll(() => stepCount(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(4)
+  // the first step may come before the page was idle; the later ones find theirs made
+  expect(
+    await page.evaluate(() => window.voxelEngine?.stats()?.coloursReady),
+  ).toBeGreaterThanOrEqual(2)
+})
+
 test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
   await openLong(page, 0)
   // the new panel's image 3 s on its way
