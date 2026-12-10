@@ -13,6 +13,18 @@ import { launchChromium } from './gpu-browser'
 const REFERENCE = '/datam2/workspaces/slidesim-reference'
 const STORE_200 = process.env.SLIDESIM_VOXEL_STORE ?? `${REFERENCE}/bile-200um/result.zarr`
 const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100um/result.zarr`
+/**
+ * A step's frame with the 118 000 tubes of set 10 000 (576 000 pieces), their colours new: about
+ * 10 ms of the CPU (the pieces' colours, written to the GPU alone) and the tubes and the volume
+ * drawn again, 40 to 50 ms on the integrated GPU; before, 80 to 130 ms and once 328 ms (every
+ * piece's colour sampled one by one and every tube made again).
+ */
+const TUBES_STEP_MS = 80
+/** A frame of panels at rest: within the display's 16.7 ms and a little. */
+const IDLE_FRAME_MS = 20
+/** Set 10 000 at 200 um: 118 000 of its vessels' pieces drawn as tubes. */
+const STORE_10000 =
+  process.env.SLIDESIM_VOXEL_STORE_10000 ?? `${REFERENCE}/bile-set10000-200um/result.zarr`
 
 const FIRST_PICTURE_MS = 1000
 const TURN_MS = 16
@@ -479,3 +491,101 @@ for (const [name, store] of [
     }
   })
 }
+
+test('playback_of_118_000_tubes_steps_within_a_frame', async ({ baseURL }) => {
+  // the tubes of set 10 000 coloured by their lumen at each new time: their colours only, not
+  // the tubes again (a step took 80 to 130 ms, once 328 ms, of the pieces' colours worked out
+  // through the colormap one by one and every tube made again for them)
+  test.skip(!existsSync(STORE_10000), `no store at ${STORE_10000}`)
+  test.setTimeout(600_000)
+  const server: Served = await serve(dirname(STORE_10000))
+  const { browser, adapter, hardware } = await launchChromium(
+    `${baseURL ?? ''}/e2e/harness/slice.html`,
+  )
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    const url = `${server.url}${STORE_10000.split('/').at(-1) ?? ''}`
+    const v = {
+      stores: [],
+      time: 0,
+      slice: [50_000, 50_000, 10_000],
+      speed: PLAY_SPEED,
+      panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
+    }
+    await page.goto(
+      `${baseURL ?? ''}/voxel.html?store=${encodeURIComponent(url)}&budget=${String(ATLAS_MIB)}&v=${encodeURIComponent(JSON.stringify(v))}`,
+    )
+    await until(page, 'ready', 60_000)
+    await page.waitForFunction(
+      () => (window.voxelViewer?.stats()?.tubes ?? 0) > 100_000,
+      undefined,
+      { timeout: 120_000 },
+    )
+    await until(page, 'loaded', 120_000)
+    await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+    await watchSteps(page, PLAY_WARMUP_STEPS, 120_000, true)
+    const played = await watchSteps(page, PLAY_STEPS + 1, 120_000)
+    const most = Math.max(...played.frames)
+    console.log(
+      `118 000 tubes at ${String(PLAY_SPEED)}/s (${adapter ?? 'no adapter'}): the longest frame ${most.toFixed(1)} ms of ${String(played.frames.length)}`,
+    )
+    if (hardware) expect(most, 'the longest frame while playing').toBeLessThan(TUBES_STEP_MS)
+    expect(errors).toEqual([])
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})
+
+test('an_idle_iso_panel_on_its_default_values_keeps_the_frame', async ({ baseURL }) => {
+  // an iso panel of default values at rest: nothing to draw, the frames at the display's rate (the
+  // default values were worked out again, the sample sorted, in every view of every frame: 20 to
+  // 40 ms a frame)
+  test.skip(!existsSync(STORE_200), `no store at ${STORE_200}`)
+  test.setTimeout(300_000)
+  const server: Served = await serve(dirname(STORE_200))
+  const { browser, adapter, hardware } = await launchChromium(
+    `${baseURL ?? ''}/e2e/harness/slice.html`,
+  )
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    const url = `${server.url}${STORE_200.split('/').at(-1) ?? ''}`
+    const v = {
+      stores: [],
+      time: 30,
+      slice: [50_000, 50_000, 10_000],
+      panels: [
+        { store: 0, image: 'ged', view: 'iso', axis: 2, colormap: 'viridis' },
+        { store: 0, image: 'cells.ged', view: 'iso', axis: 2, colormap: 'viridis' },
+      ],
+    }
+    await page.goto(
+      `${baseURL ?? ''}/voxel.html?store=${encodeURIComponent(url)}&budget=${String(ATLAS_MIB)}&v=${encodeURIComponent(JSON.stringify(v))}`,
+    )
+    await until(page, 'ready', 60_000)
+    await until(page, 'loaded', 120_000)
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 2000)))
+    const frames = await page.evaluate(async () => {
+      const out: number[] = []
+      let last = performance.now()
+      const end = last + 2000
+      while (performance.now() < end) {
+        await new Promise((done) => requestAnimationFrame(done))
+        const now = performance.now()
+        out.push(now - last)
+        last = now
+      }
+      return out
+    })
+    const p90 = percentile(frames, 0.9)
+    console.log(
+      `idle iso panels (${adapter ?? 'no adapter'}): frames p50 ${percentile(frames, 0.5).toFixed(1)} ms, p90 ${p90.toFixed(1)} ms of ${String(frames.length)}`,
+    )
+    if (hardware) expect(p90, 'the frames of idle iso panels').toBeLessThan(IDLE_FRAME_MS)
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})

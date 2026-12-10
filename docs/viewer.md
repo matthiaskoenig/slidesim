@@ -185,13 +185,20 @@ time, and the panels of a row line up their pictures. The volume's opacity is pe
 ray across the grid's mean edge at the top of the range letting 5 % through: a grid of 200 um
 looks as the same box at 1000 um, the vessels' tubes showing through.
 Each panel's legend states its colour range and scale: by default over all output times, from the
-value ranges the store records per level (no voxel read), on a log scale where the typical output
-time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
-value under it and the level it is drawn from. A volume or iso panel draws the vessel trees as
-tubes of their radii (or as lines, or not: the panel's menu), coloured by the lumen concentration
-of its field or by tree. Below the panels a plot shows the time courses
-of `totals/` (the excreted amount at the biliary root first where the store has it), its range
-an amount in mol with an SI prefix (the engine's mM um^3 is amol: `0 to 20.3 µmol`).
+value ranges the store records per level, linear; on a log scale where a sample of the image's
+values (its coarsest level, a brick or a few, at the first time it is shown: the first picture's
+own bricks, which every view wants first) spans more than three decades in its bulk (5th to 95th
+percentile of its positive values). The stored ranges alone do not decide it: their lows are each
+time's single least voxel (1e-44 mM somewhere in set 100), far below the bulk. A panel waits for
+its image's sample (at most 0.7 s from the store's opening) before its first picture, which so
+opens in the range it keeps. An iso view's default values are the sample's quartiles. The
+**log** box switches it: on a range from 0, from the sample's 1st percentile of its positive values
+(a log scale from 0 draws every voxel at its top).
+A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso
+panel draws the vessel trees as tubes of their radii (or as lines, or not: the panel's menu),
+coloured by the lumen concentration of its field or by tree. Below the panels a plot shows the
+time courses of `totals/` (the excreted amount at the biliary root first where the store has it),
+its range an amount in mol with an SI prefix (the engine's mM um^3 is amol: `0 to 20.3 µmol`).
 
 A store says how it came about
 ([The record of a run](methods/voxel/store.md#the-record-of-a-run)). **About this run** opens its
@@ -233,11 +240,20 @@ The viewer streams the pyramids as a slide viewer streams tiles: each frame asks
 (64^3 voxels of one level and time) its panels show, the coarsest level first so that every panel
 draws at once, then finer levels down to about one voxel per screen pixel, nearest first; workers
 decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the shaders draw each
-pixel from the finest brick resident, a coarser one standing in until it arrives. A frame never
+pixel from the finest brick resident, a coarser one standing in until it arrives. The atlas takes
+at most the device's largest buffer (clearing it takes a buffer of its size): the viewer asks the
+adapter for its largest buffers (4 GiB on the integrated Intel GPU, where the default 256 MiB lost
+the GPU at `?budget=512`), and a larger `?budget=` is cut to it with a note saying so; the 3D
+iso-surfaces' buffers keep their own bound of 128 MiB. Where the atlas cannot hold everything
+wanted, a panel's flow and pressure lines come before its own image's bricks of each level (not
+before another panel's), so its image's finest bricks give way first, and the panel says when
+the flow or the lines are held only in part. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
 camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
 frame after it (or, where no brick shows, once nothing more is loading), their pipelines
-compiled while the stores open. The view state is kept in the URL (`?v=`).
+compiled while the stores open. A new time colours them anew without making them again: the
+pieces' colours through a table of the colormap, written to the GPU alone (118 000 tubes of set
+10 000 at 200 um, 576 000 pieces). The view state is kept in the URL (`?v=`).
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
@@ -275,6 +291,12 @@ the one before it on this GPU (four slices alike), the others at 16.7 ms: the ga
 over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames
 between steps in the 3 s watched (0 to 1 measured; 0 to 3 before the bricks' buffers went back
 to the workers, when a major collection of the page's heap came every few frames).
+
+Two gates of this machine's GPU only (not CI, whose GPU is SwiftShader): playback at 2/s of set
+10 000 at 200 um (`bile-set10000-200um`, 118 000 tubes of 576 000 pieces), its longest frame
+within 80 ms (about 45 ms: the tubes and the volume drawn again; 80 to 330 ms before the pieces'
+colours were written alone); and two idle iso panels of default values at the display's rate
+(their frames' 90th percentile within 20 ms).
 
 Flow lines from 256 seeds of 256 steps take 19 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s).

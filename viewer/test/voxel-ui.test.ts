@@ -1,6 +1,6 @@
 // The voxel viewer's view state (voxel/ui/state.ts), default colour ranges and time
 // (voxel/ui/ranges.ts), and playback's clock (voxel/ui/playback.ts).
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   provenanceOf,
   type DeviceRecord,
@@ -13,11 +13,14 @@ import { infrastructureFacts } from '../voxel/ui/run-record'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from '../voxel/ui/playback'
 import {
   defaultExtinction,
+  defaultIsoLevels,
   defaultRange,
   defaultTime,
   formatRange,
   formatTotalRange,
   levelsIn,
+  logLow,
+  valueSample,
   VOLUME_DEPTH,
 } from '../voxel/ui/ranges'
 import {
@@ -120,7 +123,38 @@ describe('ranges', () => {
     expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.8], log: false, level: 1 })
   })
 
-  test('log_is_the_default_past_three_decades', () => {
+  test('the_extremes_of_the_stored_ranges_do_not_make_it_log', () => {
+    // set 100 at 100 um: a voxel far from every vessel at 1e-44 mM at most times, the bulk from
+    // 0.08 to 0.5 mM: without a sample of the values the range is linear (it opened on 5e-7 to
+    // 0.5 mM log, every panel solid yellow)
+    const m = meta([
+      [
+        [0, 0],
+        [1e-44, 0.5],
+        [2e-30, 0.5],
+        [4e-21, 0.5],
+      ],
+    ])
+    expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.5], log: false, level: 0 })
+    // a sample of the bulk (the coarsest level at the opening time): linear too
+    const bulk = Float32Array.from({ length: 1000 }, (_, k) => 0.08 + (0.42 * k) / 999)
+    bulk[0] = 1e-44
+    expect(defaultRange(m, 'c', valueSample(bulk))).toEqual({
+      range: [0, 0.5],
+      log: false,
+      level: 0,
+    })
+    // a low of a few molecules at every time reads as 0
+    const tiny = meta([
+      [
+        [1e-40, 0.5],
+        [1e-38, 0.4],
+      ],
+    ])
+    expect(defaultRange(tiny, 'c').range).toEqual([0, 0.5])
+  })
+
+  test('log_where_the_bulk_of_the_sample_spans_more_than_three_decades', () => {
     const m = meta([
       [
         [0, 0],
@@ -128,24 +162,60 @@ describe('ranges', () => {
         [4e-6, 0.5],
       ],
     ])
-    // the smallest positive low, but no more than six decades below the high
-    expect(defaultRange(m, 'c')).toEqual({ range: [5e-7, 0.5], log: true, level: 0 })
-    const linear = meta([[[0, 1], [0.5, 2], null]])
-    expect(defaultRange(linear, 'c').log).toBe(false)
+    // log-uniform from 1e-6 to 0.5: its 1st percentile the low end, no more than six decades
+    // below the high
+    const decades = Float32Array.from({ length: 1001 }, (_, k) => 0.5 * 10 ** (-6 + (6 * k) / 1000))
+    const choice = defaultRange(m, 'c', valueSample(decades))
+    expect(choice.log).toBe(true)
+    expect(choice.range[1]).toBe(0.5)
+    expect(choice.range[0]).toBeGreaterThan(0.5e-6)
+    expect(choice.range[0]).toBeLessThan(0.5e-5)
   })
 
-  test('a_few_early_times_of_tiny_values_do_not_make_it_log', () => {
-    // a bolus arriving: the first times span many decades, most span two
+  test('the_defaults_read_the_sample_without_sorting_it_again', () => {
+    // a frame asks for every view's iso values: a sample of 51 600 values sorted again each time
+    // took 10 to 19 ms a call, 20 to 40 ms a frame of an idle iso panel
+    const sample = valueSample(Float32Array.from({ length: 51_600 }, (_, k) => (k % 997) / 1994))
     const m = meta([
       [
-        [0, 0],
-        [1e-39, 0.5],
-        [5e-3, 0.5],
-        [4e-3, 0.5],
-        [6e-3, 0.5],
+        [0, 0.5],
+        [0, 0.5],
       ],
     ])
-    expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.5], log: false, level: 0 })
+    const sort = vi.spyOn(Float64Array.prototype, 'sort')
+    try {
+      for (let k = 0; k < 10; k++) {
+        defaultIsoLevels({ range: [0, 0.5], log: false }, sample, 3)
+        defaultRange(m, 'c', sample)
+      }
+      expect(sort).not.toHaveBeenCalled()
+    } finally {
+      sort.mockRestore()
+    }
+  })
+
+  test('log_asked_for_on_a_range_from_0_starts_at_the_bulk_s_low', () => {
+    // ticking log on 0 to 0.5: at 0 every value is the top of a log scale, the panel solid
+    const sample = valueSample(Float32Array.from({ length: 1001 }, (_, k) => (0.5 * k) / 1000))
+    expect(logLow([0, 0.5], sample)).toBeCloseTo(0.005495, 6)
+    expect(logLow([0, 0.5], undefined)).toBe(0.0005)
+    expect(logLow([0.01, 0.5], sample)).toBe(0.01)
+  })
+
+  test('the_default_iso_values_are_the_quartiles_of_the_sample', () => {
+    // set 10000 at 200 um: its bulk from 0.32 to 0.45 mM on a range of 0 to 0.5: surfaces where
+    // the values are, not at 0.125 and 0.25 below nearly all of them
+    const bulk = Float32Array.from({ length: 1001 }, (_, k) => 0.32 + (0.13 * k) / 1000)
+    const levels = defaultIsoLevels({ range: [0, 0.5], log: false }, valueSample(bulk), 3)
+    expect(levels.map((v) => Math.round(v * 1e4) / 1e4)).toEqual([0.3525, 0.385, 0.4175])
+    // NaN (no data) left out; without a sample, evenly inside the range
+    const withNan = Float32Array.from([NaN, ...bulk, NaN])
+    expect(defaultIsoLevels({ range: [0, 0.5], log: false }, valueSample(withNan), 3)).toEqual(
+      levels,
+    )
+    expect(defaultIsoLevels({ range: [0, 0.4], log: false }, undefined, 3)).toEqual(
+      levelsIn({ range: [0, 0.4], log: false }, 3),
+    )
   })
 
   test('the_levels_of_lines_and_iso_surfaces_lie_evenly_inside_the_range', () => {

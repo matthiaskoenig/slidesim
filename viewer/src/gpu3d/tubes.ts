@@ -351,8 +351,6 @@ export function seenVessel(
 
 /** The bytes of a tube on the device (tube.wgsl `Tube`). */
 const TUBE_BYTES = 48
-/** The bytes of a band of colour on the device (tube.wgsl `Band`). */
-const BAND_BYTES = 8
 /** The bytes of the uniforms of tube.wgsl. */
 const UNIFORM_BYTES = 224
 /** The bytes between the uniforms of the draws of a frame (the alignment of an offset). */
@@ -401,7 +399,8 @@ export class TubePass {
   private readonly pickUniforms: GPUBuffer
   private readonly pickGroup: GPUBindGroup
   private tubes:
-    { buffer: GPUBuffer; bands: GPUBuffer; count: number; group: GPUBindGroup } | undefined
+    | { buffer: GPUBuffer; at: GPUBuffer; colour: GPUBuffer; count: number; group: GPUBindGroup }
+    | undefined
   /** The set, bands and centre of the tubes uploaded last (`setTubes`). */
   private uploaded:
     { set: TubeSet | undefined; bands: Bands | undefined; centre: number[] } | undefined
@@ -468,17 +467,18 @@ export class TubePass {
     centre: readonly number[],
   ): void {
     const now = this.uploaded
-    if (
-      now &&
-      now.set === set &&
-      now.bands === bands &&
-      now.centre.every((c, k) => c === centre[k])
-    ) {
+    const same = now !== undefined && now.set === set && now.centre.every((c, k) => c === centre[k])
+    if (same && now.bands === bands) return
+    // new colours along the same bands (a new time's lumen values): their buffer written again,
+    // the tubes as they are (set 10 000's 118 000 tubes made again took a frame of 80 ms)
+    const before = now?.bands
+    if (same && this.tubes && bands && before?.first === bands.first && before.at === bands.at) {
+      this.uploaded = { set, bands, centre: [...centre] }
+      this.device.queue.writeBuffer(this.tubes.colour, 0, bands.colour as Uint32Array<ArrayBuffer>)
       return
     }
     this.uploaded = { set, bands, centre: [...centre] }
-    this.tubes?.buffer.destroy()
-    this.tubes?.bands.destroy()
+    this.destroyTubes()
     this.tubes = undefined
     this.solids.version++
     if (!set || set.count === 0) return
@@ -511,21 +511,24 @@ export class TubePass {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.device.queue.writeBuffer(buffer, 0, data)
-    // the bands: where each is, and its colour; one where there are none (a binding is not empty)
-    const m = Math.max(bands?.at.length ?? 0, 1)
-    const banded = new ArrayBuffer(BAND_BYTES * m)
-    const at = new Float32Array(banded)
-    const colour = new Uint32Array(banded)
-    for (let j = 0; j < (bands?.at.length ?? 0); j++) {
-      at[2 * j] = bands?.at[j] ?? 0
-      colour[2 * j + 1] = bands?.colour[j] ?? 0
+    // the bands: where each starts, and its colour; one where there are none (a binding is not
+    // empty)
+    const storage = (label: string, data: Float32Array | Uint32Array) => {
+      const b = this.device.createBuffer({
+        label,
+        size: Math.max(data.byteLength, 4),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      if (data.byteLength > 0)
+        this.device.queue.writeBuffer(
+          b,
+          0,
+          data as Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+        )
+      return b
     }
-    const bandBuffer = this.device.createBuffer({
-      label: 'tube bands',
-      size: banded.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    })
-    this.device.queue.writeBuffer(bandBuffer, 0, banded)
+    const at = storage('tube band starts', bands?.at ?? new Float32Array(1))
+    const colour = storage('tube band colours', bands?.colour ?? new Uint32Array(1))
     const group = this.device.createBindGroup({
       label: 'tubes',
       layout: this.layout,
@@ -533,10 +536,11 @@ export class TubePass {
         { binding: 0, resource: { buffer: this.uniforms, size: UNIFORM_BYTES } },
         { binding: 1, resource: { buffer } },
         { binding: 2, resource: { buffer: this.colours } },
-        { binding: 3, resource: { buffer: bandBuffer } },
+        { binding: 3, resource: { buffer: at } },
+        { binding: 4, resource: { buffer: colour } },
       ],
     })
-    this.tubes = { buffer, bands: bandBuffer, count: set.count, group }
+    this.tubes = { buffer, at, colour, count: set.count, group }
   }
 
   /** The tubes of `state` on the device, relative to the mesh's `centre` (none: no tubes). */
@@ -760,9 +764,15 @@ export class TubePass {
     })
   }
 
-  destroy(): void {
+  /** The tubes' buffers given back. */
+  private destroyTubes(): void {
     this.tubes?.buffer.destroy()
-    this.tubes?.bands.destroy()
+    this.tubes?.at.destroy()
+    this.tubes?.colour.destroy()
+  }
+
+  destroy(): void {
+    this.destroyTubes()
     this.tubes = undefined
     this.uploaded = undefined
     this.dropLayer()
@@ -853,6 +863,7 @@ function tubeLayouts(device: GPUDevice): { tubes: GPUBindGroupLayout; pick: GPUB
         { binding: 1, visibility: vertex | fragment, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: fragment, buffer: { type: 'uniform' } },
         { binding: 3, visibility: fragment, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     }),
     pick: bindGroupLayout(device, {

@@ -14,18 +14,23 @@ import {
   VoxelEngine,
   type PanelView,
 } from '../render/engine'
-import { imageOf, type VoxelMeta } from '../store/meta'
+import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
+import type { BrickKey } from '../bricks/key'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
 import {
   defaultExtinction,
+  defaultIsoLevels,
   defaultRange,
   defaultTime,
   formatNumber,
   formatTotalRange,
   levelsIn,
+  logLow,
+  valueSample,
   type RangeChoice,
+  type ValueSample,
 } from './ranges'
 import {
   decodeState,
@@ -131,10 +136,64 @@ function sameGrid(a: VoxelMeta | undefined, b: VoxelMeta | undefined): boolean {
   return JSON.stringify(a.grid) === JSON.stringify(b.grid)
 }
 
+/**
+ * A sample of each image's values, by `store/image`: its coarsest level at the first time whose
+ * coarsest bricks all arrived (the first picture's own bricks, `VoxelEngine.onCoarseBrick`: no
+ * read of its own, so the first picture waits for none), sorted once (`valueSample`); its bulk
+ * decides the default scale and iso values (`defaultRange`, `defaultIsoLevels`). Until it is in
+ * the range is linear.
+ */
+const samples = shallowRef(new Map<string, ValueSample>())
+/** The coarsest bricks of a sample gathered so far, by `store/image`: their time and values. */
+const gathering = new Map<string, { time: number; bricks: Set<string>; values: number[] }>()
+/** When each store opened (`performance.now`), by its index: a panel's wait counts from it. */
+const openedAt = new Map<number, number>()
+/**
+ * How long a panel of a default range waits for its image's sample before it draws, from when
+ * its store opened: the sample comes with the first picture's coarsest bricks, so that picture is
+ * in the range it keeps (not a linear one turned log after it); a sample that does not come (its
+ * bricks failed) holds it no longer than this.
+ */
+const SAMPLE_HOLD_MS = 700
+
+function sampleOf(store: number, image: string): ValueSample | undefined {
+  return samples.value.get(`${String(store)}/${image}`)
+}
+
+/** A coarsest brick arrived (`VoxelEngine.onCoarseBrick`): gathered into its image's sample. */
+function gatherSample(k: BrickKey, data: Float32Array | 'absent'): void {
+  const key = `${String(k.store)}/${k.image}`
+  if (samples.value.has(key)) return
+  const s = engine.value?.stores[k.store]
+  const level = s && imageOf(s.meta, k.image)?.levels[k.level]
+  if (!level) return
+  let got = gathering.get(key)
+  if (!got) gathering.set(key, (got = { time: k.time, bricks: new Set(), values: [] }))
+  if (got.time !== k.time) return
+  const id = `${String(k.x)},${String(k.y)},${String(k.z)}`
+  if (got.bricks.has(id)) return
+  got.bricks.add(id)
+  if (data !== 'absent') for (const v of data) if (Number.isFinite(v)) got.values.push(v)
+  const [bx, by, bz] = levelBricks(level)
+  if (got.bricks.size < bx * by * bz) return
+  gathering.delete(key)
+  if (got.values.length > 0)
+    samples.value = new Map(samples.value).set(key, valueSample(got.values))
+}
+
+/** Whether `panel` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
+function waitsForSample(panel: PanelState): boolean {
+  if (panel.range || sampleOf(panel.store, panel.image)) return false
+  const since = openedAt.get(panel.store)
+  return since !== undefined && performance.now() - since < SAMPLE_HOLD_MS
+}
+
 function rangeOf(panel: PanelState): RangeChoice {
   if (panel.range) return panel.range
   const m = metas.value[panel.store]
-  return m ? defaultRange(m, panel.image) : { range: [0, 1], log: false }
+  return m
+    ? defaultRange(m, panel.image, sampleOf(panel.store, panel.image))
+    : { range: [0, 1], log: false }
 }
 
 function viewOf(panel: PanelState): PanelView {
@@ -155,10 +214,19 @@ function viewOf(panel: PanelState): PanelView {
     log: r.log,
     colormap: panel.colormap,
     extinction: m ? defaultExtinction(m.grid) : 0,
+    ...(waitsForSample(panel) ? { held: true } : {}),
+    ...(!panel.range && !sampleOf(panel.store, panel.image) ? { sample: true } : {}),
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
-    ...(panel.view === 'iso' ? { iso: { levels: panel.iso ?? levelsIn(r, ISO_LEVELS) } } : {}),
+    ...(panel.view === 'iso'
+      ? {
+          iso: {
+            levels:
+              panel.iso ?? defaultIsoLevels(r, sampleOf(panel.store, panel.image), ISO_LEVELS),
+          },
+        }
+      : {}),
     ...vesselsOf(panel),
   }
 }
@@ -216,7 +284,9 @@ function clipOf(panel: PanelState): Pick<PanelView, 'clip'> {
 function linesOf(panel: PanelState, image: string): Pick<PanelView, 'lines'> {
   const m = metas.value[panel.store]
   if (!m || !imageOf(m, image)) return {}
-  return { lines: { image, levels: levelsIn(defaultRange(m, image), LINE_LEVELS) } }
+  // the image's one range, its sample's (the panel's own image too)
+  const range = defaultRange(m, image, sampleOf(panel.store, image))
+  return { lines: { image, levels: levelsIn(range, LINE_LEVELS) } }
 }
 
 /** The slice view's zoom along `axis`, its own per axis. */
@@ -265,6 +335,7 @@ async function openStores(
   for (const [k, source] of sources.entries()) {
     try {
       const index = await e.addStore(source)
+      openedAt.set(index, performance.now())
       const meta = e.stores[index]?.meta
       if (!meta) continue
       metas.value = [...metas.value, meta]
@@ -350,6 +421,12 @@ function removePanel(i: number): void {
 }
 
 function changePanel(i: number, panel: PanelState): void {
+  // log asked for on a range from 0 or below: from the bulk's low (at 0 the panel is solid)
+  const range = panel.range
+  if (range?.log && !(range.range[0] > 0)) {
+    const low = logLow(range.range, sampleOf(panel.store, panel.image))
+    panel = { ...panel, range: { ...range, range: [low, range.range[1]] } }
+  }
   state.panels[i] = panel
 }
 
@@ -462,7 +539,7 @@ function drawFrame(e: VoxelEngine): void {
     ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
     : s.failed > 0
       ? `${String(s.failed)} bricks failed to load: ${s.lastFailure}`
-      : ''
+      : e.budgetNote
   if (t !== trouble.value) trouble.value = t
 }
 
@@ -641,6 +718,17 @@ const hook = {
     return id !== undefined && engine.value ? engine.value.isoShown(id) : false
   },
   /** The vertices of panel `i`'s iso-surfaces. */
+  /** The bricks panel `i` wants (its image's and its flow's and lines') that the atlas left out. */
+  cutOf: (i: number) => {
+    const id = ids[i]
+    const view = id === undefined ? undefined : viewsAt(state.time).get(id)
+    return id === undefined || !view || !engine.value ? 0 : engine.value.cut(new Map([[id, view]]))
+  },
+  /** The scale panel `i` last drew in (log, or linear: false); undefined before it drew. */
+  drawnLog: (i: number) => {
+    const id = ids[i]
+    return id === undefined || !engine.value ? undefined : engine.value.drawnLog(id)
+  },
   isoVertices: async (i: number) => {
     const id = ids[i]
     return id === undefined || !engine.value ? 0 : engine.value.isoVertices(id)
@@ -703,6 +791,7 @@ onMounted(async () => {
     engine.value = await VoxelEngine.create(
       (Number.isFinite(budget) && budget > 0 ? budget : 256) * 1024 ** 2,
     )
+    engine.value.onCoarseBrick = gatherSample
   } catch (err) {
     error.value = String(err instanceof Error ? err.message : err)
     return

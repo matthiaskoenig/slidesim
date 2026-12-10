@@ -156,7 +156,7 @@ export class Atlas {
    * largest half of the budget it accepts, down to one brick.
    */
   static async create(device: GPUDevice, budgetBytes: number): Promise<Atlas> {
-    let budget = budgetBytes
+    let budget = atlasBudget(budgetBytes, device.limits).bytes
     for (;;) {
       const { axes } = slotLayout(budget)
       device.pushErrorScope('out-of-memory')
@@ -291,5 +291,21 @@ export class Atlas {
 
   destroy(): void {
     this.texture.destroy()
+  }
+}
+
+/**
+ * The atlas's budget of `bytes` on a device of `limits`: at most its largest buffer (clearing the
+ * atlas takes a buffer of its size; past it the GPU was lost), with a note where it is cut.
+ */
+export function atlasBudget(
+  bytes: number,
+  limits: Pick<GPUSupportedLimits, 'maxBufferSize'>,
+): { bytes: number; note: string } {
+  if (bytes <= limits.maxBufferSize) return { bytes, note: '' }
+  const mib = (b: number) => String(Math.floor(b / 1024 ** 2))
+  return {
+    bytes: limits.maxBufferSize,
+    note: `the GPU holds an atlas of at most ${mib(limits.maxBufferSize)} MiB: ?budget=${mib(bytes)} taken as ${mib(limits.maxBufferSize)}`,
   }
 }
