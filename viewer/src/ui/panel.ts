@@ -394,9 +394,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     state: {
       key,
       layer,
+      /** The one store of a mesh shell. */
+      store: 0,
       colormap,
       rangeMode,
       fixed,
+      /** Linear: the log switch is the voxel engine's only. */
+      log: false,
       frame,
       frameLoading,
       meshValues,

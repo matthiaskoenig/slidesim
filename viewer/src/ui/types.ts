@@ -1,6 +1,14 @@
 // The types the components of the shell share: in a module of their own, where every tool reads
 // them (a type exported from a .vue file is one only vue-tsc resolves).
+import type { Ref } from 'vue'
+import type { ColormapName } from '../gpu/colormap'
 import type { ValueKind } from '../gpu/renderer'
+import type { Mode3d } from '../gpu3d/renderer3d'
+import type { SlicePlane } from '../slice/plane'
+import type { CameraLink } from './camera'
+import type { OrbitLink } from './orbit-link'
+import type { RangeMode } from './range'
+import type { Side, View } from './view3d'
 
 /** The values for the canvas, with what they are. */
 export interface MeshValues {
@@ -84,4 +92,68 @@ export interface Marker {
   off?: boolean
   /** A 3D point hidden behind the surface of the 3D view. */
   behind?: boolean
+}
+
+/**
+ * A view panel of the shell: one variable of one store, its colours and range, what its canvas
+ * shows, the probe's value and the time courses of the pinned points. A mesh panel (panel.ts) and
+ * a voxel panel (voxel-panel.ts) are each one; the shell lays them out, the legends and the probe
+ * read them alike.
+ */
+export interface PanelModel {
+  /** The variable's key (`field:S`, `cells:ged`). */
+  key: string
+  /** The store of the variable: its index among the shell's sources (0: the one store). */
+  store: number
+  colormap: ColormapName
+  rangeMode: RangeMode
+  /** The range entered: what `fixed` draws. */
+  fixed: [number, number]
+  /** The colours in the logarithm of the values (false until the log switch). */
+  log: boolean
+  /** The range drawn now. */
+  range: [number, number]
+  /** What the range is, in words (`Range of all 3 times`). */
+  rangeNote: string
+  /** The value under the probe at the time shown; undefined off the result or without a pointer. */
+  probeValue: number | undefined
+  /** The level of a voxel store the probe's value is of. */
+  probeLevel?: number
+  /** The time courses of the pinned points, by their key (`pinKey`). */
+  courses: Record<string, CoursePoint[]>
+  /** The times of the courses loaded and to load, while they load. */
+  courseProgress: [number, number] | undefined
+  /** The range over all times is still being read. */
+  scanning: boolean
+  /** What the canvas shows once it is on the screen (ViewerStatus): its key, range and slice. */
+  drawn: string
+  drawnRange: string
+  drawnSlice: string
+  /** The canvas shows the time shown, in the range and on the slice asked for. */
+  current: boolean
+  /** Loads the frames of `times` ahead of playback. */
+  prefetch(times: number[]): void
+  /** Playback stopped: its look-ahead is given up. */
+  stopAhead(): void
+  /** The panel went: its watchers stop, its loads are cancelled. */
+  dispose(): void
+}
+
+/**
+ * What every panel of the shell shares, whatever draws it: the time, the slice, the view and its
+ * mode, clip and side, the 2D camera and the 3D orbit, and whether it plays.
+ */
+export interface ShellState {
+  /** The time index shown. */
+  t: Ref<number>
+  /** The slice of a 3D result; none in 2D. */
+  plane: Ref<SlicePlane | undefined>
+  view: Ref<View>
+  mode: Ref<Mode3d>
+  clip: Ref<boolean>
+  side: Ref<Side>
+  camera: CameraLink
+  /** The orbit of the 3D view; none for a 2D result. */
+  orbit: OrbitLink | undefined
+  playing: Ref<boolean>
 }

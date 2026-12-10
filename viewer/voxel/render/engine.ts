@@ -13,8 +13,10 @@ import {
   type Orbit,
   type Vec3,
 } from '../../src/gpu3d/orbit'
-import type { Box3 } from '../../src/slice/plane'
-import type { Vessels } from '../../src/source/types'
+import { View, type Camera } from '../../src/gpu/view'
+import { fromPicture, planeBounds, toPicture, type Box3 } from '../../src/slice/plane'
+import { isFolder } from '../../src/source/location'
+import type { StoreLocation, Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
@@ -23,7 +25,7 @@ import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from 
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
-import { multiply, orthoForView, planeAxes } from '../gpu/plane'
+import { multiply, orthoForCamera, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
 import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
 import { VesselTubes } from '../gpu/vessel-tubes'
@@ -31,7 +33,7 @@ import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
 import { heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
-import { openVoxelStore, type VoxelStore } from '../store/open'
+import type { VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
 export interface PanelView {
@@ -43,7 +45,12 @@ export interface PanelView {
   /** The slice's position along its normal, um. */
   slicePos: number
   orbit?: Orbit
-  zoom?: { centre: [number, number]; umPerPixel: number }
+  /**
+   * The camera of a slice view, as the FEM viewer's (src/gpu/view.ts: the picture's point at the
+   * canvas's centre, CSS px per um); none: the plane fitted to the canvas, as the FEM viewer fits
+   * it. The picture is the FEM viewer's: y downwards on a slice across z, z upwards across x or y.
+   */
+  camera?: Camera
   range: [number, number]
   log: boolean
   colormap: ColormapName
@@ -96,6 +103,14 @@ function read<T>(promise: Promise<T>): Read<T> {
     },
   )
   return r
+}
+
+/** A slice view under its camera: the plane's point at its centre (u, v, um), um per device px. */
+interface SliceZoom {
+  centre: [number, number]
+  umPerPixel: number
+  /** The picture's point at the centre (src/slice/plane.ts `toPicture`), um. */
+  picture: [number, number]
 }
 
 /** The bricks a frame wants, in the order they load (`VoxelEngine.#order`). */
@@ -179,6 +194,8 @@ interface PanelGpu {
   /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
   drawn: { pieces: number; tubes: number }
   last: string
+  /** The view the panel last drew at rest (its JSON), '' where it drew it moving. */
+  shown: string
   /** The finest level the panel draws now (its note). */
   level: number
   /** The camera of the last frame: a change starts a move. */
@@ -295,7 +312,6 @@ export class VoxelEngine {
   readonly device: GPUDevice
   readonly atlas: Atlas
   readonly stores: VoxelStore[] = []
-  readonly #sources: (string | FileSystemDirectoryHandle)[] = []
   readonly #pool: DecodePool
   readonly #scheduler: BrickScheduler
   readonly #tables = new Map<string, PageTable>()
@@ -423,13 +439,22 @@ export class VoxelEngine {
     )
   }
 
-  async addStore(source: string | FileSystemDirectoryHandle): Promise<number> {
-    const store = await openVoxelStore(source)
+  /**
+   * Adds `store`, opened from `location` (a source's: the engine reads its bricks through the
+   * decoding workers, which open the same location with the store's metadata); its index.
+   */
+  addStore(store: VoxelStore, location: StoreLocation): number {
+    // a URL as the store resolved it: a relative one would resolve against the workers' module
+    const at = typeof location === 'string' ? store.meta.href : location
+    if (typeof at !== 'string' && !isFolder(at)) {
+      throw new Error(
+        `the store at ${store.meta.href} is held in the page: ` +
+          'the engine reads its bricks from a URL or a folder',
+      )
+    }
     const index = this.stores.length
     this.stores.push(store)
-    this.#sources.push(source)
-    // a URL as the store resolved it: a relative one would resolve against the workers' module
-    this.#pool.register(index, typeof source === 'string' ? store.meta.href : source, store.meta)
+    this.#pool.register(index, at, store.meta)
     this.#dirty = true
     return index
   }
@@ -525,6 +550,7 @@ export class VoxelEngine {
       linesWithin: 0,
       drawn: { pieces: 0, tubes: 0 },
       last: '',
+      shown: '',
       level: 0,
       cameraKey: '',
       movingUntil: 0,
@@ -622,7 +648,7 @@ export class VoxelEngine {
     // the bricks of other images the view draws (its lines'), after its own
     const extra: BrickKey[] = []
     if (view.view === 'slice') {
-      const zoom = view.zoom ?? this.fitZoom(meta, view.axis, width, height)
+      const zoom = this.sliceZoom(meta, view.axis, view.camera, width, height)
       const [w, h] = [width * zoom.umPerPixel, height * zoom.umPerPixel]
       keys = wantedForSlice(
         {
@@ -803,7 +829,7 @@ export class VoxelEngine {
     }
     if (flow.arrows && view.view === 'slice') {
       p.arrows ??= new Arrows(this.device, this.atlas, this.#format)
-      const zoom = view.zoom ?? this.fitZoom(meta, view.axis, p.canvas.width, p.canvas.height)
+      const zoom = this.sliceZoom(meta, view.axis, view.camera, p.canvas.width, p.canvas.height)
       const spacing = ARROW_PX * zoom.umPerPixel
       const counts: [number, number] = [
         Math.min(128, Math.ceil(p.canvas.width / ARROW_PX)),
@@ -836,30 +862,33 @@ export class VoxelEngine {
     }
   }
 
-  /** The zoom of a slice view that shows the whole plane. */
-  fitZoom(
+  /**
+   * The slice view of the plane normal to `axis` under `camera` (none: fitted) on a canvas of
+   * `width` x `height` device px, placed as the FEM viewer's `View` places it (the same fit, its
+   * margin, centre and scale): the plane's and the picture's point at the centre, um per device px.
+   */
+  sliceZoom(
     meta: VoxelMeta,
     axis: 0 | 1 | 2,
+    camera: Camera | undefined,
     width: number,
     height: number,
-  ): { centre: [number, number]; umPerPixel: number } {
-    const box = gridBox(meta)
-    const [u, v] = planeAxes(axis)
-    const at = (c: Vec3, a: number): number => c[a] ?? 0
-    const eu = at(box.max, u) - at(box.min, u)
-    const ev = at(box.max, v) - at(box.min, v)
-    return {
-      centre: [(at(box.min, u) + at(box.max, u)) / 2, (at(box.min, v) + at(box.max, v)) / 2],
-      umPerPixel: Math.max(eu / Math.max(1, width), ev / Math.max(1, height)),
-    }
+  ): SliceZoom {
+    const dpr = globalThis.devicePixelRatio || 1
+    const view = new View()
+    view.setBounds(planeBounds(gridBox(meta), axis))
+    view.setSize({ width: width / dpr, height: height / dpr, dpr })
+    if (camera) view.setCamera(camera)
+    const picture = view.getCentre()
+    return { centre: fromPicture(picture, axis), umPerPixel: 1 / (view.scale * dpr), picture }
   }
 
   viewProj(view: PanelView, width: number, height: number): Float32Array | undefined {
     const store = this.stores[view.store]
     if (!store) return undefined
     if (view.view === 'slice') {
-      const zoom = view.zoom ?? this.fitZoom(store.meta, view.axis, width, height)
-      return orthoForView(view.axis, zoom.centre, zoom.umPerPixel, width, height)
+      const zoom = this.sliceZoom(store.meta, view.axis, view.camera, width, height)
+      return orthoForCamera(view.axis, zoom.picture, 1 / zoom.umPerPixel, width, height)
     }
     const box = gridBox(store.meta)
     const aspect = width / Math.max(1, height)
@@ -1256,7 +1285,7 @@ export class VoxelEngine {
       const finest = levels.get(id) ?? 0
       // an iso view draws the level its surfaces were built at
       p.level = view.view === 'iso' ? (p.isoLevel ?? finest) : finest
-      const camera = JSON.stringify([view.orbit, view.zoom, view.slicePos, view.axis, view.view])
+      const camera = JSON.stringify([view.orbit, view.camera, view.slicePos, view.axis, view.view])
       const now = performance.now()
       if (camera !== p.cameraKey) {
         if (p.cameraKey !== '') p.movingUntil = now + MOVING_MS
@@ -1276,6 +1305,7 @@ export class VoxelEngine {
       if (plan !== 'draw') continue
       p.stale = false
       p.last = key
+      p.shown = moving ? '' : JSON.stringify(view)
       p.drawnLog = view.log
       p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
@@ -1514,6 +1544,17 @@ export class VoxelEngine {
     return bytes
   }
 
+  /**
+   * Whether panel `id`'s canvas shows `view` whole: its last frame drew that view at rest, nothing
+   * of it held back, and every brick it wants has arrived (`ready`). What a panel reports once its
+   * picture is on the screen (the shell's `drawn`).
+   */
+  shows(id: number, view: PanelView): boolean {
+    const p = this.#panels.get(id)
+    if (!p || view.held || p.refine || p.shown !== JSON.stringify(view)) return false
+    return this.ready(new Map([[id, view]]))
+  }
+
   /** The scale panel `id` last drew in: log, linear (false), or undefined before it drew. */
   drawnLog(id: number): boolean | undefined {
     return this.#panels.get(id)?.drawnLog
@@ -1749,7 +1790,7 @@ export class VoxelEngine {
     const pass = new SlicePass(this.device, this.atlas, 'rg32float', 'value')
     const axis = view.axis
     const [u, v] = planeAxes(axis)
-    const viewProj = orthoForView(axis, [p[u] ?? 0, p[v] ?? 0], 1, 1, 1)
+    const viewProj = orthoForCamera(axis, toPicture([p[u] ?? 0, p[v] ?? 0], axis), 1, 1, 1)
     const texture = this.device.createTexture({
       size: [1, 1],
       format: 'rg32float',

@@ -1,7 +1,8 @@
 // The view of a 3D result and its state in the page's URL: `view=3d` (the 3D view; else the 2D
-// slice), `mode=cutaway|iso|volume` (the mode of the 3D view; another falls back to the cutaway,
-// said), the camera `cam=` (orbit.ts `formatOrbit`), `clip=on|off` and the side of the plane the
-// clip keeps, `side=below|above`. The plane of the clip is the slice's (`slice=`); the levels of
+// slice), `mode=cutaway|iso|volume` (the mode of the 3D view; another falls back to the default
+// mode of the result, the cutaway of a mesh and the volume of a voxel store, said), the camera
+// `cam=` (orbit.ts `formatOrbit`), `clip=on|off` and the side of the plane the clip keeps,
+// `side=below|above`. The plane of the clip is the slice's (`slice=`); the levels of
 // the iso mode, `iso=`, are iso.ts's. A value which is none of these is shown as the default,
 // with a note which says so.
 import type { Mode3d } from '../gpu3d/renderer3d'
@@ -15,8 +16,18 @@ export type View = '2d' | '3d'
 /** The side of the plane the clip keeps. */
 export type Side = 'below' | 'above'
 
-/** The modes the 3D view has. */
+/** The modes the 3D view of a mesh has, the default first. */
 export const MODES_3D: readonly Mode3d[] = ['cutaway', 'iso', 'volume']
+
+/** The modes the 3D view of a voxel store has, the default first: no cutaway of its grid yet. */
+export const VOXEL_MODES: readonly Mode3d[] = ['volume', 'iso']
+
+/** What a mode shows, in words. */
+const MODE_WORDS: Record<Mode3d, string> = {
+  cutaway: 'the cutaway',
+  iso: 'the iso-surfaces',
+  volume: 'the volume',
+}
 
 /** A value of the URL as the view takes it, and what to say when it is not one it knows. */
 export interface Parsed<T> {
@@ -34,13 +45,17 @@ export function parseView(text: string | undefined): Parsed<View> {
   }
 }
 
-/** The mode of `mode=`; another falls back to the cutaway. */
-export function parseMode(text: string | undefined): Parsed<Mode3d> {
-  const known = MODES_3D.find((m) => m === text)
+/** The mode of `mode=` among `modes`; another falls back to the first of them, said. */
+export function parseMode(
+  text: string | undefined,
+  modes: readonly Mode3d[] = MODES_3D,
+): Parsed<Mode3d> {
+  const known = modes.find((m) => m === text)
   if (known) return { value: known, note: '' }
+  const value = modes[0] ?? 'cutaway'
   return {
-    value: 'cutaway',
-    note: text ? `The 3D mode ${text} is not known: the cutaway is shown.` : '',
+    value,
+    note: text ? `The 3D mode ${text} is not known: ${MODE_WORDS[value]} is shown.` : '',
   }
 }
 

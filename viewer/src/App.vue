@@ -4,8 +4,9 @@
   `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`, `?cam=`,
   `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and of the
   perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the store at `result` by what it is
-  (openResult) and shows a result/2 store, a 3D one on its slice or in 3D; without one, or when it
-  cannot be opened, it asks for a store's URL or its local folder. With `live="<url>"` it runs the
+  (openResult) and shows a result/2 store or a result/3 store of the voxel engine (its atlas on the
+  GPU of `budget` MiB), a 3D one on its slice or in 3D; without one, or when it cannot be opened,
+  it asks for a store's URL or its local folder. With `live="<url>"` it runs the
   lobule demo of the bundle at that URL instead (the 2D lobule, or a 3D slab with
   `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are computed (LiveViewer.vue,
   the live page docs/demo/lobule). The variables shown, the pinned points, the slice, the time, the
@@ -16,7 +17,7 @@
 import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import { openResult } from './source/open'
-import type { MeshSource, StoreLocation } from './source/types'
+import type { ResultSource, StoreLocation } from './source/types'
 import LiveViewer from './ui/LiveViewer.vue'
 import ResultViewer from './ui/ResultViewer.vue'
 import { createSession, SESSION } from './ui/session'
@@ -27,6 +28,8 @@ const props = defineProps<{
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
+  /** The GPU atlas's budget of a voxel store's panels, MiB (`512`); else 256. */
+  budget?: string
   /** The variables shown, a panel each (`S,protein`); else the first. */
   vars?: string
   /** The pinned points, um (`x1,y1;x2,y2`; `x1,y1,z1;...` in 3D). */
@@ -293,7 +296,7 @@ function forgetOwn(): void {
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
-const source = shallowRef<MeshSource>()
+const source = shallowRef<ResultSource>()
 const error = ref('')
 const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 
@@ -312,14 +315,6 @@ watch(
     try {
       const opened = await openResult(next)
       if (mine !== generation.value) return
-      if (opened.kind === 'voxel') {
-        const link = typeof next === 'string' ? `?store=${encodeURIComponent(opened.href)}` : ''
-        fail(
-          `the store at ${opened.href} is a result/3 store of the voxel engine: open it in the ` +
-            `voxel viewer (voxel.html${link})`,
-        )
-        return
-      }
       source.value = opened
       phase.value = 'ready'
     } catch (e) {
@@ -422,6 +417,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       v-else-if="source"
       :key="generation"
       :source="source"
+      :budget="props.budget"
       :slide="props.slide"
       :vars="vars"
       :pins="pins"

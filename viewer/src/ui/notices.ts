@@ -42,3 +42,11 @@ export function told<T extends Record<string, unknown>>(
   if (was && Object.keys(entry).every((name) => same(was[name], entry[name]))) return record
   return { ...record, [key]: entry }
 }
+
+/** An error (or a message) as a sentence: capitalised, ended by a stop; empty for none. */
+export function errorSentence(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e)
+  if (!text) return ''
+  const capital = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`
+}

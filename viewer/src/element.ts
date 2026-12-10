@@ -12,8 +12,10 @@ export const VIEWER_TAG = 'slidesim-viewer'
 
 /** `<slidesim-viewer>`: its attributes, as properties too. */
 export interface SlidesimViewerHTMLElement extends HTMLElement {
-  /** The URL of a result/2 store (`result.zarr`), relative to the page. */
+  /** The URL of a store (`result.zarr`, result/2 or the voxel engine's result/3), from the page. */
   result?: string
+  /** The GPU atlas's budget of a voxel store's panels, MiB (`512`); else 256. */
+  budget?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
   /** The variables shown, a panel each, by name (`S,protein`); else the first. */
@@ -68,9 +70,9 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 }
 
 /**
- * The class of `<slidesim-viewer>`. Attributes: `result`, `slide`, `vars`, `pins`, `slice`,
- * `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `trees`, `vop`, `wtrees`, `plines`,
- * `arrows`, `aop` and `theme`; `live`, `workers` and `scene` for live mode. It dispatches `open`,
+ * The class of `<slidesim-viewer>`. Attributes: `result`, `budget`, `slide`, `vars`, `pins`,
+ * `slice`, `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `trees`, `vop`, `wtrees`,
+ * `plines`, `arrows`, `aop` and `theme`; `live`, `workers` and `scene` for live mode. It dispatches `open`,
  * with the URL in `detail[0]`, when a store is opened from the viewer's own form, `vars`, with the
  * variables as `vars` takes them in `detail[0]`, when the user changes them, `pins`, with the
  * points as `pins` takes them, when the user pins or removes one, `slice`, with the slice as

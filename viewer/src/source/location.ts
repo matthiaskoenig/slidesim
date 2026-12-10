@@ -24,7 +24,7 @@ export type ReadOptions = { signal?: AbortSignal } & RequestInit
 export const NO_STORE: ReadOptions = { cache: 'no-store' }
 
 /** Whether `at` is a local folder (a readable has no directories to walk). */
-function isFolder(at: StoreLocation): at is FileSystemDirectoryHandle {
+export function isFolder(at: StoreLocation): at is FileSystemDirectoryHandle {
   return typeof at === 'object' && 'getDirectoryHandle' in at
 }
 

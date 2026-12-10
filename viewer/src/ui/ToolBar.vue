@@ -1,9 +1,9 @@
 <!--
-  The toolbar: the variables shown, a panel each, as chips (the fields, the cell values and, where
-  the run has them, its steady pressure and its fixed properties, each with its description as its
-  hint): a chip's list switches its panel to another variable in place, its button removes it (not
-  the last one), and the Add menu adds a panel (a menu button: moving through its items adds
-  nothing, choosing one adds it). Then the opacity of the mesh's colours (the tissue's) and the
+  The toolbar: the variables shown, a panel each, as chips (the fields, the cell values, a voxel
+  store's imaging and, where the run has them, its steady pressure and its fixed properties, each
+  with its description as its hint): a chip's list switches its panel to another variable in
+  place, its button removes it (not the last one), and the Add menu adds a panel (a menu button:
+  moving through its items adds nothing, choosing one adds it). Then the opacity of the mesh's colours (the tissue's) and the
   lines over it (edges, the outlines of the tags; with a perfusion, `flow`, the pressure lines and
   the flow arrows, and the arrows' opacity), the same in every panel, where the view shows vessel
   trees the trees shown (a check box with its swatch each), whether whole, and their opacity, a fit
@@ -60,6 +60,7 @@ const emit = defineEmits<{ fit: [] }>()
 const others = computed(() => props.layers.filter((l) => !selected.value.includes(l.key)))
 const fieldsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'field')
 const cellsOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'cells')
+const imagingOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'imaging')
 const flowOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'flow')
 const propertiesOf = (list: LayerOption[]) => list.filter((l) => l.kind === 'property')
 /** A variable's name as shown. */
@@ -79,6 +80,7 @@ const groups = computed(() =>
   [
     { label: 'Fields', items: fieldsOf(others.value) },
     { label: 'Cell values', items: cellsOf(others.value) },
+    { label: 'Imaging', items: imagingOf(others.value) },
     { label: 'Perfusion', items: flowOf(others.value) },
     { label: 'Properties', items: propertiesOf(others.value) },
   ].filter((g) => g.items.length > 0),
@@ -223,6 +225,11 @@ function toggleTag(name: string, on: boolean): void {
             </optgroup>
             <optgroup v-if="cellsOf(choicesOf(l.key)).length" label="Cell values">
               <option v-for="o in cellsOf(choicesOf(l.key))" :key="o.key" :value="o.key">
+                {{ optionLabel(o) }}
+              </option>
+            </optgroup>
+            <optgroup v-if="imagingOf(choicesOf(l.key)).length" label="Imaging">
+              <option v-for="o in imagingOf(choicesOf(l.key))" :key="o.key" :value="o.key">
                 {{ optionLabel(o) }}
               </option>
             </optgroup>
