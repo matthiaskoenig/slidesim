@@ -400,6 +400,21 @@ pub fn spt_cells() -> (CellsSpec, PathBuf) {
     (spec, dir)
 }
 
+/// The SPT model of the lobule studies ([`spt_cells`]) with the model's constants `set` (id,
+/// value) set by the study: `S_ext` linked to the field `S`, `P_ext` to `P`, both of the blood
+/// and in one law, which `S_ext` closes.
+pub fn spt_model_with(set: &[(&str, f64)]) -> CellModel {
+    let (mut spec, dir) = spt_cells();
+    for &(id, value) in set {
+        spec.parameters.push(contracts::CellParameter {
+            id: id.into(),
+            value: Coefficient::Constant(value),
+            replace: None,
+        });
+    }
+    CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap()
+}
+
 /// The cells section of the gadoxetate study of set 10 and the study's directory.
 pub fn study_cells() -> (CellsSpec, PathBuf) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

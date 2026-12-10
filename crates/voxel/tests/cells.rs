@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use common::cells::{
     BILE, BILE_SHARES, CUBIC_FAILING, POROSITY, SHARES, VOXEL_UM, bile_cells, bile_of, cubic_model,
-    engine_states, fields, gadoxetate, inline_model, inner, size, spt_cells, spt_fields,
-    still_bile, still_field, tissue_box, tissue_fractions, two_links,
+    engine_states, fields, gadoxetate, inline_model, inner, size, spt_model_with, still_bile,
+    still_field, tissue_box, tissue_fractions, two_links,
 };
 use common::reference::Case;
 use common::sweep::random_state;
@@ -862,8 +862,9 @@ fn two_links_keep_every_voxel_closed() {
     // `couple` in double: random blood, bile and amounts in the cell, one split step. The law of
     // the links' total in mmol, the blood's and the bile's amounts and the cell's states, is the
     // same after the step to 1e-15 of itself; and the bile's amount after is the model's bile
-    // species as the integrator left it, `volume y[bile]` (its concentration that over its
-    // storage), bit for bit: the point integrated here as `couple` integrates it.
+    // species as the integrator and the projection left it, `volume y[bile] T / s` (its
+    // concentration that over its storage), bit for bit: the point integrated and projected here
+    // as `couple` does it.
     let (spec, dir) = two_links();
     let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     let (blood_link, bile_link) = (model.links[0].state, model.links[1].state);
@@ -909,6 +910,12 @@ fn two_links_keep_every_voxel_closed() {
         y[blood_link] = storage * u / volume;
         y[bile_link] = bile_storage * ub / volume;
         let p: Vec<f64> = model.point(BILE_SHARES, f64::from(t32), volume).collect();
+        let law_of = |y: &[f64]| -> f64 {
+            (model.laws[law].states.iter())
+                .map(|&(k, w)| w * y[k])
+                .sum()
+        };
+        let law_total = law_of(&y);
         let mut h_of = 0.0;
         let span = SPLIT / model.time_unit_s;
         let run = integrator.integrate(
@@ -921,7 +928,18 @@ fn two_links_keep_every_voxel_closed() {
             model.max_steps,
         );
         assert_eq!(run.status, 0, "voxel {i}");
-        let after_bile = volume * y[bile_link].max(0.0);
+        for (value, &species) in y.iter_mut().zip(&model.species) {
+            if species && *value < 0.0 {
+                *value = 0.0;
+            }
+        }
+        let sum = law_of(&y);
+        let projected = if sum > 0.0 {
+            y[bile_link] * (law_total / sum)
+        } else {
+            y[bile_link]
+        };
+        let after_bile = volume * projected;
         let expected_ub = if after_bile <= 0.0 {
             0.0
         } else {
@@ -1029,13 +1047,21 @@ fn two_links_keep_every_voxel_closed() {
 
 /// The SPT model of the lobule studies, `S_ext` linked to `S` and `P_ext` to `P`.
 fn spt_model() -> CellModel {
-    let (spec, dir) = spt_cells();
-    CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap()
+    spt_model_with(&[])
 }
 
-/// The states of one voxel of `model` after the integration and the projection of `couple` over
-/// `span_s` s, in double: from its fields' amounts `amounts` (one per link) and its stored states
-/// `stored`, the voxel `voxel`; and the total of each law before.
+/// What [`projected`] gives of one voxel: the states after the integration and the projection,
+/// the total of each law before, and the least species state the integration left (below 0 where
+/// it undershot, before the clamp).
+struct Projected {
+    y: Vec<f64>,
+    totals: Vec<f64>,
+    least: f64,
+}
+
+/// One voxel of `model` through the integration and the projection of `couple` over `span_s` s,
+/// in double: from its fields' amounts `amounts` (one per link) and its stored states `stored`,
+/// the voxel `voxel`. The projection scales every state of a law but its closing link.
 fn projected(
     model: &CellModel,
     integrator: &HostIntegrator<f64>,
@@ -1043,7 +1069,7 @@ fn projected(
     amounts: &[f64],
     stored: &[f64],
     span_s: f64,
-) -> (Vec<f64>, Vec<f64>) {
+) -> Projected {
     let volume = voxel.volume;
     let mut y = vec![0.0; model.source.state_ids.len()];
     for (&k, &value) in model.stored.iter().zip(stored) {
@@ -1067,34 +1093,38 @@ fn projected(
         model.max_steps,
     );
     assert_eq!(run.status, 0);
+    let mut least = f64::INFINITY;
     for (value, &species) in y.iter_mut().zip(&model.species) {
-        if species && *value < 0.0 {
-            *value = 0.0;
+        if species {
+            least = least.min(*value);
+            if *value < 0.0 {
+                *value = 0.0;
+            }
         }
     }
     for (law, &total) in model.laws.iter().zip(&totals) {
         let sum: f64 = law.states.iter().map(|&(k, w)| w * y[k]).sum();
+        let closing = law.closing.map(|c| model.links[c].state);
         if sum > 0.0 {
             for &(k, _) in &law.states {
-                if !model.is_linked(k) {
+                if Some(k) != closing {
                     y[k] *= total / sum;
                 }
             }
         }
     }
-    (y, totals)
+    Projected { y, totals, least }
 }
 
 /// One closed voxel of the SPT model through `couple` in double over `span_s` s from the
-/// fields `s` and `p` mM: the fields' concentrations after, the stored states after, and what
-/// [`projected`] gives of the same voxel.
-#[allow(clippy::type_complexity)]
+/// fields `s` and `p` mM: the fields' concentrations after, the stored states after, what
+/// [`projected`] gives of the same voxel, and the voxel.
 fn spt_voxel(
     model: &CellModel,
     s: f64,
     p: f64,
     span_s: f64,
-) -> ([f64; 2], Vec<f64>, (Vec<f64>, Vec<f64>), Voxel) {
+) -> ([f64; 2], Vec<f64>, Projected, Voxel) {
     let integrator = HostIntegrator::<f64>::new(model).unwrap();
     let mut scratch = CellScratch::new(model);
     let volume = VOXEL_UM.powi(3);
@@ -1174,7 +1204,7 @@ fn two_blood_links_keep_each_field_and_the_law() {
     // is, `volume y[P_ext]` (its concentration that over its storage), bit for bit; S takes what
     // the law leaves.
     let model = spt_model();
-    let (after, stored, (y, totals), voxel) = spt_voxel(&model, 5.0, 0.0, 120.0);
+    let (after, stored, Projected { y, totals, .. }, voxel) = spt_voxel(&model, 5.0, 0.0, 120.0);
     let before = spt_law(&model, voxel, [5.0, 0.0], &started(&model, voxel));
     let law = model.links[0].law.unwrap();
     assert!(
@@ -1209,7 +1239,7 @@ fn the_closing_link_at_0_keeps_the_law() {
     // read as 0 (S's concentration 0, never below; its exchange, its amount before less after,
     // is then 0 - 0); the law holds to 1e-15 of the pool.
     let model = spt_model();
-    let (after, stored, (y, totals), voxel) = spt_voxel(&model, 0.0, 5.0, 120.0);
+    let (after, stored, Projected { y, totals, .. }, voxel) = spt_voxel(&model, 0.0, 5.0, 120.0);
     let law = model.links[0].law.unwrap();
     let total = totals[law];
     let s_ext = model.links[0].state;
@@ -1241,4 +1271,32 @@ fn the_closing_link_at_0_keeps_the_law() {
     let after_law = spt_law(&model, voxel, after, &stored);
     let relative = ((after_law - before) / before).abs();
     assert!(relative <= 1e-15, "{relative:e}");
+}
+
+#[test]
+fn a_closing_link_drained_below_0_keeps_the_law() {
+    // Important 1 of PR 1's review: S used up in the blood, the lobule's usual regime, and a
+    // conversion fast enough (S2PT 100 mmol/min/l) that Rodas3 undershoots a species of the law
+    // below 0 in one split step. The clamp raises the law's sum s above its total T. Were the
+    // projection to scale only the cell's states, P_ext (a link that does not close) would keep
+    // its share of the excess, S_ext's remainder (T S_ext - P_ext (s - T)) / s go below 0, and
+    // its reading as 0 create P_ext (s - T) / s (1e-12 of the law). Each law state but the
+    // closing link scaled by T / s leaves it T S_ext / s >= 0: the law holds to 1e-15.
+    let model = spt_model_with(&[("S2PT_Vmax", 1e2)]);
+    for s in [1e-5, 1e-4] {
+        let (after, stored, projected, voxel) = spt_voxel(&model, s, 5.0, SPLIT);
+        let before = spt_law(&model, voxel, [s, 5.0], &started(&model, voxel));
+        let after_law = spt_law(&model, voxel, after, &stored);
+        let relative = ((after_law - before) / before).abs();
+        eprintln!(
+            "S {s:e} mM: the least species {:.3e} mM, S after {:e} mM, the law {relative:.3e}",
+            projected.least, after[0]
+        );
+        assert!(
+            projected.least < 0.0,
+            "S {s:e} mM: no species went below 0, the case does not test the clamp"
+        );
+        assert!(after[0] >= 0.0 && after[1] >= 0.0, "{after:?}");
+        assert!(relative <= 1e-15, "S {s:e} mM: {relative:e}");
+    }
 }

@@ -7,11 +7,12 @@
 //! ([`CellModel::point`]). Before the step the total `T_j` of every conservation law of the model
 //! is taken in double, each linked species' term from its field's amount in double; after the
 //! integration each species below 0 goes to 0, each law is projected back onto its total by
-//! scaling its states but the linked ones, each link that does not close its law takes the
-//! model's species as it is, `A_l' = volume y[l]`, and the closing link `c` of each law
-//! ([`crate::cells::CellLaw::closing`]) what the law leaves for it: `A_c' = volume (T - sum_{k in
-//! law, k != c} w_k y_k) / w_c`. So the voxel's total of each law is exact by construction to the
-//! rounding of double, and the exchange with each field is `A - A'`. In single precision the cell
+//! scaling its states but its closing link, each link that does not close its law takes the
+//! model's species as the projection leaves it, `A_l' = volume y[l]`, and the closing link `c` of
+//! each law ([`crate::cells::CellLaw::closing`]) what the law leaves for it: `A_c' = volume (T -
+//! sum_{k in law, k != c} w_k y_k) / w_c`, `volume T y_c / s >= 0` up to rounding. So the voxel's
+//! total of each law is exact by construction to the rounding of double, and the exchange with
+//! each field is `A - A'`. In single precision the cell
 //! model's states and the fields' concentrations are `float`s: the register of each field's
 //! voxel keeps what the rounding of the concentration leaves out of its amount, and the totals do
 //! not see the rounding of `A / volume` to the integrator's input, so a voxel's total closes in
@@ -300,8 +301,8 @@ pub struct Coupled {
 /// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h, at REAL(atol)
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
-///       for k in j but its links; the projection the largest |T_j - s_j| / max(T_j, atol sum
-///       |w_k|)
+///       for k in j but its closing link; the projection the largest |T_j - s_j| / max(T_j, atol
+///       sum |w_k|)
 /// links that do not close (in link order): A'_l = volume * y[state_l]; write back
 ///       (single: rint)
 /// closing link c of law j: A'_c = volume * (T_j - sum_{k in j, k != c} w_k * y'_k) / w_c
@@ -314,11 +315,13 @@ pub struct Coupled {
 ///
 /// The closing link of a law is its first link of the blood phase, else its first link
 /// ([`crate::cells::CellLaw::closing`]); a link in no law is written back like one that does not
-/// close. A remainder `A'_c <= 0` (rounding where the law's other states hold all of it) is read
-/// as 0: the field's concentration 0, the exchange booked from the amount as it was (on the CPU
-/// the register keeps the remainder in single; on a CUDA device in single the fixed-point amount
-/// is `rint(A' scale)` and the exchange the units before less those after). On the CPU the
-/// register keeps the amount of a link that does not close exactly, so its `y'_k` is `y_k`; the
+/// close. The projection scales every state of the law but the closing link, so the remainder is
+/// `volume T_j y_c / s_j >= 0` up to rounding (in fixed point that of the other links' `rint`). A
+/// remainder `A'_c <= 0` (that rounding, where the closing link's state is 0) is read as 0: the
+/// field's concentration 0, the exchange booked from the amount as it was (on the CPU the
+/// register keeps the remainder in single; on a CUDA device in single the fixed-point amount is
+/// `rint(A' scale)` and the exchange the units before less those after). On the CPU the register
+/// keeps the amount of a link that does not close exactly, so its `y'_k` is `y_k`; the
 /// device's `rint` of the fixed point is the rounding its `y'_k` takes.
 ///
 /// The model is autonomous ([`CellModel::load`] refuses one which reads the time), so each
@@ -408,9 +411,14 @@ pub fn couple<R: CellReal>(
     for (law, &total) in model.laws.iter().zip(totals.iter()) {
         let sum = law_sum(&law.states, y);
         if sum > 0.0 {
+            // Every state of the law but its closing link, the links that do not close included:
+            // the closing link's remainder is then `T y_c / s >= 0`. Scaling the cell's states
+            // alone would leave a link that does not close its share of the clamp's excess where
+            // `s > T`, the remainder below 0 where the closing field is drained.
             let ratio = total / sum;
+            let closing = law.closing.map(|c| model.links[c].state);
             for &(k, _) in &law.states {
-                if link_of[k].is_none() {
+                if Some(k) != closing {
                     y[k] = R::of(y[k].into() * ratio);
                 }
             }

@@ -43,7 +43,8 @@
 // kernels/sweep.cu, 0 where it is below 0), the linked species `y[state_l] = REAL(A_l / volume)`
 // for the integrator, each law's total in double with each linked term `w A_l / volume`, the
 // integration over `[0, span]` of the model's time from the cell's step, the species below 0 set
-// to 0, each law projected back onto its total by scaling its states but the linked ones; then
+// to 0, each law projected back onto its total by scaling its states but its closing link (so
+// the closing link's remainder is `T y_c / s >= 0`, up to the other links' rounding); then
 // each link that does not close its law (in link order) takes the model's species,
 // `A_l' = volume y[state_l]`, and the closing link `c` of each law what the law leaves for it,
 // `A_c' = volume (T - sum_{k != c} w_k y'_k) / w_c`, `y'_k` of another link the value its
@@ -317,10 +318,16 @@ __device__ __forceinline__ Counted couple_cell(const Cells& a, u64 s, float t32)
             sum += w * (double)y[k];
         });
         if (sum > 0.0) {
+            // Every state of the law but its closing link, the links that do not close included
+            // (the CPU's order): scaling the cell's states alone would leave such a link its share
+            // of the clamp's excess where s > T, the remainder below 0 where the closing field is
+            // drained.
             const double ratio = totals[j] / sum;
+            constexpr int c = CELL_LAW_CLOSING[j];
+            constexpr int closing = c >= 0 ? CELL_LINK_STATE[c] : -1;
             cell_for<b, e>([&](auto ii) {
                 constexpr int k = CELL_LAW_STATE[decltype(ii)::value];
-                if constexpr (!CELL_LINKED[k]) y[k] = (REAL)((double)y[k] * ratio);
+                if constexpr (k != closing) y[k] = (REAL)((double)y[k] * ratio);
             });
             // The projection's move against the larger of the total and the law's floor, its
             // absolute tolerance: atol times the sum of its coefficients' magnitudes.

@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
 use common::cells::{
-    BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, decaying_model, engine_states,
-    fields, gadoxetate, independent_laws_model, inner, size, spt_cells, spt_fields, still_bile,
-    still_field, tissue_box, tissue_box_at, tissue_fractions, two_bile_fields, two_biles_model,
-    two_links,
+    BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, decaying_model,
+    doubling_model, engine_states, fields, gadoxetate, independent_laws_model, inner, size,
+    spt_model_with, still_bile, still_field, tissue_box, tissue_box_at, tissue_fractions,
+    two_bile_fields, two_biles_model, two_links,
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::{fields_on_cuda, on_cuda};
@@ -1276,7 +1276,7 @@ fn spt_case() -> Case {
     Case::named("set10_beads_1000um_infusion")
 }
 
-/// The fields `S` and `P` of the SPT model ([`spt_fields`]) as the SPT run of cells_run.rs holds
+/// The fields `S` and `P` of the SPT model (`common::cells::spt_fields`) as the SPT run of cells_run.rs holds
 /// them: 0 at the start, `S` at 5 mM and `P` at 0 at the inflow tags of `case`.
 fn spt_inflow(case: &Case) -> [FieldSpec; 2] {
     let held = |id: &str, inflow: f64| FieldSpec {
@@ -1286,11 +1286,10 @@ fn spt_inflow(case: &Case) -> [FieldSpec; 2] {
     [held("S", 5.0), held("P", 0.0)]
 }
 
-/// The SPT model of the lobule studies ([`spt_cells`]): `S_ext` linked to the field `S`, `P_ext`
-/// to `P`, both of the blood and in one law, which `S_ext` closes.
+/// The SPT model of the lobule studies ([`spt_model_with`]): `S_ext` linked to the field `S`,
+/// `P_ext` to `P`, both of the blood and in one law, which `S_ext` closes.
 fn spt_model() -> CellModel {
-    let (spec, dir) = spt_cells();
-    CellModel::load(&spec, &spt_fields(5.0, 0.0), &dir).unwrap()
+    spt_model_with(&[])
 }
 
 #[test]
@@ -1738,6 +1737,97 @@ fn the_cells_kernels_take_no_local_memory_whatever_their_links() {
             for (kernel, bytes) in &local {
                 assert_eq!(*bytes, 0, "{name} in {precision:?}: {kernel}");
             }
+        }
+    }
+}
+
+/// The closed box (no flow, no diffusion) of the SPT model with the conversion S2PT at 100
+/// mmol/min/l, S at `s` mM and P at 5 mM, on the CPU (`dev` `None`) or on `dev` in `precision`:
+/// the transports of S and P, the box's tissue fractions [`tissue_fractions`].
+fn drained_box(dev: Option<&CudaDevice>, s: f64, precision: Precision) -> Vec<Transport> {
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let still = |id: &str, initial: f64| FieldSpec {
+        id: id.into(),
+        ..still_field(initial)
+    };
+    let fields = [still("S", s), still("P", 5.0)];
+    let options = VoxelOptions::default();
+    match dev {
+        Some(dev) => fields_on_cuda(
+            &problem, &flow, &fields, &options, BOX_SPLIT, dev, precision,
+        ),
+        None => (fields.iter())
+            .map(|f| Transport::new(plan_at(&problem, &flow, f, &options, BOX_SPLIT), THREADS))
+            .collect::<Result<_, _>>()
+            .unwrap(),
+    }
+}
+
+#[test]
+fn a_drained_closing_link_keeps_the_law_on_the_gpu() {
+    // Important 1 of PR 1's review on the device: S used up in the blood (1e-5 mM, the usual
+    // regime of the lobule) and P at 5 mM, the conversion S2PT fast enough (100 mmol/min/l) that
+    // Rodas3 undershoots a species of the law below 0 (cells.rs measures it per voxel). Each law
+    // state but the closing link scaled by T / s leaves S_ext's remainder T S_ext / s >= 0; were
+    // P_ext left out of the projection, its share of the clamp's excess would make the remainder
+    // negative, read as 0, and the law grow. In double the law of the box, S + P + the cells'
+    // amount of it, holds to 1e-15 of itself over six split steps on the CPU and on the device;
+    // in single each field's fixed-point balance is 0 after every split step.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let model = Arc::new(spt_model_with(&[("S2PT_Vmax", 1e2)]));
+    let law = |transports: &[Transport], cells: &Cells| {
+        transports[0].amounts().unwrap().tissue
+            + model.link_weight(1) * transports[1].amounts().unwrap().tissue
+            + cells.amounts().unwrap().coupled[0]
+    };
+    let double = Precision::Double;
+    for (what, on) in [("the device", Some(&dev)), ("the CPU", None)] {
+        let mut transports = drained_box(on, 1e-5, double);
+        let mut cells = Cells::new(
+            Arc::clone(&model),
+            &mut each(&mut transports),
+            0.0,
+            THREADS,
+            double,
+        )
+        .unwrap();
+        let before = law(&transports, &cells);
+        for s in 0..6 {
+            let t = BOX_SPLIT * s as f64;
+            split_step_of(&mut each(&mut transports), &mut cells, t, BOX_SPLIT).unwrap();
+        }
+        let after = law(&transports, &cells);
+        let relative = ((after - before) / before).abs();
+        let least = (transports[0].state().unwrap().into_iter()).fold(f64::INFINITY, f64::min);
+        eprintln!(
+            "{what}: the law {before:.12e} -> {after:.12e} mM um^3 ({relative:.3e}); S at least \
+             {least:e} mM"
+        );
+        assert!(least >= 0.0, "{what}: S {least:e}");
+        assert!(relative <= 1e-15, "{what}: {relative:e}");
+    }
+    let single = Precision::Single;
+    let mut transports = drained_box(Some(&dev), 1e-5, single);
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut each(&mut transports),
+        0.0,
+        THREADS,
+        single,
+    )
+    .unwrap();
+    for s in 0..6 {
+        let t = BOX_SPLIT * s as f64;
+        split_step_of(&mut each(&mut transports), &mut cells, t, BOX_SPLIT).unwrap();
+        for (field, transport) in ["S", "P"].iter().zip(transports.iter_mut()) {
+            assert_eq!(
+                transport.fixed_balance().unwrap(),
+                Some(0),
+                "{field} after split step {s}"
+            );
+            transport.check_fixed_point().unwrap();
         }
     }
 }
