@@ -130,6 +130,15 @@ impl Perfused {
         })
     }
 
+    /// The ways to the well links a device's sweep of the case takes: from their compact table
+    /// and walking the bins of the balls, the one way of no links without wells.
+    fn ways(&self) -> &'static [VoxelWellLinks] {
+        match self.problem.wells.is_empty() {
+            true => &[VoxelWellLinks::Table],
+            false => &[VoxelWellLinks::Table, VoxelWellLinks::Bins],
+        }
+    }
+
     /// The sweep at the default step on the CPU's [`THREADS`] threads.
     fn cpu(&self) -> Transport {
         let plan = on_threads(THREADS, || {
@@ -335,12 +344,11 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
     // The device's sweep in single precision against its emulation on the CPU ([`PartedSweep`]
     // of one part): the same scale of the fixed point, and the same float bits and fixed-point
     // amounts in every cell after each of the first steps of the bolus, set 10 in both modes at
-    // 400 um.
+    // 400 um, the trees' well links read from their compact table and found walking the bins.
     const STEPS: usize = 12;
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     for case in cases().filter(|c| c.voxel_um == 400.0) {
-        let name = case.name();
         let perfused = Perfused::on(&dev, &case);
         let p = &perfused;
         let plan = on_threads(THREADS, || {
@@ -351,38 +359,41 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
         });
         let whole = Partition::whole(p.problem.grid.dims);
         let emulation = PartedSweep::new(&plan, &whole, Precision::Single).unwrap();
-        let mut state = emulation.initial();
-        let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
-        let (scale, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
-        assert_eq!(
-            Some(scale),
-            emulation.scale(),
-            "{name}: the scale of the fixed point"
-        );
-        assert!(amounts == state.amount, "{name}: the amounts at 0 s");
-        for k in 0..STEPS {
-            let t = k as f64 * DEFAULT_DT;
-            state = on_threads(THREADS, || emulation.step(&state, t, DEFAULT_DT))
-                .unwrap()
-                .0;
-            transport.advance(t + DEFAULT_DT).unwrap();
-            let device = transport.state().unwrap();
-            let differing = (device.iter().zip(&state.u))
-                .filter(|(d, e)| d.to_bits() != e.to_bits())
-                .count();
+        for &links in perfused.ways() {
+            let name = format!("{}, {links:?}", case.name());
+            let mut state = emulation.initial();
+            let mut transport = perfused.gpu_with(&dev, Precision::Single, DEFAULT_DT, links);
+            let (scale, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
             assert_eq!(
-                differing,
-                0,
-                "{name}, step {k}: {differing} of {} values differ",
-                state.u.len()
+                Some(scale),
+                emulation.scale(),
+                "{name}: the scale of the fixed point"
             );
-            let (_, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
-            let differing = (amounts.iter().zip(&state.amount))
-                .filter(|(d, e)| d != e)
-                .count();
-            assert_eq!(differing, 0, "{name}, step {k}: {differing} amounts differ");
+            assert!(amounts == state.amount, "{name}: the amounts at 0 s");
+            for k in 0..STEPS {
+                let t = k as f64 * DEFAULT_DT;
+                state = on_threads(THREADS, || emulation.step(&state, t, DEFAULT_DT))
+                    .unwrap()
+                    .0;
+                transport.advance(t + DEFAULT_DT).unwrap();
+                let device = transport.state().unwrap();
+                let differing = (device.iter().zip(&state.u))
+                    .filter(|(d, e)| d.to_bits() != e.to_bits())
+                    .count();
+                assert_eq!(
+                    differing,
+                    0,
+                    "{name}, step {k}: {differing} of {} values differ",
+                    state.u.len()
+                );
+                let (_, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
+                let differing = (amounts.iter().zip(&state.amount))
+                    .filter(|(d, e)| d != e)
+                    .count();
+                assert_eq!(differing, 0, "{name}, step {k}: {differing} amounts differ");
+            }
+            eprintln!("{name}: {STEPS} steps the same bits, values and amounts, at 2^-{scale}");
         }
-        eprintln!("{name}: {STEPS} steps the same bits, values and amounts, at 2^-{scale}");
     }
 }
 
@@ -1115,14 +1126,16 @@ fn two_gpu_runs_give_the_same_bits() {
         eprintln!("{name}:");
         let perfused = Perfused::on(&dev, &case);
         for precision in [Precision::Single, Precision::Double] {
-            let first = run(perfused.gpu(&dev, precision, DEFAULT_DT));
-            let second = run(perfused.gpu(&dev, precision, DEFAULT_DT));
-            for (k, (a, b)) in first.iter().zip(&second).enumerate() {
-                assert!(
-                    bits(&a.state) == bits(&b.state) && bits(&a.sums) == bits(&b.sums),
-                    "{name} in {precision:?} at {} s: two runs differ",
-                    TIMES[k]
-                );
+            for &links in perfused.ways() {
+                let gpu = || run(perfused.gpu_with(&dev, precision, DEFAULT_DT, links));
+                let (first, second) = (gpu(), gpu());
+                for (k, (a, b)) in first.iter().zip(&second).enumerate() {
+                    assert!(
+                        bits(&a.state) == bits(&b.state) && bits(&a.sums) == bits(&b.sums),
+                        "{name} in {precision:?}, {links:?}, at {} s: two runs differ",
+                        TIMES[k]
+                    );
+                }
             }
         }
     }
