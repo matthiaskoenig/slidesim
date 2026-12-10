@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { currentDevice, releaseDevice, shareDevice } from '../src/gpu/device'
+import { acquireDevice, currentDevice, releaseDevice, shareDevice } from '../src/gpu/device'
 
 interface FakeDevice {
   id: number
@@ -127,5 +127,29 @@ describe('the device the renderers share', () => {
     expect(made).toHaveLength(2)
     releaseDevice()
     await settle()
+  })
+
+  test('the_device_asks_for_the_adapter_s_largest_buffers', async () => {
+    // a voxel atlas of 512 MiB needs a buffer of its size (the texture's clear) where the
+    // default device allows 256 MiB: the GPU was lost at ?budget=512 on an Intel iGPU whose
+    // adapter allows 4 GiB
+    let asked: GPUDeviceDescriptor | undefined
+    vi.stubGlobal('navigator', {
+      gpu: {
+        requestAdapter: () =>
+          Promise.resolve({
+            limits: { maxBufferSize: 4294967292, maxStorageBufferBindingSize: 2147483644 },
+            requestDevice: (descriptor?: GPUDeviceDescriptor) => {
+              asked = descriptor
+              return Promise.resolve(fakeDevice())
+            },
+          }),
+      },
+    })
+    await acquireDevice()
+    expect(asked?.requiredLimits).toEqual({
+      maxBufferSize: 4294967292,
+      maxStorageBufferBindingSize: 2147483644,
+    })
   })
 })

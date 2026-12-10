@@ -14,12 +14,22 @@ export class WebGPUUnavailableError extends Error {
   }
 }
 
-/** A device, with its uncaptured errors (validation, out of memory) on the console. */
+/**
+ * A device, with its uncaptured errors (validation, out of memory) on the console; its buffers as
+ * large as the adapter allows (`maxBufferSize`, `maxStorageBufferBindingSize`), not the default
+ * 256 and 128 MiB: the voxel viewer's atlas of 512 MiB needs a buffer of its size (the
+ * texture's clear), and the device was lost where it got the default.
+ */
 export async function acquireDevice(): Promise<GPUDevice> {
   if (!('gpu' in navigator)) throw new WebGPUUnavailableError('no navigator.gpu')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw new WebGPUUnavailableError('no adapter')
-  const device = await adapter.requestDevice()
+  const limits = adapter.limits as Partial<GPUSupportedLimits> | undefined
+  const requiredLimits: Record<string, number> = {}
+  if (limits?.maxBufferSize) requiredLimits.maxBufferSize = limits.maxBufferSize
+  if (limits?.maxStorageBufferBindingSize)
+    requiredLimits.maxStorageBufferBindingSize = limits.maxStorageBufferBindingSize
+  const device = await adapter.requestDevice({ requiredLimits })
   device.addEventListener('uncapturederror', (event) => {
     console.error(`WebGPU: ${event.error.message}`)
   })

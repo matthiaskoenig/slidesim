@@ -191,6 +191,8 @@ interface PanelGpu {
   isoShown: boolean
   /** Why the iso-surfaces are not whole, where they are not. */
   isoNote: string
+  /** What of the flow and the lines the atlas holds only in part (`#order`), or ''. */
+  overlayNote: string
   /**
    * The multisampled colour and depth of the iso view, and of the volume view's tubes, the
    * canvas's size (`ISO_SAMPLES` samples, resolved into the canvas).
@@ -268,6 +270,14 @@ export function gridBox(meta: VoxelMeta): Box3 {
     min: [...minUm],
     max: [minUm[0] + dims[0] * voxelUm, minUm[1] + dims[1] * voxelUm, minUm[2] + dims[2] * voxelUm],
   }
+}
+
+/** The images panel view `v` draws over its own: the flow's velocity, the lines' image. */
+function overlaysOf(v: PanelView): string[] {
+  const names: string[] = []
+  if (v.flow && (v.flow.lines || v.flow.arrows)) names.push(...VELOCITY_IMAGES)
+  if (v.lines) names.push(v.lines.image)
+  return names
 }
 
 export class VoxelEngine {
@@ -499,6 +509,7 @@ export class VoxelEngine {
       isoKey: '',
       isoShown: false,
       isoNote: '',
+      overlayNote: '',
       flowKey: '',
       arrowsKey: '',
     })
@@ -1004,6 +1015,21 @@ export class VoxelEngine {
     const order = new Map(shown.map((k, i) => [k, i]))
     const timeRanks = new Map<string, number>()
     const propertyTables = new Set<string>()
+    /**
+     * The tables of what the panels draw over their images now (the flow's velocity, the lines'
+     * image): wanted with the images' own, before the images' bricks of the same level, so that
+     * the images' finest bricks give way where the atlas is full, not the flow and the lines
+     * (which at 100 um the images' finest bricks pushed out of 256 MiB, and they were not drawn).
+     */
+    const overlays = new Set<string>()
+    for (const v of views.values()) {
+      const meta = this.stores[v.store]?.meta
+      if (!meta) continue
+      for (const name of overlaysOf(v)) {
+        const img = imageOf(meta, name)
+        if (img) overlays.add(this.#tableKey(v.store, name, img.kind === 'property' ? 0 : v.time))
+      }
+    }
     const ranked = (vs: Map<number, PanelView>, rank: number) => {
       for (const v of vs.values()) {
         const at = `${String(v.store)}/${String(v.time)}`
@@ -1013,6 +1039,7 @@ export class VoxelEngine {
           propertyTables.add(this.#tableKey(v.store, v.image, 0))
       }
     }
+    for (const key of overlays) propertyTables.add(key)
     ranked(views, 0)
     ahead.forEach((next, j) => {
       ranked(next, j + 2)
@@ -1030,11 +1057,16 @@ export class VoxelEngine {
           : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
       )
     }
+    const overlay = (k: BrickKey) =>
+      overlays.has(this.#tableKey(k.store, k.image, k.time)) ? 0 : 1
     shown.sort((a, b) => {
       const pa = ranks.get(a) ?? 0
       const pb = ranks.get(b) ?? 0
       if (pa !== pb) return pa - pb
       if (a.level !== b.level) return b.level - a.level
+      const oa = overlay(a)
+      const ob = overlay(b)
+      if (oa !== ob) return oa - ob
       return (order.get(a) ?? 0) - (order.get(b) ?? 0)
     })
     const fit = shown.slice(0, Math.max(1, Math.floor(0.9 * this.atlas.slots)))
@@ -1091,6 +1123,23 @@ export class VoxelEngine {
       this.#wants = { key, ...this.#order(views, ahead) }
       this.#scheduler.want(this.#wants.fit)
       this.#cutIds = this.#wants.cut
+      // what of the flow and the lines the atlas leaves out, by panel: said, not silently missing
+      for (const [id, view] of views) {
+        const p = this.#panels.get(id)
+        if (!p) continue
+        const names = overlaysOf(view)
+        const left = this.#wanted(view, p.canvas.width, p.canvas.height).keys.filter(
+          (k) => names.includes(k.image) && this.#cutIds.has(brickId(k)),
+        )
+        const what = [
+          ...(left.some((k) => VELOCITY_IMAGES.some((v) => v === k.image)) ? ['the flow'] : []),
+          ...(left.some((k) => k.image === view.lines?.image) ? ['the lines'] : []),
+        ]
+        p.overlayNote =
+          what.length > 0
+            ? `the GPU budget holds ${what.join(' and ')} only in part, drawn coarser: open with a larger ?budget= (MiB)`
+            : ''
+      }
     }
     const { fit, fitIds, tableKeys, now } = this.#wants
     // the bricks wanted now are drawn now: they keep their slots, also against this frame's
@@ -1416,9 +1465,10 @@ export class VoxelEngine {
     return this.#panels.get(id)?.isoShown ?? false
   }
 
-  /** What panel `id`'s layers have to say (a cut iso-surface). */
+  /** What panel `id`'s layers have to say (a cut iso-surface, a flow or lines held in part). */
   noteOf(id: number): string {
-    return this.#panels.get(id)?.isoNote ?? ''
+    const p = this.#panels.get(id)
+    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '').join('; ')
   }
 
   /**
@@ -1576,12 +1626,14 @@ export class VoxelEngine {
     const apply = (v: Vessels | undefined, lumenValues: Float32Array | undefined) => {
       p.vesselsPending = ''
       p.vesselsKey = key
-      const colours = v && pieceColours(v, lumenValues, view.range, view.log, view.colormap)
+      const colours = (order?: Uint32Array) =>
+        v && pieceColours(v, lumenValues, view.range, view.log, view.colormap, order)
       if (drawn.style === 'tubes') {
         p.tubes ??= new VesselTubes(this.device, this.#format)
-        p.tubes.set(v, grid, colours)
+        // in the tubes' bands' order: no second pass over the pieces
+        p.tubes.set(v, grid, v && colours(p.tubes.order(v)))
       } else {
-        p.vessels.set(v, colours)
+        p.vessels.set(v, colours())
         p.linesWithin = v ? piecesWithin(v, grid) : 0
       }
     }

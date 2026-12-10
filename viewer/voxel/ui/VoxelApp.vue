@@ -14,12 +14,13 @@ import {
   VoxelEngine,
   type PanelView,
 } from '../render/engine'
-import { imageOf, type VoxelMeta } from '../store/meta'
+import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
 import {
   defaultExtinction,
+  defaultIsoLevels,
   defaultRange,
   defaultTime,
   formatNumber,
@@ -131,10 +132,58 @@ function sameGrid(a: VoxelMeta | undefined, b: VoxelMeta | undefined): boolean {
   return JSON.stringify(a.grid) === JSON.stringify(b.grid)
 }
 
+/**
+ * A sample of each image's values, by `store/image`: its coarsest level at the time a fresh view
+ * opens at (`defaultTime`), a few bricks read once; its bulk decides the default scale and iso
+ * values (`defaultRange`, `defaultIsoLevels`). Until it is read the range is linear.
+ */
+const samples = shallowRef(new Map<string, Float32Array>())
+const sampling = new Set<string>()
+/** The most bricks of a sample. */
+const SAMPLE_BRICKS = 8
+
+function sampleOf(store: number, image: string): Float32Array | undefined {
+  const key = `${String(store)}/${image}`
+  const got = samples.value.get(key)
+  if (got || sampling.has(key)) return got
+  sampling.add(key)
+  readSample(store, image).then(
+    (sample) => {
+      if (sample) samples.value = new Map(samples.value).set(key, sample)
+    },
+    // no sample: the linear default stays
+    () => undefined,
+  )
+  return undefined
+}
+
+async function readSample(store: number, image: string): Promise<Float32Array | undefined> {
+  const s = engine.value?.stores[store]
+  const img = s && imageOf(s.meta, image)
+  const level = img?.levels.at(-1)
+  if (!s || !img || !level) return undefined
+  const t = img.kind === 'property' ? null : defaultTime(s.meta, image)
+  const [bx, by, bz] = levelBricks(level)
+  const bricks: [number, number, number][] = []
+  for (let z = 0; z < bz; z++)
+    for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++) bricks.push([x, y, z])
+  const read = await Promise.all(
+    bricks.slice(0, SAMPLE_BRICKS).map((b) => s.chunk(image, level.level, t, b)),
+  )
+  const values: number[] = []
+  for (const data of read) {
+    if (data === 'absent') continue
+    for (const v of data) if (Number.isFinite(v)) values.push(v)
+  }
+  return values.length > 0 ? Float32Array.from(values) : undefined
+}
+
 function rangeOf(panel: PanelState): RangeChoice {
   if (panel.range) return panel.range
   const m = metas.value[panel.store]
-  return m ? defaultRange(m, panel.image) : { range: [0, 1], log: false }
+  return m
+    ? defaultRange(m, panel.image, sampleOf(panel.store, panel.image))
+    : { range: [0, 1], log: false }
 }
 
 function viewOf(panel: PanelState): PanelView {
@@ -158,7 +207,14 @@ function viewOf(panel: PanelState): PanelView {
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
-    ...(panel.view === 'iso' ? { iso: { levels: panel.iso ?? levelsIn(r, ISO_LEVELS) } } : {}),
+    ...(panel.view === 'iso'
+      ? {
+          iso: {
+            levels:
+              panel.iso ?? defaultIsoLevels(r, sampleOf(panel.store, panel.image), ISO_LEVELS),
+          },
+        }
+      : {}),
     ...vesselsOf(panel),
   }
 }

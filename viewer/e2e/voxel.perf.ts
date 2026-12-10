@@ -13,6 +13,16 @@ import { launchChromium } from './gpu-browser'
 const REFERENCE = '/datam2/workspaces/slidesim-reference'
 const STORE_200 = process.env.SLIDESIM_VOXEL_STORE ?? `${REFERENCE}/bile-200um/result.zarr`
 const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100um/result.zarr`
+/**
+ * A step's frame with the 118 000 tubes of set 10 000 (576 000 pieces), their colours new: about
+ * 10 ms of the CPU (the pieces' colours, written to the GPU alone) and the tubes and the volume
+ * drawn again, 40 to 50 ms on the integrated GPU; before, 80 to 130 ms and once 328 ms (every
+ * piece's colour sampled one by one and every tube made again).
+ */
+const TUBES_STEP_MS = 80
+/** Set 10 000 at 200 um: 118 000 of its vessels' pieces drawn as tubes. */
+const STORE_10000 =
+  process.env.SLIDESIM_VOXEL_STORE_10000 ?? `${REFERENCE}/bile-set10000-200um/result.zarr`
 
 const FIRST_PICTURE_MS = 1000
 const TURN_MS = 16
@@ -479,3 +489,50 @@ for (const [name, store] of [
     }
   })
 }
+
+test('playback_of_118_000_tubes_steps_within_a_frame', async ({ baseURL }) => {
+  // the tubes of set 10 000 coloured by their lumen at each new time: their colours only, not
+  // the tubes again (a step took 80 to 130 ms, once 328 ms, of the pieces' colours worked out
+  // through the colormap one by one and every tube made again for them)
+  test.skip(!existsSync(STORE_10000), `no store at ${STORE_10000}`)
+  test.setTimeout(600_000)
+  const server: Served = await serve(dirname(STORE_10000))
+  const { browser, adapter, hardware } = await launchChromium(
+    `${baseURL ?? ''}/e2e/harness/slice.html`,
+  )
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    const url = `${server.url}${STORE_10000.split('/').at(-1) ?? ''}`
+    const v = {
+      stores: [],
+      time: 0,
+      slice: [50_000, 50_000, 10_000],
+      speed: PLAY_SPEED,
+      panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
+    }
+    await page.goto(
+      `${baseURL ?? ''}/voxel.html?store=${encodeURIComponent(url)}&budget=${String(ATLAS_MIB)}&v=${encodeURIComponent(JSON.stringify(v))}`,
+    )
+    await until(page, 'ready', 60_000)
+    await page.waitForFunction(
+      () => (window.voxelViewer?.stats()?.tubes ?? 0) > 100_000,
+      undefined,
+      { timeout: 120_000 },
+    )
+    await until(page, 'loaded', 120_000)
+    await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+    await watchSteps(page, PLAY_WARMUP_STEPS, 120_000, true)
+    const played = await watchSteps(page, PLAY_STEPS + 1, 120_000)
+    const most = Math.max(...played.frames)
+    console.log(
+      `118 000 tubes at ${String(PLAY_SPEED)}/s (${adapter ?? 'no adapter'}): the longest frame ${most.toFixed(1)} ms of ${String(played.frames.length)}`,
+    )
+    if (hardware) expect(most, 'the longest frame while playing').toBeLessThan(TUBES_STEP_MS)
+    expect(errors).toEqual([])
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})

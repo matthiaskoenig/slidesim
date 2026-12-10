@@ -2,7 +2,7 @@
 // start to its end, in its colour (`pieceColours`: by its lumen concentration of the panel's field
 // through the colormap where the store has it, else by its tree; the tubes' colours too), cut by
 // a box (the grid's, or the cutaway's), as the tubes are.
-import { sampleColormap, colormaps, type ColormapName } from '../../src/gpu/colormap'
+import { COLORMAP_SIZE, colormaps, sampleColormap, type ColormapName } from '../../src/gpu/colormap'
 import { treeColour } from '../../src/gpu3d/tubes'
 import type { Box3 } from '../../src/slice/plane'
 import type { Vessels } from '../../src/source/types'
@@ -55,7 +55,8 @@ export function piecesWithin(vessels: Vessels, box: Box3): number {
 }
 
 /**
- * The colour of each piece of `vessels`, RGBA8 sRGB packed (red the low byte, alpha 255): by
+ * The colour of each piece of `vessels` (in `order` where given: the tubes' bands', `VesselTubes`
+ * `order`), RGBA8 sRGB packed (red the low byte, alpha 255): by
  * `values` (the lumen concentration of each piece) over `range` through `colormap` where a value
  * is finite, else by its tree (tubes.ts `treeColour`, as the 3D viewer's).
  */
@@ -65,20 +66,61 @@ export function pieceColours(
   range: [number, number],
   log: boolean,
   colormap: ColormapName,
+  order?: Uint32Array,
 ): Uint32Array {
-  const n = vessels.radius.length
-  const table = colormaps[colormap]
-  const trees = vessels.trees.map((name) => treeColour(name, vessels.trees))
+  const n = order?.length ?? vessels.radius.length
+  const trees = Uint32Array.from(vessels.trees, (name) => {
+    const [r, g, b] = treeColour(name, vessels.trees)
+    return packed(r, g, b)
+  })
+  const white = packed(255, 255, 255)
   const out = new Uint32Array(n)
-  for (let i = 0; i < n; i++) {
-    const v = values?.[i]
-    const [r, g, b] =
-      v !== undefined && Number.isFinite(v)
-        ? sampleColormap(table, normalized(v, range, log))
-        : (trees[vessels.tree[i] ?? 0] ?? [255, 255, 255])
-    out[i] = (Math.round(r) | (Math.round(g) << 8) | (Math.round(b) << 16) | (255 << 24)) >>> 0
+  // a piece a table lookup (576 000 pieces of set 10 000 at each time): the colormap sampled as
+  // `sampleColormap` samples it, at sixteenths of its entries
+  const lut = colourTable(colormap)
+  const last = lut.length - 1
+  const [lo, hi] = range
+  const flat = log ? !(lo > 0 && hi > lo) : !(hi > lo)
+  // the place of a value along the table: linear, or by its logarithm
+  const from = log ? Math.log2(lo) : lo
+  const scale = flat ? 0 : last / (log ? Math.log2(hi) - Math.log2(lo) : hi - lo)
+  for (let j = 0; j < n; j++) {
+    const i = order ? (order[j] ?? 0) : j
+    const v = values ? (values[i] ?? NaN) : NaN
+    // NaN and infinite (v - v is not 0): the tree's colour
+    if (v - v !== 0) {
+      out[j] = trees[vessels.tree[i] ?? 0] ?? white
+      continue
+    }
+    const x = log ? (v > 0 ? (Math.log2(v) - from) * scale : 0) : (v - from) * scale
+    const e = x <= 0 ? 0 : x >= last ? last : (x + 0.5) | 0
+    out[j] = lut[e] ?? white
   }
   return out
+}
+
+/** RGBA8 sRGB packed, red the low byte, opaque. */
+function packed(r: number, g: number, b: number): number {
+  return (Math.round(r) | (Math.round(g) << 8) | (Math.round(b) << 16) | (255 << 24)) >>> 0
+}
+
+/** The sub-steps of a colormap's entries `colourTable` holds. */
+const SUBSTEPS = 16
+const tables = new Map<ColormapName, Uint32Array>()
+
+/** `colormap` sampled (`sampleColormap`) at sixteenths of its entries, packed. */
+function colourTable(colormap: ColormapName): Uint32Array {
+  let table = tables.get(colormap)
+  if (!table) {
+    const n = (COLORMAP_SIZE - 1) * SUBSTEPS + 1
+    const map = colormaps[colormap]
+    table = Uint32Array.from({ length: n }, (_, e) => {
+      const [r, g, b] = sampleColormap(map, e / (n - 1))
+      return packed(r, g, b)
+    })
+    tables.set(colormap, table)
+  }
+  return table
 }
 
 export class VesselPass {

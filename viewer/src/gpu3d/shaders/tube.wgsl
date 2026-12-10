@@ -81,12 +81,6 @@ struct Tube {
   band_count: u32,
 }
 
-// a colour along a tube: RGBA8 sRGB (red the low byte), from `at` along it (0 its start, 1 its end)
-// to the next band's
-struct Band {
-  at: f32,
-  colour: u32,
-}
 
 struct Pick {
   // the picked pixel's centre in NDC, and the canvas in px
@@ -98,7 +92,11 @@ struct Pick {
 @group(0) @binding(1) var<storage, read> tubes: array<Tube>;
 // the colour of each tree, sRGB 0 to 1
 @group(0) @binding(2) var<uniform> colours: array<vec4f, 32>;
-@group(0) @binding(3) var<storage, read> bands: array<Band>;
+// the bands of colour along the tubes: band j from `band_at[j]` along its tube (0 its start, 1 its
+// end) to the next band's, in `band_colour[j]` (RGBA8 sRGB, red the low byte); apart, so that new
+// colours are written alone
+@group(0) @binding(3) var<storage, read> band_at: array<f32>;
+@group(0) @binding(4) var<storage, read> band_colour: array<u32>;
 @group(1) @binding(0) var<uniform> pick: Pick;
 
 // renderer3d.ts `PICKED.vessel`: the id of a tube, plus its segment
@@ -616,13 +614,13 @@ fn colour_at(t: Tube, point: vec3f) -> vec3f {
   var hi = t.band_count - 1u;
   while (lo < hi) {
     let mid = (lo + hi + 1u) / 2u;
-    if (bands[t.band_first + mid].at <= s) {
+    if (band_at[t.band_first + mid] <= s) {
       lo = mid;
     } else {
       hi = mid - 1u;
     }
   }
-  return unpack4x8unorm(bands[t.band_first + lo].colour).rgb;
+  return unpack4x8unorm(band_colour[t.band_first + lo]).rgb;
 }
 
 @fragment

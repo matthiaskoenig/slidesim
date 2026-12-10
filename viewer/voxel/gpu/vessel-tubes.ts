@@ -8,7 +8,13 @@
 // outline is: into the iso view's pass among its surfaces, and in the volume view into a pass of
 // their own before the volume, whose rays end at that pass's depth (`VolumeFrame.depth`).
 import { eye, invertMatrix, type Orbit, type Vec3 } from '../../src/gpu3d/orbit'
-import { TubePass, tubesWithin, VesselState, type TubeFrame } from '../../src/gpu3d/tubes'
+import {
+  TubePass,
+  tubesWithin,
+  VesselState,
+  type Bands,
+  type TubeFrame,
+} from '../../src/gpu3d/tubes'
 import type { Box3 } from '../../src/slice/plane'
 import type { Vessels } from '../../src/source/types'
 import { ISO_SAMPLES } from './iso-pass'
@@ -147,8 +153,20 @@ export class VesselTubes {
   }
 
   /**
+   * The pieces of `vessels` in the order of the tubes' bands (their runs'): `pieceColours` in this
+   * order is what `set` takes.
+   */
+  order(vessels: Vessels): Uint32Array {
+    if (this.#chains?.of !== vessels) {
+      this.#chains = { of: vessels, chains: vesselChains(vessels) }
+    }
+    return this.#chains.chains.pieces
+  }
+
+  /**
    * The store's `vessels` within the grid's box `grid` (um), each piece in its colour of
-   * `colours` (`pieceColours`, by the index of the piece; none: by its tree).
+   * `colours` (`pieceColours` in the bands' order, `order`; none: by its tree): new colours of
+   * the same vessels only write the colours.
    */
   set(vessels: Vessels | undefined, grid: Box3, colours: Uint32Array | undefined): void {
     const same =
@@ -169,14 +187,12 @@ export class VesselTubes {
       this.#pieces = vessels ? tubesWithin(vessels, this.#grid) : 0
       this.#piecesOf = vessels ? { vessels, grid: this.#grid } : undefined
     }
-    this.#state.bands =
-      chains && colours
-        ? {
-            first: chains.first,
-            at: chains.at,
-            colour: chains.pieces.map((k) => colours[k] ?? 0),
-          }
+    // the same runs (`first`, `at`): only the colours change, the tubes stay (`TubePass`)
+    const bands: Bands | undefined =
+      chains && colours?.length === chains.pieces.length
+        ? { first: chains.first, at: chains.at, colour: colours }
         : undefined
+    this.#state.bands = bands
     this.#pass.upload(this.#state, this.#centre)
   }
 
