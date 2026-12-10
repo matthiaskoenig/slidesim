@@ -87,6 +87,40 @@ impl Operator {
     /// the neighbouring unknowns in the order `-x, +x, -y, +y, -z, +z`, then its held part, then
     /// its volume part, one layer of voxels at a time on the threads of the rayon pool.
     pub fn diagonal(&self) -> Vec<f64> {
+        self.view().diagonal()
+    }
+
+    /// The operator's arrays, borrowed.
+    pub(crate) fn view(&self) -> OperatorView<'_> {
+        OperatorView {
+            dims: self.dims,
+            face: &self.face,
+            held: &self.held,
+            volume: &self.volume,
+            unknown: &self.unknown,
+        }
+    }
+}
+
+/// An [`Operator`] of borrowed arrays: the implicit diffusion builds its multigrid at another
+/// step from the arrays it holds, without a copy of them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OperatorView<'a> {
+    /// The voxels of the grid along x, y and z.
+    pub(crate) dims: [usize; 3],
+    /// [`Operator::face`].
+    pub(crate) face: &'a [Vec<f64>; 3],
+    /// [`Operator::held`].
+    pub(crate) held: &'a [f64],
+    /// [`Operator::volume`].
+    pub(crate) volume: &'a [f64],
+    /// [`Operator::unknown`].
+    pub(crate) unknown: &'a [bool],
+}
+
+impl OperatorView<'_> {
+    /// [`Operator::diagonal`].
+    pub(crate) fn diagonal(&self) -> Vec<f64> {
         let [nx, ny, nz] = self.dims;
         let layer = nx * ny;
         let mut diag = vec![0.0; layer * nz];
@@ -221,6 +255,15 @@ impl Multigrid<f64> {
     ///
     /// Where an array of `op` is not a value per voxel of its grid (its volume part may be empty).
     pub fn of_operator(op: &Operator) -> Multigrid {
+        Multigrid::of_view(op.view())
+    }
+
+    /// [`Multigrid::of_operator`] of borrowed arrays.
+    ///
+    /// # Panics
+    ///
+    /// Those of [`Multigrid::of_operator`].
+    pub(crate) fn of_view(op: OperatorView<'_>) -> Multigrid {
         let dims = op.dims;
         let n: usize = dims.iter().product();
         assert!(
@@ -234,7 +277,7 @@ impl Multigrid<f64> {
         let mut finest = Level::zero(dims);
         finest.diag = op.diagonal();
         let layer = dims[0] * dims[1];
-        let unknown = &op.unknown;
+        let unknown = op.unknown;
         let [f0, f1, f2] = &mut finest.face;
         (
             f0.par_chunks_mut(layer),
@@ -259,8 +302,8 @@ impl Multigrid<f64> {
                     }
                 }
             });
-        let mut held = op.held.clone();
-        let mut volume = op.volume.clone();
+        let mut held = op.held.to_vec();
+        let mut volume = op.volume.to_vec();
         let mut levels = vec![finest];
         for _ in 1..all.len() {
             let fine = levels.last().expect("the finest level");

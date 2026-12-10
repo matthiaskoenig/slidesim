@@ -63,7 +63,10 @@ use rayon::prelude::*;
 use super::plan::{FaceKind, NONE, TransportPlan};
 use super::{BoundaryTotals, gpu};
 use crate::VoxelError;
-use crate::multigrid::{Multigrid, Operator, Real};
+use crate::multigrid::{Multigrid, OperatorView, Real};
+
+/// The single precision's float.
+type R32 = f32;
 use crate::partition::emulate::units;
 use crate::perfusion::BLOCK;
 use crate::reduce::{Accumulator, Neumaier, grid_sums};
@@ -220,6 +223,18 @@ pub struct Diffusion {
     storage: Vec<f64>,
     /// The least storage of a tissue cell in um^3.
     storage_min: f64,
+    /// The sum of the conductances of each voxel's inflow held links in the order of its row, 0
+    /// where it has none: the operator's held part.
+    held: Vec<f64>,
+    /// The faces' conductances in double, which the solver in single holds in float: for the
+    /// coefficients at another step ([`Diffusion::set_step`]); `None` in double, whose solver
+    /// holds them.
+    face_double: Option<[Vec<f64>; 3]>,
+    /// The greatest `sum_f D_f / S_c` over the cells in 1/s: the diffusion number per s.
+    rate: f64,
+    /// The preconditioner given in place of the diffusion number's choice (the measures of
+    /// [`crate::testing::diffusion_with`]).
+    forced: Option<Preconditioner>,
     /// The inflow held links of the tissue cells, in the order of the cells and then of their
     /// rows: the order of their keys.
     links: Vec<HeldLink>,
@@ -340,33 +355,29 @@ impl Diffusion {
                 }
             })
             .collect();
-        let volume: Vec<f64> = storage.par_iter().map(|&s| s / dt).collect();
         let storage_min = (storage.par_iter().copied())
             .filter(|&s| s > 0.0)
             .reduce(|| f64::INFINITY, f64::min);
         let unknown: Vec<bool> = cell.par_iter().map(|&c| c != NONE).collect();
-        let op = Operator {
+        // The diffusion number per s: sum_f D_f / S_c over the cells, from the sums alone.
+        let view = OperatorView {
             dims,
-            face,
-            held,
-            volume,
-            unknown: unknown.clone(),
+            face: &face,
+            held: &held,
+            volume: &[],
+            unknown: &unknown,
         };
-        // The diffusion number: dt sum_f D_f / S_c over the cells, from the sums alone.
-        let kappa = (0..n)
+        let rate = (0..n)
             .into_par_iter()
-            .filter(|&v| op.unknown[v])
-            .map(|v| dt * diffusive_sum(&op, v) / storage[v])
+            .filter(|&v| unknown[v])
+            .map(|v| diffusive_sum(&view, v) / storage[v])
             .reduce(|| 0.0, f64::max);
-        let vcycle = match preconditioner {
-            Some(p) => p == Preconditioner::VCycle,
-            None => kappa > KAPPA_VCYCLE,
-        };
-        let (precise, rtol, tissue) = match precision {
+        let (precise, rtol, tissue, face_double) = match precision {
             Precision::Double => (
-                Precise::Double(Solver::of(op, vcycle, |m| m)),
+                Precise::Double(Solver::new(face, n)),
                 DIFFUSION_RTOL_DOUBLE,
                 Vec::new(),
+                None,
             ),
             Precision::Single => {
                 let e = gpu::fixed_scale(&gpu::FixedBounds::of_plan(plan))?;
@@ -380,30 +391,78 @@ impl Diffusion {
                     .into_par_iter()
                     .map(|v| plan.fractions.tissue(v))
                     .collect();
-                let solver = Solver::of(op, vcycle, |m| m.to_single());
+                let single = std::array::from_fn(|d| R32::of_vec(face[d].clone()));
                 (
-                    Precise::Single(solver, fixed),
+                    Precise::Single(Solver::new(single, n), fixed),
                     DIFFUSION_RTOL_SINGLE,
                     tissue,
+                    Some(face),
                 )
             }
         };
-        Ok(Some(Diffusion {
+        let mut diffusion = Diffusion {
             field: plan.field.clone(),
             dims,
-            dt,
+            dt: f64::NAN,
             rtol,
-            kappa,
+            kappa: f64::NAN,
             cell,
             voxel_of,
             unknown,
             storage,
             storage_min,
+            held,
+            face_double,
+            rate,
+            forced: preconditioner,
             links,
             link_offsets,
             tissue,
             precise,
-        }))
+        };
+        diffusion.set_step(dt);
+        Ok(Some(diffusion))
+    }
+
+    /// Takes the diffusion to the step `h` s: the storages over the step, the diagonal, the
+    /// diffusion number and the preconditioner it chooses ([`KAPPA_VCYCLE`]) with the multigrid
+    /// built anew where it is the V-cycle, in place of those of the step before; the faces, the
+    /// held links and the vectors of the conjugate gradient stay, so a rest of the steps (a step
+    /// shortened to a stop) holds no second set of them. Nothing where `h` is the step already.
+    /// Runs on the threads of the rayon pool it is called in.
+    pub(crate) fn set_step(&mut self, h: f64) {
+        if h.to_bits() == self.dt.to_bits() {
+            return;
+        }
+        let kappa = h * self.rate;
+        let vcycle = match self.forced {
+            Some(p) => p == Preconditioner::VCycle,
+            None => kappa > KAPPA_VCYCLE,
+        };
+        let volume: Vec<f64> = self.storage.par_iter().map(|&s| s / h).collect();
+        let face = match (&self.precise, &self.face_double) {
+            (Precise::Double(solver), _) => &solver.face,
+            (Precise::Single(..), Some(face)) => face,
+            (Precise::Single(..), None) => unreachable!("single precision keeps its faces"),
+        };
+        let view = OperatorView {
+            dims: self.dims,
+            face,
+            held: &self.held,
+            volume: &volume,
+            unknown: &self.unknown,
+        };
+        let diag = view.diagonal();
+        let multigrid = vcycle.then(|| Multigrid::of_view(view));
+        match &mut self.precise {
+            Precise::Double(solver) => solver.set(diag, volume, multigrid),
+            Precise::Single(solver, _) => solver.set(
+                R32::of_vec(diag),
+                R32::of_vec(volume),
+                multigrid.map(|m| m.to_single()),
+            ),
+        }
+        (self.dt, self.kappa) = (h, kappa);
     }
 
     /// The step in s.
@@ -715,19 +774,14 @@ struct Grid<'a> {
 }
 
 impl<R: Real> Solver<R> {
-    /// The solver of the operator `op` in the precision `R` (its coefficients rounded to it),
-    /// with the V-cycle of its multigrid where `vcycle` (`to_r` its multigrid in `R`), else
-    /// Jacobi.
-    fn of(op: Operator, vcycle: bool, to_r: impl Fn(Multigrid<f64>) -> Multigrid<R>) -> Solver<R> {
-        let n = op.unknown.len();
-        let diag = op.diagonal();
-        let multigrid = vcycle.then(|| Box::new(to_r(Multigrid::of_operator(&op))));
-        let Operator { face, volume, .. } = op;
+    /// The solver of the faces' conductances `face` on `n` voxels, its diagonal, storages and
+    /// preconditioner set by [`Solver::set`].
+    fn new(face: [Vec<R>; 3], n: usize) -> Solver<R> {
         Solver {
-            face: face.map(R::of_vec),
-            diag: R::of_vec(diag),
-            volume: R::of_vec(volume),
-            multigrid,
+            face,
+            diag: Vec::new(),
+            volume: Vec::new(),
+            multigrid: None,
             x: vec![R::ZERO; n],
             b: vec![R::ZERO; n],
             r: vec![R::ZERO; n],
@@ -735,6 +789,13 @@ impl<R: Real> Solver<R> {
             p: vec![R::ZERO; n],
             q: vec![R::ZERO; n],
         }
+    }
+
+    /// Sets the diagonal `diag`, the storages over the step `volume` and the multigrid of the
+    /// V-cycle (`None` for Jacobi) of a step, dropping those of the step before first.
+    fn set(&mut self, diag: Vec<R>, volume: Vec<R>, multigrid: Option<Multigrid<R>>) {
+        (self.diag, self.volume) = (diag, volume);
+        self.multigrid = multigrid.map(Box::new);
     }
 
     /// Solves the system of the values `u` after the sweep and the inflow `inflow_at_end` from
@@ -904,7 +965,7 @@ fn dots<R: Real, const N: usize>(grid: &Grid, pairs: [(&[R], &[R]); N]) -> [f64;
 }
 
 /// The sum of the conductances of the voxel `v`'s faces and held links of `op`.
-fn diffusive_sum(op: &Operator, v: usize) -> f64 {
+fn diffusive_sum(op: &OperatorView, v: usize) -> f64 {
     let [nx, ny, _] = op.dims;
     let stride = [1, nx, nx * ny];
     let ijk = [v % nx, v / nx % ny, v / (nx * ny)];
@@ -994,18 +1055,19 @@ pub struct DiffusionTally {
     pub floored_amount: f64,
 }
 
-/// The diffusion of the steps of a transport on the CPU: at the plan's step and at the other step
-/// of a rest of the steps (a step shortened to an output or a curve time, or one of two halves),
-/// built when it comes and dropped at the next whole step; the amounts its held links moved since
-/// time 0 per boundary, compensated sums over the steps; and its iterations.
+/// The diffusion of the steps of a transport on the CPU, one diffusion taken to the step of each
+/// step ([`Diffusion::set_step`]: a rest of the steps, a step shortened to an output or a curve
+/// time or one of two halves, rebuilds the step's coefficients alone, and the next whole step
+/// those of the plan's step); the amounts its held links moved since time 0 per boundary,
+/// compensated sums over the steps; and its iterations.
 #[derive(Debug)]
 pub(crate) struct DiffusionSteps {
-    /// The diffusion at the plan's step.
-    at_dt: Diffusion,
-    /// The diffusion at the last other step taken.
-    rest: Option<Diffusion>,
-    /// The precision of both.
-    precision: Precision,
+    /// The diffusion, at the step of the last step taken.
+    diffusion: Diffusion,
+    /// The diffusion number at the plan's step.
+    kappa: f64,
+    /// The preconditioner at the plan's step.
+    preconditioner: Preconditioner,
     /// The amount that entered through each boundary's held links since time 0 in mM um^3.
     inflow: Vec<Neumaier>,
     /// The amount that left through each boundary's held links since time 0 in mM um^3.
@@ -1031,14 +1093,14 @@ impl DiffusionSteps {
         plan: &TransportPlan,
         precision: Precision,
     ) -> Result<Option<DiffusionSteps>, VoxelError> {
-        let Some(at_dt) = Diffusion::new(plan, plan.dt, precision)? else {
+        let Some(diffusion) = Diffusion::new(plan, plan.dt, precision)? else {
             return Ok(None);
         };
         let n = plan.boundaries.len();
         Ok(Some(DiffusionSteps {
-            at_dt,
-            rest: None,
-            precision,
+            kappa: diffusion.kappa,
+            preconditioner: diffusion.preconditioner(),
+            diffusion,
             inflow: vec![Neumaier::default(); n],
             outflow: vec![Neumaier::default(); n],
             steps: 0,
@@ -1047,29 +1109,6 @@ impl DiffusionSteps {
             floored: 0,
             floored_amount: 0.0,
         }))
-    }
-
-    /// The diffusion of `plan` at the step `h`: the plan's, or the rest's, built anew where its
-    /// step is another.
-    ///
-    /// Errors: those of [`Diffusion::new`].
-    fn at(&mut self, plan: &TransportPlan, h: f64) -> Result<&mut Diffusion, VoxelError> {
-        if h.to_bits() == self.at_dt.dt.to_bits() {
-            // A rest's diffusion is dropped with the rest: it holds as many bytes as the step's.
-            self.rest = None;
-            return Ok(&mut self.at_dt);
-        }
-        if self
-            .rest
-            .as_ref()
-            .is_none_or(|r| r.dt.to_bits() != h.to_bits())
-        {
-            self.rest = Diffusion::new(plan, h, self.precision)?;
-        }
-        Ok(self
-            .rest
-            .as_mut()
-            .expect("a field that diffuses at its step diffuses at any"))
     }
 
     /// The diffusion of the step of `h` s from `t` of `plan`'s cells, their values `u` after the
@@ -1145,7 +1184,8 @@ impl DiffusionSteps {
             outflow: vec![0.0; n],
             continuity: 0.0,
         };
-        let stats = solve(self.at(plan, h)?, &end, &mut totals)?;
+        self.diffusion.set_step(h);
+        let stats = solve(&mut self.diffusion, &end, &mut totals)?;
         Ok(DiffusedStep { stats, totals })
     }
 
@@ -1179,8 +1219,8 @@ impl DiffusionSteps {
     /// The tally of the steps so far.
     pub(crate) fn tally(&self) -> DiffusionTally {
         DiffusionTally {
-            kappa: self.at_dt.kappa,
-            preconditioner: self.at_dt.preconditioner(),
+            kappa: self.kappa,
+            preconditioner: self.preconditioner,
             steps: self.steps,
             max_iterations: self.max_iterations,
             mean_iterations: if self.steps == 0 {

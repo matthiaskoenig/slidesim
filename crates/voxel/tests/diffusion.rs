@@ -603,3 +603,29 @@ fn a_pulse_at_a_kappa_of_ten_thousand_converges() {
     let amount: f64 = next.iter().map(|x| s * x).sum();
     assert!((amount / s - 1.0).abs() <= 1e-12, "the amount {amount}");
 }
+
+#[test]
+fn a_rest_step_diffuses_as_a_diffusion_built_at_its_step() {
+    // The pulse (a field that is not advected: the sweep keeps every value) at a step of 10 s
+    // advanced to 25 s: a whole step of 10 s and the rest of 15 s in two halves of 7.5 s, the
+    // transport's one diffusion taken to 7.5 s and back. Its values are the bits of diffusions
+    // built at 10 s and at 7.5 s, and a whole step after the rest those of 10 s again.
+    let (_, plan, u) = pulse(10.0);
+    let mut transport = Transport::new(plan.clone(), 1).unwrap();
+    transport.set_state(&u).unwrap();
+    transport.advance(25.0).unwrap();
+    transport.advance(35.0).unwrap();
+    let mut by_hand = u.clone();
+    for dt in [10.0, 7.5, 7.5, 10.0] {
+        let mut diffusion = on_one_thread(|| Diffusion::new(&plan, dt, Precision::Double))
+            .unwrap()
+            .unwrap();
+        on_one_thread(|| diffusion.step(&mut by_hand, &[], &mut no_totals())).unwrap();
+    }
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(transport.steps(), 4);
+    assert!(
+        bits(&transport.state().unwrap()) == bits(&by_hand),
+        "not the bits of the diffusions built at each step"
+    );
+}
