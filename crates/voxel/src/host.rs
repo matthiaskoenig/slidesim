@@ -384,11 +384,15 @@ mod tests {
             assert_eq!(phases.per_voxel(&run(1, 1, None)), peak);
             assert!(peak < phases.perfusion + phases.plan + phases.transport);
             assert_eq!(host_bytes(&run(1_000, 1, None), &device), 1_000 * peak);
-            let three = (phases.perfusion)
-                .max(phases.plan + 2 * phases.field)
-                .max(phases.transport + 2 * phases.field);
+            // The needs of the phases of three fields: the estimate is their peak, not their sum.
+            let needs = [
+                phases.perfusion,
+                phases.plan + 2 * phases.field,
+                phases.transport + 2 * phases.field,
+            ];
+            let three = needs.into_iter().max().unwrap();
             assert_eq!(phases.per_voxel(&run(1, 3, None)), three);
-            assert!(three > peak && three < phases.perfusion + 3 * phases.plan);
+            assert!(three > peak && three < needs.iter().sum());
             assert_eq!(host_bytes(&run(1_000, 3, None), &device), 1_000 * three);
             // The cells' step and five stored states, a double each, and their voxel's index,
             // in the transport's phase.
