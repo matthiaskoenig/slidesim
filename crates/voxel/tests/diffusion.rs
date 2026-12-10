@@ -178,7 +178,8 @@ fn implicit_diffusion_keeps_a_constant_field_constant() {
 #[test]
 fn implicit_diffusion_stays_positive_and_within_the_range_at_any_step() {
     // The pulse at `d dt / h^2 = 280` and at a tenth and a hundredth of it: after each of 10
-    // steps every value at least 0 and at most the pulse's, the amount kept.
+    // steps every value at least 0 and at most the pulse's, the amount kept; the floor at 0
+    // (the solve's tolerance alone takes a value below it) adds at most 1e-12 of the amount.
     for dt in [10.0, 1.0, 0.1] {
         let (_, plan, u) = pulse(dt);
         let s = plan.storage()[0];
@@ -201,7 +202,9 @@ fn implicit_diffusion_stays_positive_and_within_the_range_at_any_step() {
                 "{dt} s, step {n}: {amount}"
             );
         }
-        eprintln!("{dt} s: {:?}", transport.diffusion());
+        let tally = transport.diffusion().unwrap();
+        eprintln!("{dt} s: {tally:?}");
+        assert!(tally.floored_amount <= 1e-12 * s, "{dt} s: {tally:?}");
     }
 }
 

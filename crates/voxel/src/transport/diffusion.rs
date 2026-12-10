@@ -75,7 +75,7 @@ pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
 /// `||b||`: the true residual of the solution in double cannot fall far below `eps ||A|| ||x||`,
 /// which is about `eps (1 + 2 kappa) ||b||`, so at a large diffusion number (1e4 and above) the
 /// tolerance rises to it.
-pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 8.0;
+pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 1.0;
 
 /// The tolerance of the diffusion's solve in single precision.
 pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
@@ -126,6 +126,12 @@ pub struct DiffusionStats {
     pub residual: f64,
     /// The preconditioner.
     pub preconditioner: Preconditioner,
+    /// The tissue cells whose value the solve's tolerance left below 0, set to 0.
+    pub floored: u64,
+    /// The amount in mM um^3 the floor added, `sum S_c |u_c|` over those cells, at most `2 dt
+    /// ||r|| / S_min` per cell of the solve's residual `r` (0 in single precision, whose amounts
+    /// keep their units and whose floor is of the values alone).
+    pub floored_amount: f64,
 }
 
 /// An inflow held link: a tissue cell's face to an arterial or portal bead, diffusing towards
@@ -212,6 +218,8 @@ pub struct Diffusion {
     unknown: Vec<bool>,
     /// The storage of each voxel's tissue cell in um^3, 0 where it is none.
     storage: Vec<f64>,
+    /// The least storage of a tissue cell in um^3.
+    storage_min: f64,
     /// The inflow held links of the tissue cells, in the order of the cells and then of their
     /// rows: the order of their keys.
     links: Vec<HeldLink>,
@@ -333,6 +341,9 @@ impl Diffusion {
             })
             .collect();
         let volume: Vec<f64> = storage.par_iter().map(|&s| s / dt).collect();
+        let storage_min = (storage.par_iter().copied())
+            .filter(|&s| s > 0.0)
+            .reduce(|| f64::INFINITY, f64::min);
         let unknown: Vec<bool> = cell.par_iter().map(|&c| c != NONE).collect();
         let op = Operator {
             dims,
@@ -387,6 +398,7 @@ impl Diffusion {
             voxel_of,
             unknown,
             storage,
+            storage_min,
             links,
             link_offsets,
             tissue,
@@ -445,9 +457,13 @@ impl Diffusion {
         };
         match fixed {
             None => {
-                let stats = self.solve(u, inflow_at_end)?;
-                self.apply_double(u, inflow_at_end, totals);
-                Ok(stats)
+                let (stats, r_norm) = self.solve(u, inflow_at_end)?;
+                let (floored, floored_amount) = self.apply_double(u, inflow_at_end, totals, r_norm);
+                Ok(DiffusionStats {
+                    floored,
+                    floored_amount,
+                    ..stats
+                })
             }
             Some(fixed) => {
                 let mut amounts: Vec<i64> = (self.voxel_of.par_iter().enumerate())
@@ -479,9 +495,9 @@ impl Diffusion {
         inflow_at_end: &[f64],
         totals: &mut BoundaryTotals,
     ) -> Result<DiffusionStats, VoxelError> {
-        let stats = self.solve(u, inflow_at_end)?;
-        self.apply_fixed(u, amounts, inflow_at_end, totals);
-        Ok(stats)
+        let (stats, _) = self.solve(u, inflow_at_end)?;
+        let floored = self.apply_fixed(u, amounts, inflow_at_end, totals);
+        Ok(DiffusionStats { floored, ..stats })
     }
 
     /// Sets each tissue cell's `values[c]` to `f(c, v, values[c])` of the cell `c` and its voxel
@@ -500,7 +516,11 @@ impl Diffusion {
     /// precision, the solution in its solver's `x`.
     ///
     /// Errors: [`VoxelError::Diffusion`] where it does not reach its tolerance.
-    fn solve(&mut self, u: &[f64], inflow_at_end: &[f64]) -> Result<DiffusionStats, VoxelError> {
+    fn solve(
+        &mut self,
+        u: &[f64],
+        inflow_at_end: &[f64],
+    ) -> Result<(DiffusionStats, f64), VoxelError> {
         let preconditioner = self.preconditioner();
         let grid = Grid {
             dims: self.dims,
@@ -509,7 +529,7 @@ impl Diffusion {
             links: &self.links,
             link_offsets: &self.link_offsets,
         };
-        let (solved, iterations, residual) = match &mut self.precise {
+        let (solved, iterations, residual, r_norm) = match &mut self.precise {
             Precise::Double(solver) => {
                 let floor = DIFFUSION_RESIDUAL_FLOOR * f64::EPSILON * (1.0 + 2.0 * self.kappa);
                 solver.solve(&grid, u, inflow_at_end, self.rtol.max(floor), true)
@@ -523,11 +543,14 @@ impl Diffusion {
                 residual,
             });
         }
-        Ok(DiffusionStats {
+        let stats = DiffusionStats {
             iterations,
             residual,
             preconditioner,
-        })
+            floored: 0,
+            floored_amount: 0.0,
+        };
+        Ok((stats, r_norm))
     }
 
     /// Calls `each(d, nb)` with each tissue face of the voxel `v` of a conductance above 0 in
@@ -555,36 +578,69 @@ impl Diffusion {
 
     /// Applies the solution in double: each cell's amount `S_c u'_c` less its faces' and its
     /// held links' fluxes `dt (D_f (u''_c - w_f))` in the order of its row, its value that amount
-    /// over its storage (0 below 0); the held links' amounts booked into `totals`.
-    fn apply_double(&self, u: &mut [f64], inflow_at_end: &[f64], totals: &mut BoundaryTotals) {
+    /// over its storage; the held links' amounts booked into `totals`. That value is `x_c + dt r_c
+    /// / S_c` of the solution `x` and its residual `r`, and `x` lies within `dt ||r|| / S_min` of
+    /// the exact solution, which is at least 0: a value below 0 by at most `2 dt ||r|| / S_min`
+    /// (and the rounding of its amount) is set to 0, a value further below is a broken solve
+    /// (debug builds assert it). Returns the cells floored and the amount the floor added.
+    fn apply_double(
+        &self,
+        u: &mut [f64],
+        inflow_at_end: &[f64],
+        totals: &mut BoundaryTotals,
+        r_norm: f64,
+    ) -> (u64, f64) {
         let Precise::Double(solver) = &self.precise else {
             unreachable!("the solve in double");
         };
         let (x, dt) = (&solver.x, self.dt);
         let w = |link: &HeldLink| inflow_at_end[link.boundary as usize];
+        let below = 2.0 * dt * r_norm / self.storage_min;
         self.each_cell(u, |c, v, u| {
             let mut amount = self.storage[v] * *u;
-            self.faces_of(&solver.face, v, |d, nb| amount -= dt * (d * (x[v] - x[nb])));
+            let mut moved = amount.abs();
+            self.faces_of(&solver.face, v, |d, nb| {
+                let flux = dt * (d * (x[v] - x[nb]));
+                moved += flux.abs();
+                amount -= flux;
+            });
             for link in self.links_of(c) {
-                amount -= dt * (link.d * (x[v] - w(link)));
+                let flux = dt * (link.d * (x[v] - w(link)));
+                moved += flux.abs();
+                amount -= flux;
             }
             let value = amount / self.storage[v];
-            *u = if value < 0.0 { 0.0 } else { value };
+            debug_assert!(
+                value >= -(below + 8.0 * f64::EPSILON * moved / self.storage[v]),
+                "the diffusion's value {value} of cell {c} below 0 beyond its solve's tolerance \
+                 ({below:e})"
+            );
+            *u = value;
         });
+        let (floored, floored_amount) = (u[..self.voxel_of.len()].par_iter_mut().enumerate())
+            .filter(|(_, u)| **u < 0.0)
+            .map(|(c, u)| {
+                let amount = -*u * self.storage[self.voxel_of[c] as usize];
+                *u = 0.0;
+                (1u64, amount)
+            })
+            .reduce(|| (0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
         self.book(totals, |link| -(dt * (link.d * (x[link.voxel] - w(link)))));
+        (floored, floored_amount)
     }
 
     /// Applies the solution in single precision: each face's flux in units of the fixed point,
     /// `rint(k D (u''_c - w_f))` in float with `k = dt 2^e` and the conductances in float, taken
     /// from each cell's amount in the order of its row; its value its amount over its storage in
-    /// float (0 below 0); the held links' units booked into `totals`.
+    /// float (0 below 0, the amount kept: the balance stays exact); the held links' units booked
+    /// into `totals`. Returns the cells floored.
     fn apply_fixed(
         &self,
         u: &mut [f64],
         amounts: &mut [i64],
         inflow_at_end: &[f64],
         totals: &mut BoundaryTotals,
-    ) {
+    ) -> u64 {
         let Precise::Single(solver, fixed) = &self.precise else {
             unreachable!("a step in fixed point is one of single precision");
         };
@@ -601,13 +657,17 @@ impl Diffusion {
         let amounts = &*amounts;
         self.each_cell(u, |c, v, u| {
             let storage = fixed.sv * self.tissue[v];
-            let value = (amounts[c] as f32 * fixed.inv_two_e) / storage;
-            *u = f64::from(if value < 0.0 { 0.0 } else { value });
+            *u = f64::from((amounts[c] as f32 * fixed.inv_two_e) / storage);
         });
+        let floored = (u[..self.voxel_of.len()].par_iter_mut())
+            .filter(|u| **u < 0.0)
+            .map(|u| *u = 0.0)
+            .count() as u64;
         let unit = 2f64.powi(-fixed.e);
         self.book(totals, |link| {
             -(flux(link.d as f32, x[link.voxel], w(link)) as f64) * unit
         });
+        floored
     }
 
     /// The held links of the tissue cell `c`, in the order of its row.
@@ -681,7 +741,8 @@ impl<R: Real> Solver<R> {
     /// `x = u'` to the tolerance `rtol`, the solution in `x`; `verify` the stop of double
     /// precision on the true residual (restarting from it where the recurrence's was below the
     /// tolerance and it is not), else the stop of single precision on the recurrence's residual.
-    /// Returns whether it converged, its iterations and its residual relative to `||b||`.
+    /// Returns whether it converged, its iterations, its residual relative to `||b||` and its
+    /// residual's norm.
     fn solve(
         &mut self,
         grid: &Grid,
@@ -689,7 +750,7 @@ impl<R: Real> Solver<R> {
         inflow_at_end: &[f64],
         rtol: f64,
         verify: bool,
-    ) -> (bool, u32, f64) {
+    ) -> (bool, u32, f64, f64) {
         self.load(grid, u, inflow_at_end);
         self.true_residual(grid);
         let [b2, r2] = dots(grid, [(&self.b, &self.b), (&self.r, &self.r)]);
@@ -699,19 +760,19 @@ impl<R: Real> Solver<R> {
         let mut r_norm = r2.sqrt();
         let mut iterations = 0;
         if r_norm <= tolerance {
-            return (true, iterations, relative(r_norm));
+            return (true, iterations, relative(r_norm), r_norm);
         }
         let mut rz = self.precondition(grid);
         copy(&self.z, &mut self.p);
         loop {
             if iterations == DIFFUSION_MAX_ITERATIONS {
-                return (false, iterations, relative(r_norm));
+                return (false, iterations, relative(r_norm), r_norm);
             }
             iterations += 1;
             matvec(grid, &self.face, &self.diag, &self.p, &mut self.q);
             let [pq] = dots(grid, [(&self.p, &self.q)]);
             if !(pq > 0.0 && rz.is_finite()) {
-                return (false, iterations, relative(r_norm));
+                return (false, iterations, relative(r_norm), r_norm);
             }
             let alpha = rz / pq;
             axpy(R::of(alpha), &self.p, &mut self.x);
@@ -729,14 +790,14 @@ impl<R: Real> Solver<R> {
             };
             if r_norm <= tolerance {
                 if !verify {
-                    return (true, iterations, relative(r_norm));
+                    return (true, iterations, relative(r_norm), r_norm);
                 }
                 // The recurrence's residual drifts from the true one: the true one decides, and
                 // where it is not within the tolerance the conjugate gradient restarts from it.
                 self.true_residual(grid);
                 r_norm = dots(grid, [(&self.r, &self.r)])[0].sqrt();
                 if r_norm <= tolerance {
-                    return (true, iterations, relative(r_norm));
+                    return (true, iterations, relative(r_norm), r_norm);
                 }
                 rz = self.precondition(grid);
                 copy(&self.z, &mut self.p);
@@ -916,6 +977,11 @@ pub struct DiffusionTally {
     pub max_iterations: u32,
     /// The mean iterations of a step (0 before the first).
     pub mean_iterations: f64,
+    /// The tissue cells floored at 0 over the steps ([`DiffusionStats::floored`]).
+    pub floored: u64,
+    /// The amount in mM um^3 the floor added over the steps, outside the balance's terms
+    /// ([`DiffusionStats::floored_amount`]).
+    pub floored_amount: f64,
 }
 
 /// The diffusion of the steps of a transport on the CPU: at the plan's step and at the other step
@@ -940,6 +1006,10 @@ pub(crate) struct DiffusionSteps {
     iterations: u64,
     /// The most iterations of a step.
     max_iterations: u32,
+    /// The tissue cells floored at 0 over the steps.
+    floored: u64,
+    /// The amount the floor added over the steps.
+    floored_amount: f64,
 }
 
 impl DiffusionSteps {
@@ -964,6 +1034,8 @@ impl DiffusionSteps {
             steps: 0,
             iterations: 0,
             max_iterations: 0,
+            floored: 0,
+            floored_amount: 0.0,
         }))
     }
 
@@ -1055,6 +1127,8 @@ impl DiffusionSteps {
         self.steps += 1;
         self.iterations += u64::from(stats.iterations);
         self.max_iterations = self.max_iterations.max(stats.iterations);
+        self.floored += stats.floored;
+        self.floored_amount += stats.floored_amount;
         Ok(())
     }
 
@@ -1081,6 +1155,8 @@ impl DiffusionSteps {
             } else {
                 self.iterations as f64 / self.steps as f64
             },
+            floored: self.floored,
+            floored_amount: self.floored_amount,
         }
     }
 }
