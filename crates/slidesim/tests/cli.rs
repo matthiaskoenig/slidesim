@@ -3128,6 +3128,97 @@ fn the_voxel_summary_reports_the_cells() {
     assert!(amounts[3] > 0.0, "{amounts:?}");
 }
 
+/// The short SPT study of the lobule track through `slidesim run` on the CPU: set 10 beads at 1000
+/// um, the SPT model (`testdata/models/spt_liver_cell.xml`) with `S_ext` linked to the field `S`
+/// (5 mM at the terminals) and `P_ext` to `P` (0), 20 s in split steps of 4 s. The stdout line
+/// names the cells of both fields, and the summary, valid against voxel-summary/2, reports the
+/// two links (`S` closing the law, `P` not) and the law of the four species.
+#[test]
+fn a_voxel_run_of_the_spt_model_reports_both_links_and_their_law() {
+    let dir = scratch("a_voxel_run_of_the_spt_model_reports_both_links_and_their_law");
+    let model =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/spt_liver_cell.xml");
+    let model = model.canonicalize().unwrap().display().to_string();
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 20.0], |study| {
+        let field = |id: &str, inflow: f64| {
+            let mut field = study["fields"][0].clone();
+            field["id"] = Value::from(id);
+            for boundary in field["boundaries"].as_array_mut().unwrap() {
+                boundary["dirichlet"] = Value::from(inflow);
+            }
+            field
+        };
+        study["fields"] = serde_json::json!([field("S", 5.0), field("P", 0.0)]);
+        study["time"]["dt"] = Value::from(1.0);
+        study["cells"] = serde_json::json!({
+            "model": model,
+            "solver": "batched",
+            "time_unit_s": 60.0,
+            "species": [
+                {"species": "S_ext", "field": "S"},
+                {"species": "P_ext", "field": "P"}
+            ],
+            "volumes": {"blood": "Vext", "cells": "Vli"},
+            "parameters": [
+                {"id": "pattern", "value": 7.0},
+                {"id": "protein_ext", "value": 1.0}
+            ],
+            "split_step": 4.0
+        });
+        study["voxel"] = serde_json::json!({"precision": "double"});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    let line = (run.stdout.lines())
+        .find(|l| l.starts_with("cells of S, P: "))
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert!(
+        line.contains("5 split steps of at most 4.000e0 s"),
+        "{line}"
+    );
+    let summary = summary_json(&out);
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-2.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&summary)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{summary}");
+    let parsed: contracts::VoxelSummary = serde_json::from_value(summary).unwrap();
+    let cells = parsed.cells.expect("the summary has the cells");
+    let links: Vec<(&str, &str, bool)> = (cells.links.iter())
+        .map(|l| (l.field.as_str(), l.species.as_str(), l.closes))
+        .collect();
+    assert_eq!(links, [("S", "S_ext", true), ("P", "P_ext", false)]);
+    assert!(
+        (cells.links.iter()).all(|l| l.phase == contracts::Phase::Blood),
+        "{:?}",
+        cells.links
+    );
+    assert_eq!(
+        cells.laws,
+        [["S_ext", "P_ext", "S", "P"]],
+        "{:?}",
+        cells.laws
+    );
+    assert_eq!(cells.split_steps, 5, "{cells:?}");
+    let fields: Vec<&str> = (parsed.transport.iter())
+        .map(|t| t.field.as_str())
+        .collect();
+    assert_eq!(fields, ["S", "P"]);
+    let (_, made) = zarr_array::<f64>(&out, "/totals/P.amount.blood");
+    assert!(made.last().unwrap() > &0.0, "the cells made no P: {made:?}");
+}
+
 /// A voxel study with the bile phase runs its blood and its bile field: the summary, valid
 /// against the schema, reports B's root beside the blood's roots, the bile's solve with the
 /// secretion B's root drains, and the fluid balance within the two solves' tolerances; the
