@@ -22,6 +22,7 @@ const META = {
   })),
   properties: [],
   mriLevel: null,
+  vessels: false,
   provenance: { engine: { version: '0.1.0' } },
 } as unknown as VoxelMeta
 

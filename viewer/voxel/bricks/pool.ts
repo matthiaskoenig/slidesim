@@ -144,5 +144,6 @@ export function workerMeta(meta: VoxelMeta): VoxelMeta {
     fields: meta.fields.map(image),
     properties: meta.properties.map(image),
     mriLevel: meta.mriLevel,
+    vessels: meta.vessels,
   }
 }

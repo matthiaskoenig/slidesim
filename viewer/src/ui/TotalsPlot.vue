@@ -13,8 +13,8 @@
   that it stays while the pointer crosses the gaps between the boxes), empty otherwise.
 -->
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
-import type { ResultSource, Total } from '../source/types'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
+import type { MeshSource, Totals } from '../source/types'
 import CoursePlot from './CoursePlot.vue'
 import type { TimeUnit } from './format'
 import { isAbort } from './frames'
@@ -33,7 +33,7 @@ import {
 } from './totals'
 
 const props = defineProps<{
-  source: ResultSource
+  source: MeshSource
   /** The output times written: the totals are read again as they grow. */
   written: number
   /** The run ended (a live run's last totals arrive with its end). */
@@ -49,7 +49,8 @@ const emit = defineEmits<{
 }>()
 
 /** The totals of the run, as last read. */
-const totals = ref<Total[]>([])
+const read = shallowRef<Totals>()
+const totals = computed(() => read.value?.series ?? [])
 /** The totals shown, by number; undefined until the first read chooses the default. */
 const shown = ref<ShownTotal[]>()
 let controller: AbortController | undefined
@@ -65,9 +66,9 @@ watch(
       .totals(ours.signal)
       .then((next) => {
         if (ours.signal.aborted) return
-        totals.value = next
+        read.value = next
         emit('error', '')
-        shown.value ??= next.length > 0 ? defaultTotals(next) : undefined
+        shown.value ??= next.series.length > 0 ? defaultTotals(next.series) : undefined
       })
       .catch((error: unknown) => {
         if (isAbort(error)) return
@@ -81,8 +82,9 @@ watch(
 const chosen = computed(() => shown.value ?? [])
 const full = computed(() => chosen.value.length >= MAX_TOTALS)
 const groups = computed(() => totalGroups(totals.value))
+// over the totals' own times
 const lanes = computed(() =>
-  totalLanes(totals.value, chosen.value, props.source.times, props.written),
+  totalLanes(totals.value, chosen.value, read.value?.time ?? props.source.times, props.written),
 )
 const span = computed<[number, number]>(() => [
   props.source.times[0] ?? 0,

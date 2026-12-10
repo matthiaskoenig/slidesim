@@ -16,7 +16,7 @@ import {
 } from '../render/engine'
 import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
 import type { BrickKey } from '../bricks/key'
-import type { VoxelTotals } from '../store/open'
+import type { Totals } from '../../src/source/types'
 import { planeAxes } from '../gpu/plane'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
 import {
@@ -66,7 +66,7 @@ const probes = ref<string[]>([])
 const notes = ref<string[]>([])
 /** The vessel pieces of each store, by its index (not known yet: undefined). */
 const vesselPieces = ref<(number | undefined)[]>([])
-const totals = shallowRef<VoxelTotals>()
+const totals = shallowRef<Totals>()
 const series = ref('')
 const playing = ref(false)
 /** Playback's speed (output times per second) and loop, kept in the view state. */

@@ -3,26 +3,27 @@
   time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`,
   `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`, `?cam=`,
   `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and of the
-  perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the result/2 store at `result` and shows
-  it, a 3D store on its slice or in 3D; without one, or when it cannot be opened, it asks for a
-  store's URL. With `live="<url>"` it runs the lobule demo of the bundle at that URL instead (the 2D
-  lobule, or a 3D slab with `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are
-  computed (LiveViewer.vue, the live page docs/demo/lobule). The variables shown, the pinned points,
-  the slice, the time, the 3D view and the session's choices (looping, edges, each variable's
-  colormap and range mode) stay as stores open and runs start.
+  perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the store at `result` by what it is
+  (openResult) and shows a result/2 store, a 3D one on its slice or in 3D; without one, or when it
+  cannot be opened, it asks for a store's URL or its local folder. With `live="<url>"` it runs the
+  lobule demo of the bundle at that URL instead (the 2D lobule, or a 3D slab with
+  `scene="slab3d"` or `"slab3d150"`) and shows its frames as they are computed (LiveViewer.vue,
+  the live page docs/demo/lobule). The variables shown, the pinned points, the slice, the time, the
+  3D view and the session's choices (looping, edges, each variable's colormap and range mode) stay
+  as stores open and runs start.
 -->
 <script setup lang="ts">
 import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
-import type { ResultSource } from './source/types'
-import { openZarrResult } from './source/zarr'
+import { openResult } from './source/open'
+import type { MeshSource, StoreLocation } from './source/types'
 import LiveViewer from './ui/LiveViewer.vue'
 import ResultViewer from './ui/ResultViewer.vue'
 import { createSession, SESSION } from './ui/session'
 import type { ViewerStatus } from './ui/types'
 
 const props = defineProps<{
-  /** The URL of a result/2 store (`result.zarr`), relative to the page. */
+  /** The URL of a store (`result.zarr`), relative to the page. */
   result?: string
   /** The URL of the slide pyramid (OME-Zarr) under a result of a slide scene. */
   slide?: string
@@ -229,6 +230,8 @@ const keep = Object.fromEntries(
 )
 
 const url = ref(props.result ?? '')
+/** The local folder opened from the form, which has no URL: open instead of `url` while set. */
+const folder = shallowRef<FileSystemDirectoryHandle>()
 /** The text of the form's URL field. */
 const typed = ref(props.result ?? '')
 /** One more on every opening, also of the same URL again (a retry): what the viewer is keyed by. */
@@ -260,8 +263,9 @@ for (const name of ['cam', 'iso'] as const) {
 watch(
   () => props.result,
   (next) => {
-    if ((next ?? '') !== url.value) forgetOwn()
+    if ((next ?? '') !== url.value || folder.value) forgetOwn()
     url.value = next ?? ''
+    folder.value = undefined
     typed.value = next ?? ''
     generation.value++
   },
@@ -289,14 +293,14 @@ function forgetOwn(): void {
 
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
-const source = shallowRef<ResultSource>()
+const source = shallowRef<MeshSource>()
 const error = ref('')
 const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
 
 watch(
   generation,
   async (mine) => {
-    const next = url.value
+    const next: StoreLocation | undefined = folder.value ?? (url.value || undefined)
     source.value = undefined
     error.value = ''
     status.value = { drawn: '', drawnRange: '', drawnSlice: '', busy: false }
@@ -306,8 +310,16 @@ watch(
     }
     phase.value = 'opening'
     try {
-      const opened = await openZarrResult(next)
+      const opened = await openResult(next)
       if (mine !== generation.value) return
+      if (opened.kind === 'voxel') {
+        const link = typeof next === 'string' ? `?store=${encodeURIComponent(opened.href)}` : ''
+        fail(
+          `the store at ${opened.href} is a result/3 store of the voxel engine: open it in the ` +
+            `voxel viewer (voxel.html${link})`,
+        )
+        return
+      }
       source.value = opened
       phase.value = 'ready'
     } catch (e) {
@@ -334,10 +346,32 @@ function fail(message: string): void {
 function submit(): void {
   const next = typed.value.trim()
   if (!next) return
-  if (next !== url.value) forgetOwn()
+  if (next !== url.value || folder.value) forgetOwn()
   url.value = next
+  folder.value = undefined
   generation.value++
   emit('open', next)
+}
+
+/** The browser's folder picker (File System Access: Chrome and Edge), where it has one. */
+const pickFolder = (
+  globalThis as { showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle> }
+).showDirectoryPicker?.bind(globalThis)
+/** Opens a store from a local folder: one of many gigabytes, without a server. */
+async function openFolder(): Promise<void> {
+  if (!pickFolder) return
+  let picked: FileSystemDirectoryHandle
+  try {
+    picked = await pickFolder()
+  } catch (e) {
+    // the picker closed without a folder
+    if (e instanceof Error && e.name === 'AbortError') return
+    fail(e instanceof Error ? e.message : String(e))
+    return
+  }
+  forgetOwn()
+  folder.value = picked
+  generation.value++
 }
 
 const busy = computed(() => (status.value.busy || phase.value === 'opening' ? 'true' : 'false'))
@@ -416,9 +450,13 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     />
     <div v-else class="empty">
       <h1>slidesim viewer</h1>
-      <p v-if="phase === 'opening'" class="soft">Opening {{ url }}…</p>
+      <p v-if="phase === 'opening'" class="soft">Opening {{ folder?.name ?? url }}…</p>
       <p v-else-if="phase === 'error'" class="message" role="alert">{{ error }}</p>
-      <p v-else class="soft">Open a result of slidesim run: the URL of its result.zarr.</p>
+      <p v-else class="soft">
+        Open a result of slidesim run: the URL of its result.zarr{{
+          pickFolder ? ', or its folder' : ''
+        }}.
+      </p>
       <form v-if="phase !== 'opening'" class="open" @submit.prevent="submit">
         <input
           v-model="typed"
@@ -428,6 +466,9 @@ const state = computed(() => (isLive ? 'live' : phase.value))
           aria-label="Result URL"
         />
         <button type="submit" class="button">Open</button>
+        <button v-if="pickFolder" type="button" class="button" @click="openFolder">
+          Open folder
+        </button>
       </form>
     </div>
   </div>

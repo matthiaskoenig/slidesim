@@ -1,0 +1,187 @@
+// The source of a result/3 store (src/source/voxel.ts): its variables in the groups of the FEM
+// viewer, its ranges from the levels' metadata, the times it offers while the engine writes it, and
+// its frame; stores of scripts/fixture-voxel.ts served by scripts/serve.ts.
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import FileSystemStore from '@zarrita/storage/fs'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import {
+  exampleProvenance,
+  fixtureVoxel,
+  flatFixture,
+  type VoxelFixture,
+} from '../scripts/fixture-voxel'
+import { serve, type Served } from '../scripts/serve'
+import { openVoxelSource, voxelLayers } from '../src/source/voxel'
+
+const TIMES = [0, 60, 120]
+
+/** An analytic field: exact in float32 for the small integers it takes. */
+const value = (level: number, t: number, x: number, y: number, z: number): number =>
+  1 + level * 1000 + t * 100 + x + 3 * y + 7 * z
+
+const GRID: VoxelFixture['grid'] = { minUm: [100, 200, 300], voxelUm: 10, dims: [16, 16, 8] }
+
+/** The images of a run of the gadoxetate model, level 0 of `ged` written at t 0 only. */
+const IMAGES: VoxelFixture = {
+  grid: GRID,
+  times: TIMES,
+  fields: [
+    { name: 'ged', levels: 2, value, written: (level, t) => level > 0 || t === 0, units: 'mM' },
+    { name: 'cells.ged', levels: 2, value, units: 'mM' },
+    { name: 'mri', levels: 2, value: () => 0.25 },
+  ],
+  properties: [
+    { name: 'pressure', levels: 2, value: (_level, x) => 400 + x, units: 'Pa' },
+    { name: 'velocity_x', levels: 2, value: () => 1, units: 'um/s' },
+    { name: 'velocity_y', levels: 2, value: () => 2, units: 'um/s' },
+    { name: 'velocity_z', levels: 2, value: () => 3, units: 'um/s' },
+    { name: 'zonation', levels: 2, value: (_level, x) => x / 16 },
+  ],
+  provenance: exampleProvenance(GRID),
+}
+
+/** A store the engine is writing: `ged` at the first two times only. */
+const WRITING = (times: number): VoxelFixture => ({
+  grid: GRID,
+  times: TIMES,
+  fields: [{ name: 'ged', levels: 2, value, written: (_level, t) => t < times }],
+})
+
+let dir: string
+let server: Served
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-source-'))
+  await fixtureVoxel(join(dir, 'images.zarr'), IMAGES)
+  await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
+  await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
+  server = await serve(dir)
+})
+
+afterAll(async () => {
+  await server.close()
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('the source of a result/3 store', () => {
+  test('the_images_of_a_voxel_store_are_grouped_as_the_fem_variables', async () => {
+    const source = await openVoxelSource(`${server.url}images.zarr`)
+    expect(source.layers().map((l) => l.key)).toEqual([
+      'field:ged',
+      'cells:ged',
+      'imaging:mri',
+      'flow:pressure',
+      'flow:velocity_x',
+      'flow:velocity_y',
+      'flow:velocity_z',
+      'property:zonation',
+    ])
+    expect(voxelLayers(source.meta)).toEqual(source.layers())
+    // a variable names its image: the URL names it so (`cells.ged`)
+    const cells = source.layers().find((l) => l.key === 'cells:ged')
+    expect(cells).toMatchObject({ kind: 'cells', id: 'cells.ged', units: 'mM' })
+    expect(source.layers().map((l) => source.imageOf(l.key))).toEqual([
+      'ged',
+      'cells.ged',
+      'mri',
+      'pressure',
+      'velocity_x',
+      'velocity_y',
+      'velocity_z',
+      'zonation',
+    ])
+    expect(() => source.imageOf('field:S')).toThrow(/no variable field:S/)
+    expect(source.caps).toEqual({
+      edges: true,
+      tags: false,
+      flow: true,
+      vessels: false,
+      slide: false,
+      levels: true,
+    })
+  })
+
+  test('the_frame_title_and_record_of_a_voxel_store', async () => {
+    const source = await openVoxelSource(`${server.url}images.zarr`)
+    expect(source.kind).toBe('voxel')
+    expect(source.dimension).toBe(3)
+    expect(source.box).toEqual({ min: [100, 200, 300], max: [260, 360, 380] })
+    expect(source.title).toBe('voxel')
+    const record = await source.record()
+    expect(record?.kind).toBe('voxel')
+    if (record?.kind !== 'voxel') throw new Error('no record of the voxel engine')
+    expect(record.provenance.simulation?.study.name).toBe('voxel.study.json')
+    expect(record.inputUrl('inputs/voxel.study.json')).toBe(
+      `${server.url}images.zarr/inputs/voxel.study.json`,
+    )
+    const totals = await source.totals?.()
+    expect(totals).toEqual({ time: new Float64Array(), series: [] })
+  })
+
+  test('the_extents_come_from_the_finest_level_written_at_every_time', async () => {
+    const source = await openVoxelSource(`${server.url}images.zarr`)
+    // level 0 of ged is written at t 0 only: level 1 is the finest written at every time
+    const level1 = source.meta.fields[0]?.levels[1]?.ranges
+    expect(level1).toEqual([
+      [1001, 1050],
+      [1101, 1150],
+      [1201, 1250],
+    ])
+    expect(source.extent('field:ged', 1)).toEqual([1101, 1150])
+    expect(source.extent('field:ged', 'all')).toEqual([1001, 1250])
+    // a variable written at level 0 everywhere takes level 0's
+    expect(source.extent('cells:ged', 2)).toEqual([201, 310])
+    // a property is the same at every time
+    expect(source.extent('flow:pressure', 1)).toEqual([400, 415])
+    expect(source.extent('flow:pressure', 'all')).toEqual([400, 415])
+    expect(source.extent('field:S', 0)).toBeUndefined()
+  })
+
+  test('a_store_being_written_offers_only_its_written_times', async () => {
+    const source = await openVoxelSource(`${server.url}writing.zarr`)
+    expect(source.times.length).toBe(3)
+    expect(source.written()).toBe(2)
+    // the extents of the times written alone
+    expect(source.extent('field:ged', 'all')).toEqual([1, 210])
+    expect(source.extent('field:ged', 2)).toBeUndefined()
+    let changes = 0
+    source.on('change', () => changes++)
+    await source.refresh()
+    expect(changes).toBe(0)
+    // the engine writes t 2
+    await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(3))
+    await source.refresh()
+    expect(changes).toBe(1)
+    expect(source.written()).toBe(3)
+    expect(source.extent('field:ged', 2)).toEqual([201, 310])
+    // the store the engine reads is the source's own, of the new metadata
+    expect(source.store.meta.fields[0]?.levels[0]?.ranges[2]).toEqual([201, 310])
+    await source.refresh()
+    expect(changes).toBe(1)
+  })
+
+  test('a_flat_store_is_two_dimensional', async () => {
+    const source = await openVoxelSource(`${server.url}flat.zarr`)
+    expect(source.dimension).toBe(2)
+    expect(source.box).toEqual({ min: [0, 0, 0], max: [160, 160, 0] })
+    // its levels stay one voxel thick
+    expect(source.meta.fields[0]?.levels.map((l) => l.shape)).toEqual([
+      [3, 1, 16, 16],
+      [3, 1, 8, 8],
+    ])
+    expect(source.layers().map((l) => l.key)).toEqual(['field:ged', 'property:zonation'])
+  })
+
+  test('a_store_in_memory_opens_through_its_readable', async () => {
+    // a store the page holds (a run in the browser): no URL, its inputs read through the readable
+    const readable = new FileSystemStore(join(dir, 'images.zarr'))
+    const source = await openVoxelSource(readable)
+    expect(source.layers()).toHaveLength(8)
+    expect(source.location).toBe(readable)
+    const record = await source.record()
+    if (record?.kind !== 'voxel') throw new Error('no record of the voxel engine')
+    expect(record.inputUrl('inputs/voxel.study.json')).toBeUndefined()
+  })
+})

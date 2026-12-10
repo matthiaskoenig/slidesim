@@ -8,7 +8,7 @@
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
-import type { LayerId, Property, ResultSource } from '../source/types'
+import type { LayerId, Property, MeshSource } from '../source/types'
 import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
 import { placementOf } from './properties'
@@ -25,7 +25,7 @@ export interface PinnedHit {
 
 /** What the panels share: the source, its loader, the time, the probe and the pinned points. */
 export interface PanelContext {
-  source: ResultSource
+  source: MeshSource
   loader: FrameLoader
   /** The cell of each fine triangle (-1: none). */
   cellIndex: Int32Array

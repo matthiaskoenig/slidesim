@@ -31,7 +31,7 @@ import {
   slideMismatch,
   type SlideSource,
 } from '../source/slide'
-import { PRESSURE_UNITS, type ResultSource } from '../source/types'
+import type { MeshSource } from '../source/types'
 import {
   box3,
   formatSlice,
@@ -78,7 +78,7 @@ import { flowLegends, type ArrowsOfPanel } from './flow-arrows'
 import { FrameLoader, isAbort, isSteady } from './frames'
 import { panelGrid } from './layout'
 import { Locator, type Hit } from './locate'
-import { placementOf, propertyOptions } from './properties'
+import { placementOf } from './properties'
 import RunAbout from './RunAbout.vue'
 import TotalsPlot from './TotalsPlot.vue'
 import MeshView from './MeshView.vue'
@@ -127,7 +127,7 @@ import {
 } from './view3d'
 
 const props = defineProps<{
-  source: ResultSource
+  source: MeshSource
   /** The URL of the slide pyramid (OME-Zarr) to draw under the mesh. */
   slide?: string | undefined
   /** The variables to show, as the URL holds them (`S,protein`); else the first. */
@@ -521,24 +521,7 @@ function locate(um: readonly number[]): Hit | undefined {
 }
 
 // the variables: fields, cell values, the steady pressure of a perfusion, the fixed properties
-const layers = computed<LayerOption[]>(() => [
-  ...meta.value.fields.map((f) => ({
-    key: `field:${f.id}`,
-    kind: 'field' as const,
-    id: f.id,
-    units: f.units,
-  })),
-  ...meta.value.cell_values.map((name) => ({
-    key: `cells:${name}`,
-    kind: 'cells' as const,
-    id: name,
-    units: '',
-  })),
-  ...(source.flow
-    ? [{ key: 'flow:pressure', kind: 'flow' as const, id: 'pressure', units: PRESSURE_UNITS }]
-    : []),
-  ...propertyOptions(source.properties),
-])
+const layers = computed<LayerOption[]>(() => source.layers())
 /** The keys of the variables shown, a panel each, in their order. */
 const selected = ref<string[]>(selectionOf(props.vars, layers.value))
 watch(
@@ -1708,7 +1691,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
         @error="(text) => (totalsError = text && message(text))"
       />
       <RunAbout
-        v-if="meta.run && source.run"
+        v-if="meta.run"
         :source="source"
         :scene="meta.scene"
         :written="written"

@@ -1,7 +1,7 @@
 // The fixed properties of a run as variables of the viewer: time-independent, per vertex or per
 // cell of the mesh, their units and their description.
 import { describe, expect, test } from 'vitest'
-import type { Property, ResultSource } from '../src/source/types'
+import type { Property, MeshSource } from '../src/source/types'
 import { displayUnits } from '../src/ui/format'
 import { frameKey, FrameLoader, isSteady } from '../src/ui/frames'
 import { layerOf, sample } from '../src/ui/panel'
@@ -86,7 +86,7 @@ describe('the properties as variables', () => {
   })
 
   test('the_loader_gives_the_values_of_a_property_without_a_read', async () => {
-    const source = { properties: PROPERTIES } as unknown as ResultSource
+    const source = { properties: PROPERTIES } as unknown as MeshSource
     const loader = new FrameLoader(source)
     const values = await loader.load({ kind: 'property', id: 'zonation' }, 0)
     expect(values).toBe(PROPERTIES[1]?.values)

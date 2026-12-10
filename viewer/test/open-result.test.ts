@@ -1,0 +1,93 @@
+// Opening a store by what it is (src/source/open.ts): a result/2 store of scripts/fixture-result.ts
+// and a result/3 store of scripts/fixture-voxel.ts, served by scripts/serve.ts as the viewer reads
+// them, or read from a local folder; the root's zarr.json tells them apart.
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
+import { fixtureVoxel } from '../scripts/fixture-voxel'
+import { serve, type Served } from '../scripts/serve'
+import { openResult } from '../src/source/open'
+import { fakeDirectory } from './fake-directory'
+
+const TIMES = [0, 60, 120]
+
+let dir: string
+let server: Served
+/** The directory of the result/2 store `mesh/result.zarr`. */
+let mesh: string
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'slidesim-open-result-'))
+  const { vertices, triangles } = fixtureGrid()
+  mesh = await writeFixtureResult(join(dir, 'mesh'), {
+    vertices,
+    triangles,
+    times: TIMES,
+    written: 3,
+  })
+  await fixtureVoxel(join(dir, 'voxel.zarr'), {
+    grid: { minUm: [0, 0, 0], voxelUm: 10, dims: [16, 16, 8] },
+    times: TIMES,
+    fields: [{ name: 'ged', levels: 1, value: (_level, t, x) => t + x, units: 'mM' }],
+  })
+  // a store of before 3D results
+  const old = await writeFixtureResult(join(dir, 'old'), {
+    vertices,
+    triangles,
+    times: TIMES,
+    written: 3,
+  })
+  const root = JSON.parse(await readFile(join(old, 'zarr.json'), 'utf8')) as {
+    attributes: { version: string }
+  }
+  root.attributes.version = 'result/1'
+  await writeFile(join(old, 'zarr.json'), JSON.stringify(root))
+  server = await serve(dir)
+})
+
+afterAll(async () => {
+  await server.close()
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('opening a result', () => {
+  test('a_result2_store_opens_as_a_mesh_source', async () => {
+    const source = await openResult(`${server.url}mesh/result.zarr`)
+    expect(source.kind).toBe('store')
+    expect(source.dimension).toBe(2)
+    expect(Array.from(source.times)).toEqual(TIMES)
+    expect(source.written()).toBe(3)
+  })
+
+  test('a_result3_store_opens_as_a_voxel_source', async () => {
+    const source = await openResult(`${server.url}voxel.zarr`)
+    expect(source.kind).toBe('voxel')
+    expect(Array.from(source.times)).toEqual(TIMES)
+    expect(source.dimension).toBe(3)
+    expect(source.layers().map((l) => l.key)).toEqual(['field:ged'])
+  })
+
+  test('another_version_is_refused_naming_it', async () => {
+    await expect(openResult(`${server.url}old/result.zarr`)).rejects.toThrow(/result\/1/)
+    await expect(openResult(`${server.url}missing/result.zarr`)).rejects.toThrow(
+      /no store at .*missing\/result\.zarr/,
+    )
+  })
+
+  test('a_result2_folder_opens_as_a_mesh_source', async () => {
+    const source = await openResult(fakeDirectory(mesh))
+    expect(source.kind).toBe('store')
+    expect(source.dimension).toBe(2)
+    expect(source.href).toBe('result.zarr')
+    if (source.kind === 'voxel') throw new Error('not a mesh source')
+    expect(Array.from(await source.field('S', 2))).toHaveLength(source.mesh.vertices.length / 2)
+  })
+
+  test('a_result3_folder_opens_as_a_voxel_source', async () => {
+    const source = await openResult(fakeDirectory(join(dir, 'voxel.zarr')))
+    expect(source.kind).toBe('voxel')
+    expect(source.href).toBe('voxel.zarr')
+  })
+})

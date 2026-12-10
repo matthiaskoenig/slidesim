@@ -20,7 +20,14 @@ import {
   writeFixtureResult,
 } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
+import type { MeshSource, RunInfo } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
+
+/** The run information of a result/2 store: its record's. */
+async function infoOf(source: MeshSource): Promise<RunInfo | undefined> {
+  const record = await source.record()
+  return record?.kind === 'fem' ? record.info : undefined
+}
 
 const TIMES = [0, 60, 120, 180]
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -105,7 +112,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
   test('zarr_source_reads_the_totals_as_far_as_written', async () => {
     await write('partial', 2)
     const source = await open('partial')
-    const totals = (await source.totals?.()) ?? []
+    const totals = (await source.totals?.())?.series ?? []
     expect(totals.map((t) => t.name)).toEqual([...FIXTURE_TOTALS])
     const amount = totals[0]
     expect(amount?.units).toBe('mM*um^2')
@@ -125,7 +132,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
     await write('growing', 1)
     const requests = counting()
     const source = await open('growing', { fetch: requests.fetch })
-    const first = (await source.totals?.()) ?? []
+    const first = (await source.totals?.())?.series ?? []
     expect(Array.from(first[0]?.values ?? [])).toEqual([1000, NaN, NaN, NaN])
     // asked again at the same time written: no request
     const before = requests.urls.length
@@ -135,20 +142,20 @@ describe('the properties, totals and run information of a result/2 store', () =>
     await write('growing', 3)
     await source.refresh()
     expect(source.written()).toBe(3)
-    const next = (await source.totals?.()) ?? []
+    const next = (await source.totals?.())?.series ?? []
     expect(Array.from(next[0]?.values ?? [])).toEqual([1000, 1050, 1100, NaN])
   })
 
   test('zarr_source_reads_the_run_information_and_its_end', async () => {
     await write('running', 2)
     const source = await open('running')
-    const run = await source.run?.()
+    const run = await infoOf(source)
     expect(run).toEqual(fixtureRun(2, false))
     expect(run?.finished).toBeUndefined()
     // the run finished: its information says when
     await write('running', 4)
     await source.refresh()
-    expect((await source.run?.())?.finished).toBe('2026-12-03T08:00:48Z')
+    expect((await infoOf(source))?.finished).toBe('2026-12-03T08:00:48Z')
   })
 
   test('zarr_source_without_the_groups_has_none_and_asks_for_none', async () => {
@@ -194,7 +201,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
     await rewrite({ ...without, run: true })
     await rm(join(path, 'run'), { recursive: true })
     const missing = await open('named')
-    await expect(missing.run?.()).rejects.toThrow(
+    await expect(infoOf(missing)).rejects.toThrow(
       /the root attributes name run, the store has no such group/,
     )
   })
@@ -219,7 +226,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
     )
     const run = { ...fixtureRun(2, true), threads: { count: 4, source: 'nowhere' as 'cli' } }
     await write('bad-threads', 4, { run })
-    await expect((await open('bad-threads')).run?.()).rejects.toThrow(
+    await expect(infoOf(await open('bad-threads'))).rejects.toThrow(
       /run: threads is not a count from cli, env, default/,
     )
     await write('bad-total', 4, { totals })
@@ -244,8 +251,8 @@ describe('the properties, totals and run information of a result/2 store', () =>
     // the cells fill the cube of 600 um
     const sum = Array.from(volume?.values ?? []).reduce((a, b) => a + b, 0)
     expect(sum / 600 ** 3).toBeCloseTo(1, 12)
-    expect((await source.totals?.())?.[0]?.units).toBe('mM*um^3')
-    expect((await source.run?.())?.scene).toMatchObject({ dimension: 3 })
+    expect((await source.totals?.())?.series[0]?.units).toBe('mM*um^3')
+    expect((await infoOf(source))?.scene).toMatchObject({ dimension: 3 })
   })
 
   test.skipIf(!existsSync(SLIDESIM))(
@@ -293,7 +300,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
         )
       }
       // the totals, of both times
-      const totals = (await source.totals?.()) ?? []
+      const totals = (await source.totals?.())?.series ?? []
       expect(totals.map((t) => t.name)).toEqual((await attributes('totals')).names)
       for (const t of totals) {
         const stored = (await zarr.get(await array(`totals/${t.name}`))).data as Float64Array
@@ -301,7 +308,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
       }
       expect(totals.find((t) => t.name === 'S.amount')?.values.every(Number.isFinite)).toBe(true)
       // the run information, finished
-      const info = await source.run?.()
+      const info = await infoOf(source)
       expect(info).toEqual(await attributes('run'))
       expect(info?.finished).toMatch(/Z$/)
     },

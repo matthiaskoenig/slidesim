@@ -1,6 +1,6 @@
 // The range of values the colormap spans: auto per time (the extent of the frame shown), auto over
 // all written times (the union of the stored extents of the layer), or fixed (entered by the user).
-import type { LayerId, ResultSource } from '../source/types'
+import type { LayerId, MeshSource } from '../source/types'
 
 export type RangeMode = 'time' | 'all' | 'fixed'
 
@@ -63,7 +63,7 @@ export function round3(v: number): number {
  * source) or NaN rows.
  */
 export async function rangeOfAllTimes(
-  source: ResultSource,
+  source: MeshSource,
   layer: LayerId,
   written: number,
   signal?: AbortSignal,

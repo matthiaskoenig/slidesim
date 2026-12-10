@@ -49,6 +49,7 @@ function meta(levels: ([number, number] | null)[][]): VoxelMeta {
     fields: [image],
     properties: [],
     mriLevel: null,
+    vessels: false,
   }
 }
 

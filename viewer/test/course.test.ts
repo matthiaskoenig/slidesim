@@ -1,6 +1,6 @@
 import { nextTick, ref } from 'vue'
 import { describe, expect, test } from 'vitest'
-import type { ResultSource } from '../src/source/types'
+import type { MeshSource } from '../src/source/types'
 import { FrameLoader } from '../src/ui/frames'
 import type { Hit } from '../src/ui/locate'
 import { createPanel, type PanelContext, type PinnedHit } from '../src/ui/panel'
@@ -16,7 +16,7 @@ const V = 3
 const frame = (t: number) => Float64Array.from({ length: V }, (_, v) => 10 * t + v)
 
 /** A source of 40 times whose reads wait until the test answers them. */
-function fakeSource(): { source: ResultSource; reads: Read[] } {
+function fakeSource(): { source: MeshSource; reads: Read[] } {
   const reads: Read[] = []
   const source = {
     times: Float64Array.from({ length: 40 }, (_, k) => 60 * k),
@@ -27,7 +27,7 @@ function fakeSource(): { source: ResultSource; reads: Read[] } {
           reject(signal.reason as Error)
         })
       }),
-  } as unknown as ResultSource
+  } as unknown as MeshSource
   return { source, reads }
 }
 

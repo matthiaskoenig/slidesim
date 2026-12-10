@@ -741,7 +741,10 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   relative to the page, which opens without the view of the example (its variables and its time),
   at its first time on its first variable unless the other parameters say otherwise. A store of
   another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
-  slide, locally](#a-real-slide-locally)).
+  slide, locally](#a-real-slide-locally)). The viewer tells the kind of store by its root
+  `zarr.json`: a `result/2` store opens here, a `result/3` store of the voxel engine is named as
+  such, and any other version is refused naming it. Without a store, the viewer's form opens one by
+  its URL or, in Chrome and Edge, from a local folder (**Open folder**).
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which

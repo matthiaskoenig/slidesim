@@ -4,7 +4,7 @@
 // A frame asked for twice is loaded once; a load is cancelled when every caller has given it up.
 // Loaded frames stay in a cache bounded by bytes. A steady layer (the pressure of the perfusion,
 // a fixed property of the run) is one frame for all times, in the source's memory: no read.
-import type { ResultSource } from '../source/types'
+import type { MeshSource } from '../source/types'
 
 /**
  * What the mesh is coloured by: a field (nodal), a cell value (per cell), the steady pressure
@@ -32,7 +32,7 @@ export function frameKey(layer: Layer, t: number): string {
 }
 
 /** The values of the steady layer `layer` of `source`. */
-function steadyValues(source: ResultSource, layer: Layer): Promise<Float64Array> {
+function steadyValues(source: MeshSource, layer: Layer): Promise<Float64Array> {
   if (layer.kind === 'property') {
     const property = source.properties?.find((p) => p.name === layer.id)
     return property
@@ -99,7 +99,7 @@ export class FrameLoader {
   private readonly listeners = new Set<() => void>()
 
   constructor(
-    private readonly source: ResultSource,
+    private readonly source: MeshSource,
     options: FrameLoaderOptions = {},
   ) {
     this.concurrency = options.concurrency ?? 4

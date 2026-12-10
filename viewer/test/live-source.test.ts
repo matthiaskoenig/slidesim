@@ -102,6 +102,19 @@ describe('live source', () => {
     expect(source.kind).toBe('live')
     expect(source.meta.study).toBe('SPT on the lobule')
     expect(source.meta.scene).toBe('scene.json')
+    // what every source has: the frame, the variables and what it can show
+    expect(source.title).toBe('SPT on the lobule')
+    expect(source.dimension).toBe(2)
+    expect(source.box).toEqual({ min: [0, 0, 0], max: [10, 10, 0] })
+    expect(source.layers().map((l) => l.key)).toEqual(['field:S', 'field:P', 'cells:protein'])
+    expect(source.caps).toEqual({
+      edges: true,
+      tags: true,
+      flow: false,
+      vessels: false,
+      slide: false,
+      levels: false,
+    })
     expect(source.written()).toBe(0)
     expect(source.meta.written).toBe(0)
     expect(source.meta.complete).toBe(false)
@@ -198,8 +211,8 @@ describe('live source', () => {
     without.post(mesh())
     const plain = await opening
     expect(plain.properties).toBeUndefined()
-    expect(await plain.totals?.()).toEqual([])
-    expect(await plain.run?.()).toBeNull()
+    expect((await plain.totals?.())?.series).toEqual([])
+    expect(await plain.record()).toBeNull()
     // the properties with the mesh, the totals of the last frame, the run information at the end
     const worker = new FakeWorker()
     const opened = createLiveSource(worker)
@@ -225,11 +238,13 @@ describe('live source', () => {
     ]
     const first = totals([1, NaN, NaN])
     worker.post({ ...(frame(0) as FrameMessage), totals: first })
-    expect(await source.totals?.()).toBe(first)
+    // the totals over the run's output times
+    expect(await source.totals?.()).toEqual({ time: source.times, series: first })
+    expect((await source.totals?.())?.series).toBe(first)
     const second = totals([1, 2, NaN])
     worker.post({ ...(frame(1) as FrameMessage), totals: second })
-    expect(await source.totals?.()).toBe(second)
-    expect(await source.run?.()).toBeNull()
+    expect((await source.totals?.())?.series).toBe(second)
+    expect(await source.record()).toBeNull()
     const run: RunInfo = {
       study_file: 'study.json',
       study: { version: 'study/1', scene: 'scene.json' },
@@ -246,7 +261,7 @@ describe('live source', () => {
       finished: '2026-12-03T12:00:00Z',
     }
     worker.post({ type: 'done', mode: MODE, stats: null, run, memory: 1 << 20, seconds: 3 })
-    expect(await source.run?.()).toBe(run)
+    expect(await source.record()).toEqual({ kind: 'fem', info: run })
   })
 
   test('live_source_rejects_an_error_before_the_mesh', async () => {

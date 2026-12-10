@@ -5,17 +5,23 @@
 // The steady perfusion, the vessel trees and the fixed properties come with the mesh where the
 // run posts them, the totals of all output times so far with each frame, the run information
 // with the end.
+import { fileTitle } from '../ui/format'
+import { meshBox, meshCaps, meshLayers } from './mesh'
 import type {
   CellTag,
   FacetTag,
   Flow,
+  Mesh,
+  MeshSource,
   Property,
   ResultMeta,
-  ResultSource,
   RunInfo,
   Total,
   Vessels,
 } from './types'
+
+/** The `href` of a live run: it has no store. */
+export const LIVE_HREF = 'a run in the browser'
 
 /** The mode of a run: its cores, its kernel workers and why there are none. */
 export interface LiveMode {
@@ -136,7 +142,7 @@ interface LiveState {
 }
 
 /** The source of a live run. */
-export interface LiveSource extends ResultSource {
+export interface LiveSource extends MeshSource {
   /** Stops listening: a stopped run's frames stay. */
   close(): void
 }
@@ -320,26 +326,34 @@ export function createLiveSource(
       }
       /** The extent of each frame, from when it first was asked for (null: no finite value). */
       const known = new WeakMap<Float64Array, [number, number] | null>()
+      const shape: Mesh = {
+        dimension: mesh.dimension,
+        vertices: mesh.vertices,
+        cells: mesh.cells,
+        element: mesh.element,
+        tags,
+        facets,
+      }
+      const layers = meshLayers(state.meta, mesh.flow, mesh.properties)
       const source: LiveSource = {
         kind: 'live',
+        href: LIVE_HREF,
+        title: fileTitle(state.meta.study),
+        dimension: mesh.dimension,
+        box: meshBox(shape),
+        caps: meshCaps(state.meta, mesh.flow, mesh.vessels),
+        layers: () => layers,
         get meta() {
           return state.meta
         },
-        mesh: {
-          dimension: mesh.dimension,
-          vertices: mesh.vertices,
-          cells: mesh.cells,
-          element: mesh.element,
-          tags,
-          facets,
-        },
+        mesh: shape,
         times: mesh.times,
         cellElement: mesh.cellIds,
         ...(mesh.flow ? { flow: mesh.flow } : {}),
         ...(mesh.vessels ? { vessels: mesh.vessels } : {}),
         ...(mesh.properties ? { properties: mesh.properties } : {}),
-        totals: () => Promise.resolve(state.totals),
-        run: () => Promise.resolve(state.run),
+        totals: () => Promise.resolve({ time: mesh.times, series: state.totals }),
+        record: () => Promise.resolve(state.run ? { kind: 'fem' as const, info: state.run } : null),
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),

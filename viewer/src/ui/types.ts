@@ -12,9 +12,10 @@ export interface MeshValues {
 
 /** A variable of the toolbar's choice: a layer of the mesh. */
 export interface LayerOption {
-  /** `field:S`, `cells:protein`, `flow:pressure`, `property:zonation`. */
+  /** `field:S`, `cells:protein`, `imaging:mri`, `flow:pressure`, `property:zonation`. */
   key: string
-  kind: 'field' | 'cells' | 'flow' | 'property'
+  /** `imaging`: an image of a voxel store's observation (`mri`, `ct`). */
+  kind: 'field' | 'cells' | 'imaging' | 'flow' | 'property'
   id: string
   units: string
   /** Its name as shown, where it is not its id (`element volume` for `mesh.volume`). */

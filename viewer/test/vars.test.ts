@@ -25,6 +25,17 @@ describe('the selected variables in the URL', () => {
     expect(parseVars('cells:S,S', LAYERS)).toEqual(['cells:S', 'field:S'])
   })
 
+  test('the_images_of_a_voxel_store_go_by_their_names', () => {
+    // a voxel store's variables are its images: `cells.ged` the cells', `mri` the imaging
+    const voxel: LayerOption[] = [
+      option('field', 'ged'),
+      { ...option('cells', 'cells.ged'), key: 'cells:ged' },
+      option('imaging', 'mri'),
+    ]
+    expect(parseVars('ged,cells.ged,mri', voxel)).toEqual(['field:ged', 'cells:ged', 'imaging:mri'])
+    expect(formatVars(['imaging:mri', 'cells:ged'], voxel)).toBe('mri,cells.ged')
+  })
+
   test('unknown_empty_and_repeated_names_are_dropped', () => {
     expect(parseVars('X, P,,P, field:P ', LAYERS)).toEqual(['field:P'])
     expect(parseVars('', LAYERS)).toEqual([])

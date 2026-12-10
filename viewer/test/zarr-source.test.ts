@@ -19,7 +19,7 @@ import {
   fixtureVessels,
   writeFixtureResult,
 } from '../scripts/fixture-result'
-import type { LayerId, ResultMeta, ResultSource } from '../src/source/types'
+import type { LayerId, ResultMeta, MeshSource } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
 import { serve, type Served } from '../scripts/serve'
 
@@ -76,7 +76,7 @@ function minMax(values: Float64Array): [number, number] {
 }
 
 /** Every extent of `source` at every written time is the min and max of that time's values. */
-async function expectExtentsOfTheFrames(source: ResultSource): Promise<number> {
+async function expectExtentsOfTheFrames(source: MeshSource): Promise<number> {
   const layers: LayerId[] = [
     ...source.meta.fields.map(({ id }) => ({ kind: 'field' as const, id })),
     ...source.meta.cell_values.map((id) => ({ kind: 'cells' as const, id })),
@@ -123,6 +123,12 @@ describe('the source of a result/2 store', () => {
     expectBitwise('vertices', source.mesh.vertices, vertices)
     expect(source.meta.version).toBe('result/2')
     expect(source.mesh.dimension).toBe(2)
+    // what every source has: where it is, the frame, the variables and what it can show
+    expect(source.href).toBe(`${server.url}complete/result.zarr`)
+    expect(source.dimension).toBe(2)
+    expect(source.box).toEqual({ min: [0, 0, 0], max: [30, 30, 0] })
+    expect(source.layers().map((l) => l.key)).toEqual(['field:S', 'field:P', 'cells:protein'])
+    expect(source.caps).toMatchObject({ edges: true, tags: true, flow: false, levels: false })
     expectBitwise('cells', source.mesh.cells, triangles)
     const element = BigUint64Array.from({ length: N }, (_, i) => BigInt(i))
     expectBitwise('element', source.mesh.element, element)
@@ -522,13 +528,13 @@ describe('the source of a result/2 store', () => {
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
       /result\/1 is no longer read: rerun with this slidesim/,
     )
-    // a store of the voxel engine: named, not taken for a broken result/2
+    // a store of the voxel engine: named, not taken for a broken result/2 (openResult opens it)
     await writeFile(
       join(path, 'zarr.json'),
       JSON.stringify({ ...root, attributes: { slidesim: { contract: 'result/3' } } }),
     )
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /a result\/3 store of the voxel engine, which this viewer does not read: open it in the voxel viewer/,
+      /a result\/3 store of the voxel engine, not result\/2$/,
     )
   })
 
