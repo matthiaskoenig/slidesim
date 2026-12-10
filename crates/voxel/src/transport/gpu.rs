@@ -375,14 +375,44 @@ fn stage_scratch(
 /// ([`crate::testing::rewalk_every_out_link`]).
 pub(crate) static REWALK: AtomicBool = AtomicBool::new(false);
 
+/// The most out-flows of a tissue cell into its balls' nodes that the single precision walk of
+/// the bins keeps while it walks them (`sweep.cu`'s `WALKED_OUT`); a cell with more walks them
+/// again once its value is known. On set 1000 trees at 100 um a tissue cell has 2.6 links out on
+/// average, and with 4 kept one cell in ten walked again (a step of 209.7 ms; 202.3 with 6, 186.6
+/// with 8, 180.5 with 12, 16 or 24, at 4 balls at a time).
+pub(crate) const WALKED_OUT: u32 = 16;
+
+/// The balls of a bin that the single precision walk takes at a time (`sweep.cu`'s
+/// `WALK_BATCH`): their loads issued side by side, a round of loads for all of them rather than
+/// one after the other's (the walk's time is the latency of its chain of loads). On set 1000
+/// trees at 100 um a bin lists at most 19 balls for a voxel, 6.3 on average, and 16 at a time take
+/// a step of 160.6 ms (165.6 with 12, 170.6 with 8, 180.5 with 4; with 32 the registers spill,
+/// 290 ms), 16 links out kept.
+pub(crate) const WALK_BATCH: u32 = 16;
+
+/// The links of a tissue cell that the single precision sweep takes from the compact table at a
+/// time (`sweep.cu`'s `TABLE_BATCH`). On set 1000 trees at 100 um a tissue cell has 4.0 links on
+/// average; in the kernel as built (no link out kept, the nodes' values fetched, the row's start
+/// loaded early, one block a multiprocessor stated) 14 at a time take a step of 112.5 ms; with the
+/// nodes' amounts fetched too, 12 take 114.7, 14 take 112.8 and 16 take 114.4: the registers and
+/// the code the compiler lays out move the step more than the rounds of loads do
+/// (`docs/methods/voxel/transport.md`, "The compact table").
+pub(crate) const TABLE_BATCH: u32 = 14;
+
 /// The source of the sweep's kernels, the files it takes before `sweep.cu` included, and its
 /// NVRTC options.
 fn sweep_source() -> (String, Vec<String>) {
     let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
-    let mut options = vec![format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}")];
-    if REWALK.load(Ordering::Relaxed) {
-        options.push("-DWALKED_OUT_KEPT=0".into());
-    }
+    let kept = match REWALK.load(Ordering::Relaxed) {
+        true => 0,
+        false => WALKED_OUT,
+    };
+    let options = vec![
+        format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}"),
+        format!("-DSWEEP_WALKED_OUT={kept}"),
+        format!("-DSWEEP_WALK_BATCH={WALK_BATCH}"),
+        format!("-DSWEEP_TABLE_BATCH={TABLE_BATCH}"),
+    ];
     (source, options)
 }
 
@@ -397,6 +427,26 @@ pub(crate) fn sweep_ptx(
     let (source, options) = sweep_source();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     device.ptx("sweep", &source, precision, &options)
+}
+
+/// The registers and the bytes of local memory a thread of the sweep's kernel `name` takes on
+/// `device` in `precision`, as a sweep compiles it, for the tests
+/// ([`crate::testing::sweep_kernel_resources`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail, or the module has no such kernel.
+pub(crate) fn sweep_kernel_resources(
+    device: &CudaDevice,
+    precision: contracts::Precision,
+    name: &str,
+) -> Result<(u32, u32), VoxelError> {
+    let (source, options) = sweep_source();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let module = device.module("sweep", &source, precision, &options)?;
+    let f = module.function(name)?;
+    let what = |e| cuda_error(&format!("the attributes of the kernel {name}"), e);
+    let regs = f.num_regs().map_err(what)?;
+    let local = f.local_size_bytes().map_err(what)?;
+    Ok((regs as u32, local as u32))
 }
 
 /// The checks of the fixed point's range of the single sweep on `device` on their own

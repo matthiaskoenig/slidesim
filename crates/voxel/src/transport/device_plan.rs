@@ -44,7 +44,9 @@ use crate::cuda::memory::{
     WALK_BYTES, can_store_well_links, output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
-use crate::cuda::wells::{CompactLinks, DeviceWells, LINK_WELLS_MAX, WellsArg, wells_source};
+use crate::cuda::wells::{
+    CompactLinks, DeviceWells, WellsArg, check_table, table_holds, wells_source,
+};
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::fractions::REACH_OVER_VOXEL;
 use crate::partition::{ONE_CARD, one_card_slab};
@@ -531,6 +533,14 @@ pub(crate) struct Flows<R: Real> {
 /// ([`crate::testing::walk_the_bins`]).
 pub(crate) static WALK_BINS: AtomicBool = AtomicBool::new(false);
 
+/// Whether the flows of a plan of `sizes` that do not store the well links read them from their
+/// compact table ([`CompactLinks`]): where the plan has wells, the table holds them
+/// ([`table_holds`]) and no test walks the bins ([`WALK_BINS`]); else the sweep walks the balls'
+/// bins for them, with the same bits.
+pub(crate) fn reads_table(sizes: &PlanSizes) -> bool {
+    sizes.wells.wells > 0 && table_holds(sizes.wells.wells) && !WALK_BINS.load(Ordering::Relaxed)
+}
+
 /// The well links of the flows stored in compressed rows ([`FlowLinks::Stored`]).
 pub(crate) struct StoredLinks<R: Real> {
     /// Where each slot's links start among the links, and the end of the last: per slot those
@@ -919,8 +929,7 @@ impl DeviceFlows {
     /// but where the sweep walks the wells' balls, the voxels' pressures.
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
-    /// arrays' lengths, its volume source's bits), wells beside beads, more wells than the
-    /// compact table of the well links holds (2^24) and a node without a finite
+    /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite
     /// positive volume; [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes,
     /// boundary faces, well links or segments of the wells' boxes' rows in its slab (the whole
     /// grid on one card) than the device's 32-bit indices inside a slab hold, before anything is
@@ -980,6 +989,22 @@ impl DeviceFlows {
     /// balls ([`FlowCounts::stored_links`]); false without wells.
     pub fn stores_well_links(&self) -> bool {
         self.counts().stored_links
+    }
+
+    /// How the flows come by their well links: `"stored"`, `"table"` (their compact table),
+    /// `"bins"` (walking the balls' bins) or `"none"` (no wells), for the tests.
+    pub(crate) fn links_way(&self) -> &'static str {
+        let wells = match &self.inner {
+            FlowsIn::Single(f) => f.wells.is_some(),
+            FlowsIn::Double(f) => f.wells.is_some(),
+        };
+        let counts = self.counts();
+        match (wells, counts.stored_links, counts.table_links) {
+            (false, ..) => "none",
+            (true, true, _) => "stored",
+            (true, false, true) => "table",
+            (true, false, false) => "bins",
+        }
     }
 
     /// The counts its buffers hold beside its plan's sizes: the well links whose flow runs, the
@@ -1079,13 +1104,6 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
         return Err(invalid(
             "a problem with both wells and beads: the transport takes the one or the other".into(),
         ));
-    }
-    if problem.wells.len() as u64 >= LINK_WELLS_MAX {
-        return Err(invalid(format!(
-            "{} wells: the compact table of the well links holds the links of fewer than \
-             {LINK_WELLS_MAX}",
-            problem.wells.len()
-        )));
     }
     let alike = perfusion.voxels == voxels
         && perfusion.node_pa.len() == nodes
@@ -1774,13 +1792,16 @@ impl Builder<'_> {
         Ok(into_node)
     }
 
-    /// The sweep's compact table of the well links of the tissue cells of `a` by slot: per
+    /// The sweep's compact table of the well links of the tissue cells of `a` with `wells` wells
+    /// by slot: per
     /// slot (of `cells` and the end) a 64-bit start, per link its well above 8 bits and its
     /// voxel's samples inside the ball below (`plan.cu`'s `table_fill`), the wells in their
     /// order.
     ///
-    /// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
-    fn table(&self, a: &PlanArg, cells: usize) -> Result<CompactLinks, VoxelError> {
+    /// Errors: [`VoxelError::Capacity`] for `wells` wells or more than a table holds
+    /// ([`check_table`]); [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
+    fn table(&self, a: &PlanArg, cells: usize, wells: usize) -> Result<CompactLinks, VoxelError> {
+        check_table(wells as u64)?;
         let (device, s) = (self.device, &self.stream().clone());
         let voxels = a.voxels as usize;
         let start = Buffer::<u64>::zeros(device, cells + 1)?;
@@ -2077,12 +2098,13 @@ impl<R: Real> Flows<R> {
                 Some(b.flags_into_nodes(&mut a, well_count, segments)?),
             )
         };
-        // The compact table of the links where the sweep finds them from the balls, but where a
-        // test walks the bins.
-        let table = match inputs.wells.is_some() && !stored && !WALK_BINS.load(Ordering::Relaxed) {
-            true => Some(b.table(&a, cells)?),
+        // The compact table of the links where the sweep finds them from the balls and the table
+        // holds them ([`reads_table`]).
+        let table = match inputs.wells.is_some() && !stored && reads_table(&sizes) {
+            true => Some(b.table(&a, cells, well_count)?),
             false => None,
         };
+        let table_links = table.is_some();
         let into = match &into_node {
             Some(into) => download(device, into, 0..well_count, "the wells into their nodes")?,
             None => Vec::new(),
@@ -2301,6 +2323,7 @@ impl<R: Real> Flows<R> {
             tasks: task_count,
             in_flows: node_from.len() as u64,
             stored_links: stored && wells.is_some(),
+            table_links,
             out_links,
             out_cells,
         };
