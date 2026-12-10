@@ -83,34 +83,37 @@ __device__ __forceinline__ u32 ball_inside(const Wells& wells, const Ball& b, u3
 
 // A ball as a bin lists it for the single precision walk of the transport's sweep: the Rust
 // `transport::device_plan::WalkBallArg`, a copy per entry of the bins (in their order), so that a
-// voxel finds what it needs of each ball of its bin in one load of 48 bytes: the box's origin and
-// its rows along y and z (its voxels along x the rows bound), the well, its node and the node's
-// slot, the ball's `G / W` in float, the node's pressure as its pair of floats (`split_pressure`)
-// and the box's first row.
+// voxel finds what it needs of each ball of its bin in one load of 48 bytes: the box's origin, the
+// ball's centre from it in voxels, the well, its node and the node's slot, the ball's `G / W` in
+// float and the node's pressure as its pair of floats (`split_pressure`).
 struct __align__(16) WalkBall {
-    u32 origin[3];             // the box's first voxel along x, y and z
-    unsigned short size[2];    // the box's voxels along y and z
-    u32 ball;                  // the well
-    u32 node;                  // its node, by its index in the graph's nodes
-    u32 slot;                  // the node's slot
-    float gw;                  // G / W in float
-    float2 p;                  // the node's pressure (split_pressure)
-    u64 rows;                  // the box's first row among the rows
+    u32 origin[3];    // the box's first voxel along x, y and z
+    float centre[3];  // the ball's centre from the box's first voxel's lower corner, in voxels
+    u32 ball;         // the well
+    u32 node;         // its node, by its index in the graph's nodes
+    u32 slot;         // the node's slot
+    float gw;         // G / W in float
+    float2 p;         // the node's pressure (split_pressure)
 };
 static_assert(sizeof(WalkBall) == 48, "the Rust WalkBallArg");
 
-// The samples of the voxel (i, j, k) inside the ball `b` of a bin: 0 outside its box, the row's
-// sample counts from the ball's first (`Ball::samples`) only where the voxel is not in the row's
-// run of voxels with every sample inside.
+// The samples of the voxel (i, j, k) inside the ball `b` of a bin, of the squared distances in
+// voxels `inner2` and `outer2` from a ball's centre (the Rust `WalkArg`'s): within `inner2` of the
+// centre every sample of the voxel lies inside the ball, beyond `outer2` none, each by a margin
+// far above the rounding of the distance in float, so no row is read for them. Between, the
+// ball's row of the voxel (`ball_inside`), its sample counts only where the voxel is not in the
+// row's run of voxels with every sample inside.
 __device__ __forceinline__ u32 walk_inside(const Wells& wells, const WalkBall& b, u32 i, u32 j,
-                                           u32 k) {
+                                           u32 k, float inner2, float outer2) {
     const u32 x = i - b.origin[0], y = j - b.origin[1], z = k - b.origin[2];
-    // Below the origin the differences wrap past the size, and along x past the row's end.
-    if (y >= b.size[0] || z >= b.size[1]) return 0;
-    const BallRow r = wells.rows[b.rows + y + (u64)b.size[0] * z];
-    if (x < r.first || x >= r.end) return 0;
-    if (x >= r.inner && x < r.outer) return WELL_SAMPLES;
-    return row_inside(r, x, wells.samples + wells.balls[b.ball].samples + r.samples);
+    // Below the origin the differences wrap: as ints, negative.
+    const float dx = ((float)(int)x + 0.5f) - b.centre[0];
+    const float dy = ((float)(int)y + 0.5f) - b.centre[1];
+    const float dz = ((float)(int)z + 0.5f) - b.centre[2];
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < inner2) return WELL_SAMPLES;
+    if (d2 > outer2) return 0;
+    return ball_inside(wells, wells.balls[b.ball], i, j, k);
 }
 
 // The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
