@@ -285,8 +285,9 @@ GPU:
   links](perfusion.md#trees-mode-terminals-as-wells)), with the same bits, as the room the
   estimate does not count (the modules, the driver's reservations, other processes) is worth more
   than the links' speed. Set 1000 at 100 um takes 12.4 GB in single precision with its diagonal
-  (61.8 bytes per voxel) and 16.5 GB with its table too (82.5 bytes per voxel), which a card of
-  24 GB holds with more than a tenth free; on a card of 64 bytes per voxel it walks the bins.
+  (61.80 bytes per voxel measured, 61.86 estimated) and 16.7 GB with its table too (83.25
+  measured, 83.32 estimated, the estimate the solve chooses by), which a card of 24 GB holds with
+  more than a tenth free; on a card of 64 bytes per voxel it walks the bins.
   With the table the perfusion phase of a run of set 1000 at 100 um in single on one RTX 4090
   takes 4.82 s (4.83, 4.82 and 4.81 s in three rounds) against 5.29 s walking the bins (main of
   2026-12-10, c06bdc31: 5.29, 5.28 and 5.29 s, the rounds alternating), the same store bit for

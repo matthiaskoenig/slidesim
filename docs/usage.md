@@ -434,14 +434,14 @@ card free in any phase:
 | --- | --- | --- | --- | --- | --- | --- |
 | set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.8 | 63.8 | 63.8 | 92 % |
 | set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 71.5 | 71.5 | 71.5 | 91 % |
-| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.2 | 61.2 | 61.2 | 49 % |
-| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 81.8 | 81.8 | 81.8 | 32 % |
+| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.5 | 61.5 | 61.5 | 49 % |
+| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 82.1 | 82.1 | 82.1 | 32 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
 the output hold the build's peak and add nothing; the graph of a step takes 1.85 of these bytes per
-voxel at 200 um and 0.26 at 100 um. Set 1000 at 100 um reads the table of its 6.7e8 well links
+voxel at 200 um and 0.50 at 100 um. Set 1000 at 100 um reads the table of its 6.7e8 well links
 (3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.4 GB at the sweep, and walks the
-bins on a card with less room, 12.2 GB, at about 1.4 times the step's time (163 ms against 117).
+bins on a card with less room, 12.3 GB, at about 1.4 times the step's time (163 ms against 117).
 At 64 bytes per voxel with a tenth of the card free, an RTX 4090
 holds some 3.5e8 voxels. The cells of the gadoxetate model and the observation take their own
 budget of at most 30 bytes per voxel beside these (four stored states and the step in `float` per
@@ -460,8 +460,21 @@ steps' peak (set 10 at 400 um, 169.8 and 230.8 in all), so set 10 with the bile 
 GB at 200 um and some 34 GB at 100 um, which needs a card of more than the RTX 4090's 25.3 GB. The
 shipped bile study with its cells, regions and MRI measured 185 bytes per voxel in single precision
 on sets 10 and 100 (4.63 GB at 200 um, 37.0 and 37.1 GB at 100 um) and 218 on set 1000 at 100 um
-(43.6 GB), whose well links take the rest ([The hepatobiliary
-runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs)). The host needs at least 198 bytes per
+(43.6 GB) with the stored well links of 2026-12-08 ([The hepatobiliary
+runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs)). With the well links read from their
+compact table (commit 59358bed, an A100 80 GB of hu-hpc, the table on every phase), in bytes per
+voxel at each phase's peak (the solve's as its estimate, the builds' and the steps' as held):
+
+| Case | Blood's solve | Blood's build | Bile's solve | Bile's build | Steps |
+| --- | --- | --- | --- | --- | --- |
+| set 10, 200 um | 73.1 | 49.9 | 73.1 | 92.8 | 155.5 |
+| set 1000, 100 um (`bile_100um.study.json`) | 87.3 | 58.7 | 77.5 | 107.6 | 169.5 |
+| set 10000, 100 um | 220.2 | 192.1 | 121.8 | 286.8 | 346.9 |
+
+The bile's build comes beside the blood's flows and the steps hold both phases' flows with the
+cells and the observation, so the steps are the budget of a bile run: 155.5 to 169.5 bytes per
+voxel on sets 10 and 1000, 346.9 on set 10000, whose 6.7e9 and 2.2e9 well links of the
+blood and the bile take the rest. The host needs at least 198 bytes per
 voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's phases measured: on the
 CPU the plan of the first field, the perfusion's problem and solution dropped before the last
 field's transport; on a GPU the perfusion, whose pressures stay on the device for the plan, the

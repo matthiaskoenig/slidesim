@@ -463,8 +463,8 @@ in the lumen, 9 bytes) and each flow \(g\,(p_n - p_v)\) is found again from the 
 pressures, the host plan's bits. A run takes the table where the table holds the wells (fewer
 than \(2^{24}\)) and the run with it leaves a tenth of the card free (the rule every card keeps)
 or takes no more than walking the bins, else it walks the bins: on set 1000 trees at 100 um a run with the table holds
-81.8 bytes per voxel at its peak and takes a step of 116.9 ms on one RTX 4090, walking the bins
-61.2 bytes per voxel and 163.3 ms. A run chooses in its early check, before the perfusion, which
+82.1 bytes per voxel at its peak and takes a step of 116.9 ms on one RTX 4090, walking the bins
+61.5 bytes per voxel and 163.3 ms. A run chooses in its early check, before the perfusion, which
 counts the need of both (the build of the flows and the arrays held after it, with every field,
 the cells and the observation) and the card's size; the build takes its choice, and the run's
 summary names it (`well_links`, `table` or `bins`, [Usage](../../usage.md)). The limit of 64
@@ -504,6 +504,20 @@ the sum of its in-flows is the build's (summed in double in the shape of every b
 once, 4 bytes a node), and its links' amounts are integers the tissue cells add to the node's as
 they find their links (see [Precision, balance and
 determinism](#precision-balance-and-determinism)).
+
+**Indices.** Every index that grows with the well links, the balls' rows, their segments, the
+bins' entries or the nodes' tasks is 64-bit: the compact table's starts, the starts of the links
+into the balls' nodes (counted per row of the boxes, 8 bytes a row, as the build orders the cells),
+the bins' offsets (8 bytes a bin), a well's first segment and a task's node's first task (a task
+of 32 bytes). The indices inside a card's slab stay 32-bit and are checked from the plan's sizes
+alone (`check_sizes`, in the run's early check before the perfusion): the slots and the voxels
+with the nodes' ids below the slots' "none", the nodes below a slot word's ball bit, the voxels'
+Morton keys and the boundary faces; a ball's own rows, segments and samples and a node's own tasks
+are counted from the ball or the node. Set 10000 trees at 100 um (6.7e9 well links of the blood, 2.2e9 of the
+bile) runs on one card: the bile study over 1800 s on an A100 80 GB of hu-hpc (commit 59358bed)
+read the compact table in both solves and both sweeps, its steps' peak 69.4 GB (346.9 bytes per
+voxel, 18 % of the card free), in 2 h 53 min ([The hepatobiliary
+runs](gadoxetate.md#the-hepatobiliary-runs)).
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
@@ -547,6 +561,11 @@ repository:
 | set 10 beads, 100 um | 199.4 M | 12 690 | 86.1 ms | **103 s** | 116 s |
 | set 100 trees, 100 um | 185.0 M | 11 411 | 90.0 ms | 108 s | 121 s |
 | set 1000 trees, 100 um | 181.9 M | 7346 | 133 ms | **159 s** | 183 s |
+
+With the 64-bit indices and the well links from their compact table (commit 59358bed, 2026-12-10,
+GPU 1 of hu-gpu, 32 host threads) set 1000 trees at 100 um took 182.3 s end to end, its 1200 steps
+159.7 s (133 ms each) at a sweep depth of 14 218; the scaling design's 120 s is a target of the
+mid-size fronts' work.
 
 The design's targets are **not met**: 40 s for the plan and the steps of set 10 with beads at 100 um
 (106 s, of which the plan phase of the summary 2.6 s: the build of the flows 1.9 s and the field's
