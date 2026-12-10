@@ -75,8 +75,8 @@ use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
 pub use diffusion::{
-    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, Diffusion,
-    DiffusionStats, DiffusionTally, KAPPA_VCYCLE, Preconditioner,
+    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
+    DIFFUSION_RTOL_SINGLE, Diffusion, DiffusionStats, DiffusionTally, KAPPA_VCYCLE, Preconditioner,
 };
 pub use order::{OrderTimes, SweepOrder, TreesApart};
 pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};

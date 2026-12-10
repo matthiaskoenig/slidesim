@@ -86,12 +86,12 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// their field on that device and in that precision ([`Cells::new`]), and steps them together from
 /// time 0 to `time.end`: the implicit sweep and the implicit diffusion in steps of `time.dt` (each
 /// field checked against the transport once the problem is assembled, before the perfusion is
-/// solved), stopping at every output and curve time, the step before a stop shortened to it; with cells
-/// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
-/// ending the last before it (an output time inside a split step ends it; the curve step is a whole
-/// multiple of the split step, so curve times end none early), each half a split step of the cells'
-/// field, the cells over the whole split step and the other half; every other field advances from
-/// stop to stop, as without cells. It writes the store:
+/// solved), stopping at every output and curve time, the step before a stop shortened to it; with
+/// cells Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a
+/// stop ending the last before it (an output time inside a split step ends it; the curve step is a
+/// whole multiple of the split step, so curve times end none early), each half a split step of the
+/// cells' field, the cells over the whole split step and the other half; every other field advances
+/// from stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each

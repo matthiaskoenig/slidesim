@@ -24,9 +24,10 @@
 //! else by the diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step)
 //! converge in a few iterations of it and pay no V-cycle. The diagonal is the operator's
 //! ([`Operator::diagonal`]); a row `(A x)_c = diag_c x_c - sum_f D_f x_nb` sums its neighbours in
-//! the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||` of the true
-//! residual `r = b - A x` in double ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at
-//! most [`DIFFUSION_MAX_ITERATIONS`] iterations ([`VoxelError::Diffusion`]).
+//! the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||` (rtol at least
+//! [`DIFFUSION_RESIDUAL_FLOOR`] `eps (1 + 2 kappa)`) of the true residual `r = b - A x` in double
+//! ([`DIFFUSION_RTOL_DOUBLE`]; single precision below), after at most [`DIFFUSION_MAX_ITERATIONS`]
+//! iterations ([`VoxelError::Diffusion`]).
 //!
 //! The solution is applied in flux form: each face moves `F_f = dt D_f (u''_c - w_f)` out of its
 //! cell, the cell's amount `S_c u'_c - sum_f F_f` over its row in its order (the tissue faces
@@ -69,6 +70,12 @@ use crate::reduce::{Accumulator, Neumaier, grid_sums};
 
 /// The tolerance of the diffusion's solve in double precision: `||r|| <= rtol ||b||`.
 pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
+
+/// The factor `c` of the floor of the tolerance in double, `c eps (1 + 2 kappa)` relative to
+/// `||b||`: the true residual of the solution in double cannot fall far below `eps ||A|| ||x||`,
+/// which is about `eps (1 + 2 kappa) ||b||`, so at a large diffusion number (1e4 and above) the
+/// tolerance rises to it.
+pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 8.0;
 
 /// The tolerance of the diffusion's solve in single precision.
 pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
@@ -503,7 +510,10 @@ impl Diffusion {
             link_offsets: &self.link_offsets,
         };
         let (solved, iterations, residual) = match &mut self.precise {
-            Precise::Double(solver) => solver.solve(&grid, u, inflow_at_end, self.rtol, true),
+            Precise::Double(solver) => {
+                let floor = DIFFUSION_RESIDUAL_FLOOR * f64::EPSILON * (1.0 + 2.0 * self.kappa);
+                solver.solve(&grid, u, inflow_at_end, self.rtol.max(floor), true)
+            }
             Precise::Single(solver, _) => solver.solve(&grid, u, inflow_at_end, self.rtol, false),
         };
         if !solved {

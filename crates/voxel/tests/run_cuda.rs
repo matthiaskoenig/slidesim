@@ -1,13 +1,13 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
-//! store bit for bit and the same numbers on every run of the same build, the balance of its
-//! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
-//! on the CPU, and a run the device's free memory cannot hold refused before the perfusion; and the output's levels, made on the device and
-//! copied to the host while it steps on, the bits of the host's. With cells, a run in double
-//! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
-//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel; so with the
-//! SPT model's two fields in one law and with a field linked in no law. With the
-//! bile phase, a run in double gives the totals of the CPU's run to 1e-10, and the device memory
-//! it adds is the buffers the engine counts.
+//! store bit for bit and the same numbers on every run of the same build, the balance of its totals
+//! closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as on the
+//! CPU, and a run the device's free memory cannot hold refused before the perfusion; and the
+//! output's levels, made on the device and copied to the host while it steps on, the bits of the
+//! host's. With cells, a run in double gives the totals of the CPU's run to 1e-10, its balance
+//! closes in double and in single, and the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes
+//! of the device per voxel; so with the SPT model's two fields in one law and with a field linked
+//! in no law. With the bile phase, a run in double gives the totals of the CPU's run to 1e-10, and
+//! the device memory it adds is the buffers the engine counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).

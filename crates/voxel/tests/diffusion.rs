@@ -575,3 +575,28 @@ fn the_single_diffusion_is_bitwise_alike_on_one_and_four_threads() {
         );
     }
 }
+
+#[test]
+fn a_pulse_at_a_kappa_of_ten_thousand_converges() {
+    // The pulse at 60 s, kappa 10080: double's true residual cannot fall far below `eps (1 + 2
+    // kappa)` of the right-hand side, so the tolerance rises to that floor; the solve converges
+    // within it and keeps the amount.
+    let dt = 60.0;
+    let (_, plan, u) = pulse(dt);
+    let mut diffusion = on_one_thread(|| Diffusion::new(&plan, dt, Precision::Double))
+        .unwrap()
+        .unwrap();
+    let kappa = diffusion.kappa();
+    let mut next = u.clone();
+    let stats = on_one_thread(|| diffusion.step(&mut next, &[], &mut no_totals())).unwrap();
+    eprintln!("the pulse at kappa {kappa}: {stats:?}");
+    assert!(kappa > 1e4, "{kappa}");
+    let floor = voxel::transport::DIFFUSION_RESIDUAL_FLOOR * f64::EPSILON * (1.0 + 2.0 * kappa);
+    assert!(
+        stats.residual <= DIFFUSION_RTOL_DOUBLE.max(floor),
+        "{stats:?}"
+    );
+    let s = plan.storage()[0];
+    let amount: f64 = next.iter().map(|x| s * x).sum();
+    assert!((amount / s - 1.0).abs() <= 1e-12, "the amount {amount}");
+}
