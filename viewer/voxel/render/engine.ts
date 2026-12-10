@@ -161,6 +161,11 @@ export interface EngineStats {
   vessels: number
   /** The tubes they were drawn as (a tube per run of pieces along a straight vessel). */
   tubes: number
+  /**
+   * The panels whose last frame drew the volume over its tubes resolved into the canvas, a ray a
+   * pixel (a moving view's frame).
+   */
+  resolved: number
   failed: number
   /** Why the last brick failed. */
   lastFailure: string
@@ -192,7 +197,7 @@ interface PanelGpu {
   /** Something of this panel alone changed (its vessels): it draws again. */
   stale: boolean
   /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
-  drawn: { pieces: number; tubes: number }
+  drawn: { pieces: number; tubes: number; resolved: boolean }
   last: string
   /** The view the panel last drew at rest (its JSON), '' where it drew it moving. */
   shown: string
@@ -464,9 +469,11 @@ export class VoxelEngine {
   stats(): EngineStats {
     let vessels = 0
     let tubes = 0
+    let resolved = 0
     for (const p of this.#panels.values()) {
       vessels = Math.max(vessels, p.drawn.pieces)
       tubes = Math.max(tubes, p.drawn.tubes)
+      if (p.drawn.resolved) resolved++
     }
     return {
       frameMs: [...this.#frameMs],
@@ -479,6 +486,7 @@ export class VoxelEngine {
       frames: this.#frames,
       vessels,
       tubes,
+      resolved,
       failed: this.#failed,
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
@@ -555,7 +563,7 @@ export class VoxelEngine {
       drewBricks: false,
       refine: false,
       linesWithin: 0,
-      drawn: { pieces: 0, tubes: 0 },
+      drawn: { pieces: 0, tubes: 0, resolved: false },
       last: '',
       shown: '',
       level: 0,
@@ -1356,7 +1364,7 @@ export class VoxelEngine {
    */
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean, playing: boolean): void {
     this.#release(p, view)
-    p.drawn = { pieces: 0, tubes: 0 }
+    p.drawn = { pieces: 0, tubes: 0, resolved: false }
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     if (view.view === 'iso') {
@@ -1392,7 +1400,7 @@ export class VoxelEngine {
       const first = this.#beginMultisampled(encoder, p, resolved ? canvas : undefined, true)
       tubes.encode(first)
       first.end()
-      p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      p.drawn = { pieces: tubes.pieces, tubes: tubes.count, resolved }
       const targets = p.targets
       if (targets && !resolved) {
         const over = encoder.beginRenderPass({
@@ -1667,7 +1675,7 @@ export class VoxelEngine {
       const tubes = this.#tubesFor(p, view, viewProj)
       if (tubes) {
         tubes.encode(pass)
-        p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+        p.drawn = { pieces: tubes.pieces, tubes: tubes.count, resolved: false }
       }
       if (this.#linesFor(p, view)) {
         p.vessels.draw(pass, viewProj, this.#keptBox(view), true)

@@ -21,7 +21,9 @@ import { planeBounds, toPicture, type Box3 } from '../src/slice/plane'
 const value = (level: number, t: number, x: number, y: number, z: number): number =>
   1 + level * 1000 + t * 100 + x + 3 * y + 7 * z
 
-const DIMS: [number, number, number] = [128, 64, 8]
+type Vec3 = [number, number, number]
+
+const DIMS: Vec3 = [128, 64, 8]
 const VOXEL_UM = 10
 const BOX: Box3 = {
   min: [0, 0, 0],
@@ -69,6 +71,16 @@ let server: Served
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-shell-voxel-'))
   await fixtureVoxel(join(dir, 'a.zarr'), fixture())
+  // the values alike at every level (a gradient along x in um, the highest at x = 0): a moving
+  // view's coarser levels draw the volume as at rest
+  const even = fixture()
+  await fixtureVoxel(join(dir, 'even.zarr'), {
+    ...even,
+    fields: even.fields.map((f) => ({
+      ...f,
+      value: (level: number, _t: number, x: number) => 10 - 0.05 * (x + 0.5) * 2 ** level,
+    })),
+  })
   // a store whose coarse chunk of the first time does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture())
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
@@ -190,6 +202,78 @@ test('the_variables_of_a_voxel_store_are_chips_grouped_as_for_fem', async ({ pag
   await settled(page, 'field:ged@2 imaging:mri@2')
   expect(new URL(page.url()).searchParams.get('vars')).toBe('ged,mri')
   await expect(page.locator(CANVAS)).toHaveCount(2)
+})
+
+test('a_turning_volume_draws_its_tubes_with_the_volume_over_them', async ({ page }) => {
+  // seen from above, the clip off: tree A's tube halfway down the grid of 80 um. While the view
+  // turns (each frame a little: the engine's moving frames, the volume drawn over the tubes
+  // resolved into the canvas, a ray a pixel), the tube's pixels keep its colour under the volume
+  // before it and the pixels beside it show the volume, as at rest
+  await open(
+    page,
+    '&view=3d&mode=volume&clip=off&cam=640,320,40,-90,89.4,2400',
+    'field:ged@0',
+    'even.zarr',
+  )
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.tubes ?? 0), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  await settled(page, 'field:ged@0')
+  await page.waitForTimeout(500)
+  const rest = await shot(page)
+  // tree A's axis from (0, 0) to (600, 300) um at z = 40 um, its radius 20 um; beside it 60 um
+  // off its axis on either side
+  const side: [number, number] = [-300 / Math.hypot(600, 300), 600 / Math.hypot(600, 300)]
+  const along = [0.3, 0.5, 0.7].map((f) => [600 * f, 300 * f] as const)
+  const at = (p: Vec3) =>
+    page
+      .evaluate((p) => window.voxelEngine?.screenOf(0, p), p)
+      .then((xy) => {
+        if (!xy) throw new Error(`${String(p)} is behind the eye`)
+        return xy
+      })
+  const tube = await Promise.all(along.map(([x, y]) => at([x, y, 40])))
+  const beside = await Promise.all(
+    along.flatMap(([x, y]) => [60, -60].map((d) => at([x + d * side[0], y + d * side[1], 40]))),
+  )
+  // turning: a thousandth of a degree each frame, to and fro (the picture stays where it is)
+  await page.evaluate(() => {
+    const w = window as unknown as { turning?: { on: boolean; resolved: number[] } }
+    const state = { on: true, resolved: [] as number[] }
+    w.turning = state
+    let k = 0
+    const step = () => {
+      if (!state.on) return
+      window.voxelEngine?.turn(k++ % 2 === 0 ? 0.001 : -0.001)
+      state.resolved.push(window.voxelEngine?.stats()?.resolved ?? 0)
+      requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  })
+  await page.waitForTimeout(400)
+  const moving = await shot(page)
+  const resolved = await page.evaluate(() => {
+    const w = window as unknown as { turning: { on: boolean; resolved: number[] } }
+    w.turning.on = false
+    return w.turning.resolved
+  })
+  // every frame from the second on drew the moving path
+  expect(resolved.length).toBeGreaterThan(3)
+  expect(resolved.slice(2).every((n) => n === 1)).toBe(true)
+  const far = (a: number[], b: number[]) => Math.max(...a.map((v, c) => Math.abs(v - (b[c] ?? 0))))
+  for (const [k, xy] of tube.entries()) {
+    const still = pixel(rest, xy)
+    // the tube shows at rest: not the volume beside it
+    expect(far(still, pixel(rest, beside[2 * k] ?? xy))).toBeGreaterThan(40)
+    expect(far(pixel(moving, xy), still), `tube at ${String(xy)}`).toBeLessThanOrEqual(12)
+  }
+  const background = pixel(rest, [1, 1])
+  for (const xy of beside) {
+    const still = pixel(rest, xy)
+    // the volume shows beside the tube at rest: not the background
+    expect(far(still, background)).toBeGreaterThan(20)
+    expect(far(pixel(moving, xy), still), `beside at ${String(xy)}`).toBeLessThanOrEqual(12)
+  }
 })
 
 test('the_viewer_shows_a_store_in_a_volume_panel', async ({ page }) => {
