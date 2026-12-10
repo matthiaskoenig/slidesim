@@ -475,11 +475,15 @@ solve's as its estimate, the builds' and the steps' as held):
 | set 10, 200 um | 73.1 | 49.9 | 73.1 | 92.8 | 155.5 |
 | set 1000, 100 um (`bile_100um.study.json`) | 87.3 | 58.7 | 77.5 | 107.6 | 169.5 |
 | set 10000, 100 um | 220.2 | 192.1 | 121.8 | 286.8 | 346.9 |
+| set 10000, 100 um, L40S 48 GB, the bins but in the bile's solve | not logged | 112.0 | 121.8 | 146.9 | 155.5 |
 
 The bile's build comes beside the blood's flows and the steps hold both phases' flows with the
 cells and the observation, so the steps are the budget of a bile run: 155.5 to 169.5 bytes per
-voxel on sets 10 and 1000, 346.9 on set 10000, whose 6.7e9 and 2.2e9 well links of the
-blood and the bile take the rest. The host needs at least 198 bytes per
+voxel on sets 10 and 1000, 346.9 on set 10000 with the table, whose 6.7e9 and 2.2e9 well links of
+the blood and the bile take the rest. On an L40S of 48 GB (commit 2ff17baf, tag
+`measured/set10000-l40s`) set 10000 walks the bins of the wells' balls in the blood's solve, which
+logs only its need with the table (220.2 bytes per voxel), in both builds and in the steps, and its
+steps take 155.5 bytes per voxel, set 10's budget. The host needs at least 198 bytes per
 voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's phases measured: on the
 CPU the plan of the first field, the perfusion's problem and solution dropped before the last
 field's transport; on a GPU the perfusion, whose pressures stay on the device for the plan, the

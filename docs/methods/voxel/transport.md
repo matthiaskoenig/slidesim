@@ -520,8 +520,11 @@ on one card: the bile study over 1800 s on an A100 80 GB of hu-hpc (commit 59358
 `measured/set10000-a100`) read the compact table in both solves and both sweeps, its steps' peak
 69.4 GB (346.9 bytes per voxel, 18 % of the card free), in 2 h 53 min on a node whose CPUs other
 jobs oversubscribed, so its times do not compare with other runs (set 1000's transport took 3732 s
-on such a node that day against 2077 s on 2026-12-08; [The hepatobiliary
-runs](gadoxetate.md#the-hepatobiliary-runs)).
+on such a node that day against 2077 s on 2026-12-08); on an L40S of 48 GB (commit 2ff17baf, tag
+`measured/set10000-l40s`) the blood's solve and both sweeps walked the bins and the bile's solve
+read its table, its steps' peak 31.1 GB (155.5 bytes per voxel), in 7 h 7 min with the same results
+to the bit, the bins' sweeps 1.6 (the blood's) and 3.1 times (the bile's) as long as the table's
+([The hepatobiliary runs](gadoxetate.md#the-hepatobiliary-runs)).
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase

@@ -235,10 +235,14 @@ transport of the two fields with the cells and the observation as the largest ne
 set 10, 37.5 GB for set 100 and 44.0 GB for set 1000 (186.6, 187.4 and 220.1 bytes per voxel; set
 1000's well links take the rest), measured from its refusals on an RTX 4090 with 24.8 GB free. The
 runs' peaks stayed below (36.96, 37.10 and 43.63 GB), so each set also fits an L40S of 48 GB, but
-none an RTX 4090. Set 10000 (6.7e9 well links of the blood, 2.2e9 of the bile) needs an 80 GB
-card: its steps held 69.4 GB (346.9 bytes per voxel) with every phase reading the well links from
-their compact table. Sets 100, 1000 and 10000 come from the vessel trees' repository, their
-`graphs/` copied under `VESSELS_DIR`:
+none an RTX 4090. Set 10000 (6.7e9 well links of the blood, 2.2e9 of the bile) fits both cards:
+each phase reads its well links from their compact table where the run, or the solve, with it
+leaves a tenth of the card free, else walks the bins of the wells' balls, with the same bits ([The
+voxel engine](usage.md#the-voxel-engine)). On an A100 80 GB every phase read the table and the
+steps held 69.4 GB (346.9 bytes per voxel); on an L40S of 48 GB the blood's solve and both sweeps
+walked the bins, the bile's solve read its table, and the steps held 31.1 GB (155.5 bytes per
+voxel), the transport 2.6 times as long (below). Sets 100, 1000 and 10000 come from the vessel
+trees' repository, their `graphs/` copied under `VESSELS_DIR`:
 
 ```bash
 # On the workstation, from the directory of the trees' sets, for sets 100, 1000 and 10000:
@@ -266,16 +270,25 @@ The transport takes three quarters of each run (1518 to 2077 s for 7200 steps of
 output most of the rest (405 to 528 s); the phases and the results are in [The hepatobiliary
 runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs).
 
-Set 10000 ran on 2026-12-10 (job 1700621, commit 59358bed, tag `measured/set10000-a100`) with the
-shipped study's own images (level 1 every 10 s, level 0 at 0, 600, 1200 and 1800 s), on a node whose
-CPUs other jobs oversubscribed (the setup took 221 s, set 1000's 30 s):
+Set 10000 ran on 2026-12-10 with the shipped study's own images (level 1 every 10 s, level 0 at 0,
+600, 1200 and 1800 s), once on an A100 80 GB (job 1700621, commit 59358bed, tag
+`measured/set10000-a100`), on a node whose CPUs other jobs oversubscribed (set 1000's transport took
+3732 s on such a node that day, against 2077 s on 2026-12-08), and once on an L40S of 48 GB (job
+1700774, commit 2ff17baf, tag `measured/set10000-l40s`, `GPU=l40s RUN_MEM=120G`), on a node no other
+job used. Its setup took 221 and 217 s against set 1000's 30 s, so set 10000's trees take it, not
+the node's load:
 
-| Set | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
-| --- | --- | --- | --- | --- | --- | --- |
-| 10000 | 2 h 53 min | 10358 s | 69.38 GB | 67001 MiB | 21.3 GB | 74.15 GB |
+| Set | Card | Way to the well links | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10000 | A100 80 GB | the table | 2 h 53 min | 10358 s | 69.38 GB | 67001 MiB | 21.3 GB | 74.15 GB |
+| 10000 | L40S 48 GB | the bins, the bile's solve the table | 7 h 7 min | 25614 s | 31.09 GB | 33493 MiB | 21.0 GB | 74.15 GB |
 
-Its transport took 9823 s for the two fields' 7200 steps and its output 203 s; the run waited 184
-s for the store's writer.
+On the A100 the transport took 9823 s for the two fields' 7200 steps (3444 s the blood's, 6337 s the
+bile's) and the output 203 s; the run waited 184 s for the store's writer. On the L40S the transport
+took 25106 s (5516 s the blood's, 19552 s the bile's) and the output 131 s; the run waited 116 s for
+the store's writer. The two runs' stores hold the same chunks to the bit (`rsync --checksum`), their
+run records and `summary.json` differing in the provenance, the times and the ways alone (the
+balance residuals 7.07e-15 both).
 
 ## Fetching and viewing a run
 

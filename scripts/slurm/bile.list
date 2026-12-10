@@ -1,6 +1,7 @@
 # The hepatobiliary runs of vessel sets 10, 100, 1000 and 10000 at 100 um (1000 x 1000 x 200
-# voxels), one A100 80 GB each (an L40S of 48 GB holds sets 10 to 1000 too, docs/slurm.md); set
-# 10000 takes about three hours, which the array's time covers:
+# voxels), one A100 80 GB each (an L40S of 48 GB holds every set too, set 10000 walking the bins of
+# the well links in about seven hours, docs/slurm.md); set 10000 takes about three hours on an
+# A100, which the array's time covers:
 #   GPU=a100 RUN_MEM=64G RUN_TIME=04:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
 # bile_100um.study.json is the shipped bile study (testdata/studies/voxels/
 # vessels_10_ged_trees_bile.study.json: gadoxetate in the blood, the hepatocytes and the bile,
