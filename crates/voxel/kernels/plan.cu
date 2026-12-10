@@ -84,7 +84,6 @@ struct Plan {
     REAL* bound_flow;  // per bead link: the flow into the cell
     double* bound_hmean;  // per bead link: the harmonic mean of its voxels' tissue fractions
     u64* bound_key;    // per bead link: its key, 6 v + k of its cell's voxel v and direction k
-    const u64* segment_first;  // per well: its box's first segment (the Rust `Well::segments`)
     u32* into_node;    // per well: 1 where some link of it flows into its node
     double rate;       // the volume source per s and um^3 of tissue
     double volume;     // the volume of a voxel in um^3
@@ -95,7 +94,7 @@ struct Plan {
     const float2* well_p2;  // ... per well its node's pressure, where `well_p` is 0
     Wells wells;
 };
-static_assert(sizeof(Plan) == 43 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 42 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -427,14 +426,14 @@ __device__ __forceinline__ u32 warp_max(u32 x) {
 // The depth of each cell, a thread per cell in the sorted order `sorted[0..n]`, the blocks by
 // ticket: one more than its deepest upwind cell's, 0 without one, written as its flag (the depth
 // plus one) once its upwind cells' are. A ball's node takes its warp for the voxels of its wells'
-// links whose flow runs into it (from `ball_start` by segment of its box's rows and `ball_voxels`
+// links whose flow runs into it (from `ball_start` by row of its box, 64-bit, and `ball_voxels`
 // by `row_voxels`, per well in the order of its box's rows), 32 at a time. No lane ever waits: each
 // round every lane tries its own upwind cells and the warp its balls' next voxels, a lane or voxels
 // whose upwind cell is not done trying again in the next round, so a cell that waits on a cell of
 // its own warp never stalls the warp's shuffles. The depth is a maximum and the cycle an OR over
 // the upwind cells, the same in any order.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    depths(const Plan a, const u32* sorted, u64 n, u32* ticket, const u32* ball_start,
+    depths(const Plan a, const u32* sorted, u64 n, u32* ticket, const u64* ball_start,
            const u32* ball_voxels) {
     __shared__ u64 first;
     if (threadIdx.x == 0) first = (u64)atomicAdd(ticket, 1u) * THREADS;
@@ -488,9 +487,8 @@ extern "C" __global__ void __launch_bounds__(THREADS)
             bool up = false;
             while (w < end) {
                 const Ball b = a.wells.balls[a.node_wells[w]];
-                const u64 first = a.segment_first[a.node_wells[w]];
-                const u64 start = ball_start[first];
-                const u64 last = ball_start[first + rows_of(b) * row_segments(b)];
+                const u64 start = ball_start[b.rows];
+                const u64 last = ball_start[b.rows + rows_of(b)];
                 const u64 e = start + at + lane;
                 bool ready = true, cycle = false;
                 u32 d = 0;
@@ -751,31 +749,22 @@ extern "C" __global__ void __launch_bounds__(THREADS)
                            });
 }
 
-// The segment of the voxel `v` of a row of the box of the ball `b` among its row's
-// (`row_segments`, from 0).
-__device__ __forceinline__ u32 segment_in_row(const Plan& a, const Ball& b, u64 v) {
-    return (u32)((v % a.nx) / PARTITION_ALIGN - b.origin[0] / PARTITION_ALIGN);
-}
-
-// The links of each segment of the rows of the well `blockIdx.x`'s box whose flow runs from the
-// voxel into the node, into `counts` at the segment (`segment_first`, each row's `row_segments`
-// after the row before's; scanned after), and whether there is any into `into_node` where it is
-// given.
-extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u32* counts) {
+// The links of each row of the well `blockIdx.x`'s box whose flow runs from the voxel into the
+// node, into `counts` at the row (the ball's first row `Ball::rows` among the rows; scanned after,
+// 64-bit, as they grow with the balls), where `counts` is given, and whether there is any into
+// `into_node` where it is given.
+extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u64* counts) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
-    const u64 rows = (u64)b.size[1] * b.size[2];
-    const u32 segments = row_segments(b);
+    const u64 rows = rows_of(b);
     bool any = false;
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
-        u32* count = counts + a.segment_first[w] + at * segments;
-        for (u32 s = 0; s < segments; ++s) count[s] = 0;
-        for_each_row_link(a, w, b, at, [&](u64 v, double q) {
-            if (q < 0.0) {
-                ++count[segment_in_row(a, b, v)];
-                any = true;
-            }
+        u64 count = 0;
+        for_each_row_link(a, w, b, at, [&](u64, double q) {
+            if (q < 0.0) ++count;
         });
+        if (counts != nullptr) counts[b.rows + at] = count;
+        any |= count != 0;
     }
     any = __syncthreads_or(any);
     // Before the slots (the depths' lists) there are no flags yet.
@@ -783,16 +772,15 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u
 }
 
 // The voxels of the links of each row of the well `blockIdx.x`'s box whose flow runs from the
-// voxel into the node, in the order of the voxels, from `start` at the row's first segment
-// (`row_counts` scanned): what the depths of the balls' nodes read before the slots are known.
+// voxel into the node, in the order of the voxels, from `start` at the row (`row_counts`
+// scanned): what the depths of the balls' nodes read before the slots are known.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    row_voxels(const Plan a, const u32* start, u32* voxels) {
+    row_voxels(const Plan a, const u64* start, u32* voxels) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
-    const u64 rows = (u64)b.size[1] * b.size[2];
-    const u32 segments = row_segments(b);
+    const u64 rows = rows_of(b);
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
-        u32 e = start[a.segment_first[w] + at * segments];
+        u64 e = start[b.rows + at];
         for_each_row_link(a, w, b, at, [&](u64 v, double q) {
             if (q < 0.0) voxels[e++] = (u32)v;
         });

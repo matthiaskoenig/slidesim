@@ -305,8 +305,8 @@ iterations, residual and imbalance, the device and the threads in one line, and 
 with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
 in the trees mode with the way the sweep came by the well links, `(well links from their table)`
 wherever the run with their compact table leaves a tenth of the card free, else `(well links from
-the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at any
-value) and the balance residual:
+the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower step), the
+Courant number of the step (which the sweep allows at any value) and the balance residual:
 
 ```text
 transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16

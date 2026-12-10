@@ -1156,8 +1156,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   cells, at least `dt`; `null` where nothing diffuses, no cell having a diffusive face, so no bound
   holds), the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
   solved together after the cells upwind of them), the way its sweep on a CUDA device came by the
-  well links of the trees mode, `well_links`: `table`, their compact table, wherever the run with
-  it leaves a tenth of the card free and the table holds the wells (fewer than 2^24), else `bins`,
+  well links of the trees mode, `well_links`: `table`, their compact table, where the table holds
+  the wells (fewer than 2^24) and the run with it leaves a tenth of the card free or takes no more
+  than with the bins, else `bins`,
   walking the bins of the wells' balls at each use (fewer bytes per voxel, a slower step), the
   same bits either way; `null` on the CPU and with beads, the `courant` number of the step (`dt
   max (sum Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at

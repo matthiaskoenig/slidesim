@@ -142,6 +142,7 @@ use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
 use crate::reduce;
 use crate::transport::PlanSizes;
+use crate::transport::device_plan::BALL_TASK_BYTES;
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The part of a run a perfusion solve is, as [`VoxelError::Memory`] names it with its phase
@@ -474,13 +475,13 @@ fn well_link_buffers(sizes: &PlanSizes, table: bool, precision: Precision) -> Ve
 /// cell in single, 36 in double; a cell's neighbours are the slots of its voxel's neighbours in the
 /// grid. With a volume source ([`PlanSizes::source`]) its voxels' bits, a word per 64 voxels, from
 /// which the sweep finds each cell's source. In the `trees` mode what the sweep finds the well
-/// links with at each use (a byte and a pressure in double per voxel, 9 bytes, the wells' arrays,
-/// and their compact table by slot or the bins' records, as [`FlowCounts::table_links`] says,
-/// `well_link_buffers`); then per well its box's rows and segments, the wells of each node, and per
-/// task of the nodes' balls its description. With beads per group of [`BEAD_GROUP`] voxels a record
-/// of the directions of their bead links. Per node its storage (in single also as a float, with the
-/// sum of its in-flows),
-/// its in-flows and its slot; per boundary face its cell,
+/// links with at each use (per voxel its pressure, a pair of floats in single, 8 bytes, and in
+/// double a double and its samples in the lumen, 9 bytes; the wells' arrays, and their compact
+/// table by slot or the bins' records, as [`FlowCounts::table_links`] says, `well_link_buffers`);
+/// then per well its box's rows and segments, the wells of each node, and per task of the nodes'
+/// balls its description, 32 bytes. With beads per group of [`BEAD_GROUP`] voxels a
+/// record of the directions of their bead links. Per node its storage (in single also as a float,
+/// with the sum of its in-flows), its in-flows and its slot; per boundary face its cell,
 /// boundary, flow and the harmonic mean of its voxels' tissue fractions; per brick of the grid its
 /// first cell in the residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which
 /// the fields' images and the cells read (the last buffer).
@@ -510,7 +511,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
             bytes(s.wells.wells, 16),
             bytes(s.nodes.saturating_add(1), 4),
             bytes(s.wells.wells, 4),
-            bytes(counts.tasks, 24),
+            bytes(counts.tasks, BALL_TASK_BYTES),
         ]);
     }
     if s.beads {
@@ -726,13 +727,13 @@ fn scan_bytes(n: u64, size: u64) -> Vec<u64> {
 ///   (the sorts' values, their keys read from the pressures and the depths; twice in the sorts),
 ///   per id its depth; in the sorts their counts, a 16th of a value per cell, with their scans'
 ///   scratch; in the depths' pass, in the trees mode, the voxels of the balls' links into their
-///   nodes (room for every link) by segment of their boxes' rows.
+///   nodes (room for every link) by row of their boxes, a 64-bit start per row.
 /// - The faces' flows: the perfusion, the voxels' slots, with beads the records of their bead
 ///   links and their groups' counts, the slots' flows and the boundary faces with the bead links'
 ///   keys.
 /// - The rows: the voxels' pressures and slots (with a volume source its voxels' bits), the slots'
-///   flows and words, voxels and residuals, the boundary faces, and the counts of the well links
-///   into the nodes per segment.
+///   flows and words, voxels and residuals, the boundary faces, and per well whether a link of it
+///   flows into its node.
 /// - The compact table of the well links, where the flows read it: the rows' arrays and the
 ///   table with the scratch of the scan of its starts.
 /// - The residuals put in the order of the bricks: the flows' buffers and the slots' residuals
@@ -788,10 +789,13 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     sort.extend([bytes(early_depth(s).saturating_add(1), 4), node_slot]);
     let mut depths = vec![4, 4, EXTREMUM_BLOCKS_BYTES];
     if wells {
-        depths.extend([
-            bytes(s.wells.segments.saturating_add(1), 4),
-            bytes(s.well_links, 4),
-        ]);
+        // Per row of the wells' boxes the 64-bit start of its links into the node (and the
+        // scan's scratch, given back before the voxels), and the voxels of those links, at most
+        // every link.
+        let starts = bytes(s.wells.rows.saturating_add(1), 8);
+        let scan = scan_bytes(s.wells.rows.saturating_add(1), 8);
+        depths.push(starts);
+        depths.push(bytes(s.well_links, 4).max(scan.iter().sum()));
     }
     // The sorts hold the values twice, the depths' pass once (the scratch given back).
     let held = [pressure, index, bytes(c, 4), bytes(ids, 4)];
@@ -830,13 +834,10 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
         &[bytes(s.boundary_faces, 8)],
     ]);
 
-    // The rows, the links into the nodes counted.
+    // The rows, the wells whose links flow into their nodes flagged.
     let mut links = Vec::new();
     if wells {
-        links.extend([
-            bytes(s.wells.segments.saturating_add(1), 4),
-            bytes(s.wells.wells, 4),
-        ]);
+        links.push(bytes(s.wells.wells, 4));
     }
     let source = if s.source {
         vec![source_bits_bytes(s)]
@@ -1340,8 +1341,9 @@ fn named_fields(fields: &[&str], of: &str) -> String {
 /// The need is counted with the well links read from their compact table and found walking the
 /// bins ([`run_need`]), and the flows of each phase whose table holds its wells
 /// ([`can_table_well_links`]) read the table wherever the need with it leaves a tenth of the card
-/// of `total` bytes free (the rule of [`table_fits`], over the whole run): returns the way the
-/// run's builds take; the need of that way must fit `free`.
+/// of `total` bytes free (the rule of [`table_fits`], over the whole run), or the table takes no
+/// more than the bins: returns the way the run's builds take; the need of that way must fit
+/// `free`.
 ///
 /// Errors: [`VoxelError::Memory`] naming the part of the largest need, the cells where the run
 /// has them and the observation where it observes, where that need exceeds `free`.
@@ -1357,7 +1359,8 @@ pub fn ensure_run_fits(
     let can = |phase: &PhaseNeed| !phase.fields.is_empty() && can_table_well_links(&phase.sizes);
     let need = |table| run_need(blood, bile, cells, observe, precision, table);
     let (with, without) = (need(true), need(false));
-    let table = (can(blood) || bile.is_some_and(can)) && table_fits(with.1, free, total);
+    let table = (can(blood) || bile.is_some_and(can))
+        && (table_fits(with.1, free, total) || with.1 <= without.1);
     let (part, needed) = if table { with } else { without };
     fits(&part, needed, free)?;
     Ok(match table {

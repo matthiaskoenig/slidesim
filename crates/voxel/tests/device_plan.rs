@@ -419,6 +419,73 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     }
 }
 
+/// The sizes of set 10000 trees at 100 um as a plan has them (1000 x 1000 x 200 voxels, about
+/// 1.8e8 cells, 6.7e9 well links), with as many segments of the boxes' rows and wells listed in
+/// the bins as 32 bits do not hold.
+fn set_10000_sizes() -> PlanSizes {
+    PlanSizes {
+        voxels: 200_000_000,
+        dims: [1000, 1000, 200],
+        cells: 180_000_000,
+        nodes: 300_000,
+        faces: 540_000_000,
+        edges: 300_000,
+        well_links: 6_700_000_000,
+        wells: voxel::WellSizes {
+            wells: 130_000,
+            rows: 1_000_000_000,
+            segments: 5_000_000_000,
+            samples: 2_000_000_000,
+            bins: 25_000_000,
+            binned: 5_000_000_000,
+            links: 6_700_000_000,
+        },
+        boundary_faces: 3,
+        boundaries: 3,
+        source: true,
+        beads: false,
+    }
+}
+
+#[test]
+fn a_plan_of_set_10000_sizes_passes_the_checks() {
+    // Every index that grows with the well links, the boxes' rows and their segments, the bins'
+    // entries and the balls' tasks is 64-bit: a plan past 32 bits in each passes the checks.
+    let sizes = set_10000_sizes();
+    voxel::transport::check_sizes(&sizes).unwrap();
+}
+
+#[test]
+fn a_slab_past_32_bits_is_still_refused_naming_the_card() {
+    // The cells' slots stay 32-bit inside a card's slab: one past `u32::MAX` cells is refused,
+    // naming card 0, as are the voxels and nodes past it.
+    let past = u64::from(u32::MAX) + 1;
+    for (sizes, what) in [
+        (
+            PlanSizes {
+                cells: past,
+                ..set_10000_sizes()
+            },
+            "cells",
+        ),
+        (
+            PlanSizes {
+                nodes: past - 200_000_000,
+                ..set_10000_sizes()
+            },
+            "voxels and nodes",
+        ),
+    ] {
+        match voxel::transport::check_sizes(&sizes) {
+            Err(VoxelError::Capacity { what: named, .. }) => {
+                assert!(named.contains("card 0"), "{named}");
+                assert!(named.starts_with(what), "{named}");
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_negative_conductance_is_refused_as_a_cycle() {
     // Set 10 trees at 1000 um: one tissue face's conductance negated before the flows are built
@@ -742,11 +809,13 @@ fn the_wide_scan_of_the_compact_tables_starts_passes_32_bits() {
 fn the_table_and_the_bins_step_alike_bit_for_bit() {
     // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
     // whose sweep reads the well links from their compact table and those that walk the balls'
-    // bins for them are the same bit for bit, in double and in single: every flow into each
-    // cell, each residual, the links into the nodes per segment and out of the cells, the order,
-    // and a transport's diffusion bound, Courant number, rates, states and sums over a minute.
-    // Each way the flows hold the bytes of the buffers counted, and the build's estimate counts
-    // its peak.
+    // bins for them are the same bit for bit, in double and in single. The views (every flow
+    // into each cell, each residual, the links into the nodes per segment and out of the cells,
+    // the order) read a table either way, the bins' flows one built for the readback alone: they
+    // show the two builds' order, residuals and tables alike, not the walk of the bins, which
+    // the transport's diffusion bound, Courant number, rates, states and sums over a minute
+    // compare. Each way the flows hold the bytes of the buffers counted, and the build's estimate
+    // counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);

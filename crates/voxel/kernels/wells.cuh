@@ -48,12 +48,13 @@ static_assert(sizeof(BallRow) == 12, "the Rust BallRow");
 
 // The wells of a grid: their balls, rows and sample counts, and the bins of `edge` voxels along
 // each axis, `bins` of them along x, y and z, bin `b`'s balls `bin_wells[bin_offsets[b]..
-// bin_offsets[b + 1]]` ascending. The Rust `crate::cuda::wells::WellsArg`.
+// bin_offsets[b + 1]]` ascending, the offsets 64-bit (they grow with the balls and the bins). The
+// Rust `crate::cuda::wells::WellsArg`.
 struct Wells {
     const Ball* balls;
     const BallRow* rows;
     const unsigned char* samples;
-    const u32* bin_offsets;
+    const u64* bin_offsets;
     const u32* bin_wells;
     u32 edge;
     u32 bins[3];
@@ -194,8 +195,8 @@ __device__ __forceinline__ void for_each_covering_inside(const Wells& wells, u32
                                                          float tissue, K keep, F f) {
     if (wells.count == 0 || !(tissue > 0.0f)) return;
     const u64 bin = bin_of(wells, i, j, k);
-    const u32 end = wells.bin_offsets[bin + 1];
-    for (u32 at = wells.bin_offsets[bin]; at < end; at++) {
+    const u64 end = wells.bin_offsets[bin + 1];
+    for (u64 at = wells.bin_offsets[bin]; at < end; at++) {
         const u32 w = wells.bin_wells[at];
         // The ball read with the test of `keep`, not after it: their loads overlap.
         const Ball b = wells.balls[w];

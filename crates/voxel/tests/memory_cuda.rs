@@ -15,7 +15,7 @@ use std::time::Instant;
 use contracts::{FieldSpec, MeshSource, Precision, Scene, Study, VoxelOptions, VoxelWellLinks};
 use vessels::VesselTrees;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, PhaseNeed, ensure_run_fits, solve_bytes, table_fits,
+    BYTES_PER_VOXEL_MAX, PhaseNeed, ensure_run_fits, run_need, solve_bytes, table_fits,
 };
 use voxel::testing::{self, WellLinks, cuda_or_skip};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
@@ -238,8 +238,10 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     // bins (`ensure_run_fits`, `table_fits`), a card of this one's memory with room for the table
     // reads it. In each phase (the perfusion, the build of the plan, a sweep of 20 steps, the
     // output of one time) the engine's buffers at their peak with the step's graph take at most
-    // BYTES_PER_VOXEL_MAX bytes per voxel, and the card keeps a tenth of its memory free. Then,
-    // for the report alone, the same phases reading the table where the plan has well links.
+    // BYTES_PER_VOXEL_MAX bytes per voxel, and the card keeps a tenth of its memory free. Then
+    // the same phases reading the table where the plan has well links, for the report. Either
+    // way the solve's estimate (`solve_bytes`), by which the run and the solve choose, counts the
+    // solve's peak.
     let Some(device) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let Some(case) = Case::from_env() else { return };
@@ -257,11 +259,20 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     let budget = BYTES_PER_VOXEL_MAX * voxels;
     let solve_table = solve_bytes(&case.problem, true, single).unwrap();
     if sizes.wells.wells > 0 {
-        // The early check's need is an estimate above the measured phases: where it passes the
-        // budget, no way fits such a card, the bins' least of all.
+        // The early check's need is an estimate above the measured phases: where the bins' need
+        // is within the budget, a card of the budget walks the bins; where it passes the budget,
+        // no way fits such a card, the bins' least of all.
+        let (_, bins_need) = run_need(&blood, None, None, None, single, false);
         match way(budget) {
             Ok(links) => assert_eq!(links, VoxelWellLinks::Bins, "{}", case.name),
-            Err(e) => eprintln!("{}: a card of {budget} bytes holds no way: {e}", case.name),
+            Err(e) => {
+                assert!(
+                    bins_need > budget,
+                    "{}: the bins' need fits, refused: {e}",
+                    case.name
+                );
+                eprintln!("{}: a card of {budget} bytes holds no way: {e}", case.name);
+            }
         }
         assert!(
             !table_fits(solve_table, budget, budget),
@@ -284,10 +295,34 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
         // which the free memory does not show: the graphs are of the same launches, and the
         // first's memory counts for both.
         match case.phases(&device, other, gated[1].graph) {
-            Ok(phases) => case.print(&format!("{other:?}"), &phases, total),
+            Ok(phases) => {
+                case.print(&format!("{other:?}"), &phases, total);
+                // The solve's estimate with the table, by which the solve chooses its way,
+                // counts the solve's peak.
+                assert!(
+                    phases[0].peak <= solve_table,
+                    "{}, {other:?}: the solve's peak {} above its estimate {solve_table}",
+                    case.name,
+                    phases[0].peak
+                );
+            }
             Err(e) => eprintln!("| {} | {other:?} | does not fit: {e} |", case.name),
         }
     }
+    // The solve's estimate without the table counts the gated solve's peak.
+    let solve = blood.solve;
+    eprintln!(
+        "{}: the solve's estimate {:.2} bytes per voxel walking the bins, {:.2} with the table",
+        case.name,
+        solve as f64 / voxels as f64,
+        solve_table as f64 / voxels as f64
+    );
+    assert!(
+        gated[0].peak <= solve,
+        "{}: the solve's peak {} above its estimate {solve}",
+        case.name,
+        gated[0].peak
+    );
     for phase in &gated {
         let per_voxel = |bytes: u64| bytes as f64 / voxels as f64;
         assert!(
