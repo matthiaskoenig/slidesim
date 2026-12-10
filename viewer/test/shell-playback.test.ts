@@ -190,6 +190,23 @@ describe('the shell s playback', () => {
     expect(playback.note.value).toBe('')
   })
 
+  test('playback_on_slow_frames_keeps_its_beat_and_says_nothing', async () => {
+    // a frame every 96 ms (SwiftShader on one CPU), every time there: each step on the first frame
+    // past its beat, not a store too slow
+    const { playing, playback, frame } = setup(40)
+    playing.value = true
+    await nextTick()
+    const said = new Set<string>()
+    for (let k = 0; k < 64; k++) {
+      frame(96)
+      said.add(playback.note.value)
+    }
+    expect([...said]).toEqual([''])
+    const at = playback.steps().map((s) => s.at)
+    const mean = ((at.at(-1) ?? 0) - (at[0] ?? 0)) / (at.length - 1)
+    expect(Math.abs(mean - 500)).toBeLessThan(10)
+  })
+
   test('a_time_the_user_chose_while_playing_is_shown_and_the_beat_starts_from_it', async () => {
     const { t, playing, driver, frame } = setup(10)
     playing.value = true

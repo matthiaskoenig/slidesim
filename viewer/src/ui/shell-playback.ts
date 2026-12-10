@@ -100,10 +100,13 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
   /** The user drags the time: playback holds until they let go. */
   let holding = false
   /**
-   * The steps on their beat since the last that waited past it: the note of a waiting store stays
-   * until as many as tell the rate have kept the beat (a burst of steps after a wait does not).
+   * The steps since the last that waited for its time past the late margin: the note of a waiting
+   * store stays until as many as tell the rate have come (a burst of steps after a wait does not
+   * end it).
    */
   let onBeat = Infinity
+  /** A frame found the next step due before its time had arrived. */
+  let waited = false
   const steps: PlaybackStep[] = []
   let offFrames: (() => void) | undefined
 
@@ -125,15 +128,18 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
       playing.value = false
       return
     }
-    if (c.due(now) && inputs.ready(next)) {
-      onBeat = c.waiting(now) ? 0 : onBeat + 1
+    const due = c.due(now)
+    if (due && inputs.ready(next)) {
       driver.show(next)
       steppedTo = next
       t.value = next
-      c.stepped(now)
+      onBeat = c.stepped(now, waited) ? 0 : onBeat + 1
+      waited = false
       steps.push({ time: next, at: now })
       if (steps.length > STEPS_LOGGED) steps.shift()
       plan()
+    } else if (due) {
+      waited = true
     }
     const slower = c.slower()
     const cannot = `The ${what} cannot keep ${formatNumber(c.speed)}/s`
@@ -153,6 +159,7 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
     clock.restart(performance.now())
     steppedTo = t.value
     onBeat = Infinity
+    waited = false
     note.value = ''
     plan()
   }
@@ -160,6 +167,7 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
   watch(playing, (on) => {
     note.value = ''
     onBeat = Infinity
+    waited = false
     // a hold whose release was lost (the pointer let go elsewhere) ends with playback
     holding = false
     // Play at the last time: the first at once, the beat from there

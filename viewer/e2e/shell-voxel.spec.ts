@@ -481,9 +481,28 @@ async function notesSeen(page: Page): Promise<string[]> {
   })
 }
 
+/**
+ * Every frame of the page made `ms` slower, as on SwiftShader with one CPU (CI): a step comes on
+ * the first frame past its beat, late by up to a frame, its time there all along.
+ */
+async function slowFrames(page: Page, ms: number): Promise<void> {
+  await page.evaluate((ms) => {
+    const slow = () => {
+      const until = performance.now() + ms
+      while (performance.now() < until) {
+        // the frame's work
+      }
+      requestAnimationFrame(slow)
+    }
+    requestAnimationFrame(slow)
+  }, ms)
+}
+
 test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
   await openLong(page, 0)
   await watchNote(page)
+  // slow frames: no step is late for want of its time, and no word of a slow store
+  await slowFrames(page, 120)
   await play(page).click()
   await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(2)
   // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
@@ -509,6 +528,8 @@ test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) 
 test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   await openLong(page, 0)
   await watchNote(page)
+  // slow frames: no step is late for want of its time, and no word of a slow store
+  await slowFrames(page, 120)
   await play(page).click()
   await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(1)
   const box = await timeSlider(page).boundingBox()
