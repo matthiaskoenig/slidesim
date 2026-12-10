@@ -89,7 +89,7 @@ fn the_sweep_solves_the_backward_euler_upwind_system() {
             transport.advance(dt).unwrap();
             assert_eq!(transport.steps(), 1);
             let next = transport.state().unwrap();
-            let r = residual(&plan, &couplings, (&u, &next), dt);
+            let r = residual(&plan, &couplings, (&u, &next), 0.0, dt);
             eprintln!("set 10 {mode} at 1000 um, {k} x the explicit limit ({dt:.4e} s): {r:.3e}");
             assert!(r <= 1e-12, "{mode}, {k} x: residual {r:e} of the storage");
         }

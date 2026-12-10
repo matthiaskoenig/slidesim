@@ -326,7 +326,7 @@ pub fn couplings(
 }
 
 /// The largest residual over the storage of a cell, `|S (u' - u) - dt sum_in Q (u_up' - u')| /
-/// S`, of a step of `dt` s from the concentrations `u` to `next` through `plan` with its
+/// S`, of a step of `dt` s from the concentrations `u` at `t` s to `next` through `plan` with its
 /// `couplings`: the backward Euler upwind system of the sweep, a boundary's value its inflow at
 /// the step's end where blood enters (a field that does not diffuse: the diffusion's own system
 /// follows the sweep).
@@ -334,12 +334,13 @@ pub fn residual(
     plan: &TransportPlan,
     couplings: &[Vec<Coupling>],
     (u, next): (&[f64], &[f64]),
+    t: f64,
     dt: f64,
 ) -> f64 {
     let boundaries = plan.boundaries();
     let after = |other: Other| match other {
         Other::Cell(o) => next[o],
-        Other::Boundary(b) => boundaries[b].inflow.at(dt),
+        Other::Boundary(b) => boundaries[b].inflow.at(t + dt),
     };
     (plan.storage().iter().enumerate())
         .map(|(c, &s)| {

@@ -13,7 +13,8 @@ use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
 use crate::transport::{
-    BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
+    BallChunkSums, DeviceFlows, Diffusion, Preconditioner, SumParts, SweepOrder, Transport,
+    TransportPlan,
 };
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
@@ -957,4 +958,18 @@ mod tests {
             "{error}"
         );
     }
+}
+
+/// The implicit diffusion of `plan` at the step `dt` in `precision` ([`Diffusion::new`]) with the
+/// preconditioner `preconditioner` in place of the one its diffusion number chooses
+/// ([`crate::transport::KAPPA_VCYCLE`]), for the measures of the preconditioners' costs.
+///
+/// Errors: those of [`Diffusion::new`].
+pub fn diffusion_with(
+    plan: &TransportPlan,
+    dt: f64,
+    precision: Precision,
+    preconditioner: Preconditioner,
+) -> Result<Option<Diffusion>, VoxelError> {
+    Diffusion::build(plan, dt, precision, Some(preconditioner))
 }

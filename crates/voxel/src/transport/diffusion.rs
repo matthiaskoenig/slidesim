@@ -251,25 +251,11 @@ impl Diffusion {
         Diffusion::build(plan, dt, precision, None)
     }
 
-    /// [`Diffusion::new`] with the preconditioner `preconditioner` in place of the one its
-    /// diffusion number chooses ([`KAPPA_VCYCLE`]): for the measures of the preconditioners'
-    /// costs.
+    /// [`Diffusion::new`], its preconditioner `preconditioner` where given (for the measures of
+    /// the preconditioners' costs, [`crate::testing::diffusion_with`]).
     ///
     /// Errors: those of [`Diffusion::new`].
-    #[doc(hidden)]
-    pub fn with_preconditioner(
-        plan: &TransportPlan,
-        dt: f64,
-        precision: Precision,
-        preconditioner: Preconditioner,
-    ) -> Result<Option<Diffusion>, VoxelError> {
-        Diffusion::build(plan, dt, precision, Some(preconditioner))
-    }
-
-    /// [`Diffusion::new`], its preconditioner `preconditioner` where given.
-    ///
-    /// Errors: those of [`Diffusion::new`].
-    fn build(
+    pub(crate) fn build(
         plan: &TransportPlan,
         dt: f64,
         precision: Precision,

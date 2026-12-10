@@ -295,7 +295,7 @@ fn channel_after(dt: f64) -> Vec<f64> {
 }
 
 #[test]
-fn the_split_error_falls_with_the_step() {
+fn the_time_error_of_the_split_step_falls_at_first_order() {
     // The front of the channel against a run at a 64th of the step, from steps of 10 s (two
     // thirds of a voxel's transit, and kappa 0.6): the error of the split steps (the sweep, then
     // the diffusion) falls at first order, by at least 2^0.9 per halving.
@@ -440,7 +440,7 @@ fn measure_the_preconditioners_cost_by_kappa() {
     for (name, plan, u, end, dt) in &cases {
         for precision in [Precision::Double, Precision::Single] {
             let build = |p| {
-                pool.install(|| Diffusion::with_preconditioner(plan, *dt, precision, p))
+                pool.install(|| voxel::testing::diffusion_with(plan, *dt, precision, p))
                     .unwrap()
                     .unwrap()
             };
@@ -485,7 +485,7 @@ fn bytes_of_a_diffusion(preconditioner: Preconditioner) {
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
     let (rss, _) = resident();
     let mut diffusion = on_one_thread(|| {
-        Diffusion::with_preconditioner(&plan, DEFAULT_DT, Precision::Double, preconditioner)
+        voxel::testing::diffusion_with(&plan, DEFAULT_DT, Precision::Double, preconditioner)
     })
     .unwrap()
     .unwrap();
@@ -537,5 +537,41 @@ fn measure_the_step_with_and_without_the_diffusion() {
             let ms = start.elapsed().as_secs_f64() * 1e3 / transport.steps() as f64;
             eprintln!("set 10 {mode} at 400 um, diffusion {d}: {ms:.1} ms per step");
         }
+    }
+}
+
+#[test]
+fn the_single_diffusion_is_bitwise_alike_on_one_and_four_threads() {
+    // The single path, in float as a device runs it, on the pulse at kappa 1680 (the V-cycle) and
+    // at kappa 0.0168 (Jacobi): the values, the iterations and the residual the same bits on one
+    // thread and on four.
+    for dt in [10.0, 1e-4] {
+        let (_, plan, u) = pulse(dt);
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut diffusion = Diffusion::new(&plan, dt, Precision::Single)
+                    .unwrap()
+                    .unwrap();
+                let mut next = u.clone();
+                let stats = diffusion.step(&mut next, &[], &mut no_totals()).unwrap();
+                let bits: Vec<u64> = next.iter().map(|x| x.to_bits()).collect();
+                (
+                    bits,
+                    stats.iterations,
+                    stats.residual.to_bits(),
+                    stats.preconditioner,
+                )
+            })
+        };
+        let (one, four) = (run(1), run(4));
+        eprintln!("{dt} s: {:?}, {} iterations", one.3, one.1);
+        assert!(
+            one == four,
+            "{dt} s: the single path's bits differ on one and four threads"
+        );
     }
 }

@@ -1158,8 +1158,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   curve time is shortened to it), its implicit `diffusion`: the diffusion number `kappa` (`dt max D
   / S` over the cells with a cell's blood volume `S` and the diffusive conductances `D` of its
   faces), the `preconditioner` of its conjugate gradient (`v_cycle` of the tissue multigrid where
-  `kappa` is above 1, else `jacobi`, the cheaper per step on either side), the most iterations of a step `iterations_max` and their
-  mean `iterations_mean`; `null` where nothing diffuses and on a CUDA device, the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
+  `kappa` is above 1, else `jacobi`, the cheaper per step on either side), the most iterations of a
+  step `iterations_max` and their mean `iterations_mean`; `null` where nothing diffuses and on a
+  CUDA device, the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
   solved together after the cells upwind of them), the way its sweep on a CUDA device came by the
   well links of the trees mode, `well_links`: `table`, their compact table, where the table holds
   the wells (fewer than 2^24) and the run with it leaves a tenth of the card free or takes no more
