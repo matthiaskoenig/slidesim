@@ -443,8 +443,7 @@ The options of the engine, `voxel`, all optional:
 
 The engine solves the steady perfusion, transports every field of the study through it together from
 time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel to the
-fields its species are linked to, and writes both ([result/3](#result3),
-[voxel-summary/2](#voxel-summary2)): of
+fields of its species, and writes both ([result/3](#result3), [voxel-summary/2](#voxel-summary2)): of
 the study it runs the scene, the perfusion, the fields, the cells, `time.end` and `time.outputs`
 (the store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport
 is first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
@@ -482,16 +481,16 @@ split step) of a whole multiple of the split step; `rtol` and `atol` are above 0
 run in single precision, on a CUDA device with `voxel.precision` single, `rtol` is at least 1e-4,
 which they can hold: the run checks it once it knows its device, so a study at the default `rtol` of
 1e-6 runs on the CPU, which computes in double, and is refused on a CUDA device in single. Each
-linked species of the model sits in the compartment of its field's phase, `cells.volumes.blood`
-or `cells.volumes.bile`, which the run checks as it loads the model; each conservation law of the
-model is closed by one of its links, its first of the blood phase, else its first
-([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device
-alike. The voxel engine integrates the cells by Rodas3 and writes their totals (their amounts per
-species and each closing field's amount in them, the `totals` of [result/3](#result3)) and its
-species states per voxel at every output time (the images `cells.<state>`); the model's other
-outputs do not come. So `cells.solver` where it is
-`engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
-elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
+linked species of the model sits in the compartment of its field's phase, `cells.volumes.blood` or
+`cells.volumes.bile`, which the run checks as it loads the model; each conservation law of the model
+is closed by one of its links, its first of the blood phase, else its first
+([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device alike.
+The voxel engine integrates the cells by Rodas3 and writes their totals (their amounts per species
+and each closing field's amount in them, the `totals` of [result/3](#result3)) and its species
+states per voxel at every output time (the images `cells.<state>`); the model's other outputs do not
+come. So `cells.solver` where it is `engine` and a non-empty `cells.outputs` are not run, as are
+`result.raster` and the finite elements' `solver` and `mesh` options: a run lists those its study
+names in one line on stderr.
 
 ### The bile phase
 

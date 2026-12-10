@@ -187,7 +187,7 @@ order of operations of `voxel::cells::coupling::couple`:
 ```text
 per link l:  A_l = S_phase(l) * u_l + register_l (double);  y[state_l] = REAL(A_l / volume)
 T_j        = sum_{k in law j} w_k * x_k, x_k = A_l / volume for a linked state, else y_k
-integrate; species below 0 -> 0; each law j: scale its states but its links by T_j / s_j
+integrate; species below 0 -> 0; each law j: scale its states but its closing link by T_j / s_j
 links that do not close (in link order): A'_l = volume * y[state_l]; write back (single: rint)
 closing link c of law j: A'_c = volume * (T_j - sum_{k in j, k != c} w_k * y'_k) / w_c,
   y'_k of another link the value its written-back amount gives (single: after the rint)
@@ -202,22 +202,32 @@ A_c' = H\, \frac{T_j - \sum_{k \in j,\, k \ne c} w_k\, y_k'}{w_c}, \qquad
 u_c' = \frac{A_c'}{S_{\text{phase}(c)}} \quad (0 \text{ where } A_c' \le 0),
 \]
 
-and every other link of the law, and a link in no law, the model's species exactly,
+and every other link of the law, and a link in no law, the model's species as the projection
+leaves it, exactly,
 
 \[
 A_l' = H\, y_l, \qquad u_l' = \frac{A_l'}{S_{\text{phase}(l)}} \quad (0 \text{ where } A_l' \le 0).
 \]
 
-The voxel's exchange with its cells over the split step is \(A_l - A_l'\) per field, and its
-total of each law is exact by construction to the rounding of double. The gadoxetate models link
-one species of the blood, which closes its law, and in the bile variant one of the bile in the
-same law; the SPT model links `S_ext` and `P_ext`, both in the law `S_ext + S + P + P_ext`,
-which `S_ext` closes: `P` takes the model's `P_ext`, `S` the rest of the pool. A remainder
-\(A_c' \le 0\) is the rounding of a law whose other states hold all of its pool (all of `S`
-converted to `P` in a voxel): it is read as 0, \(u_c' = 0\) and the exchange booked from the
-amount as it was, so the field never goes below 0 and the law and the balance stay closed to
-that rounding (the test `the_closing_link_at_0_keeps_the_law`: a remainder of \(-1.1 \cdot
-10^{-7}\) mM um^3 against a pool of \(6.75 \cdot 10^8\)).
+The voxel's exchange with its cells over the split step is \(A_l - A_l'\) per field, and its total
+of each law is exact by construction to the rounding of double. The gadoxetate models link one
+species of the blood, which closes its law, and in the bile variant one of the bile in the same law;
+the SPT model links `S_ext` and `P_ext`, both in the law `S_ext + S + P + P_ext`, which `S_ext`
+closes: `P` takes the model's `P_ext`, `S` the rest of the pool. The projection (below) scales every
+state of the law but the closing link by \(T_j / s_j\), the links that do not close included, so the
+remainder is \(A_c' = H\, T_j\, y_c / s_j \ge 0\) up to rounding, as with one link. A remainder
+\(A_c' \le 0\) is that rounding where \(y_c\) is 0 (all of `S` converted to `P` in a voxel, or
+`S_ext` clamped from below 0): it is read as 0, \(u_c' = 0\) and the exchange booked from the amount
+as it was, so the field never goes below 0 and the law and the balance stay closed to that rounding
+(the test `the_closing_link_at_0_keeps_the_law`: no `S` in the blood, a remainder of 0 mM um^3
+against a pool of \(6.75 \cdot 10^8\); \(-1.1 \cdot 10^{-7}\) while the projection left `P_ext`
+out). Scaling the cell's states alone would not: where the clamp of an undershoot raises \(s_j\)
+above \(T_j\), `P_ext` would keep its share of the excess and the remainder be \((T_j\, y_c - w_P\,
+y_P\, (s_j - T_j) / w_c) / s_j\), below 0 where `S` is used up in the blood, the lobule's usual
+regime; read as 0 it would create `P`'s share of the excess every split step (the test
+`a_closing_link_drained_below_0_keeps_the_law`: S at 1e-5 mM and a fast conversion, 1.1e-12 of the
+law per voxel and split step; with the projection of every state but the closing link, 0 to the
+rounding of double).
 
 **Single precision.** On the CPU in `float` (`couple` of `f32`, the reference of the device's
 operations) each field keeps a register of what the rounding of \(u'\) to `float` leaves out of
@@ -226,36 +236,38 @@ operations) each field keeps a register of what the rounding of \(u'\) to `float
 \(\text{rint}(2^{e_l} A_l')\) in its transport's fixed point and the exchange booked in its units,
 so each transport's balance in fixed point stays exactly 0 with the cells; the closing link takes
 \(y_k'\) of every other link from its amount after that write-back, so it takes their rounding and
-the voxel's pool keeps it. An amount a few units below 0 (the rounding of a voxel's diffusion
-where its value is 0) is read as 0: the exchange is still booked from the amount as it was, old
-less new, so the transport's balance stays exact, and the fields and the cells together gain
-those few units, some \(2^{-61}\) of the total amount each time. A field the cells feed (a link
-that does not close its law) takes the scale of its fixed point from the largest initial or
-inflow concentration of the other fields of its law, times 128 in the bile phase: `P` of the SPT
-model takes `S`'s 5 mM, the bile 128 times the blood's largest; an amount past its range fails the
-run naming the field ([The transport, precision](transport.md#precision-balance-and-determinism)).
+the voxel's pool keeps it. An amount a few units below 0 (the rounding of a voxel's diffusion where
+its value is 0) is read as 0: the exchange is still booked from the amount as it was, old less new,
+so the transport's balance stays exact, and the fields and the cells together gain those few units,
+some \(2^{-61}\) of the total amount each time. A field the cells feed (a link that does not close
+its law) takes the scale of its fixed point from the largest initial or inflow concentration of the
+other fields of its law in its own units, \(c_k\, |w_k / w_l|\) (for a link in no law, of every
+other linked field in the units of the state of its law with the least coefficient), times 128 in
+the bile phase: `P` of the SPT model takes `S`'s 5 mM, `P` of a law `2 S + P` 10 mM, the bile 128
+times the blood's largest; an amount past its range fails the run naming the field ([The transport,
+precision](transport.md#precision-balance-and-determinism)).
 
 **The balance.** The closing field's totals count its law: `<id>.amount.cells` is the closing
-field's amount in the cells, \(H \sum_v \sum_{k \in j,\, k \text{ not linked}} (w_k / w_c)\,
-y_k\), and its `<id>.residual` counts every other linked field of the law at its amounts,
-boundaries and continuity times \(w_l / w_c\) (`P`'s in `S`'s units, the bile's in the blood's).
-The other linked fields have no `.amount.cells` and no residual of their own, and the summary
-gives them the closing field's. A field linked in no law keeps a balance of its own: no law
-keeps what the cells take of it, so each split step the cells book what they gave it in each
-voxel, \(S u' - S u\), summed per fixed brick of the grid, and its `<id>.residual` is
-`amount - amount(0) - inflow + outflow - continuity - exchanged` with `<id>.exchanged.cells`
-that amount since time 0 (below 0 where they took; a decaying species: 1.4e-16, where the
-balance without the term is off by 6e-2).
-On a CUDA device the cells read each linked field through a table of its arrays, 48 bytes per
-link: the fields of the blood phase share the cells' flows and so their order of the tissue
-voxels, those of the bile share the bile's flows, whose slot of each voxel the cells keep, 4 bytes
-per voxel once, for all fields of the bile. A field linked in no law adds 8 bytes per voxel, what each
-cell gave it in the split step, which the cells sum per fixed brick as the CPU does (in single
-precision the units the cell wrote back less those it read, over the fixed point's scale, so the
-field's balance in mM um^3 closes as its fixed point does). The cells on a CUDA device couple any
-number of links of either phase, the CPU's model for model: in double within 1e-10 of the CPU
-(the SPT model on set 10 beads at 1000 um, a decaying species in no law on set 10 trees at
-1000 um).
+field's amount in the cells, \(H \sum_v \sum_{k \in j,\, k \text{ not linked}} (w_k / w_c)\, y_k\),
+and its `<id>.residual` counts every other linked field of the law at its amounts, boundaries and
+continuity times \(w_l / w_c\) (`P`'s in `S`'s units, the bile's in the blood's). So
+`S.amount.cells` of the SPT model, and its `region.<r>.S.amount.cells`, are not `S` alone: they hold
+the law's states in the hepatocytes, `S` and `P` there, in `S`'s units. The other linked fields have
+no `.amount.cells` and no residual of their own, and the summary gives them the closing field's. A
+field linked in no law keeps a balance of its own: no law keeps what the cells take of it, so each
+split step the cells book what they gave it in each voxel, \(S u' - S u\), summed per fixed brick of
+the grid, and its `<id>.residual` is `amount - amount(0) - inflow + outflow - continuity -
+exchanged` with `<id>.exchanged.cells` that amount since time 0 (below 0 where they took; a decaying
+species: 1.4e-16, where the balance without the term is off by 6e-2).
+On a CUDA device the cells read each linked field through a table of its arrays, 48 bytes per link:
+the fields of the blood phase share the cells' flows and so their order of the tissue voxels, those
+of the bile share the bile's flows, whose slot of each voxel the cells keep, 4 bytes per voxel once,
+for all fields of the bile. A field linked in no law adds 8 bytes per voxel, what each cell gave it
+in the split step, which the cells sum per fixed brick as the CPU does (in single precision the
+units the cell wrote back less those it read, over the fixed point's scale, so the field's balance
+in mM um^3 closes as its fixed point does). The cells on a CUDA device couple any number of links of
+either phase, the CPU's model for model: in double within 1e-10 of the CPU (the SPT model on set 10
+beads at 1000 um, a decaying species in no law on set 10 trees at 1000 um).
 
 Bead voxels and voxels without tissue hold no cell. On the CPU the step is
 `voxel::cells::coupling::couple`, which the CUDA kernel repeats operation for operation. The stiff
@@ -274,12 +286,13 @@ voxel back onto the model's linear conservation laws, the totals the closed voxe
 1999](#references) discusses such projections and when they help): the species states below 0 are
 set to 0; for each law (the laws are disjoint, their coefficients \(\ge 0\), which the model's load
 checks), with \(T\) its total before the split step and \(s\) its sum after, the law's states other
-than the linked species are scaled by \(T / s\) where \(s > 0\); and the rest of each law's
-total goes to its closing link, \(A_c'\) above. In double the projection stays at the rounding; the double
-runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of 400 um
-voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood's amount in
-fixed point and the law's states in the cells, moved by at most 2.3e-16 of itself: the blood's share is the rest of the total, so the pool closes to the rounding of double;
-with the blood taken from the integrator's own linked species instead, it moved 1.5e-6.
+than its closing link (the other linked species included) are scaled by \(T / s\) where \(s > 0\);
+and the rest of each law's total goes to its closing link, \(A_c'\) above. In double the projection
+stays at the rounding; the double runs at rtol 1e-6 serve for validation. On the GPU in `float` at
+rtol 1e-4 (a closed box of 400 um voxels, split steps of 5 s, an hour) each voxel's pool of the
+coupled law, its blood's amount in fixed point and the law's states in the cells, moved by at most
+2.3e-16 of itself: the blood's share is the rest of the total, so the pool closes to the rounding of
+double; with the blood taken from the integrator's own linked species instead, it moved 1.5e-6.
 
 ## Performance
 
@@ -295,11 +308,10 @@ store's writer finishing the last output time after the steps; the transport's o
 same as without the cells. The model's four stored states and the step add 20.0 and 18.9 bytes
 per voxel to the steps' peak on the device (each stored state 4 bytes per voxel in `float`, the
 bile's slots 4 bytes per voxel once, for all fields of the bile, each link in no law 8 bytes; a
-link of the blood in a law adds nothing per voxel), and the observation's arrays 0.2 and 0.6 (with both
-20.2 and 19.5 against the gate's 30; 100.9 and 100.2 in all), which leaves at least 5.0 GB of the
-card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
-largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is
-negative.
+link of the blood in a law adds nothing per voxel), and the observation's arrays 0.2 and 0.6 (with
+both 20.2 and 19.5 against the gate's 30; 100.9 and 100.2 in all), which leaves at least 5.0 GB of
+the card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
+largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is negative.
 
 These figures predate `cells.atol` as a concentration (the integrator's atol then `cells.atol`
 per amount in units of the voxel's share). Remeasured on 2026-12-08 the same way, against a
