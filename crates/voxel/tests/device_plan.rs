@@ -510,11 +510,46 @@ fn a_wavefront_launch_past_32_bits_of_threads_is_refused_naming_the_card() {
             );
             assert!(what.contains("card 0"), "{what}");
             assert!(
-                count > limit && limit == u64::from(u32::MAX),
+                count > limit && limit == u64::from(u32::MAX) - 31,
                 "{count} {limit}"
             );
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_wavefront_launch_is_bounded_by_its_last_whole_block_of_threads() {
+    // The launch runs whole blocks of 32 threads (`WAVEFRONT_THREADS`), each thread's index
+    // `blockIdx.x * 32 + threadIdx.x` in 32 bits: the plan's threads may reach `u32::MAX - 31`,
+    // whose last block ends at 2^32 - 1, and not one more, whose block would reach past 2^32.
+    // Cells below the staged cells' bound stage as many as they are (`stage_stride`); the boxes'
+    // rows a multiple of 32 give one task per 32 rows besides the wells' own.
+    const WAVEFRONT_THREADS: u64 = 32;
+    let most = u64::from(u32::MAX) - WAVEFRONT_THREADS + 1;
+    let wells = set_10000_sizes().wells.wells;
+    let plan = |cells: u64, threads: u64| {
+        // Threads: the cells to a warp, 32 per task, the staged cells.
+        let rows = threads - cells.next_multiple_of(32) - cells - 32 * wells;
+        assert_eq!(rows % 32, 0);
+        PlanSizes {
+            cells,
+            wells: voxel::WellSizes {
+                rows,
+                ..set_10000_sizes().wells
+            },
+            ..set_10000_sizes()
+        }
+    };
+    voxel::transport::check_sizes(&plan(32, most)).unwrap();
+    match voxel::transport::check_sizes(&plan(33, most + 1)) {
+        Err(VoxelError::Capacity {
+            what, count, limit, ..
+        }) => {
+            assert!(what.contains("in whole blocks"), "{what}");
+            assert_eq!((count, limit), (most + 1, most));
+        }
+        other => panic!("one thread past the last whole block: {other:?}"),
     }
 }
 

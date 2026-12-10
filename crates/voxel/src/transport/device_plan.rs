@@ -37,6 +37,7 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
+use super::gpu::WAVEFRONT_THREADS;
 use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
@@ -1061,7 +1062,8 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
 /// - the voxels' Morton keys, 21 bits an axis (`check_morton`);
 /// - the threads of a wavefront's launch, its cells, a warp per task of its nodes' balls and the
 ///   next wavefront's staged cells, bounded by the plan's cells, tasks (a 32nd of the boxes' rows
-///   and one per well, in either precision) and staged cells together;
+///   and one per well, in either precision) and staged cells together, in whole blocks of a
+///   wavefront's threads: at most `u32::MAX - WAVEFRONT_THREADS + 1`;
 /// - per ball, its box's rows and segments of a row, a row's voxels and samples from the ball's
 ///   first (`BallRow`, a 32-bit offset of its sample counts checked as the wells are made), a
 ///   task's chunk of 32 rows and a node's tasks: each relative to one ball or node;
@@ -1090,16 +1092,19 @@ pub fn check_sizes(sizes: &PlanSizes) -> Result<(), VoxelError> {
         return Err(too_many("boundary faces", count, u64::from(NONE)));
     }
     // A wavefront's launch indexes its threads in 32 bits: its cells, a warp per task of its
-    // nodes' balls and the next wavefront's staged cells, each at most the plan's.
+    // nodes' balls and the next wavefront's staged cells, each at most the plan's, in blocks of
+    // WAVEFRONT_THREADS, whose last thread (`blockIdx.x * WAVEFRONT_THREADS + threadIdx.x`) must
+    // stay below 2^32 too.
     let threads = (sizes.cells.next_multiple_of(32))
         .saturating_add(ball_tasks(sizes).saturating_mul(32))
         .saturating_add(stage_stride(sizes));
-    if threads > u64::from(u32::MAX) {
+    let most = u64::from(u32::MAX - WAVEFRONT_THREADS + 1);
+    if threads > most {
         return Err(too_many(
             "threads of a wavefront's launch (its cells, 32 per task of its balls, the next \
-             wavefront's staged cells)",
+             wavefront's staged cells, in whole blocks)",
             threads,
-            u64::from(u32::MAX),
+            most,
         ));
     }
     Ok(())

@@ -63,7 +63,7 @@ const SWEEP_THREADS: u32 = 256;
 /// few thousand cells of a wavefront spread over every multiprocessor, whose double precision
 /// units the cells' updates share. Measured on set 10 at 200 um on an RTX 4090, a step of the
 /// beads took 27 ms with blocks of 32 threads, 31 ms with 64, 38 ms with 128 and 52 ms with 256.
-const WAVEFRONT_THREADS: u32 = 32;
+pub(crate) const WAVEFRONT_THREADS: u32 = 32;
 
 /// Launches the kernel `$f` on `$stream` with `$cfg` and the arguments `$arg`.
 macro_rules! launch {
