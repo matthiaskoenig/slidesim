@@ -55,8 +55,8 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
 /// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
 /// `free` of the card's `total` in `precision`, and returns the way their flows come by the well
-/// links, their compact table wherever that leaves a tenth of the card free ([`ensure_run_fits`]),
-/// else the bins walked: each
+/// links, their compact table wherever that leaves a tenth of the card free or takes no more than
+/// the bins ([`ensure_run_fits`]), else the bins walked: each
 /// phase's perfusion solve ([`solve_bytes`]), the build of its flows and the transports of its
 /// fields of `fields`, the bile's solve and build beside the blood's flows, the cells of the cell
 /// model `cells` where the run has them and the observation of the counts `observe` where it takes
@@ -64,11 +64,12 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 /// and faces on its phase's flows, and the run holds them all at once with the cells and the
 /// observation, from the cells' start to the end of the steps.
 ///
-/// Then each phase with fields has its plan's indices checked ([`check_sizes`]).
+/// First each phase with fields has its plan's indices checked ([`check_sizes`]), so a plan past
+/// them is refused for its indices whatever its memory.
 ///
-/// Errors: [`VoxelError::Memory`] naming the part of the run of the largest need, the cells and
-/// the observation, where it does not fit; [`VoxelError::Capacity`] naming card 0 where a plan's
-/// 32-bit index would not hold.
+/// Errors: [`VoxelError::Capacity`] naming card 0 where a plan's 32-bit index would not hold;
+/// [`VoxelError::Memory`] naming the part of the run of the largest need, the cells and the
+/// observation, where it does not fit.
 pub(super) fn ensure_fields_fit(
     problem: &PerfusionProblem,
     bile: Option<&PerfusionProblem>,
@@ -93,7 +94,13 @@ pub(super) fn ensure_fields_fit(
     };
     let blood = need(problem, &blood_fields)?;
     let bile = bile.map(|bile| need(bile, &bile_fields)).transpose()?;
-    let links = ensure_run_fits(
+    // The indices of each phase's plan, before its memory and its perfusion.
+    for phase in std::iter::once(&blood).chain(&bile) {
+        if !phase.fields.is_empty() {
+            check_sizes(&phase.sizes)?;
+        }
+    }
+    ensure_run_fits(
         &blood,
         bile.as_ref(),
         cells,
@@ -101,14 +108,7 @@ pub(super) fn ensure_fields_fit(
         precision,
         free,
         total,
-    )?;
-    // The indices of each phase's plan, before its perfusion is solved.
-    for phase in std::iter::once(&blood).chain(&bile) {
-        if !phase.fields.is_empty() {
-            check_sizes(&phase.sizes)?;
-        }
-    }
-    Ok(links)
+    )
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time

@@ -487,6 +487,38 @@ fn a_slab_past_32_bits_is_still_refused_naming_the_card() {
 }
 
 #[test]
+fn a_wavefront_launch_past_32_bits_of_threads_is_refused_naming_the_card() {
+    // A wavefront's launch indexes its threads in 32 bits: its cells, a warp per task of its
+    // nodes' balls (one per 32 rows of a box) and the next wavefront's staged cells. Boxes of
+    // 2^32 rows in all (2^27 tasks, 2^32 threads with the cells) are refused naming card 0; a
+    // 64th of them passes.
+    let rows = |rows: u64| PlanSizes {
+        wells: voxel::WellSizes {
+            rows,
+            ..set_10000_sizes().wells
+        },
+        ..set_10000_sizes()
+    };
+    voxel::transport::check_sizes(&rows(1 << 26)).unwrap();
+    match voxel::transport::check_sizes(&rows(1 << 32)) {
+        Err(VoxelError::Capacity {
+            what, count, limit, ..
+        }) => {
+            assert!(
+                what.starts_with("threads of a wavefront's launch"),
+                "{what}"
+            );
+            assert!(what.contains("card 0"), "{what}");
+            assert!(
+                count > limit && limit == u64::from(u32::MAX),
+                "{count} {limit}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_negative_conductance_is_refused_as_a_cycle() {
     // Set 10 trees at 1000 um: one tissue face's conductance negated before the flows are built
     // makes its flow run against the pressures, from the lower voxel's pressure to the higher;
