@@ -827,22 +827,16 @@ __device__ __forceinline__ float new_value_fixed(Fixed& x, float uc, long long a
     return value < 0.0f ? 0.0f : value;
 }
 
-// The most out-flows of a tissue cell into its balls' nodes that the walk keeps while it walks
-// them; a cell with more walks them again once its value is known. On set 1000 trees at 100 um
-// a tissue cell has 2.6 links out on average, and with 4 kept one cell in ten walked again (a
-// step of 209.7 ms; 202.3 with 6, 186.6 with 8, 180.5 with 12, 16 or 24).
-#ifdef WALKED_OUT_KEPT
-constexpr int WALKED_OUT = WALKED_OUT_KEPT;  // the tests' (`testing::rewalk_every_out_link`)
-#else
-constexpr int WALKED_OUT = 16;
+// The most out-flows of a tissue cell into its balls' nodes that the walk of the bins keeps while
+// it walks them (a cell with more walks them again once its value is known), and the balls of a
+// bin that the single precision walk takes at a time, their loads issued side by side: the Rust
+// `transport::gpu::WALKED_OUT` and `WALK_BATCH` (0 kept under the tests'
+// `testing::rewalk_every_out_link`), given as options with the measurements that chose them.
+#if !defined(SWEEP_WALKED_OUT) || !defined(SWEEP_WALK_BATCH) || !defined(SWEEP_TABLE_BATCH)
+#error "the engine defines SWEEP_WALKED_OUT, SWEEP_WALK_BATCH and SWEEP_TABLE_BATCH"
 #endif
-
-// The balls of a bin that the single precision walk takes at a time: their loads issued side by
-// side, a round of loads for all of them rather than one after the other's (the walk's time is
-// the latency of its chain of loads). On set 1000 trees at 100 um a bin lists at most 19 balls
-// for a voxel, 6.3 on average, and 16 at a time take a step of 160.6 ms (165.6 with 12, 170.6 with
-// 8, 180.5 with 4; with 32 the registers spill, 290 ms).
-constexpr u32 WALK_BATCH = 16;
+constexpr int WALKED_OUT = SWEEP_WALKED_OUT;
+constexpr u32 WALK_BATCH = SWEEP_WALK_BATCH;
 
 // Calls `f(w, slot, ql)` with the well, its node's slot and the flow of the link from the node
 // into the voxel (i, j, k) of the tissue fraction `t` and the pressure `pv` of each link of the
@@ -884,11 +878,9 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
 }
 
 // The links of a tissue cell that the single precision sweep takes from the compact table at a
-// time: their entries' and then their balls' loads issued side by side (as WALK_BATCH's). On set
-// 1000 trees at 100 um a tissue cell has 4.0 links on average, and 14 at a time take a step of
-// 112.5 ms (114.4 to 121.5 with 8, 12 or 16: the registers and the code the compiler lays out move
-// the step more than the rounds of loads do; 128.8 with 4).
-constexpr u32 TABLE_BATCH = 14;
+// time, their entries' and then their balls' loads issued side by side: the Rust
+// `transport::gpu::TABLE_BATCH`.
+constexpr u32 TABLE_BATCH = SWEEP_TABLE_BATCH;
 
 // Calls `f(w, slot, ql, n)` with the well, its node's slot, the flow of the link from the node
 // into the tissue cell of the tissue fraction `t` and the pressure `pv` and the node of each link
@@ -997,8 +989,9 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
         links = a.link_start[s];
         links_end = a.link_start[s + 1];
     }
-    // The cell's links' start and end in the compact table, loaded with the faces' (its voxel's
-    // pressure later: loaded here too, a step took 125.6 ms in place of 117.1).
+    // The cell's links' start and end in the compact table, loaded with the faces'. Its voxel's
+    // pressure is not loaded here: loading it with the faces took a step of 121.8 ms against 118.6
+    // (8 links at a time, none kept, nothing fetched).
     u64 table = 0, table_end = 0;
     float2 pv = make_float2(0.0f, 0.0f);
     if constexpr (ADVECT && LINKS == TABLE) {
@@ -1077,11 +1070,12 @@ __device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float
     }
     // Walked: the links into the cell as the stored ones; those out of it kept, with their
     // nodes, their slots and the nodes' values at the step's start (loaded while the walk goes
-    // on), for their amounts at the cell's new value.
-    // From the compact table the cell keeps none: its links out are read again from the table
-    // (in the L1 cache) once its value is known, which saves the registers and the local memory
-    // the kept ones take (12 links at a time: a step of 117.1 ms in place of 121.6 with 12 or 16
-    // kept).
+    // on), for their amounts at the cell's new value. Indexed at run time, the kept lists live in
+    // the thread's local memory, not in registers (`wavefront_walked`'s frame of 256 bytes). From
+    // the compact table the cell keeps none: its links out are read again from the table (in the
+    // L1 cache) once its value is known, which saves the registers and the local memory the kept
+    // ones take (12 links at a time, nothing fetched: a step of 117.1 ms in place of 121.6 with 12
+    // or 16 kept).
     constexpr int out_kept = LINKS == TABLE ? 0 : WALKED_OUT;
     constexpr int out_size = out_kept > 0 ? out_kept : 1;
     float out_flow[out_size], out_u[out_size];
@@ -1407,7 +1401,8 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
 
 // `wavefront_walked` where the well links are read from the compact table (`Walk::link_start`).
 // With its least blocks per multiprocessor stated (one) the compiler gives it 176 registers in
-// place of 168, and a step on set 1000 trees at 100 um took 112.5 ms in place of 114.6.
+// place of 168, and a step on set 1000 trees at 100 um took 112.5 ms in place of 114.6 (single
+// runs of the kernel as built; 112.67 ms the median of three rounds).
 extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS, 1)
     wavefront_table(const Arrays a, u32 start, u32 cells, u32 task_first, u32 tasks,
                     const u32* stage_in, u32* stage_out, u32 stage_stride, u32 next_start,
@@ -1910,15 +1905,15 @@ __device__ __forceinline__ float sink_fixed(const Arrays& a, u64 s, u32 v, float
         for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
     }
     if (a.walk != nullptr) {
-        u32 ijk[3];
-        voxel_ijk(a, v, ijk);
         const float2 pv = ((const float2*)a.walk->p)[v];
         const auto add = [&](u32, u32, float ql, u32) {
             if (ql > 0.0f) q_in += ql;
         };
+        u32 ijk[3] = {0, 0, 0};
         if (a.walk->link_start != nullptr) {
             covering_single<TABLE>(*a.walk, s, ijk[0], ijk[1], ijk[2], ts, pv, add);
         } else {
+            voxel_ijk(a, v, ijk);
             covering_single<BINS>(*a.walk, s, ijk[0], ijk[1], ijk[2], ts, pv, add);
         }
     }

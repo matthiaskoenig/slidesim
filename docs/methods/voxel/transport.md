@@ -759,8 +759,10 @@ of the links on the nodes left out (wrong amounts, a bound) the step of lever 4 
 Measured last, three rounds alternating main and the branch on GPU 1: stored on main 112.33,
 112.30 and 112.34 ms (chains 100.71, 100.59 and 100.60 ms), walked on the branch 159.90, 159.80
 and 159.89 ms (chains 153.17, 152.85 and 152.97 ms); the medians 112.33 and 159.89 ms, chains
-100.60 and 152.97 ms. The chain meets its gate (221 ms); the step misses its 112 ms by 47.9 ms
-(43 %), and 1.25 times it (140 ms) as well, so the walk alone does not let the table go. The
+100.60 and 152.97 ms. Against the stored chain measured here (100.6 ms; the design's 221 ms is
+the figure before the Morton order of the fronts) the walked chain is 52.4 ms (52 %) longer; the
+step misses its 112 ms by 47.9 ms (43 %), and 1.25 times it (140 ms) as well, so the walk alone
+does not let the table go. The
 bins' records take 0.15 bytes per voxel: a run of set 1000 at 100 um with its links walked holds
 62.22 bytes per voxel at its peak (62.08 before), within the 64. What is left of the step: the
 kernel's work beside the walk (69.4 ms with no walk, more at the walk's registers), the walk of 6.3
@@ -775,24 +777,37 @@ the ball's `G / W`, the node's and the voxel's pressures at each use, with the b
 links (`SWEEP_TREES_400_FLOAT_BITS` and the double pins unchanged; the table, the walk of the bins
 and the stored links give the same flows, residuals, states and sums on set 10 trees at 400 um in
 single and in double). The perfusion's solve keeps a table by voxel where it keeps its links; the
-sweep's is by slot, so the cells of a front read their rows side by side: read through each slot's
-voxel, a row per voxel took a step of 247.7 ms, by slot 138.2 ms. A cell reads 14 links at a time
-(their entries, then their balls' records of 32 bytes: `G / W`, the node's slot, index and
-pressure pair), keeps none of its links out but reads them again from the table (in the L1 cache)
-once its value is known, its nodes' values fetched into the L1 cache as it first meets them, and
-its row's start is loaded with its faces': 112.5 ms (138.2 at 4 at a time and 16 kept; 121.6 at
-12 at a time; 117.1 keeping none; 114.6 with the node's values fetched; 112.5 with the start
-loaded early and the kernel's least blocks stated, which gives it 176 registers in place of 168).
-Not kept: a record of 16 bytes, the node read from its slot's word (115.2 ms); the voxel's pressure
-loaded with the faces' (125.6 against 117.1); fewer registers forced at 8 at a time (127.0 ms at 96, 141.5 at 80, against 118.6).
+sweep's is by slot, so the cells of a front read their rows side by side. A run reads the table
+where it holds the wells and walks the bins otherwise, with the same bits. The configurations,
+each a single run of the step (ms) on set 1000 trees at 100 um, each named by what differs:
+
+| Configuration | Links at a time: step |
+| --- | --- |
+| rows by voxel (read through each slot's voxel), the samples inside from the ball's centre and row, 16 links out kept | 4: 247.7 |
+| rows by slot, the samples inside packed in the entry, 16 kept | 2: 145.6, 4: 138.2, 6: 135.6, 8: 130.5, 10: 134.4, 12: 121.7, 14: 121.9, 16: 123.4 |
+| the same, 4, 8, 12 or 24 kept | at 4: 143.4 (4 kept), 140.8 (8); at 8: 132.7 (8), 130.3 (24); at 12: 121.6 (12) |
+| none kept, the links out read again from the table | 4: 128.8, 8: 122.7, 12: 117.1, 16: 122.0 |
+| none kept, the nodes' values and amounts fetched into the L1 cache as a link out is met, one block a multiprocessor stated | 8: 121.5, 10: 116.1, 12: 114.6, 14: 113.5, 16: 115.2 |
+| the same, the nodes' values alone fetched | 12: 114.3, 14: 113.4 |
+| none kept, values and amounts fetched, the row's start loaded with the faces' | 12: 114.7, 14: 112.8, 16: 114.4 |
+| as built: none kept, the values alone fetched, the start loaded with the faces', one block stated | 14: 112.5 to 112.7 (114.6 without the block stated, 168 registers in place of 176) |
+
+Not kept: the voxel's pressure loaded with the faces' too (121.8 against 118.6 at 8, none kept,
+nothing fetched); a ball's record of 16 bytes, its node read from its slot's word (115.2 against
+114.6 as built but without the block stated); fewer registers forced (127.0 at 96 and 141.5 at
+80, against 118.6 at 8, none kept, nothing fetched). Variants that should compile alike moved the step by up to 8
+ms; repeated runs of one build agree to 0.1 ms.
+
 Three rounds alternating on GPU 1: stored on main 112.38, 112.30 and 112.54 ms (chains 100.59,
 100.61 and 100.57 ms), the walk of the bins (commit cb44cf6c) 159.87, 159.81 and 159.86 ms
-(chains 152.91, 152.86 and 152.97), the compact table 112.71, 112.64 and 112.67 ms (chains 107.73,
-107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains 100.59, 152.91 and 107.75 ms.
-The table misses the 112 ms by 0.67 ms (0.6 %) and is 47 ms faster than the walk. Its bytes: 8 per
-slot and 4 per link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8
-links), so a run of it holds 82.8 bytes per voxel at its peak (62.2 walking the bins), above the
-64; set 10000 trees at 100 um (6.7e9 links) takes about 28.4 GB for its table.
+(chains 152.91, 152.86 and 152.97), the compact table as built 112.71, 112.64 and 112.67 ms
+(chains 107.73, 107.75 and 107.77); the medians 112.38, 159.86 and 112.67 ms, chains 100.59,
+152.91 and 107.75 ms. The table misses the 112 ms by 0.67 ms (0.6 %), its chain is 7.2 ms (7 %)
+longer than the stored one, and it is 47 ms faster than the walk. Its bytes: 8 per slot and 4 per
+link, 20.7 bytes per voxel on set 1000 trees at 100 um (1.82e8 slots, 6.73e8 links), so a run of
+it holds 82.8 bytes per voxel at its peak (62.2 walking the bins), above the 64; set 10000 trees at
+100 um (6.7e9 links) takes about 28.4 GB for its table. By the user's ruling of 2026-12-10 both
+ways stay, a run taking the table where it fits on its card and the walk of the bins otherwise.
 
 ## Precision, balance and determinism
 

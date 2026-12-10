@@ -207,6 +207,28 @@ const _: () = assert!(SAMPLES < 1 << LINK_INSIDE_BITS);
 /// times as many.
 pub(crate) const LINK_WELLS_MAX: u64 = 1 << (32 - LINK_INSIDE_BITS);
 
+/// Whether a compact table holds the links of `wells` wells ([`LINK_WELLS_MAX`]): where it does
+/// not, the links are found from the balls' bins at each use, with the same bits.
+pub(crate) fn table_holds(wells: u64) -> bool {
+    wells < LINK_WELLS_MAX
+}
+
+/// The refusal of a compact table of the links of `wells` wells where it cannot hold them
+/// ([`table_holds`]), which its builders check before they allocate.
+///
+/// Errors: [`VoxelError::Capacity`] for [`LINK_WELLS_MAX`] wells or more.
+pub(crate) fn check_table(wells: u64) -> Result<(), VoxelError> {
+    match table_holds(wells) {
+        true => Ok(()),
+        false => Err(VoxelError::Capacity {
+            what: "wells of a compact table of well links".into(),
+            count: wells,
+            limit: LINK_WELLS_MAX - 1,
+            within: "the 24 bits of a link's entry above its samples hold",
+        }),
+    }
+}
+
 /// A compact table of well links on a device: row `r`'s links are the entries
 /// `entry[start[r]..start[r + 1]]`, 64-bit starts, so that no count of links is bound to 32 bits,
 /// and a 32-bit entry per link, its well above [`LINK_INSIDE_BITS`] and its voxel's samples inside
@@ -226,4 +248,24 @@ pub(crate) struct CompactLinks {
     pub(crate) start: Buffer<u64>,
     /// The entry of each link.
     pub(crate) entry: Buffer<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LINK_WELLS_MAX, check_table, table_holds};
+    use crate::VoxelError;
+
+    #[test]
+    fn a_compact_table_holds_the_links_of_fewer_than_2_pow_24_wells() {
+        assert_eq!(LINK_WELLS_MAX, 1 << 24);
+        assert!(table_holds(LINK_WELLS_MAX - 1));
+        assert!(!table_holds(LINK_WELLS_MAX));
+        assert!(check_table(LINK_WELLS_MAX - 1).is_ok());
+        match check_table(LINK_WELLS_MAX) {
+            Err(VoxelError::Capacity { count, limit, .. }) => {
+                assert_eq!((count, limit), (1 << 24, (1 << 24) - 1));
+            }
+            other => panic!("not refused as past the table's capacity: {other:?}"),
+        }
+    }
 }

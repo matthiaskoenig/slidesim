@@ -532,6 +532,45 @@ impl Drop for RewalkGuard {
     }
 }
 
+/// The most links out of a tissue cell the single precision walk of the bins keeps while it
+/// walks them (`sweep.cu`'s `WALKED_OUT`): a cell with more walks its balls again.
+pub const WALKED_OUT: u32 = crate::transport::gpu::WALKED_OUT;
+
+/// The balls of a bin the single precision walk takes at a time (`sweep.cu`'s `WALK_BATCH`).
+pub const WALK_BATCH: u32 = crate::transport::gpu::WALK_BATCH;
+
+/// The links of a tissue cell the single precision sweep takes from the compact table at a time
+/// (`sweep.cu`'s `TABLE_BATCH`); it keeps no link out but reads them again.
+pub const TABLE_BATCH: u32 = crate::transport::gpu::TABLE_BATCH;
+
+/// The registers and the bytes of local memory (its stack frame and spills) a thread of the
+/// sweep's kernel `name` (`kernels/sweep.cu`) takes on `device` in `precision`, as a sweep
+/// compiles it.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail, or there is no such kernel.
+pub fn sweep_kernel_resources(
+    device: &CudaDevice,
+    precision: Precision,
+    name: &str,
+) -> Result<(u32, u32), VoxelError> {
+    crate::transport::gpu::sweep_kernel_resources(device, precision, name)
+}
+
+/// How the flows `flows` on a CUDA device come by their well links: `"stored"` in compressed
+/// rows, `"table"` from their compact table, `"bins"` walking the balls' bins, `"none"` without
+/// wells.
+pub fn well_links_way(flows: &crate::transport::DeviceFlows) -> &'static str {
+    flows.links_way()
+}
+
+/// The exclusive scan of the 64-bit `counts` on `device` (`Scan::run_wide`, the compact table's
+/// starts): each count's start, and the total after the last.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn scan_wide(device: &CudaDevice, counts: &[u64]) -> Result<Vec<u64>, VoxelError> {
+    crate::perfusion::cuda::scan_wide(device, counts)
+}
+
 /// While the guard lives, the flows built on a CUDA device that find the well links from the
 /// balls walk the bins of the balls for them, as before the compact table of the links, in place
 /// of reading that table: the same links in the same order, the same bits.

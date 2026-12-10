@@ -750,14 +750,59 @@ fn a_compact_table_start_passes_32_bits() {
 }
 
 #[test]
+fn a_plan_of_2_pow_24_wells_or_more_walks_the_bins() {
+    // The well links found from the balls are read from their compact table where it holds them
+    // (fewer than 2^24 wells, a link's 24 bits) and else walked from the balls' bins, not refused:
+    // set 10 trees at 1000 um, and its sizes with 2^24 wells.
+    let (problem, ..) = perfused("trees", 1000.0);
+    let sizes = PlanSizes::of(&problem);
+    assert!(FlowCounts::room_with(&sizes, false).table_links);
+    assert!(!FlowCounts::room_with(&sizes, true).table_links, "stored");
+    let many = PlanSizes {
+        wells: voxel::WellSizes {
+            wells: 1 << 24,
+            ..sizes.wells
+        },
+        ..sizes
+    };
+    assert!(!FlowCounts::room_with(&many, false).table_links);
+    let less = PlanSizes {
+        wells: voxel::WellSizes {
+            wells: (1 << 24) - 1,
+            ..sizes.wells
+        },
+        ..sizes
+    };
+    assert!(FlowCounts::room_with(&less, false).table_links);
+}
+
+#[test]
+fn the_wide_scan_of_the_compact_tables_starts_passes_32_bits() {
+    // The 64-bit scan that makes a compact table's starts from its rows' counts, on the device:
+    // 5000 counts of 2^31 + k (more than two tiles of 2048, so the tiles' totals are scanned and
+    // added too), every start and the total past `u32::MAX` but the first, each the host's sum.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let counts: Vec<u64> = (0..5000u64).map(|k| (1 << 31) + k).collect();
+    let starts = voxel::testing::scan_wide(&dev, &counts).unwrap();
+    let mut sum = 0u64;
+    for (k, &count) in counts.iter().enumerate() {
+        assert_eq!(starts[k], sum, "the start of row {k}");
+        sum += count;
+    }
+    assert_eq!(starts[counts.len()], sum, "the total");
+    assert!(starts[2] > u64::from(u32::MAX) && sum > 1 << 43);
+}
+
+#[test]
 fn walked_well_links_step_as_the_stored_bit_for_bit() {
     // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
     // whose sweep finds the well links from the balls, in their compact table or walking the
     // balls' bins ([`voxel::testing::walk_the_bins`]), are those that store the well links, bit
     // for bit, in double and in single: every flow into each cell, each residual, the links into
     // the nodes per segment, the order, and a transport's diffusion bound, Courant number,
-    // rates, states and sums over a minute. Stored and with the table (a run's two ways) the
-    // flows hold the bytes of the buffers counted.
+    // rates, states and sums over a minute. Each way the flows hold the bytes of the buffers
+    // counted, and the build's estimate counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);
@@ -800,13 +845,18 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
             let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
                 .chain(&output_buffers(&sizes))
                 .sum();
-            if !bins {
-                assert_eq!(
-                    dev.live_bytes() - before,
-                    exact,
-                    "{precision:?}, {links:?}: the bytes held and those of the buffers counted"
-                );
-            }
+            assert_eq!(
+                dev.live_bytes() - before,
+                exact,
+                "{precision:?}, {links:?}, bins {bins}: the bytes held and those of the buffers \
+                 counted"
+            );
+            let way = match (links, bins) {
+                (VoxelWellLinks::Stored, _) => "stored",
+                (_, false) => "table",
+                (_, true) => "bins",
+            };
+            assert_eq!(voxel::testing::well_links_way(&flows), way, "{precision:?}");
             let view = flows.view().unwrap();
             let in_flows: Vec<_> = (view.in_flows.iter()).map(|f| rounded(f, |q| q)).collect();
             let mut transport =
