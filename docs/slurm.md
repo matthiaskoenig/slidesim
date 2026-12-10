@@ -249,6 +249,8 @@ trees' repository, their `graphs/` copied under `VESSELS_DIR`:
 rsync -a --mkpath Rectangle_quad_1000/graphs 'cluster:/path/to/prefix/vessels/Rectangle_quad_1000/'
 # On the login node:
 GPU=a100 RUN_MEM=64G RUN_TIME=04:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+# Or on L40S cards, where set 10000 walks the bins in about seven hours:
+GPU=l40s RUN_MEM=64G RUN_TIME=09:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
 ```
 
 `scripts/slurm/bile_100um.study.json` is the shipped study but for its images: at 100 um every

@@ -3,6 +3,8 @@
 # the well links in about seven hours, docs/slurm.md); set 10000 takes about three hours on an
 # A100, which the array's time covers:
 #   GPU=a100 RUN_MEM=64G RUN_TIME=04:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+# on L40S cards set 10000 needs a longer time:
+#   GPU=l40s RUN_MEM=64G RUN_TIME=09:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
 # bile_100um.study.json is the shipped bile study (testdata/studies/voxels/
 # vessels_10_ged_trees_bile.study.json: gadoxetate in the blood, the hepatocytes and the bile,
 # 1800 s at a constant inflow, outputs every 10 s) with images that keep the store within 30 GB
