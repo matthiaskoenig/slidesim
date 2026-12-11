@@ -211,33 +211,34 @@ const BALANCE_STEPS: usize = 20;
 
 #[test]
 fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
-    // Set 10 trees at 400 um in single precision, the trees apart and the well links summed in
-    // the passes before and after the tissue (the emulation of a device's sweep): after every
-    // step the amounts in fixed point are the first's and the units booked, to the unit.
+    // Set 10 trees and beads at 400 um in single precision, the trees apart and the well links
+    // summed in the passes before and after the tissue (the emulation of a device's sweep), the
+    // beads' links booked as the tissue's boundary faces: after every step the amounts in fixed
+    // point are the first's and the units booked, to the unit.
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
         .unwrap();
-    let (problem, flow, field) = set_10_flow_at("trees", 400.0);
-    let plan = plan_at(
-        &problem,
-        &flow,
-        &field,
-        &bolus("trees").options(),
-        DEFAULT_DT,
-    );
-    let apart = Partition::whole(problem.grid.dims).trees_apart();
-    let sweep = PartedSweep::new(&plan, &apart, Precision::Single).unwrap();
-    let first = sweep.initial();
-    let mut state = first.clone();
-    pool.install(|| {
-        for k in 0..BALANCE_STEPS {
-            let t = k as f64 * DEFAULT_DT;
-            state = sweep.step(&state, t, DEFAULT_DT).unwrap().0;
-            assert_eq!(state.fixed_balance(&first), 0, "step {k}");
-        }
-    });
-    assert!(state.moved > 0, "the bolus entered: {} units", state.moved);
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow_at(mode, 400.0);
+        let plan = plan_at(&problem, &flow, &field, &bolus(mode).options(), DEFAULT_DT);
+        let apart = Partition::whole(problem.grid.dims).trees_apart();
+        let sweep = PartedSweep::new(&plan, &apart, Precision::Single).unwrap();
+        let first = sweep.initial();
+        let mut state = first.clone();
+        pool.install(|| {
+            for k in 0..BALANCE_STEPS {
+                let t = k as f64 * DEFAULT_DT;
+                state = sweep.step(&state, t, DEFAULT_DT).unwrap().0;
+                assert_eq!(state.fixed_balance(&first), 0, "{mode}: step {k}");
+            }
+        });
+        assert!(
+            state.moved > 0,
+            "{mode}: the bolus entered: {} units",
+            state.moved
+        );
+    }
 }
 
 #[test]

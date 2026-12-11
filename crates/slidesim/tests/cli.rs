@@ -2948,8 +2948,9 @@ fn totals_close_the_balance() {
 }
 
 /// The summary reports a field's transport as the implicit sweep ran it: the step (the study's
-/// `time.dt`), its diffusion bound, the steps, the depth of the sweep and its Courant number;
-/// the stdout line tells the same. The multirate scheme's keys are gone.
+/// `time.dt`), its diffusion bound, the steps, the depth of the sweep, its order (the beads' tissue
+/// alone, `trees_apart`) and its Courant number; the stdout line tells the same. The multirate
+/// scheme's keys are gone.
 #[test]
 fn the_voxel_summary_reports_the_step_and_the_depth() {
     let dir = scratch("the_voxel_summary_reports_the_step_and_the_depth");
@@ -2966,6 +2967,7 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert_eq!(number("dt"), 0.25, "{transport}");
     assert_eq!(transport["steps"].as_u64(), Some(4), "{transport}");
     assert!(transport["depth"].as_u64().unwrap() >= 1, "{transport}");
+    assert_eq!(transport["order"], "trees_apart", "{transport}");
     assert!(number("bound_dt") >= 0.25, "{transport}");
     assert!(number("courant") > 0.0, "{transport}");
     assert!(number("residual") <= 1e-12, "{transport}");
@@ -2977,13 +2979,15 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
         .unwrap_or_else(|| panic!("{}", run.stdout));
     assert!(line.contains("4 steps of 2.500e-1 s"), "{line}");
     assert!(line.contains("sweep depth"), "{line}");
+    assert!(line.contains(" with the trees apart"), "{line}");
 }
 
 /// A voxel run of the trees mode on a CUDA device names the way its sweep and its perfusion's
 /// solve came by the well links, in the summary (`well_links`, `table` on a card with room for the
 /// compact table, as set 10 at 1000 um has on any) and on the transport's and the perfusion's
-/// stdout lines; on the CPU it names none. Skipped where no CUDA device opens, unless
-/// `SLIDESIM_REQUIRE_CUDA=1`.
+/// stdout lines; on the CPU it names none. On both its sweep takes the trees apart (no terminal
+/// of set 10 drains against the phases), `order` in the summary and on the transport's line.
+/// Skipped where no CUDA device opens, unless `SLIDESIM_REQUIRE_CUDA=1`.
 #[test]
 fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
     let dir = scratch("a_voxel_run_on_cuda_names_the_way_to_the_well_links");
@@ -3007,6 +3011,10 @@ fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
                 .unwrap_or_else(|| panic!("{}", run.stdout))
                 .to_string()
         };
+        let transport = &summary["transport"][0];
+        assert_eq!(transport["order"], "trees_apart", "{device}: {transport}");
+        let line = line_of("transport of ged: ");
+        assert!(line.contains(" with the trees apart"), "{device}: {line}");
         for (value, line) in [
             (&summary["transport"][0], line_of("transport of ged: ")),
             (&summary["perfusion"], line_of("perfusion: ")),
