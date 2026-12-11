@@ -48,5 +48,11 @@ export default defineConfig({
     include: ['test/**/*.test.ts'],
     maxWorkers: 2,
     isolate: false,
+    // a test's time limit catches a hang, not a slow machine: the timing gates measure speed
+    // (e2e/*.perf.ts). On the machine shared with simulations, the CPU-bound tests of 0.3 to
+    // 0.6 s (the arrows' and the flow's feet, the resampling's memory, the store's refusals)
+    // took 5.4 to 6.9 s with ten busy loops on each of the run's CPUs, past the default 5 s.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 })
