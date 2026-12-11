@@ -1131,9 +1131,24 @@ const stageNotices = computed(() =>
   [
     ...Object.values(urlNotes.value),
     ...panelNotices.value,
+    ...voxelNotices.value,
     voxelShell ? budget.note : '',
     voxelShell?.note.value ?? '',
   ].filter(Boolean),
+)
+/**
+ * What the voxel panels say of their pictures (held in part by the atlas at rest, a cut
+ * iso-surface), each once, with the variables of the panels which say it when others do not.
+ */
+const voxelNotices = computed(() =>
+  voxelShell
+    ? groupNotices(
+        voxelPanels.value.map((p) => ({
+          label: labelOf(p.key),
+          sentences: voxelShell.sentencesOf(p),
+        })),
+      )
+    : [],
 )
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables

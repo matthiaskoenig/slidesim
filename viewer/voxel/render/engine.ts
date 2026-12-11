@@ -229,6 +229,11 @@ interface PanelGpu {
   /** What of the flow and the lines the atlas holds only in part (`#order`), or ''. */
   overlayNote: string
   /**
+   * The bricks of the panel's own image the atlas left out (`#order`'s cut, not on the GPU) when
+   * it last drew at rest: coarser levels stand in for them.
+   */
+  restCut: number
+  /**
    * The multisampled colour and depth of the iso view, and of the volume view's tubes, the
    * canvas's size (`ISO_SAMPLES` samples, resolved into the canvas).
    */
@@ -596,6 +601,7 @@ export class VoxelEngine {
       isoShown: false,
       isoNote: '',
       overlayNote: '',
+      restCut: 0,
       flowKey: '',
       arrowsKey: '',
     })
@@ -1000,6 +1006,15 @@ export class VoxelEngine {
     return n
   }
 
+  /** The bricks of `view`'s own image (not its lines' or flow's) the atlas left out of panel `p`. */
+  #ownCut(p: PanelGpu, view: PanelView): number {
+    let n = 0
+    for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+      if (k.image === view.image && this.#awaited(k, brickId(k)) === 'cut') n++
+    }
+    return n
+  }
+
   /** Brick `k` (`id`): on the GPU, nothing to wait for, left out by the last frame, or missing. */
   #awaited(k: BrickKey, id: string): 'there' | 'cut' | 'missing' {
     if (this.#scheduler.absent.has(id) || this.#scheduler.failed.has(id)) return 'there'
@@ -1352,6 +1367,7 @@ export class VoxelEngine {
       p.drawnLog = view.log
       p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
+      if (!moving && !playing) p.restCut = this.#ownCut(p, view)
       drew = true
     }
     this.#dirty = anyMoving
@@ -1623,9 +1639,22 @@ export class VoxelEngine {
   }
 
   /** What panel `id`'s layers have to say (a cut iso-surface, a flow or lines held in part). */
-  noteOf(id: number): string {
+  notesOf(id: number): string[] {
     const p = this.#panels.get(id)
-    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '').join('; ')
+    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '')
+  }
+
+  /** `notesOf`, in one clause. */
+  noteOf(id: number): string {
+    return this.notesOf(id).join('; ')
+  }
+
+  /**
+   * The bricks of panel `id`'s own image the atlas left out when the panel last drew at rest
+   * (coarser levels drawn in their place): counted as it draws, not asked each frame.
+   */
+  restCut(id: number): number {
+    return this.#panels.get(id)?.restCut ?? 0
   }
 
   /**

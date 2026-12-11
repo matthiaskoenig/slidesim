@@ -10,7 +10,7 @@ import { ref } from 'vue'
 import { fixtureVoxel } from '../scripts/fixture-voxel'
 import { openVoxelSource } from '../src/source/voxel'
 import { createVoxelPanel } from '../src/ui/voxel-panel'
-import { DEFAULT_BUDGET, parseBudget } from '../src/ui/voxel-shell'
+import { DEFAULT_BUDGET, HELD_IN_PART, panelSentences, parseBudget } from '../src/ui/voxel-shell'
 import {
   provenanceOf,
   type DeviceRecord,
@@ -557,6 +557,25 @@ describe('the machine of a run', () => {
 })
 
 describe('the budget of the atlas', () => {
+  test('a_panel_held_in_part_at_rest_says_so_and_what_its_layers_say', () => {
+    expect(HELD_IN_PART).toBe(
+      'The GPU budget holds the picture only in part: open with a larger budget (MiB).',
+    )
+    expect(panelSentences(0, [], false)).toEqual([])
+    expect(panelSentences(46, [], false)).toEqual([HELD_IN_PART])
+    // playing, playback's note says it of the times played
+    expect(panelSentences(46, [], true)).toEqual([])
+    // the layers' clauses as sentences, also while playing
+    const iso = 'iso-surfaces cut at 100 triangles: fewer values, or a smaller grid'
+    expect(panelSentences(3, [iso], true)).toEqual([
+      'Iso-surfaces cut at 100 triangles: fewer values, or a smaller grid.',
+    ])
+    expect(panelSentences(3, [iso], false)).toEqual([
+      HELD_IN_PART,
+      'Iso-surfaces cut at 100 triangles: fewer values, or a smaller grid.',
+    ])
+  })
+
   test('a_budget_which_is_no_number_of_mib_above_0_is_said_and_the_default_used', () => {
     expect(DEFAULT_BUDGET).toBe(256)
     expect(parseBudget(undefined)).toEqual({ value: 256, note: '' })

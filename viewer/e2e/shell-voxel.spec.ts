@@ -465,6 +465,9 @@ test('a_failed_brick_is_shown_to_the_user', async ({ page }) => {
 const play = (page: Page): Locator => page.getByRole('button', { name: 'Play' })
 const pause = (page: Page): Locator => page.getByRole('button', { name: 'Pause' })
 const speed = (page: Page): Locator => page.getByLabel('Speed')
+/** What a panel the atlas holds only in part at rest says (voxel-shell.ts). */
+const HELD_IN_PART =
+  'The GPU budget holds the picture only in part: open with a larger budget (MiB).'
 const playNote = (page: Page): Locator => page.locator('.play-note[role="status"]')
 /** The time index the slider shows. */
 const shownTime = async (page: Page): Promise<number> => Number(await timeSlider(page).inputValue())
@@ -838,6 +841,32 @@ async function nextSteps(
     return { early, cut, budget: [...budget] }
   }, n)
 }
+
+test('a_panel_the_atlas_holds_in_part_at_rest_says_so', async ({ page }) => {
+  // four slices of level 0 in an atlas of 40 MiB: some panels drawn coarser in part, said as
+  // playback says it of the times it plays; playing, playback's note says it instead
+  const said = page.locator('.stage-notice', { hasText: HELD_IN_PART })
+  await openDeep(page)
+  const cut = await page.evaluate(() => [0, 1, 2, 3].map((i) => window.voxelEngine?.cutOf(i) ?? 0))
+  expect(cut.some((n) => n > 0)).toBe(true)
+  const labels = await page.locator('.view-panel-label').allTextContents()
+  // the variables by name, without their units
+  const named = labels.filter((_, i) => (cut[i] ?? 0) > 0).map((l) => l.replace(/ \(.*\)$/, ''))
+  await expect(said).toHaveText(
+    named.length === labels.length ? HELD_IN_PART : `${named.join(', ')}: ${HELD_IN_PART}`,
+  )
+  await play(page).click()
+  await expect(said).toHaveCount(0)
+  await pause(page).click()
+  await expect(said).toHaveCount(1)
+  // an atlas which holds the four slices says nothing
+  await page.goto(
+    `/?result=${encodeURIComponent(`${server.url}deep.zarr`)}&budget=256` +
+      '&time=0&vars=ged,cells.ged,ged_bile,mri',
+  )
+  await settled(page, 'field:ged@0 cells:ged@0 field:ged_bile@0 imaging:mri@0')
+  await expect(page.locator('.stage-notice')).toHaveCount(0)
+})
 
 test('a_time_shown_that_fills_the_atlas_gives_way_to_playback', async ({ page }) => {
   // on play the time shown gives way to the least level at which the next time fits beside it

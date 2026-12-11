@@ -37,6 +37,19 @@ export function parseBudget(text: string | undefined): Parsed<number> {
   }
 }
 
+/** What a panel the atlas holds only in part at rest says (as playback's note of its times). */
+export const HELD_IN_PART =
+  'The GPU budget holds the picture only in part: open with a larger budget (MiB).'
+
+/**
+ * What a panel says of its picture: the bricks of its image the atlas left out at rest (`cut`;
+ * while playing, playback's note says it of the times played), and what its layers say
+ * (`VoxelEngine.notesOf`: a cut iso-surface, a flow or lines held in part), each a sentence.
+ */
+export function panelSentences(cut: number, layers: readonly string[], playing: boolean): string[] {
+  return [...(cut > 0 && !playing ? [HELD_IN_PART] : []), ...layers.map(errorSentence)]
+}
+
 /** What the shell's playback tells of itself, for the test hook. */
 export interface PlayedState {
   speed: number
@@ -84,6 +97,8 @@ export interface VoxelShell {
   trouble: Readonly<Ref<string>>
   /** What the engine says of its budget, where the GPU holds less than asked for. */
   note: Readonly<Ref<string>>
+  /** What panel `p` says of its picture (`panelSentences`), as of the last frame. */
+  sentencesOf(p: PanelModel): readonly string[]
 }
 
 /** The test hook of the engine of the shell: the timing gates and the e2e tests read it. */
@@ -132,6 +147,8 @@ export function useVoxelShell(
   const reported = ref('')
   const trouble = computed(() => failure.value || reported.value)
   const note = ref('')
+  /** What each panel says of its picture, by its id: a new record only where it changed. */
+  const sentences = shallowRef<ReadonlyMap<number, readonly string[]>>(new Map())
   const box = gridBox(source.meta)
   const extinction = defaultExtinction(source.meta.grid)
   /** The plane of the slice view of a flat store: its one layer's middle. */
@@ -337,6 +354,17 @@ export function useVoxelShell(
         : ''
     reported.value = said
     note.value = errorSentence(e.budgetNote)
+    // what the panels say of their pictures: read off the engine (it counts as it draws)
+    const told = new Map<number, readonly string[]>()
+    let changed = false
+    for (const id of views.keys()) {
+      const now = panelSentences(e.restCut(id), e.notesOf(id), playing)
+      const was = sentences.value.get(id)
+      const same = was?.length === now.length && was.every((x, k) => x === now[k])
+      told.set(id, same ? was : now)
+      if (!same) changed = true
+    }
+    if (changed || told.size !== sentences.value.size) sentences.value = told
   }
 
   const hook: VoxelEngineHook = {
@@ -452,5 +480,6 @@ export function useVoxelShell(
     sample,
     trouble,
     note,
+    sentencesOf: (p) => sentences.value.get(idOf(p)) ?? [],
   }
 }
