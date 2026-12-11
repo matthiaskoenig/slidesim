@@ -6,16 +6,25 @@
 // URL alone; a z slice is the FEM picture (y downwards); a brick that fails is said. The play bar
 // plays a voxel store as an FEM result, on the voxel engine's clock and plan: at its speed, in a
 // loop, a step only once its time has arrived, slower where the store cannot keep up, said.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { fixtureVoxel, flatFixture, type VoxelFixture } from '../scripts/fixture-voxel'
+import {
+  exampleProvenance,
+  fixtureVoxel,
+  flatFixture,
+  GED_INFO,
+  MRI_INFO,
+  type FieldFixture,
+  type VoxelFixture,
+} from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { View } from '../src/gpu/view'
 import { planeBounds, toPicture, type Box3 } from '../src/slice/plane'
+import type { Provenance } from '../voxel/store/meta'
 
 /** The value of every image of the fixture: exact in float32 for its small integers. */
 const value = (level: number, t: number, x: number, y: number, z: number): number =>
@@ -30,11 +39,20 @@ const BOX: Box3 = {
   max: [DIMS[0] * VOXEL_UM, DIMS[1] * VOXEL_UM, DIMS[2] * VOXEL_UM],
 }
 
-/** The images of a run of the gadoxetate model with its perfusion, a zonation and vessel trees. */
+/**
+ * The images of a run of the gadoxetate model with its perfusion, a zonation and vessel trees, and
+ * its totals, as the engine writes them for every run it finishes (a store without them asks for
+ * them in vain, which the browser logs).
+ */
 function fixture(dims: [number, number, number] = DIMS): VoxelFixture {
   return {
     grid: { minUm: [0, 0, 0], voxelUm: VOXEL_UM, dims },
     times: [0, 60, 120],
+    totals: {
+      time: [0, 60, 120],
+      series: { 'ged.amount.blood': [0, 1e12, 2e12] },
+      units: { 'ged.amount.blood': 'mM um^3' },
+    },
     fields: [
       { name: 'ged', levels: 2, value, units: 'mM' },
       { name: 'ged_bile', levels: 2, value, units: 'mM' },
@@ -63,6 +81,13 @@ function fixture(dims: [number, number, number] = DIMS): VoxelFixture {
       ),
     },
   }
+}
+
+/** The inputs the recorded store holds: its cell model's copy is missing, as a damaged store's. */
+const STORED_INPUTS = {
+  'inputs/voxel.study.json': '{"version": "study/1", "scene": "voxel.scene.json"}\n',
+  'inputs/voxel.scene.json': '{"version": "scene/1"}\n',
+  'inputs/study.resolved.json': '{"version": "study/1", "time": {"end": 600}}\n',
 }
 
 let dir: string
@@ -176,6 +201,46 @@ test.beforeAll(async () => {
           }
         : f,
     ),
+  })
+  // the time courses of the run's totals, over times of their own between the output times
+  await fixtureVoxel(join(dir, 'totals.zarr'), {
+    ...fixture(small),
+    totals: {
+      time: [0, 30, 60, 90, 120],
+      // an amount as the engine writes it, in mM um^3 (amol): 20.3 umol at the end
+      series: {
+        'ged_bile.outflow.B_root': [0, 5e12, 1e13, 1.5e13, 2.03e13],
+        'ged.residual': [0, 0, 0, 0, 0],
+      },
+      units: { 'ged_bile.outflow.B_root': 'mM um^3', 'ged.residual': '1' },
+    },
+  })
+  // a store with the record of its run, its images described, its inputs stored; as the engine
+  // writes them, its arrays have no units of their own (the descriptions have them)
+  const recorded = fixture(small)
+  const described = {
+    ...recorded,
+    fields: recorded.fields.map((f) => {
+      const image: FieldFixture = { ...f, info: f.name === 'mri' ? MRI_INFO : GED_INFO }
+      delete image.units
+      return image
+    }),
+  }
+  await fixtureVoxel(join(dir, 'recorded.zarr'), {
+    ...described,
+    provenance: exampleProvenance(recorded.grid),
+    inputs: STORED_INPUTS,
+  })
+  // a record with damaged sections: the composition lacks its pieces, the engine's cuda is text
+  const damaged = exampleProvenance(recorded.grid) as unknown as Record<
+    string,
+    Record<string, unknown>
+  >
+  delete damaged.composition?.pieces
+  if (damaged.engine) damaged.engine.cuda = 'yes'
+  await fixtureVoxel(join(dir, 'damaged.zarr'), {
+    ...described,
+    provenance: damaged as unknown as Provenance,
   })
   server = await serve(dir)
   // the sample's bricks (the coarsest, level 1) of decades.zarr's ged are answered after one of
@@ -1204,4 +1269,218 @@ test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) =
   expect(range?.[0]).toBeGreaterThan(0.09)
   expect(range?.[0]).toBeLessThan(0.2)
   expect(Number(await legend(page).getAttribute('data-lo'))).toBe(range?.[0])
+})
+
+// The side panel of a voxel store, as the FEM viewer's: a colour bar per variable with the range
+// modes, the information of each image, the totals over time and the record of the run.
+
+test('each_voxel_variable_has_a_colour_bar_with_the_fem_range_modes', async ({ page }) => {
+  await open(page, '&vars=ged,cells.ged&time=0', 'field:ged@0 cells:ged@0')
+  await expect(page.locator('.legend')).toHaveCount(2)
+  await expect(page.locator('.legend .bar')).toHaveCount(2)
+  const mode = page.getByLabel('Range of ged', { exact: true })
+  await expect(mode.locator('option')).toHaveText(['Auto, this time', 'Auto, all times', 'Fixed'])
+  // this time: the finest level's range at t 0 (1 to 1 + 127 + 3 * 63 + 7 * 7); all times: to t 2
+  await mode.selectOption('time')
+  await expect(page.locator('.legend').first()).toHaveAttribute('data-hi', '366')
+  await mode.selectOption('all')
+  await expect(page.locator('.legend').first()).toHaveAttribute('data-hi', '566')
+  await page.getByLabel('Range minimum of ged').fill('0')
+  await page.getByLabel('Range maximum of ged').fill('500')
+  await page.getByLabel('Range maximum of ged').press('Enter')
+  await expect(mode).toHaveValue('fixed')
+  await expect(viewer(page)).toHaveAttribute('data-drawn-range', /^0,500 /)
+  // the other panel's legend keeps its own range
+  await expect(page.locator('.legend').nth(1)).not.toHaveAttribute('data-hi', '500')
+})
+
+test('a_steady_voxel_property_offers_auto_and_fixed', async ({ page }) => {
+  await open(page, '&vars=pressure&time=0', 'flow:pressure')
+  const mode = page.getByLabel('Range of pressure', { exact: true })
+  await expect(mode.locator('option')).toHaveText(['Auto', 'Fixed'])
+  // its one range, from its finest level: 400 to 400 + 127
+  await expect(page.locator('.legend')).toHaveAttribute('data-lo', '400')
+  await expect(page.locator('.legend')).toHaveAttribute('data-hi', '527')
+  await mode.selectOption('fixed')
+  await page.getByLabel('Range minimum of pressure').fill('300')
+  await page.getByLabel('Range maximum of pressure').fill('600')
+  await page.getByLabel('Range maximum of pressure').press('Enter')
+  await expect(viewer(page)).toHaveAttribute('data-drawn-range', '300,600')
+})
+
+test('the_totals_plot_shows_a_time_course', async ({ page }) => {
+  await open(page, '', 'field:ged@2', 'totals.zarr')
+  const totals = page.locator('.totals-plot')
+  await expect(totals.getByRole('heading', { name: 'Totals over time' })).toBeVisible()
+  await totals.getByRole('button', { name: 'Choose' }).click()
+  await expect(totals.locator('.totals-choice input')).toHaveCount(2)
+  // the store has no amount of a field: its first total, over the totals' own five times
+  const line = totals.locator('.line[data-total="ged_bile.outflow.B_root"]')
+  await expect(line).toHaveCount(1)
+  await expect(line.locator('.point')).toHaveCount(5)
+  // the amount in mol with an SI prefix, not 2.03e13 mM µm³
+  await expect(totals.locator('.lane-name')).toHaveText('Amounts (µmol)')
+  await expect(totals.locator('.total-value')).toHaveText('20.3\u00a0µmol')
+  // the time shown, 120 s, is the totals' fifth time; at 60 s their third
+  await expect(line.locator('.point.current')).toHaveAttribute('data-t', '4')
+  await timeSlider(page).focus()
+  await page.keyboard.press('ArrowLeft')
+  await settled(page, 'field:ged@1')
+  await expect(line.locator('.point.current')).toHaveAttribute('data-t', '2')
+  await expect(totals.locator('.total-value')).toHaveText('10.0\u00a0µmol')
+})
+
+test('the_about_panel_shows_the_run_s_record', async ({ page }) => {
+  await open(page, '', 'field:ged@2', 'recorded.zarr')
+  await page.getByRole('button', { name: 'About this run' }).click()
+  const about = page.getByRole('dialog', { name: 'About this run' })
+  await expect(about).toBeVisible()
+  const sections = about.locator('section h3')
+  await expect(sections).toHaveText([
+    'Simulation',
+    'Voxels',
+    'Composition',
+    'Run',
+    'Runtimes',
+    'Engine',
+    'Infrastructure',
+    'Settings',
+  ])
+  const fact = (section: string, label: string) =>
+    about.locator(`[data-section="${section}"] dt:text-is("${label}") + dd`)
+  // the numbers with their units
+  await expect(fact('Voxels', 'Voxels')).toHaveText('168\u202f000 (80 \u00d7 70 \u00d7 30)')
+  await expect(fact('Voxels', 'Voxel edge')).toHaveText('10\u00a0µm')
+  await expect(fact('Composition', 'Tissue volume')).toHaveText('188\u00a0mL')
+  await expect(fact('Composition', 'Blood volume')).toHaveText(
+    '28.2\u00a0mL (15.0\u00a0% of the tissue)',
+  )
+  await expect(about.locator('[data-tree="B"] td').last()).toHaveText('12.9\u00a0µL')
+  await expect(fact('Run', 'Wall time')).toHaveText('34.7\u00a0s')
+  await expect(fact('Run', 'Precision')).toHaveText('double (asked for single)')
+  await expect(about.locator('[data-phase="transport"] td').last()).toHaveText('27.9\u00a0s')
+  await expect(fact('Runtimes', 'Host memory')).toHaveText('157\u00a0MiB at its peak')
+  await expect(fact('Engine', 'Commit')).toHaveText('ede008a9dea0')
+  await expect(fact('Infrastructure', 'CPU')).toHaveText(
+    '12th Gen Intel(R) Core(TM) i7-12700, 20 logical CPUs',
+  )
+  await expect(fact('Infrastructure', 'Memory')).toHaveText('62.5\u00a0GiB')
+  // the vessel set is not stored; the study is, and its link downloads its bytes
+  await expect(about.locator('[data-input="Vessel set"]')).toContainText('not stored')
+  const study = about.locator('[data-input="Study"]')
+  await expect(study).toContainText('voxel.study.json')
+  await expect(study).toContainText('1.89\u00a0KiB')
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    study.getByRole('link', { name: 'Download' }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe('voxel.study.json')
+  expect(await readFile(await download.path(), 'utf8')).toBe(
+    STORED_INPUTS['inputs/voxel.study.json'],
+  )
+  // the settings: the study as the run loaded it
+  const [resolved] = await Promise.all([
+    page.waitForEvent('download'),
+    about.getByRole('link', { name: 'Download study.resolved.json' }).click(),
+  ])
+  expect(resolved.suggestedFilename()).toBe('study.resolved.json')
+  expect(await readFile(await resolved.path(), 'utf8')).toBe(
+    STORED_INPUTS['inputs/study.resolved.json'],
+  )
+  // an input whose copy is missing says so beside its own link, nowhere else
+  const model = about.locator('[data-input="Cell model"]')
+  await model.getByRole('link', { name: 'Download' }).click()
+  await expect(model.getByRole('alert')).toHaveText('inputs/gdeobdtpa_liver_bile.xml is missing')
+  await expect(about.getByRole('alert')).toHaveCount(1)
+  // the browser reports the 404 of the missing copy
+  errors = errors.filter((e) => !e.includes('404'))
+  await page.keyboard.press('Escape')
+  await expect(about).toBeHidden()
+})
+
+test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
+  await open(page, '&vars=mri,ged&time=0', 'imaging:mri@0 field:ged@0', 'recorded.zarr')
+  // the legend's units are the description's (the arrays have none): ged's mM, none for the MRI
+  // signal
+  await expect(page.locator('.legend .heading')).toHaveText(['mri', 'ged (mM)'])
+  await page.getByRole('button', { name: 'about mri' }).click()
+  const info = page.getByRole('dialog', { name: 'about mri' })
+  await expect(info).toBeVisible()
+  await expect(info.locator('.long-name')).toHaveText(MRI_INFO.long_name)
+  await expect(info.locator('.description')).toHaveText(MRI_INFO.description)
+  await expect(info.locator('.level')).toHaveText('Made at level 1 of the pyramid.')
+  await expect(info.locator('[data-input]')).toHaveText([
+    'ged in blood: agent concentration',
+    'cells.ged in cells: agent concentration',
+    'ged_bile in bile: agent concentration',
+  ])
+  // every image's name alike, in the text's font: none in code font (`cells.ged` and `ged_bile`
+  // read as code beside a `ged` that did not)
+  await expect(info.locator('code')).toHaveCount(0)
+  const fonts = await info.evaluate((dialog) => {
+    const font = (e: Element): string => getComputedStyle(e).fontFamily
+    return {
+      text: font(dialog.querySelector('.description') ?? dialog),
+      names: [...dialog.querySelectorAll('.image-name, [data-input] .name')].map(font),
+    }
+  })
+  expect(fonts.names).toHaveLength(4)
+  expect(new Set(fonts.names)).toEqual(new Set([fonts.text]))
+  const r1 = info.locator('[data-parameter="r1 of ged in blood"]')
+  await expect(r1.locator('td')).toHaveText(['6.4', '1/(mM s)', '[4]'])
+  // the sources, each once: Ziemian 2021 the fourth, its DOI a link
+  const sources = info.locator('[data-source]')
+  await expect(sources).toHaveCount(5)
+  await expect(sources.nth(3)).toContainText('Ziemian S, Green C, Sourbron S')
+  await expect(sources.nth(3).getByRole('link')).toHaveAttribute(
+    'href',
+    'https://doi.org/10.1002/nbm.4401',
+  )
+  await expect(info.locator('[data-parameter="r2* of ged in blood"] td').last()).toHaveText('model')
+  await page.keyboard.press('Escape')
+  await expect(info).toBeHidden()
+})
+
+test('an_old_store_says_not_recorded', async ({ page }) => {
+  await open(page, '', 'field:ged@2', 'a.zarr')
+  await page.getByRole('button', { name: 'About this run' }).click()
+  const about = page.getByRole('dialog', { name: 'About this run' })
+  await expect(about).toContainText('Not recorded')
+  await expect(about.locator('section')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'about ged' }).click()
+  await expect(page.getByRole('dialog', { name: 'about ged' })).toContainText('Not recorded')
+  // the legend keeps the units of the store's arrays
+  await expect(page.locator('.legend .heading')).toHaveText('ged (mM)')
+})
+
+test('a_damaged_section_of_the_record_says_not_recorded_and_the_others_show', async ({ page }) => {
+  await open(page, '', 'field:ged@2', 'damaged.zarr')
+  await page.getByRole('button', { name: 'About this run' }).click()
+  const about = page.getByRole('dialog', { name: 'About this run' })
+  await expect(about.locator('[data-section="Composition"]')).toContainText('Not recorded.')
+  await expect(about.locator('[data-section="Engine"]')).toContainText('Not recorded.')
+  await expect(about.locator('[data-section="Voxels"] dd').first()).toHaveText(
+    '168\u202f000 (80 \u00d7 70 \u00d7 30)',
+  )
+  await expect(about.locator('[data-section="Run"] dt')).not.toHaveCount(0)
+  await expect(about.locator('.section-missing')).toHaveCount(2)
+})
+
+test('the_info_opens_and_closes_from_the_keyboard', async ({ page }) => {
+  await open(page, '', 'field:ged@2', 'recorded.zarr')
+  const button = page.getByRole('button', { name: 'about ged' })
+  const info = page.getByRole('dialog', { name: 'about ged' })
+  for (const key of ['Enter', ' ']) {
+    await button.focus()
+    await page.keyboard.press(key)
+    await expect(info).toBeVisible()
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    // the popover takes the focus, so that it scrolls by the keyboard
+    await expect(info).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(info).toBeHidden()
+    await expect(button).toBeFocused()
+    await expect(button).toHaveAttribute('aria-expanded', 'false')
+  }
 })

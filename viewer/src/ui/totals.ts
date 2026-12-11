@@ -6,7 +6,7 @@
 // keeps while it is shown, plotted in a lane per units. The amounts of substance (mM·µm³, which is
 // amol; mM·µm² in 2D, amol per µm of the lobule's thickness) show in mol with an SI prefix, one per
 // lane, as the live page's totals do (`formatAmount`); their rates per s.
-import type { Total } from '../source/types'
+import type { Total, Totals } from '../source/types'
 import type { PlotLane } from './course-plot'
 import { formatAmount, formatQuantity, molePrefix, readable } from './format'
 
@@ -39,10 +39,14 @@ export function amountSuffix(units: string): string | undefined {
   return per ? '/µm' : ''
 }
 
-/** A value of a total of `units` in words: an amount in mol with its own SI prefix. */
+/**
+ * A value of a total of `units` in words: an amount in mol with its own SI prefix, a ratio (`1`)
+ * without units.
+ */
 export function formatTotal(value: number, units: string): string {
   const suffix = amountSuffix(units)
-  return suffix === undefined ? formatQuantity(value, units) : formatAmount(value, suffix)
+  if (suffix !== undefined) return formatAmount(value, suffix)
+  return formatQuantity(value, units === '1' ? '' : units)
 }
 
 /** A total shown: its name and its number. */
@@ -52,26 +56,43 @@ export interface ShownTotal {
 }
 
 /** What a total is, by its name. */
-export type TotalGroup = 'amounts' | 'flows' | 'uptake' | 'balance'
+export type TotalGroup = 'amounts' | 'flows' | 'uptake' | 'balance' | 'regions'
 
 const GROUP_LABELS: Record<TotalGroup, string> = {
   amounts: 'Amounts',
   flows: 'Flows',
   uptake: 'Uptake',
   balance: 'Balance',
+  regions: 'Regions',
+}
+
+/** The prefix of the voxel engine's totals of a region (`region.<region>.<total>`). */
+const REGION = 'region.'
+
+/** A total of a region: its region and the total there; undefined for another. */
+function regionOf(name: string): { region: string; total: string } | undefined {
+  if (!name.startsWith(REGION)) return undefined
+  const [region = '', ...rest] = name.slice(REGION.length).split('.')
+  return rest.length > 0 ? { region, total: rest.join('.') } : undefined
 }
 
 /**
- * The group of the total `name`: `<f>.amount` and `cells.<s>.amount` amounts, `<f>.inflow.<tag>`
- * a flow, `<f>.exchange` (the rate, negative into the cells) and `<f>.from_cells` (the amount
- * since the start) uptake, the other terms of the balance (`storage_rate`, `source`,
- * `positivity`, `advection_defect`, `residual`) balance.
+ * The group of the total `name`: `<f>.amount` and `cells.<s>.amount` amounts (the voxel engine's
+ * `<f>.amount.<phase>` too, of a phase, the lumen or the cells), `<f>.inflow.<tag>` a flow (the
+ * voxel engine's `<f>.outflow.<tag>` too), `<f>.exchange` (the rate, negative into the cells),
+ * `<f>.from_cells` (the amount since the start) and the voxel engine's `<f>.exchanged.cells`
+ * uptake, the other terms of the balance (`storage_rate`, `source`, `positivity`,
+ * `advection_defect`, `residual`, the voxel engine's `continuity`) balance; the voxel engine's
+ * totals of a region (`region.<region>.<total>`: amounts, means, the imaging's signal) regions.
  */
 export function groupOf(name: string): TotalGroup {
+  if (regionOf(name)) return 'regions'
   const parts = name.split('.')
-  if (parts.at(-1) === 'amount') return 'amounts'
-  if (parts[1] === 'inflow') return 'flows'
-  if (parts[1] === 'exchange' || parts[1] === 'from_cells') return 'uptake'
+  if (parts.at(-1) === 'amount' || parts[1] === 'amount') return 'amounts'
+  if (parts[1] === 'inflow' || parts[1] === 'outflow') return 'flows'
+  if (parts[1] === 'exchange' || parts[1] === 'from_cells' || parts[1] === 'exchanged') {
+    return 'uptake'
+  }
   return 'balance'
 }
 
@@ -97,19 +118,31 @@ const TERMS: Record<string, string> = {
   positivity: 'positivity correction',
   advection_defect: 'advection defect',
   residual: 'balance residual',
+  continuity: 'continuity compensation',
 }
 
 /**
  * The total `name` in words: `S`, `T in the cells`, `S in through portal wall`, `S in through
- * the untagged boundary`, `S exchange with the cells`, `S balance residual`.
+ * the untagged boundary`, `S exchange with the cells`, `S balance residual`; of the voxel engine
+ * `ged in the blood`, `ged held by the cells` (the field's amount the cells hold, apart from the
+ * cell model's species `cells.ged.amount`), `ged out through B root`, `ged from the cells since
+ * the start`, `ged mean in the blood`, and of a region the total there and the region in
+ * brackets, `ged in the blood (periportal)`.
  */
 export function totalLabel(name: string): string {
+  const region = regionOf(name)
+  if (region) return `${totalLabel(region.total)} (${readable(region.region)})`
   const [first = '', second = '', ...rest] = name.split('.')
-  if (first === 'cells' && rest.join('.') === 'amount') return `${second} in the cells`
+  const after = rest.join('.')
+  if (first === 'cells' && after === 'amount') return `${second} in the cells`
   if (second === 'amount' && rest.length === 0) return first
-  if (second === 'inflow' && rest.length > 0) {
-    const tag = rest.join('.')
-    return `${first} in through ${tag === 'untagged' ? 'the untagged boundary' : readable(tag)}`
+  if (second === 'amount' && after === 'cells') return `${first} held by the cells`
+  if (second === 'amount') return `${first} in the ${readable(after)}`
+  if (second === 'mean' && rest.length > 0) return `${first} mean in the ${readable(after)}`
+  if (second === 'exchanged' && after === 'cells') return `${first} ${TERMS.from_cells ?? ''}`
+  if ((second === 'inflow' || second === 'outflow') && rest.length > 0) {
+    const way = second === 'inflow' ? 'in' : 'out'
+    return `${first} ${way} through ${after === 'untagged' ? 'the untagged boundary' : readable(after)}`
   }
   const term = rest.length === 0 ? TERMS[second] : undefined
   if (term) return `${first} ${term}`
@@ -148,18 +181,58 @@ export function toggleTotal(shown: readonly ShownTotal[], name: string): ShownTo
 }
 
 /**
- * The lanes of the totals `shown` among `totals` at the `written` of the output `times`: a lane
- * per units (amounts and rates), in the order of the run, a line per total. An amount's lane is
- * in mol with the SI prefix of its largest value written (`fmol/µm`, `pmol/s`).
+ * What the totals of `units` are, a lane's name: amounts of substance and their rates, the voxel
+ * engine's mean concentrations (`mM`) and its ratios (`1`: a relative residual, the imaging's
+ * signal); others by their units alone.
  */
-export function totalLanes(
-  totals: readonly Total[],
-  shown: readonly ShownTotal[],
-  times: ArrayLike<number>,
-  written: number,
-): PlotLane[] {
+function laneLabel(units: string): string {
+  if (units.endsWith('/s')) return 'Rates'
+  if (amountSuffix(units) !== undefined) return 'Amounts'
+  if (units === 'mM') return 'Concentrations'
+  if (units === '1' || units === '') return 'Dimensionless'
+  return 'Values'
+}
+
+/**
+ * The number of the leading times of `totals` the run has reached: up to the last time at which
+ * any total has a value (a rate has none at the first time; every total none at the times not
+ * reached yet).
+ */
+export function totalsReached(totals: Totals): number {
+  for (let k = totals.time.length; k > 0; k--) {
+    if (totals.series.some((s) => Number.isFinite(s.values[k - 1]))) return k
+  }
+  return 0
+}
+
+/**
+ * The index of the time of `totals` shown at `seconds`: the last time reached at or before it
+ * (the voxel engine's totals have times of their own, between the output times); undefined before
+ * the first and after the last reached.
+ */
+export function totalAt(totals: Totals, seconds: number): number | undefined {
+  const reached = totalsReached(totals)
+  const tolerance = (time: number) => 1e-9 * Math.max(1, Math.abs(time))
+  const last = totals.time[reached - 1]
+  if (last === undefined || seconds > last + tolerance(last)) return undefined
+  for (let k = reached - 1; k >= 0; k--) {
+    const time = totals.time[k] ?? Infinity
+    if (seconds >= time - tolerance(time)) return k
+  }
+  return undefined
+}
+
+/**
+ * The lanes of the totals `shown` among `totals`, over their own times as far as reached
+ * (`totalsReached`): a lane per units (amounts, rates, concentrations, ratios), in the order of
+ * the run, a line per total. An amount's lane is in mol with the SI prefix of its largest value reached (`fmol/µm`,
+ * `pmol/s`).
+ */
+export function totalLanes(totals: Totals, shown: readonly ShownTotal[]): PlotLane[] {
+  const reached = totalsReached(totals)
+  const times = totals.time
   const lanes = new Map<string, { units: string; totals: [Total, ShownTotal][] }>()
-  for (const total of totals) {
+  for (const total of totals.series) {
     const s = shown.find((x) => x.name === total.name)
     if (!s) continue
     let lane = lanes.get(total.units)
@@ -167,7 +240,7 @@ export function totalLanes(
     lane.totals.push([total, s])
   }
   return [...lanes.values()].map(({ units, totals: members }) => {
-    const n = (total: Total) => Math.min(written, total.values.length)
+    const n = (total: Total) => Math.min(reached, total.values.length)
     const suffix = amountSuffix(units)
     let scale = 1
     let shownUnits = units
@@ -184,8 +257,8 @@ export function totalLanes(
     }
     return {
       key: units,
-      label: units.endsWith('/s') ? 'Rates' : 'Amounts',
-      units: shownUnits,
+      label: laneLabel(units),
+      units: units === '1' ? '' : shownUnits,
       lines: members.map(([total, s]) => ({
         n: s.n,
         mark: totalLetter(s.n),

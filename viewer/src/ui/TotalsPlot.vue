@@ -1,7 +1,9 @@
 <!--
   The totals of the run over time (`totals/`, totals.ts): the ones chosen (at first the amounts of
-  the fields), plotted as the time courses are, in a lane per units with the units by its name,
-  the time shown marked; a live run's grow as its times arrive. Choose opens the totals of the run
+  the fields), plotted as the time courses are, over the totals' own times as far as the run has
+  reached (a voxel store's are finer than its output times), in a lane per units with the units by
+  its name, the time shown marked (the totals' last time at or before it); a live run's grow as
+  its times arrive. The shell reads them (ResultViewer.vue). Choose opens the totals of the run
   in their groups (amounts, flows per boundary tag, uptake, balance), a box each, at most
   MAX_TOTALS at once. A total shown has a letter and a colour of its own (not the pinned points').
   Below the plot the legend of the totals shown: each with its letter, its name and its value at
@@ -13,68 +15,44 @@
   that it stays while the pointer crosses the gaps between the boxes), empty otherwise.
 -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, useId, watch } from 'vue'
-import type { MeshSource, Totals } from '../source/types'
+import { computed, ref, useId, watch } from 'vue'
+import type { Totals } from '../source/types'
 import CoursePlot from './CoursePlot.vue'
 import type { TimeUnit } from './format'
-import { isAbort } from './frames'
 import {
   defaultTotals,
   formatTotal,
   MAX_TOTALS,
   toggleTotal,
+  totalAt,
   totalGroups,
   totalHint,
   totalLabel,
   totalLanes,
   totalLetter,
+  totalsReached,
   totalStyle,
   type ShownTotal,
 } from './totals'
 
 const props = defineProps<{
-  source: MeshSource
-  /** The output times written: the totals are read again as they grow. */
-  written: number
-  /** The run ended (a live run's last totals arrive with its end). */
-  complete: boolean
+  /**
+   * The totals of the run as last read, over their own times (a voxel store's between the output
+   * times), NaN at those not reached; none until the first read.
+   */
+  totals: Totals | undefined
   unit: TimeUnit
-  /** The time index shown. */
-  t: number
+  /** The time shown, s. */
+  time: number
 }>()
 
-const emit = defineEmits<{
-  /** Reading the totals failed: what to tell; `''` once a read succeeds again. */
-  error: [message: string]
-}>()
-
-/** The totals of the run, as last read. */
-const read = shallowRef<Totals>()
-const totals = computed(() => read.value?.series ?? [])
-/** The totals shown, by number; undefined until the first read chooses the default. */
+const totals = computed(() => props.totals?.series ?? [])
+/** The totals shown, by number; undefined until the first totals choose the default. */
 const shown = ref<ShownTotal[]>()
-let controller: AbortController | undefined
 watch(
-  () => [props.written, props.complete] as const,
-  () => {
-    const source = props.source
-    if (!source.totals) return
-    controller?.abort()
-    const ours = new AbortController()
-    controller = ours
-    source
-      .totals(ours.signal)
-      .then((next) => {
-        if (ours.signal.aborted) return
-        read.value = next
-        emit('error', '')
-        shown.value ??= next.series.length > 0 ? defaultTotals(next.series) : undefined
-      })
-      .catch((error: unknown) => {
-        if (isAbort(error)) return
-        const why = error instanceof Error ? error.message : String(error)
-        emit('error', `the totals could not be read: ${why}`)
-      })
+  () => props.totals,
+  (next) => {
+    if (next && next.series.length > 0) shown.value ??= defaultTotals(next.series)
   },
   { immediate: true },
 )
@@ -82,20 +60,21 @@ watch(
 const chosen = computed(() => shown.value ?? [])
 const full = computed(() => chosen.value.length >= MAX_TOTALS)
 const groups = computed(() => totalGroups(totals.value))
-// over the totals' own times
-const lanes = computed(() =>
-  totalLanes(totals.value, chosen.value, read.value?.time ?? props.source.times, props.written),
-)
-const span = computed<[number, number]>(() => [
-  props.source.times[0] ?? 0,
-  props.source.times[Math.max(props.written - 1, 0)] ?? 0,
-])
+const lanes = computed(() => (props.totals ? totalLanes(props.totals, chosen.value) : []))
+/** The times of the totals reached: the time axis. */
+const span = computed<[number, number]>(() => {
+  const time = props.totals?.time
+  const reached = props.totals ? totalsReached(props.totals) : 0
+  return [time?.[0] ?? 0, time?.[Math.max(reached - 1, 0)] ?? 0]
+})
+/** The index of the totals' time shown: the last at or before the time shown; -1 for none. */
+const at = computed(() => (props.totals ? (totalAt(props.totals, props.time) ?? -1) : -1))
 /** The legend: the totals shown, in their numbers' order, each at the time shown. */
 const entries = computed(() =>
   chosen.value.flatMap((s) => {
     const total = totals.value.find((x) => x.name === s.name)
     if (!total) return []
-    const value = props.t < props.written ? total.values[props.t] : undefined
+    const value = at.value >= 0 ? total.values[at.value] : undefined
     return [
       {
         ...s,
@@ -213,8 +192,8 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
       :lanes="lanes"
       :unit="unit"
       :highlight="highlight"
-      :t="t"
-      :time="source.times[t] ?? 0"
+      :t="at"
+      :time="time"
       :span="span"
       :description="description"
       :note="note"

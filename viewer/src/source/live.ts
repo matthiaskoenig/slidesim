@@ -353,7 +353,10 @@ export function createLiveSource(
         ...(mesh.vessels ? { vessels: mesh.vessels } : {}),
         ...(mesh.properties ? { properties: mesh.properties } : {}),
         totals: () => Promise.resolve({ time: mesh.times, series: state.totals }),
-        record: () => Promise.resolve(state.run ? { kind: 'fem' as const, info: state.run } : null),
+        record: () =>
+          Promise.resolve(
+            state.run ? { kind: 'fem' as const, info: state.run, scene: state.meta.scene } : null,
+          ),
         written: () => frames.length,
         field: (id, t, signal) => read(`field ${id}`, (f) => f.fields[id], t, signal),
         cells: (name, t, signal) => read(`cell value ${name}`, (f) => f.cells[name], t, signal),

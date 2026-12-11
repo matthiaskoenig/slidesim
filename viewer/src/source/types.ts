@@ -221,7 +221,12 @@ export interface Totals {
 
 /** The record of a run: the run information of result/2, or the provenance of result/3. */
 export type RunRecord =
-  | { kind: 'fem'; info: RunInfo }
+  | {
+      kind: 'fem'
+      info: RunInfo
+      /** The scene's file: the root attribute `scene`. */
+      scene: string
+    }
   | {
       kind: 'voxel'
       provenance: Partial<Provenance>

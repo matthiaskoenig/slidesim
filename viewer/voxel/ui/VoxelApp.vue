@@ -45,7 +45,7 @@ import {
   type ViewState,
   type Zoom,
 } from './state'
-import AboutRun from './AboutRun.vue'
+import RunRecordDialog from '../../src/ui/RunRecordDialog.vue'
 import VoxelPanel from './VoxelPanel.vue'
 
 const props = defineProps<{
@@ -125,14 +125,24 @@ const timeLabelWidth = computed(
 )
 const storeNames = computed(() => state.stores.map((s) => s.split('/').filter(Boolean).at(-1) ?? s))
 /**
- * The open stores with their names, for the About panel: the engine's stores, `metas` and
- * `state.stores` grow together (openStores), one entry per store opened.
+ * The records of the open stores with their names, for the About panel: the engine's stores,
+ * `metas` and `state.stores` grow together (openStores), one entry per store opened.
  */
 const aboutStores = computed(() =>
   metas.value.flatMap((_, i) => {
     const store = engine.value?.stores[i]
     const name = storeNames.value[i]
-    return store && name !== undefined ? [{ store, name }] : []
+    if (!store || name === undefined) return []
+    const provenance = store.meta.provenance
+    const record = provenance
+      ? {
+          kind: 'voxel' as const,
+          provenance,
+          inputUrl: (path: string) => store.inputUrl(path),
+          input: (path: string) => store.input(path),
+        }
+      : null
+    return [{ record, name }]
   }),
 )
 
@@ -958,7 +968,7 @@ onBeforeUnmount(() => {
       <!-- over the panels, of no room of its own: the panels keep their size as it changes -->
       <p class="play-note" role="status">{{ playNote }}</p>
     </div>
-    <AboutRun :open="about" :stores="aboutStores" @close="about = false" />
+    <RunRecordDialog :open="about" :records="aboutStores" @close="about = false" />
     <section v-if="totals && totals.series.length > 0" class="totals">
       <select v-model="series" aria-label="time course">
         <option v-for="s in totals.series" :key="s.name" :value="s.name">{{ s.name }}</option>

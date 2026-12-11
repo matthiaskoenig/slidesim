@@ -1,7 +1,7 @@
 // The totals of a run over time as the viewer plots them: grouped by what they are, named in
 // words, the ones shown each with a number of its own (its colour), in lanes by their units.
 import { describe, expect, test } from 'vitest'
-import type { Total } from '../src/source/types'
+import type { Total, Totals } from '../src/source/types'
 import { MAX_PINS } from '../src/ui/pins'
 import {
   amountSuffix,
@@ -11,10 +11,12 @@ import {
   totalGroups,
   totalHint,
   totalLabel,
+  totalAt,
   totalLanes,
   totalLetter,
   totalStyle,
   toggleTotal,
+  totalsReached,
 } from '../src/ui/totals'
 import { contrast, deltaE, pairsOf, paletteTokens } from './palette'
 
@@ -23,6 +25,19 @@ const total = (name: string, units: string, values: number[]): Total => ({
   units,
   description: `the ${name}`,
   values: Float64Array.from(values),
+})
+
+/** The totals `series` over the times `time`, s. */
+/** `totals` as a run which has written `n` output times has them: NaN after those. */
+const cut = (totals: Total[], n: number): Total[] =>
+  totals.map((t) => ({
+    ...t,
+    values: Float64Array.from({ length: 4 }, (_, k) => (k < n ? (t.values[k] ?? NaN) : NaN)),
+  }))
+
+const over = (time: number[], series: Total[]): Totals => ({
+  time: Float64Array.from(time),
+  series,
 })
 
 const TOTALS: Total[] = [
@@ -112,7 +127,7 @@ describe('the totals of a run', () => {
       { name: 'S.amount', n: 1 },
       { name: 'S.inflow.portal_wall', n: 2 },
     ]
-    const lanes = totalLanes(TOTALS, shown, [0, 60, 120], 2)
+    const lanes = totalLanes(over([0, 60, 120, 180], cut(TOTALS, 2)), shown)
     expect(lanes.map((l) => [l.key, l.label, l.units, l.lines.map((x) => x.n)])).toEqual([
       // in the order of the store, in mol with the prefix of the lane's largest value (12 amol,
       // 4 amol/s)
@@ -129,7 +144,132 @@ describe('the totals of a run', () => {
       [1, 60, -2],
     ])
     // a total shown which the run does not have is left out
-    expect(totalLanes(TOTALS, [{ name: 'X.amount', n: 1 }], [0], 1)).toEqual([])
+    expect(totalLanes(over([0, 60, 120], TOTALS), [{ name: 'X.amount', n: 1 }])).toEqual([])
+  })
+
+  test('fem_totals_run_over_the_output_times', () => {
+    // a run of 4 output times which has written 2: its totals NaN after them
+    const totals = over([0, 60, 120, 180], cut(TOTALS, 2))
+    expect(totalsReached(totals)).toBe(2)
+    const [lane] = totalLanes(totals, [{ name: 'S.amount', n: 1 }])
+    expect(lane?.lines[0]?.points.map((p) => [p.t, p.time, p.value])).toEqual([
+      [0, 0, 10],
+      [1, 60, 11],
+    ])
+    // the value at a time shown: at the output time itself; none past the times reached
+    expect(totalAt(totals, 60)).toBe(1)
+    expect(totalAt(totals, 0)).toBe(0)
+    expect(totalAt(totals, 120)).toBeUndefined()
+    // a rate's first value is NaN (no step before it): the times reached are those of any total
+    expect(totalsReached(over([0, 60], [total('S.exchange', 'mM*um^3/s', [NaN, NaN])]))).toBe(0)
+    expect(totalsReached(over([], []))).toBe(0)
+  })
+
+  test('voxel_totals_run_over_their_own_times', () => {
+    // the voxel engine's curve times, finer than the output times 0, 60 and 120 s
+    const totals = over(
+      [0, 30, 60, 90, 120],
+      [total('ged_bile.outflow.B_root', 'mM um^3', [0, 5e12, 1e13, 1.5e13, 2.03e13])],
+    )
+    expect(totalsReached(totals)).toBe(5)
+    const [lane] = totalLanes(totals, [{ name: 'ged_bile.outflow.B_root', n: 1 }])
+    expect(lane?.units).toBe('µmol')
+    expect(lane?.lines[0]?.points.map((p) => [p.t, p.time])).toEqual([
+      [0, 0],
+      [1, 30],
+      [2, 60],
+      [3, 90],
+      [4, 120],
+    ])
+    // the output time 60 s is the curve's third time; a time between two takes the one before
+    expect(totalAt(totals, 60)).toBe(2)
+    expect(totalAt(totals, 60 * (1 + 1e-12))).toBe(2)
+    expect(totalAt(totals, 75)).toBe(2)
+    expect(totalAt(totals, 120)).toBe(4)
+    expect(totalAt(totals, 121)).toBeUndefined()
+    expect(totalAt(totals, -1)).toBeUndefined()
+  })
+
+  test('voxel_totals_are_grouped_and_named_in_words', () => {
+    const names = [
+      'ged.amount.blood',
+      'ged.amount.lumen',
+      'ged.amount.cells',
+      'ged.inflow.P_root',
+      'ged.outflow.V_root',
+      'ged_bile.outflow.B_root',
+      'ged.continuity',
+      'ged.residual',
+      'ged.exchanged.cells',
+      'cells.ged.amount',
+    ]
+    const voxel = names.map((name) => total(name, 'mM um^3', [0]))
+    expect(totalGroups(voxel).map((g) => [g.label, g.totals.map((t) => t.name)])).toEqual([
+      ['Amounts', ['ged.amount.blood', 'ged.amount.lumen', 'ged.amount.cells', 'cells.ged.amount']],
+      ['Flows', ['ged.inflow.P_root', 'ged.outflow.V_root', 'ged_bile.outflow.B_root']],
+      ['Uptake', ['ged.exchanged.cells']],
+      ['Balance', ['ged.continuity', 'ged.residual']],
+    ])
+    expect(names.map(totalLabel)).toEqual([
+      'ged in the blood',
+      'ged in the lumen',
+      // the field's amount the cells hold, apart from the cell model's species of the same name
+      'ged held by the cells',
+      'ged in through P root',
+      'ged out through V root',
+      'ged_bile out through B root',
+      'ged continuity compensation',
+      'ged balance residual',
+      'ged from the cells since the start',
+      'ged in the cells',
+    ])
+    // the amounts of the fields at first: of each phase and the lumen, not the cells' species
+    expect(defaultTotals(voxel).map((s) => s.name)).toEqual([
+      'ged.amount.blood',
+      'ged.amount.lumen',
+      'ged.amount.cells',
+    ])
+  })
+
+  test('the_totals_of_the_regions_are_a_group_of_their_own', () => {
+    const regions = [
+      total('region.periportal.ged.amount.blood', 'mM um^3', [0]),
+      total('region.all.ged.mean.blood', 'mM', [0]),
+      total('region.all.mri', '1', [0]),
+    ]
+    const voxel = [total('ged.amount.blood', 'mM um^3', [0]), ...regions]
+    expect(totalGroups(voxel).map((g) => [g.label, g.totals.length])).toEqual([
+      ['Amounts', 1],
+      ['Regions', 3],
+    ])
+    expect(regions.map((t) => totalLabel(t.name))).toEqual([
+      'ged in the blood (periportal)',
+      'ged mean in the blood (all)',
+      'mri (all)',
+    ])
+    // a region's amount is not among the totals shown at first
+    expect(defaultTotals(voxel).map((s) => s.name)).toEqual(['ged.amount.blood'])
+  })
+
+  test('totals_of_other_units_lie_in_lanes_named_by_what_they_are', () => {
+    const totals = over(
+      [0, 60],
+      [
+        total('region.all.ged.mean.blood', 'mM', [0, 0.1]),
+        total('ged.residual', '1', [0, 1e-9]),
+        total('S.residual', 'mM*um^3/s', [NaN, 1e-12]),
+      ],
+    )
+    const shown = totals.series.map((t, k) => ({ name: t.name, n: k + 1 }))
+    expect(totalLanes(totals, shown).map((l) => [l.label, l.units])).toEqual([
+      ['Concentrations', 'mM'],
+      // a ratio has no units to show
+      ['Dimensionless', ''],
+      ['Rates', 'amol/s'],
+    ])
+    // the legend's value of a ratio, without its unit 1
+    expect(formatTotal(0.25, '1')).toBe('0.250')
+    expect(formatTotal(0.1, 'mM')).toBe('0.100\u00a0mM')
   })
 
   test('amounts_are_in_mol_with_a_prefix_per_lane', () => {
@@ -150,7 +290,7 @@ describe('the totals of a run', () => {
       { name: 'S.amount', n: 1 },
       { name: 'P.amount', n: 2 },
     ]
-    const [lane] = totalLanes(big, shown, [0, 60], 2)
+    const [lane] = totalLanes(over([0, 60], big), shown)
     expect(lane?.units).toBe('pmol/µm')
     expect(lane?.lines.map((l) => l.points.map((p) => p.value))).toEqual([
       [2.5, 2.6],

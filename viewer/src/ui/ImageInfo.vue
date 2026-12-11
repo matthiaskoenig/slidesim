@@ -7,8 +7,8 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
-import { displayUnits } from '../../src/ui/format'
-import type { ImageInfo, Source } from '../store/meta'
+import { displayUnits } from './format'
+import type { ImageInfo, Source } from '../../voxel/store/meta'
 
 const props = defineProps<{
   /** The image's name in the store. */
@@ -167,9 +167,9 @@ onBeforeUnmount(() => {
     <template v-if="info">
       <header class="info-head">
         <h3 class="long-name">{{ info.long_name }}</h3>
-        <span v-if="info.units" class="chip units">{{ displayUnits(info.units) }}</span>
-        <span v-else class="chip units soft">no units</span>
-        <span class="chip kind">{{ KINDS[info.kind] ?? info.kind }}</span>
+        <span v-if="info.units" class="info-chip units">{{ displayUnits(info.units) }}</span>
+        <span v-else class="info-chip units soft">no units</span>
+        <span class="info-chip kind">{{ KINDS[info.kind] ?? info.kind }}</span>
         <span class="image-name">{{ name }}</span>
       </header>
       <p class="description">
@@ -252,16 +252,29 @@ onBeforeUnmount(() => {
 <style scoped>
 .info-button {
   flex: none;
+  box-sizing: border-box;
   width: 20px;
   height: 20px;
+  margin: 0;
   padding: 0;
+  border: 1px solid var(--_line);
   border-radius: 50%;
+  background: var(--_bg-card);
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 12px;
   font-style: italic;
   font-weight: 600;
   line-height: 1;
   color: var(--_fg-soft);
+  cursor: pointer;
+}
+.info-button:hover {
+  border-color: var(--_fg-soft);
+  color: var(--_fg);
+}
+.info-button:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 1px;
 }
 .info-button[aria-expanded='true'] {
   color: var(--_accent);
@@ -299,7 +312,7 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
 }
-.chip {
+.info-chip {
   padding: 0 7px;
   border: 1px solid var(--_line);
   border-radius: 999px;
@@ -308,7 +321,7 @@ onBeforeUnmount(() => {
   line-height: 18px;
   white-space: nowrap;
 }
-.chip.units:not(.soft) {
+.info-chip.units:not(.soft) {
   color: var(--_fg);
 }
 .image-name {

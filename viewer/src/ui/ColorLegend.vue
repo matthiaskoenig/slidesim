@@ -12,12 +12,15 @@
   three (iso.ts: by default at 25, 50 and 75 % of the colour range, following it, in the soft
   colour of the auto range; entered, a value which stays; emptied, off), in fixed point. For cell
   values drawn as iso-surfaces or as the volume (`averaged`), that they are of their average at
-  the vertices.
+  the vertices. A voxel store's image (`info` given) has an `i` beside its name, which opens its
+  description (ImageInfo.vue); another variable says what it is under its name (`hint`).
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatNumber, formatQuantity } from './format'
+import type { ImageInfo as ImageDescription } from '../../voxel/store/meta'
+import ImageInfo from './ImageInfo.vue'
 import { formatFixed, isoShown, levelText, spreadLabels, type IsoSlot } from './iso'
 import {
   logApplies,
@@ -53,6 +56,12 @@ const props = defineProps<{
   steady?: boolean | undefined
   /** What the variable is, in words (a property's description and id), under its name. */
   hint?: string | undefined
+  /**
+   * The description of a voxel store's image, which its `i` opens instead of the hint; `null`:
+   * an image of a store written before the engine described them (the `i` says so); none: not an
+   * image of a voxel store.
+   */
+  info?: ImageDescription | null | undefined
 }>()
 
 const modes = computed(() => (props.steady ? STEADY_RANGE_MODES : RANGE_MODES))
@@ -297,6 +306,7 @@ function commit(): void {
       <h2 class="heading">
         {{ label }}<span v-if="units" class="units"> ({{ displayUnits(units) }})</span>
       </h2>
+      <ImageInfo v-if="info !== undefined" :name="label" :info="info ?? undefined" />
       <label class="log" :title="`The colours of ${label} in the logarithm of its values`">
         <input v-model="log" type="checkbox" :aria-label="`Log scale of ${label}`" />log
       </label>
@@ -309,7 +319,7 @@ function commit(): void {
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
     </div>
-    <p v-if="hint" class="hint">{{ hint }}</p>
+    <p v-if="hint && info === undefined" class="hint">{{ hint }}</p>
     <div v-if="isoLabels.length" class="iso-labels">
       <svg class="iso-leaders" aria-hidden="true">
         <polyline

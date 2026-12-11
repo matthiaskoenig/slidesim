@@ -144,9 +144,17 @@ the 3D view of the volume or the iso-surfaces, the colour ranges the store recor
 playback below, on the voxel engine's atlas of `?budget=` MiB. A store a run still writes grows as
 it is refreshed, until the record of the run says it ended; an image the study writes at some
 output times only does not hold the others back. A panel the atlas holds only in part, drawn
-coarser, says so among the notes over the panels. The probe, the pins and their time courses, the
-cutaway, the Lines bar, edges and tags of a voxel store come to that shell in turn; until then
-the voxel page below has them.
+coarser, says so among the notes over the panels. The side panel is the one of a result on a
+mesh ([What it shows](#what-it-shows)): per variable its colour bar with the range modes (**Auto,
+this time**, **Auto, all times**, **Fixed**; a property, the same at every time: **Auto** and
+**Fixed**) and **log**, the `i` beside each name opening the image's description (below; the
+legend's units are the description's), the **Totals over time** of the store's `totals/` over
+their own times (the engine's are finer than the output times: the time shown marks the last of
+them at or before it; the engine's names in words, `ged in the blood`, `ged out through B root`,
+the totals of its regions in a group **Regions** of their own, `ged in the blood (periportal)`),
+and **About this run**, which opens the record of the run (below) in a dialog: too wide for the
+column. The probe, the pins and their time courses, the cutaway, the Lines bar, edges and tags of
+a voxel store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine

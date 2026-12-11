@@ -27,7 +27,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import type { ResultSource } from '../source/types'
+import type { ResultSource, RunRecord, Totals } from '../source/types'
 import { formatSlice, onPlane, sliceFromUrl, AXIS_NAMES, type SlicePlane } from '../slice/plane'
 import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
 import type { Mode3d } from '../gpu3d/renderer3d'
@@ -934,6 +934,16 @@ const labelOf = (key: string) => {
   return option?.label ?? option?.id ?? ''
 }
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
+/**
+ * The description of a voxel store's image of `key` (`null`: a store written before the engine
+ * described its images); none for a result on a mesh.
+ */
+const imageInfoOf = (key: string) => {
+  if (!voxelSource) return undefined
+  const meta = voxelSource.meta
+  const name = voxelSource.imageOf(key)
+  return [...meta.fields, ...meta.properties].find((i) => i.name === name)?.info ?? null
+}
 /** The label over a panel of several: its variable and units (`S (mM)`). */
 const panelLabel = (key: string) => {
   const units = unitsOf(key)
@@ -1087,6 +1097,82 @@ watch(
 const totalsError = ref('')
 /** Reading the run information failed (RunAbout), until a read succeeds again. */
 const aboutError = ref('')
+
+/**
+ * Reads `read` now (or once `after` holds) and again whenever the times written grow or the run
+ * ends (a run going on rewrites its totals and its record): each read aborts the one before it;
+ * `set` takes what it read, `fail` what to tell of a failure (`''` once a read succeeds again).
+ */
+function follow<T>(
+  read: ((signal: AbortSignal) => Promise<T>) | undefined,
+  set: (value: T) => void,
+  fail: (message: string) => void,
+  what: string,
+  after: () => boolean = () => true,
+): void {
+  if (!read) return
+  let controller: AbortController | undefined
+  watch(
+    () => [written.value, complete.value, after()] as const,
+    () => {
+      if (!after()) return
+      controller?.abort()
+      const ours = new AbortController()
+      controller = ours
+      read(ours.signal).then(
+        (value) => {
+          if (ours.signal.aborted) return
+          fail('')
+          set(value)
+        },
+        (error: unknown) => {
+          if (isAbort(error)) return
+          const why = error instanceof Error ? error.message : String(error)
+          fail(errorSentence(`${what} could not be read: ${why}`))
+        },
+      )
+    },
+    { immediate: true },
+  )
+  onBeforeUnmount(() => controller?.abort())
+}
+
+/** The panels have shown a picture: the first is drawn. */
+const pictured = ref(false)
+watch(
+  () => status.value.drawn,
+  (drawn) => {
+    if (drawn) pictured.value = true
+  },
+  { immediate: true },
+)
+/**
+ * The totals of the run over their own times, as last read: of a store which has them. A voxel
+ * store's are read once the first picture is drawn: some fifty of them, a request or two each,
+ * which would hold up its bricks.
+ */
+const totals = shallowRef<Totals>()
+follow(
+  source.totals && (meshMeta.value?.totals ?? voxelSource !== undefined)
+    ? source.totals.bind(source)
+    : undefined,
+  (next) => (totals.value = next),
+  (text) => (totalsError.value = text),
+  'the totals',
+  () => !voxelSource || pictured.value,
+)
+/** The totals plot: of a result on a mesh whose store has them, of a voxel store with any. */
+const totalsShown = computed(() =>
+  meshSource ? meshMeta.value?.totals === true : (totals.value?.series.length ?? 0) > 0,
+)
+/** The record of the run, as last read: of a result on a mesh whose store has it, of a voxel store. */
+const record = shallowRef<RunRecord | null>(null)
+follow(
+  meshMeta.value?.run || voxelSource ? source.record.bind(source) : undefined,
+  (next) => (record.value = next),
+  (text) => (aboutError.value = text),
+  'the run information',
+)
 /**
  * What went wrong, over the canvases: loading values, looking for new times, the slide, the
  * voxel engine (its bricks, its GPU).
@@ -1594,6 +1680,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           :averaged="averagedOf(p)"
           :steady="isSteadyKey(p.key)"
           :hint="optionOf(p.key)?.hint"
+          :info="imageInfoOf(p.key)"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <FlowLegend
@@ -1636,23 +1723,13 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
         @highlight="(n) => (highlight = n)"
       />
       <!-- the totals and the run information, where the result has them -->
-      <TotalsPlot
-        v-if="meshSource && meshMeta?.totals && meshSource.totals"
-        :source="meshSource"
-        :written="written"
-        :complete="complete"
-        :unit="unit"
-        :t="t"
-        @error="(text) => (totalsError = text && errorSentence(text))"
-      />
+      <TotalsPlot v-if="totalsShown" :totals="totals" :unit="unit" :time="source.times[t] ?? 0" />
       <RunAbout
-        v-if="meshSource && meshMeta?.run"
-        :source="meshSource"
-        :scene="meshMeta.scene"
-        :written="written"
-        :complete="complete"
+        v-if="meshMeta?.run || voxelSource"
+        :record="record"
+        :kind="voxelSource ? 'voxel' : 'fem'"
+        :title="title"
         :slide="meshShell?.aboutSlide.value"
-        @error="(text) => (aboutError = text && errorSentence(text))"
       />
     </aside>
   </div>

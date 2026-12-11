@@ -169,7 +169,8 @@ export async function openZarrResult(
     ...(vessels ? { vessels } : {}),
     ...(properties ? { properties } : {}),
     ...(meta.totals ? { totals: totalsReader(access, () => meta, times) } : {}),
-    record: async (signal) => (runInfo ? { kind: 'fem', info: await runInfo(signal) } : null),
+    record: async (signal) =>
+      runInfo ? { kind: 'fem', info: await runInfo(signal), scene: meta.scene } : null,
     written: () => meta.written,
     field: (id, t, signal) => read(fields, `fields/${id}`, `field ${id}`, t, signal),
     cells: (name, t, signal) => read(cells, `cells/${name}`, `cell value ${name}`, t, signal),

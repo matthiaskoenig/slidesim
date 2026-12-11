@@ -1,60 +1,35 @@
 <!--
-  About this run: a disclosure with the information of the run (`run`, run-info.ts): the study and
-  the scene, the builds of slidesim and sbmlsim-core, the processes and threads, the solver's
-  settings, when it started and finished, the wall time of each phase (a bar each, by the longest)
-  and, in disclosures of their own, the study as run and its scene as JSON. Read again as the run
-  goes on (its phases and its end change); a live run's arrives with its end. Nothing without it.
+  About this run, the same entry in the side panel for both kinds of store. Of a result on a mesh
+  (its run information `run`, run-info.ts) a disclosure: the study and the scene, the builds of
+  slidesim and sbmlsim-core, the processes and threads, the solver's settings, when it started and
+  finished, the wall time of each phase (a bar each, by the longest) and, in disclosures of their
+  own, the study as run and its scene as JSON; nothing without it. Of a voxel store (the record of
+  its run, `slidesim.provenance`) a button which opens the record in a dialog
+  (RunRecordDialog.vue), too wide for the side panel; a store written before the engine recorded
+  its runs says so there. The shell reads the record again as the run goes on (its phases and its
+  end change); a live run's arrives with its end.
 -->
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
-import type { MeshSource, RunInfo } from '../source/types'
-import { isAbort } from './frames'
+import { computed, ref } from 'vue'
+import type { RunRecord } from '../source/types'
 import { formatDuration, phaseRows, runFacts } from './run-info'
+import RunRecordDialog from './RunRecordDialog.vue'
 
 const props = defineProps<{
-  source: MeshSource
-  /** The root attribute `scene`: the scene's file. */
-  scene: string
-  /** The output times written: a run going on is read again as they grow. */
-  written: number
-  /** The run ended. */
-  complete: boolean
+  /** The record of the run, as last read; `null` where the store has none (yet). */
+  record: RunRecord | null
+  /** The kind of the store: a mesh's shows nothing without a record, a voxel store's says so. */
+  kind: 'fem' | 'voxel'
+  /** The run's name in words (the study's), which the voxel record's dialog names. */
+  title: string
   /** The slide shown under the mesh, with what it is where it was registered onto the frame. */
   slide?: { name: string; note?: string | undefined } | undefined
 }>()
 
-const emit = defineEmits<{
-  /** Reading the run information failed: what to tell; `''` once a read succeeds again. */
-  error: [message: string]
-}>()
-
-const run = shallowRef<RunInfo | null>(null)
-let controller: AbortController | undefined
-watch(
-  () => [props.written, props.complete] as const,
-  () => {
-    controller?.abort()
-    const ours = new AbortController()
-    controller = ours
-    props.source
-      .record(ours.signal)
-      .then((next) => {
-        if (ours.signal.aborted) return
-        emit('error', '')
-        if (next?.kind === 'fem') run.value = next.info
-      })
-      .catch((error: unknown) => {
-        if (isAbort(error)) return
-        const why = error instanceof Error ? error.message : String(error)
-        emit('error', `the run information could not be read: ${why}`)
-      })
-  },
-  { immediate: true },
-)
-
+const run = computed(() => (props.record?.kind === 'fem' ? props.record : undefined))
 const facts = computed(() => {
   if (!run.value) return []
-  const rows = runFacts(run.value, props.scene)
+  const rows = runFacts(run.value.info, run.value.scene)
   const slide = props.slide
   // the slide is the viewer's, not the run's, so it goes after the run's own facts
   if (slide) {
@@ -62,12 +37,18 @@ const facts = computed(() => {
   }
   return rows
 })
-const phases = computed(() => (run.value ? phaseRows(run.value.phases) : []))
+const phases = computed(() => (run.value ? phaseRows(run.value.info.phases) : []))
 const json = (value: unknown) => JSON.stringify(value, null, 2)
+
+/** The voxel record's dialog is open. */
+const open = ref(false)
+const records = computed(() => [
+  { record: props.record?.kind === 'voxel' ? props.record : null, name: props.title },
+])
 </script>
 
 <template>
-  <details v-if="run" class="about">
+  <details v-if="kind === 'fem' && run" class="about">
     <summary class="about-summary heading">About this run</summary>
     <dl class="facts">
       <template v-for="fact in facts" :key="fact.label">
@@ -93,14 +74,26 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
     <details class="json" data-json="study">
       <summary class="label">The study as run (JSON)</summary>
       <pre tabindex="0" role="region" aria-label="The study as run, JSON">{{
-        json(run.study)
+        json(run.info.study)
       }}</pre>
     </details>
     <details class="json" data-json="scene">
       <summary class="label">The scene (JSON)</summary>
-      <pre tabindex="0" role="region" aria-label="The scene, JSON">{{ json(run.scene) }}</pre>
+      <pre tabindex="0" role="region" aria-label="The scene, JSON">{{ json(run.info.scene) }}</pre>
     </details>
   </details>
+  <div v-else-if="kind === 'voxel'" class="about-record">
+    <button
+      type="button"
+      class="about-summary about-open heading"
+      aria-haspopup="dialog"
+      :aria-expanded="open"
+      @click="open = true"
+    >
+      About this run
+    </button>
+    <RunRecordDialog :open="open" :records="records" @close="open = false" />
+  </div>
 </template>
 
 <style scoped>
@@ -115,6 +108,18 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
   min-height: 22px;
   cursor: pointer;
   list-style: none;
+}
+
+.about-open {
+  /* the summary's look: no box of a button */
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--_fg);
+  font-family: inherit;
+  line-height: inherit;
+  text-align: left;
 }
 
 .about-summary::-webkit-details-marker {
@@ -135,6 +140,10 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
 
 .about[open] > .about-summary::before {
   transform: rotate(90deg);
+}
+
+.about-record {
+  min-width: 0;
 }
 
 .about-summary:focus-visible,
