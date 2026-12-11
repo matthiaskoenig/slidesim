@@ -301,8 +301,11 @@ jobs:
         # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
         # viewer reads them over the network
         run: |
-          for example in example3d vessels voxel voxel-runs/*; do
-            bytes="$(du -sb "$RUNNER_TEMP/$example/result.zarr" | cut -f1)"
+          for store in "$RUNNER_TEMP"/{example3d,vessels,voxel}/result.zarr \
+            "$RUNNER_TEMP"/voxel-runs/*/result.zarr; do
+            example="${store#"$RUNNER_TEMP"/}"
+            example="${example%/result.zarr}"
+            bytes="$(du -sb "$store" | cut -f1)"
             size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
             echo "the store of $example: $size (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$bytes" -le 200000000 ] ||
