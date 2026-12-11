@@ -7,8 +7,11 @@
 use serde::Serialize;
 
 use crate::study::{CellSolverKind, Coefficient, Condition, Perfusion, Study};
-use crate::voxel::check_isotropic;
-use crate::{ContractError, LobuleSpec, MeshSource, Scene, VoxelOptions, check_voxels};
+use crate::voxel::{check_isotropic, check_voxel_um};
+use crate::{
+    ContractError, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, LobuleSpec, MeshSource,
+    PERFUSION_RTOL, Precision, SINGLE_CELLS_RTOL_MIN, Scene, VoxelOptions, check_voxels,
+};
 
 fn invalid(message: String) -> ContractError {
     ContractError::Invalid(message)
@@ -158,7 +161,8 @@ pub struct LobuleMapping {
     /// isotropic and without the options only the finite elements read.
     pub study: Study,
     /// Every difference in setup between the two runs, in the order: `perfusion`, `mesh`,
-    /// `cells.solver`, `solver`, `result.raster`; each where it applies.
+    /// `cells.solver`, `cells.outputs`, `solver` (with the GPU's precision), `result.raster`;
+    /// each where it applies.
     pub differences: Vec<SetupDifference>,
 }
 
@@ -184,10 +188,12 @@ pub fn isotropic_study(study: &Study) -> Study {
 /// flux boundary, a `decay` or a `source`, a coefficient table on a field, a concentration on
 /// the central walls, a study with a `voxel` section already, and whatever else [`check_voxels`]
 /// refuses of the mapped study. It drops what only the finite elements read (`mesh`, `solver`,
-/// `result`), makes the tissue isotropic ([`isotropic_study`]) and sets `voxel.voxel_um`. Every
-/// difference in setup it makes or leaves is listed in [`LobuleMapping::differences`]: the
-/// anisotropy of the perfusion and its size, the mesh against the voxel edge, the cell solvers,
-/// the solvers' tolerances and the raster where the study writes one.
+/// `result`, `cells.outputs`), makes the tissue isotropic ([`isotropic_study`]), sets
+/// `voxel.voxel_um` and `voxel.precision` (double where the cells' `rtol` is below
+/// [`SINGLE_CELLS_RTOL_MIN`], else single). Every difference in setup it makes or leaves is
+/// listed in [`LobuleMapping::differences`]: the anisotropy of the perfusion and its size, the
+/// mesh against the voxel edge, the cell solvers, the model's outputs, the solvers' tolerances and
+/// precision, and the raster where the study writes one.
 pub fn lobule_voxel_study(
     study: &Study,
     scene: &Scene,
@@ -200,11 +206,7 @@ pub fn lobule_voxel_study(
             crate::voxel::format_name(&scene.mesh)
         )));
     };
-    if !(voxel_um.is_finite() && voxel_um > 0.0) {
-        return Err(invalid(format!(
-            "voxel.voxel_um: the voxel edge must be finite and > 0, got {voxel_um}"
-        )));
-    }
+    check_voxel_um(voxel_um)?;
     if study.voxel.is_some() {
         return Err(invalid(
             "voxel: the study is one of the voxel engine already (it has a voxel section), and \
@@ -234,24 +236,32 @@ pub fn lobule_voxel_study(
     mapped.mesh = Default::default();
     mapped.solver = Default::default();
     mapped.result = None;
+    if let Some(cells) = &mut mapped.cells {
+        cells.outputs.clear();
+    }
+    let precision = precision_of(study);
     mapped.voxel = Some(VoxelOptions {
         voxel_um: Some(voxel_um),
+        precision,
         ..VoxelOptions::default()
     });
     check_voxels(&mapped, scene)?;
-    let differences = differences(study, scene, spec, voxel_um);
+    let differences = differences(study, scene, spec, voxel_um, precision);
     Ok(LobuleMapping {
         study: mapped,
         differences,
     })
 }
 
-/// The voxel engine's own tolerances of its linear solves: the perfusion's and the implicit
-/// diffusion's (`docs/methods/voxel`). The voxel crate, which `contracts` does not depend on,
-/// tests that they are its constants.
-const VOXEL_TOLERANCES: &str = "its own tolerances: the perfusion solved to a relative residual \
-                                of 1e-10, each step's diffusion to 1e-12 in double and 1e-6 in \
-                                single";
+/// The precision of the mapped study on a GPU: double where the cells' `rtol` is below
+/// [`SINGLE_CELLS_RTOL_MIN`], which the cells in single cannot hold (and a GPU in single would
+/// refuse), else single.
+fn precision_of(study: &Study) -> Precision {
+    match &study.cells {
+        Some(cells) if cells.rtol < SINGLE_CELLS_RTOL_MIN => Precision::Double,
+        _ => Precision::Single,
+    }
+}
 
 /// The differences in setup between the finite elements running `study` and the voxel engine
 /// running its mapping at `voxel_um`, in the order of [`LobuleMapping::differences`].
@@ -260,6 +270,7 @@ fn differences(
     scene: &Scene,
     spec: &LobuleSpec,
     voxel_um: f64,
+    precision: Precision,
 ) -> Vec<SetupDifference> {
     let difference = |key: &str, fem: String, voxel: String, why: &str| SetupDifference {
         key: key.into(),
@@ -339,17 +350,40 @@ fn differences(
              and on a GPU; both hold the cells to cells.rtol and cells.atol",
         ));
     }
+    if let Some(cells) = study.cells.as_ref().filter(|c| !c.outputs.is_empty()) {
+        differences.push(difference(
+            "cells.outputs",
+            format!("the model's outputs {:?} per cell", cells.outputs),
+            "none: the cells' species states and totals, not the model's other outputs".into(),
+            "the voxel engine writes the states of the cells' species per voxel and their totals; \
+             the mapped study leaves cells.outputs out",
+        ));
+    }
     let petsc = if study.solver.petsc_options.is_empty() {
         String::new()
     } else {
         format!(", PETSc options '{}'", study.solver.petsc_options)
     };
+    let (precision, why_precision) = match precision {
+        Precision::Double => ("double", "the cells' rtol is below what single holds"),
+        Precision::Single => ("single", "the cells' rtol allows it, and single is faster"),
+    };
     differences.push(difference(
         "solver",
-        format!("linear_rtol {:e}{petsc}", study.solver.linear_rtol),
-        VOXEL_TOLERANCES.into(),
-        "solver sets the tolerance of the finite elements' solves; the voxel engine solves to \
-         tolerances of its own",
+        format!(
+            "linear_rtol {:e}{petsc}, in double",
+            study.solver.linear_rtol
+        ),
+        format!(
+            "its own tolerances: the perfusion solved to a relative residual of \
+             {PERFUSION_RTOL:e}, each step's diffusion to {DIFFUSION_RTOL_DOUBLE:e} in double and \
+             {DIFFUSION_RTOL_SINGLE:e} in single; on a GPU in voxel.precision {precision} (the \
+             CPU computes in double)"
+        ),
+        &format!(
+            "solver sets the tolerance of the finite elements' solves; the voxel engine solves to \
+             tolerances of its own, on a GPU in {precision}: {why_precision}"
+        ),
     ));
     if let Some(raster) = study.result.as_ref().and_then(|r| r.raster.as_ref()) {
         differences.push(difference(

@@ -620,12 +620,8 @@ impl VoxelOptions {
         time: &TimeSpec,
         cells: Option<&CellsSpec>,
     ) -> Result<(), ContractError> {
-        if let Some(voxel_um) = self.voxel_um
-            && !(voxel_um.is_finite() && voxel_um > 0.0)
-        {
-            return Err(invalid(format!(
-                "voxel.voxel_um must be finite and > 0, got {voxel_um}"
-            )));
+        if let Some(voxel_um) = self.voxel_um {
+            check_voxel_um(voxel_um)?;
         }
         if let Some(curve_dt) = self.curve_dt {
             if !(curve_dt.is_finite() && curve_dt > 0.0) {
@@ -960,6 +956,17 @@ impl VoxelOptions {
     }
 }
 
+/// Checks a voxel edge `voxel_um` for `voxel.voxel_um`: finite and > 0.
+pub(crate) fn check_voxel_um(voxel_um: f64) -> Result<(), ContractError> {
+    if voxel_um.is_finite() && voxel_um > 0.0 {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "voxel.voxel_um must be finite and > 0, got {voxel_um}"
+        )))
+    }
+}
+
 /// The phase of the field `id` of `fields`; `None` where the study has no such field.
 fn phase_of(fields: &[FieldSpec], id: &str) -> Option<Phase> {
     fields.iter().find(|f| f.id == id).map(|f| f.phase)
@@ -1011,39 +1018,22 @@ pub(crate) fn format_name(mesh: &MeshSource) -> &'static str {
 pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     match &scene.mesh {
         MeshSource::Voxels(spec) => check_voxel_grid(study, spec)?,
-        MeshSource::Lobules(spec) => crate::check_voxel_lobules(study, spec)?,
+        MeshSource::Lobules(spec) => {
+            crate::check_voxel_lobules(study, spec)?;
+            // Their tags are the lobules' rule's.
+            check_voxel_fields(study, |_, _| Ok(()))?;
+        }
         mesh => {
             return Err(invalid(format!(
                 "the voxel engine runs a scene of mesh.format voxels or lobules, and this scene \
                  is {}{}",
                 format_name(mesh),
                 if study.voxel.is_some() {
-                    ": the study's voxel options name no voxel grid"
+                    ": the study's voxel options name no voxel grid; leave voxel out to run it on \
+                     the finite elements"
                 } else {
                     ""
                 }
-            )));
-        }
-    }
-    for f in &study.fields {
-        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
-        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
-        // outputs, as the store's attributes would refuse it after the perfusion.
-        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
-            return Err(invalid(format!(
-                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
-                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
-                 concentrations: name the field otherwise",
-                f.id
-            )));
-        }
-        voxel_field(f, study.bile.as_ref())?;
-        if f.id == "mri" || f.id == "ct" {
-            return Err(invalid(format!(
-                "field '{}': the id is the name of an array of the result's signals (mri, ct): \
-                 name the field otherwise (the cells.* arrays clash with none, a field id holds \
-                 no '.')",
-                f.id
             )));
         }
     }
@@ -1058,8 +1048,45 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     Ok(())
 }
 
+/// The checks of each field of a voxel study, in the order of the study: its name is none of the
+/// store's arrays of vessel pieces ([`VESSEL_ARRAYS`]) or signals (`mri`, `ct`), the transport
+/// takes it ([`voxel_field`]), and `tag` takes each of its boundaries' tags (`what`, `tag`), the
+/// scene's rule. [`voxel_field`] comes before the tags: a field of the bile phase is refused any
+/// boundary for its phase.
+fn check_voxel_fields(
+    study: &Study,
+    tag: impl Fn(&str, &str) -> Result<(), ContractError>,
+) -> Result<(), ContractError> {
+    for f in &study.fields {
+        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
+        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
+        // outputs, as the store's attributes would refuse it after the perfusion.
+        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
+            return Err(invalid(format!(
+                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
+                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
+                 concentrations: name the field otherwise",
+                f.id
+            )));
+        }
+        voxel_field(f, study.bile.as_ref())?;
+        for b in &f.boundaries {
+            tag(&format!("field '{}': boundary", f.id), &b.tag)?;
+        }
+        if f.id == "mri" || f.id == "ct" {
+            return Err(invalid(format!(
+                "field '{}': the id is the name of an array of the result's signals (mri, ct): \
+                 name the field otherwise (the cells.* arrays clash with none, a field id holds \
+                 no '.')",
+                f.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The checks of [`check_voxels`] that a scene of `mesh.format` `voxels`, the grid `spec`, makes
-/// of a study, as [`check_voxels`] lists them.
+/// of a study, as [`check_voxels`] lists them, its fields' among them ([`check_voxel_fields`]).
 fn check_voxel_grid(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError> {
     if study.voxel.as_ref().is_some_and(|v| v.voxel_um.is_some()) {
         return Err(invalid(
@@ -1089,13 +1116,7 @@ fn check_voxel_grid(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError
             )))
         }
     };
-    for f in &study.fields {
-        // Before the tags: a field of the bile phase is refused any boundary for its phase.
-        voxel_field(f, study.bile.as_ref())?;
-        for b in &f.boundaries {
-            inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
-        }
-    }
+    check_voxel_fields(study, inflow_only)?;
     if let Some(options) = &study.voxel {
         check_observation_grid(options, spec.bounds_um[0], spec.voxel_um, spec.dims()?)?;
     }
@@ -1238,6 +1259,17 @@ pub fn check_bile(bile: &Bile, spec: &VoxelSpec) -> Result<(), ContractError> {
 /// The smallest `cells.rtol` of cells which run in single precision: their states are single
 /// precision floats, which hold no tolerance below it.
 pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
+
+/// The voxel engine's relative tolerance of the perfusion: of the pressure system's residual and
+/// of the flows' imbalance.
+pub const PERFUSION_RTOL: f64 = 1e-10;
+
+/// The voxel engine's tolerance of the diffusion's solve in double precision: `||r|| <= rtol
+/// ||b||` (raised where rounding bounds the residual, the engine's `DIFFUSION_RESIDUAL_FLOOR`).
+pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
+
+/// The voxel engine's tolerance of the diffusion's solve in single precision.
+pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
 
 /// Checks the `cells.rtol` of a voxel study (no cells: nothing to check) against the precision
 /// the cells run in, `precision`: the one the run uses on its device, not the study's

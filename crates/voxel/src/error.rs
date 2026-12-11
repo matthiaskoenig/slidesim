@@ -88,7 +88,7 @@ pub enum VoxelError {
     /// gradient stopped after its most iterations
     /// ([`crate::transport::DIFFUSION_MAX_ITERATIONS`]) or broke down, its residual relative to
     /// its right-hand side still above the tolerance of the precision
-    /// ([`crate::transport::DIFFUSION_RTOL_DOUBLE`], [`crate::transport::DIFFUSION_RTOL_SINGLE`]).
+    /// ([`contracts::DIFFUSION_RTOL_DOUBLE`], [`contracts::DIFFUSION_RTOL_SINGLE`]).
     /// The message names the step's diffusion number and a shorter `time.dt` as the remedy (the
     /// number scales with the step).
     #[error(

@@ -2,10 +2,12 @@
 //! after each sweep, solved by the conjugate gradient, preconditioned by the tissue multigrid
 //! where the step couples the cells and by Jacobi where it hardly does.
 
-use contracts::{Coefficient, Precision, VoxelOptions};
+use contracts::{
+    Coefficient, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, Precision, VoxelOptions,
+};
 use voxel::transport::{
-    BoundaryTotals, DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
-    Diffusion, KAPPA_VCYCLE, Preconditioner, Transport, TransportPlan,
+    BoundaryTotals, DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, Diffusion, KAPPA_VCYCLE,
+    Preconditioner, Transport, TransportPlan,
 };
 use voxel::{PerfusionProblem, VoxelError};
 
@@ -340,10 +342,7 @@ fn the_single_diffusion_runs_in_float_near_the_double() {
         let (double, _) = run(Precision::Double);
         let (single, stats) = run(Precision::Single);
         eprintln!("the pulse at {dt} s in single: {stats:?}");
-        assert!(
-            stats.residual <= voxel::transport::DIFFUSION_RTOL_SINGLE,
-            "{stats:?}"
-        );
+        assert!(stats.residual <= DIFFUSION_RTOL_SINGLE, "{stats:?}");
         assert!(single.iter().all(|&x| x >= 0.0 && x == x as f32 as f64));
         let worst = (single.iter().zip(&double))
             .map(|(a, b)| (a - b).abs())

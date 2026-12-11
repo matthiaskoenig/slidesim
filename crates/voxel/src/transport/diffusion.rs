@@ -62,7 +62,9 @@
 //! Every sum and every cell's operations run in a fixed order and every vector operation per
 //! voxel, so the results are the same bit for bit on any number of threads.
 
-use contracts::{Coefficient, ContractError, FieldSpec, Precision};
+use contracts::{
+    Coefficient, ContractError, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, FieldSpec, Precision,
+};
 use rayon::prelude::*;
 
 use super::plan::{FaceKind, NONE, TransportPlan};
@@ -77,9 +79,6 @@ use crate::partition::emulate::units;
 use crate::perfusion::BLOCK;
 use crate::reduce::{Accumulator, Neumaier, grid_sums};
 
-/// The tolerance of the diffusion's solve in double precision: `||r|| <= rtol ||b||`.
-pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
-
 /// The factor `c` of the floor of the tolerance in double, `c eps (1 + 2 kappa)` relative to
 /// `||b||`: the true residual of the solution in double cannot fall far below `eps ||A|| ||x||`,
 /// which is about `eps (1 + 2 kappa) ||b||`, and the residual computed of a row of seven terms
@@ -88,9 +87,6 @@ pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
 /// at 6e-12, a kappa of 1e6 at 3.6e-9), where a floor at the bound itself left the solve within a
 /// rounding of never meeting it.
 pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 8.0;
-
-/// The tolerance of the diffusion's solve in single precision.
-pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
 
 /// The most iterations of the diffusion's conjugate gradient in a step.
 pub const DIFFUSION_MAX_ITERATIONS: u32 = 200;

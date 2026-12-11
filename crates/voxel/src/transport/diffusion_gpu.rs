@@ -30,8 +30,8 @@ use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg};
 
 use super::device_plan::{address, download};
 use super::diffusion::{
-    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
-    DIFFUSION_RTOL_SINGLE, DiffusionTally, KAPPA_VCYCLE, Preconditioner,
+    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DiffusionTally, KAPPA_VCYCLE,
+    Preconditioner,
 };
 use super::gpu::ArraysArg;
 use super::plan::TissueCoefficients;
@@ -44,6 +44,7 @@ use crate::cuda::{
 use crate::fractions::{SAMPLES, tissue_of};
 use crate::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use crate::reduce::{LANES, Neumaier, brick_count};
+use contracts::{DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE};
 
 /// The amounts the held links moved per boundary face since time 0: what entered, what left.
 type HeldTotals = (Vec<Neumaier>, Vec<Neumaier>);

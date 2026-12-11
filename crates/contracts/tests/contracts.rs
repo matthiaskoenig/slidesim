@@ -2840,9 +2840,19 @@ fn fem_run_refuses_a_voxel_scene_and_voxel_options() {
     study.voxel = Some(VoxelOptions::default());
     let error = check_fem(&study, &scene).unwrap_err().to_string();
     assert!(error.contains("voxel"), "{error}");
-    // The voxel engine refuses them as well: they name no voxel grid there either.
+    // The voxel engine runs a lobules scene only with its voxel edge.
     let error = check_voxels(&study, &scene).unwrap_err().to_string();
-    assert!(error.contains("voxel"), "{error}");
+    assert!(error.contains("voxel.voxel_um"), "{error}");
+    // On a scene of the finite elements it says how to run there: leave voxel out.
+    let scene = Scene::load(data("scene-minimal.json")).unwrap();
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(
+        error.ends_with(
+            "this scene is gmsh: the study's voxel options name no voxel grid; leave voxel out to \
+             run it on the finite elements"
+        ),
+        "{error}"
+    );
 
     // A voxel scene, with or without the options.
     let (mut study, scene) = voxel_study("vessels_10_ged_beads.study.json");
@@ -3188,7 +3198,16 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     let keys: Vec<&str> = (mapping.differences.iter())
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(keys, ["perfusion", "mesh", "cells.solver", "solver"]);
+    assert_eq!(
+        keys,
+        [
+            "perfusion",
+            "mesh",
+            "cells.solver",
+            "cells.outputs",
+            "solver"
+        ]
+    );
     let perfusion = &mapping.differences[0];
     assert!(
         perfusion.fem.contains("0.0156") && perfusion.fem.contains("0.0175"),
@@ -3198,7 +3217,9 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     assert!(perfusion.why.contains("11 %"), "{perfusion:?}");
     let mesh = &mapping.differences[1];
     assert!(
-        mesh.fem.contains("5 um") && mesh.fem.contains("20 um") && mesh.fem.contains("1 "),
+        mesh.fem.contains("5 um")
+            && mesh.fem.contains("20 um")
+            && mesh.fem.contains("1 uniform refinement"),
         "{mesh:?}"
     );
     assert!(mesh.voxel.contains("5 um"), "{mesh:?}");
@@ -3208,11 +3229,22 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
         "{:?}",
         mapping.differences[2]
     );
-    assert!(
-        mapping.differences[3].fem.contains("1e-6"),
-        "{:?}",
-        mapping.differences[3]
-    );
+    // The FEM computes the model's outputs, the voxel engine does not: listed, and cleared in
+    // the mapped study, so its run does not report them as not run.
+    let outputs = &mapping.differences[3];
+    assert!(outputs.fem.contains("protein"), "{outputs:?}");
+    // The cells' default rtol of 1e-6 is below what single holds: the mapping runs in double, and
+    // says so beside the tolerances, which are the engine's own constants.
+    let solver = &mapping.differences[4];
+    assert!(solver.fem.contains("1e-6"), "{solver:?}");
+    for part in [
+        format!("relative residual of {:e}", contracts::PERFUSION_RTOL),
+        format!("{:e} in double", contracts::DIFFUSION_RTOL_DOUBLE),
+        format!("{:e} in single", contracts::DIFFUSION_RTOL_SINGLE),
+        "voxel.precision double".to_string(),
+    ] {
+        assert!(solver.voxel.contains(&part), "{part}: {solver:?}");
+    }
     for d in &mapping.differences {
         assert!(!d.why.is_empty(), "{d:?}");
     }
@@ -3220,6 +3252,7 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     let mapped = &mapping.study;
     let voxel = mapped.voxel.as_ref().unwrap();
     assert_eq!(voxel.voxel_um, Some(5.0));
+    assert_eq!(voxel.precision, Precision::Double);
     let perfusion = mapped.perfusion.as_ref().unwrap();
     assert_eq!(perfusion.k_along, None);
     assert_eq!(perfusion.direction, None);
@@ -3228,7 +3261,9 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     assert_eq!(mapped.mesh, contracts::MeshOptions::default());
     assert_eq!(mapped.solver, contracts::SolverOptions::default());
     assert_eq!(mapped.fields, study.fields);
-    assert_eq!(mapped.cells, study.cells);
+    let mut cells = study.cells.clone().unwrap();
+    cells.outputs.clear();
+    assert_eq!(mapped.cells, Some(cells));
     assert_eq!(mapped.time, study.time);
     // The mapped study is one the voxel engine takes, its zonated parameters included.
     check_voxels(mapped, &scene).unwrap();
@@ -3238,6 +3273,37 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     assert_eq!(isotropic.mesh, study.mesh);
     assert_eq!(isotropic.voxel, None);
     check_fem(&isotropic, &scene).unwrap();
+
+    // Without the model's outputs, four differences.
+    let mut quiet = study.clone();
+    quiet.cells.as_mut().unwrap().outputs.clear();
+    let mapping = lobule_voxel_study(&quiet, &scene, 5.0).unwrap();
+    let keys: Vec<&str> = (mapping.differences.iter())
+        .map(|d| d.key.as_str())
+        .collect();
+    assert_eq!(keys, ["perfusion", "mesh", "cells.solver", "solver"]);
+}
+
+#[test]
+fn the_mapping_runs_in_single_where_the_cells_tolerance_allows_and_says_so() {
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    study.cells.as_mut().unwrap().rtol = contracts::SINGLE_CELLS_RTOL_MIN;
+    let mapping = lobule_voxel_study(&study, &scene, 5.0).unwrap();
+    let voxel = mapping.study.voxel.as_ref().unwrap();
+    assert_eq!(voxel.precision, Precision::Single);
+    let solver = (mapping.differences.iter())
+        .find(|d| d.key == "solver")
+        .unwrap();
+    assert!(
+        solver.voxel.contains("voxel.precision single"),
+        "{solver:?}"
+    );
+    assert!(solver.fem.contains("double"), "{solver:?}");
+    // Without cells, single too.
+    study.cells = None;
+    let mapping = lobule_voxel_study(&study, &scene, 5.0).unwrap();
+    let voxel = mapping.study.voxel.as_ref().unwrap();
+    assert_eq!(voxel.precision, Precision::Single);
 }
 
 #[test]
@@ -3256,11 +3322,20 @@ fn the_mapping_drops_and_lists_what_only_the_fem_reads() {
         .map(|d| d.key.as_str())
         .collect();
     // An isotropic study differs in no perfusion.
-    assert_eq!(keys, ["mesh", "cells.solver", "solver", "result.raster"]);
+    assert_eq!(
+        keys,
+        [
+            "mesh",
+            "cells.solver",
+            "cells.outputs",
+            "solver",
+            "result.raster"
+        ]
+    );
     assert!(
-        mapping.differences[3].fem.contains("2 um"),
+        mapping.differences[4].fem.contains("2 um"),
         "{:?}",
-        mapping.differences[3]
+        mapping.differences[4]
     );
     assert_eq!(mapping.study.result, None);
     assert_eq!(mapping.study.voxel.as_ref().unwrap().voxel_um, Some(10.0));

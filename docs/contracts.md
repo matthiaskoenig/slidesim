@@ -530,8 +530,9 @@ the voxel study of a lobule. It refuses, naming the key and the reason, what has
 counterpart: `time.adaptive` (the voxel engine steps with `time.dt`), `cells.areas`, a `flux`
 boundary, a `decay` or a `source`, a coefficient table on a field, a concentration on the central
 walls, a study with a `voxel` section already, and whatever else `check_voxels` refuses of the
-mapped study. It drops what only the finite elements read (`mesh`, `solver`, `result`), makes the
-tissue isotropic and sets `voxel.voxel_um`. `contracts::isotropic_study` makes the same tissue
+mapped study. It drops what only the finite elements read (`mesh`, `solver`, `result`,
+`cells.outputs`), makes the tissue isotropic and sets `voxel.voxel_um` and `voxel.precision`:
+`double` where `cells.rtol` is below 1e-4, which the cells in single cannot hold, else `single`. `contracts::isotropic_study` makes the same tissue
 isotropic for the finite elements (`k_along` and `direction` removed, `k_across` kept), so that the
 two engines run side by side on the same tissue; run alone, the finite elements keep the
 anisotropic study.
@@ -545,7 +546,8 @@ where it applies:
 | `perfusion` | anisotropic, `k_along` along the gradient of `direction.map`, `k_across` across it (the demo's 0.0156 and 0.0175 um^2, 11 % apart) | isotropic, `k_across` in every direction: a tensor on a voxel grid needs a wider stencil, whose face flows no longer follow one pressure order, which the upwind sweep relies on |
 | `mesh` | triangles (tetrahedra in 3D) of `size.wall_um` at the vein walls to `size.interior_um` inside, `mesh.refinements` uniform refinements | a uniform grid of `voxel_um`, one voxel thick in 2D, each voxel with its tissue fraction |
 | `cells.solver` | `batched` (RODAS4 per cell in one kernel) or `engine` (sbmlsim-core per cell) | Rodas3 per tissue voxel |
-| `solver` | `linear_rtol` (and the PETSc options) | its own: the perfusion to a relative residual of 1e-10, each step's diffusion to 1e-12 in double and 1e-6 in single |
+| `cells.outputs` | the model's outputs per cell | none: the cells' species states and totals |
+| `solver` | `linear_rtol` (and the PETSc options), in double | its own (`contracts::PERFUSION_RTOL`, `DIFFUSION_RTOL_DOUBLE`, `DIFFUSION_RTOL_SINGLE`): the perfusion to a relative residual of 1e-10, each step's diffusion to 1e-12 in double and 1e-6 in single; on a GPU in the mapped `voxel.precision` (the CPU computes in double) |
 | `result.raster` | a raster pyramid of the mesh's values | none: the voxel store holds the grid and its coarser levels |
 
 ### The bile phase

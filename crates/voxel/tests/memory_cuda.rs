@@ -25,9 +25,6 @@ use voxel::{CudaDevice, PerfusionProblem, VoxelError};
 /// The steps of the sweep's phase.
 const STEPS: u32 = 20;
 
-/// The perfusion's relative tolerance, the run's.
-const PERFUSION_RTOL: f64 = 1e-10;
-
 /// The most host threads of the assembly and the build.
 const THREADS: usize = 32;
 
@@ -158,7 +155,7 @@ impl Case {
                         problem,
                         device,
                         single,
-                        PERFUSION_RTOL,
+                        contracts::PERFUSION_RTOL,
                         solve_links,
                     )
                 })

@@ -2725,6 +2725,27 @@ fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
     assert!(flow(1) > 0.0 && flow(2) < 0.0, "{summary}");
 }
 
+/// A study of the finite elements' scene with a `voxel` section goes to the voxel engine, which
+/// refuses it and says how to run it on the finite elements: leave `voxel` out.
+#[test]
+fn a_mesh_study_with_voxel_options_is_told_to_leave_them_out() {
+    let dir = scratch("a_mesh_study_with_voxel_options_is_told_to_leave_them_out");
+    let study = coarse_study(&dir, 0);
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    value["voxel"] = serde_json::json!({"precision": "double"});
+    std::fs::write(&study, value.to_string()).unwrap();
+    let out = dir.join("out");
+    let run = slidesim(&args(&study, &out, &[]));
+    let stderr = &run.stderr;
+    assert_eq!(run.status.unwrap().code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("this scene is gmsh")
+            && stderr.contains("leave voxel out to run it on the finite elements"),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "{stderr}");
+}
+
 /// A voxel study with a mistake of its own reports it, as the voxel engine loads it, whatever
 /// `--device` asks for and before PETSc: not a refusal of `--device` that blames the finite
 /// elements, not CUDA's missing device, not PETSc's options. A study that does not load at all

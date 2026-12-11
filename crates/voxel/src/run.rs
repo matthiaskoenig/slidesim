@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use contracts::{
     BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
-    MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord,
-    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    MeshOptions, MeshSource, PERFUSION_RTOL, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
+    RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
     VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
@@ -42,10 +42,6 @@ pub const THREADS_ENV: &str = "SLIDESIM_THREADS";
 
 /// The name of the summary in the output directory.
 pub const SUMMARY_FILE: &str = "summary.json";
-
-/// The relative tolerance of the perfusion: of the pressure system's residual and of the flows'
-/// imbalance.
-const PERFUSION_RTOL: f64 = 1e-10;
 
 /// The properties of a run's store, in their order; `bead_tag` only with beads; then the
 /// tissue's Darcy velocities ([`VELOCITIES`]) and, with the bile phase, [`BILE_PROPERTIES`].
@@ -1382,34 +1378,5 @@ mod tests {
         cells.solver = contracts::CellSolverKind::Batched;
         cells.outputs.clear();
         assert!(parts_not_run(&study).is_empty());
-    }
-
-    /// The mapping of a lobule study states the voxel engine's tolerances in words: they are
-    /// those the engine solves to.
-    #[test]
-    fn the_lobule_mapping_states_the_engine_s_own_tolerances() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules");
-        let study = Study::load(dir.join("spt_batched.study.json")).unwrap();
-        let scene = contracts::Scene::load(&study.scene).unwrap();
-        let mapping = contracts::lobule_voxel_study(&study, &scene, 5.0).unwrap();
-        let solver = (mapping.differences.iter())
-            .find(|d| d.key == "solver")
-            .unwrap();
-        for (what, rtol) in [
-            ("perfusion", super::PERFUSION_RTOL),
-            (
-                "diffusion in double",
-                crate::transport::DIFFUSION_RTOL_DOUBLE,
-            ),
-            (
-                "diffusion in single",
-                crate::transport::DIFFUSION_RTOL_SINGLE,
-            ),
-        ] {
-            assert!(
-                solver.voxel.contains(&format!("{rtol:e}")),
-                "{what} {rtol:e}: {solver:?}"
-            );
-        }
     }
 }
