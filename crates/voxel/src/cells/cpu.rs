@@ -77,10 +77,9 @@ impl CpuCells {
     /// voxel of the grid; `None` for a model without mapped parameters) in its voxel.
     ///
     /// Errors: [`VoxelError::Contract`] for other than a plan per link, for plans whose tissue
-    /// cells are not the first's, and for a model with mapped parameters without a map or a map
-    /// of another number of values than the grid's voxels; [`VoxelError::Cells`] where the host
-    /// build of the model fails;
-    /// [`VoxelError::Solver`] where the pool cannot be built.
+    /// cells are not the first's, and for a model with mapped parameters without a map or a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cells`] where the host build
+    /// of the model fails; [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
         plans: Vec<Arc<TransportPlan>>,

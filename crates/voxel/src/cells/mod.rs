@@ -140,19 +140,17 @@ impl Cells {
     /// field which does not close its law first takes the scale of its fixed-point amounts for
     /// what the cells feed it (`scale_fed_fields`).
     ///
-    /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two
-    /// of one field, none of a linked field, fields of the blood phase of different porosities,
-    /// one of the bile phase of another porosity than `bile_share`, transports on more than one
-    /// device or precision or of other tissue cells, on a CUDA device the fields of a phase on
-    /// more than one flows (a run builds one per phase), a bile share which is not finite or not in
-    /// `[0, 1)`, a bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a
-    /// model with a bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on
-    /// the CPU, single precision on the CPU (which runs the transport and the cells in double)
-    /// and on a CUDA device another precision than the flows', a model with mapped parameters
-    /// and no map, and a map of another number of values than the grid's voxels;
-    /// [`VoxelError::Cells`] where the
-    /// host build of the model fails, and on a device for a constant of the model which is not
-    /// finite;
+    /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two of
+    /// one field, none of a linked field, fields of the blood phase of different porosities, one of
+    /// the bile phase of another porosity than `bile_share`, transports on more than one device or
+    /// precision or of other tissue cells, on a CUDA device the fields of a phase on more than one
+    /// flows (a run builds one per phase), a bile share which is not finite or not in `[0, 1)`, a
+    /// bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a model with a
+    /// bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on the CPU, single
+    /// precision on the CPU (which runs the transport and the cells in double) and on a CUDA device
+    /// another precision than the flows', a model with mapped parameters and no map, and a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cells`] where the host build
+    /// of the model fails, and on a device for a constant of the model which is not finite;
     /// [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`] where the
     /// cells do not fit the device's free memory ([`crate::cuda::memory::cells_bytes`]), checked
     /// before they allocate; [`VoxelError::Cuda`] where NVRTC or the driver fail.

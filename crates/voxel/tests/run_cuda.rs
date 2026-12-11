@@ -4,10 +4,10 @@
 //! CPU, and a run the device's free memory cannot hold refused before the perfusion; and the
 //! output's levels, made on the device and copied to the host while it steps on, the bits of the
 //! host's. With cells, a run in double gives the totals of the CPU's run to 1e-10, its balance
-//! closes in double and in single, and the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes
-//! of the device per voxel; so with the SPT model's two fields in one law and with a field linked
-//! in no law. With the bile phase, a run in double gives the totals of the CPU's run to 1e-10, and
-//! the device memory it adds is the buffers the engine counts.
+//! closes in double and in single, and the cells take at most their model's budget of bytes of the
+//! device per voxel ([`cells_bytes_per_voxel_max`]); so with the SPT model's two fields in one law
+//! and with a field linked in no law. With the bile phase, a run in double gives the totals of the
+//! CPU's run to 1e-10, and the device memory it adds is the buffers the engine counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -17,13 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLockWriteGuard};
 
-use contracts::{Precision, Study, VoxelPhases, VoxelSummary, VoxelWellLinks, voxel_field};
+use contracts::{
+    PERFUSION_RTOL, Precision, Study, VoxelPhases, VoxelSummary, VoxelWellLinks, voxel_field,
+};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE,
-    POOL_CHUNK, PhaseNeed, cells_bytes, early_need, ensure_run_fits, flows_buffers,
+    BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE, POOL_CHUNK, PhaseNeed,
+    cells_bytes, cells_bytes_per_voxel_max, early_need, ensure_run_fits, flows_buffers,
     observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
@@ -580,7 +582,8 @@ fn a_cuda_run_writes_what_its_fields_read() {
         let (problem, flows) = on_one_thread(|| {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let (_, on_device) =
-                perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, PERFUSION_RTOL)
+                    .unwrap();
             let flows =
                 DeviceFlows::build(&problem, on_device, &dev, VoxelWellLinks::Table).unwrap();
             (problem, flows)
@@ -1426,7 +1429,8 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
 fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
     // Per case, single precision: the device's peak from the transports' build to the end of
     // their steps of a run with the cells and the observation less that of the run without them,
-    // over the voxels, is at most CELLS_BYTES_PER_VOXEL_MAX. The engine's count of their buffers
+    // over the voxels, is at most the model's budget (`cells_bytes_per_voxel_max`,
+    // CELLS_BYTES_PER_VOXEL_MAX for the gadoxetate model's). The engine's count of their buffers
     // (`cells_bytes` and the observation's buffers, `observe_buffers`, from the sizes of the
     // problem) is at or above what they added and within 2 % of it; their estimate of the run's
     // check (`cells_bytes` and `observe_bytes`) at or above that count, with what the driver
@@ -1486,7 +1490,7 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
             observed as f64 / voxels as f64
         );
         assert!(
-            per_voxel <= CELLS_BYTES_PER_VOXEL_MAX as f64,
+            per_voxel <= cells_bytes_per_voxel_max(&model) as f64,
             "{}: {per_voxel} bytes per voxel",
             case.name
         );
@@ -1570,7 +1574,7 @@ fn the_bile_phase_counts_what_it_adds() {
         // compact table, as a run of this grid chooses on an idle card (`ensure_run_fits`).
         let counts = common::bile::on_threads(THREADS, || {
             let (_, on_device) =
-                perfusion::solve_on_device(&phases.bile, &dev, precision, 1e-10).unwrap();
+                perfusion::solve_on_device(&phases.bile, &dev, precision, PERFUSION_RTOL).unwrap();
             DeviceFlows::build(&phases.bile, on_device, &dev, VoxelWellLinks::Table)
                 .unwrap()
                 .counts()

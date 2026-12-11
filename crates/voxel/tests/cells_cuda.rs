@@ -30,7 +30,9 @@ use common::sweep::{fields_on_cuda, on_cuda};
 use common::transport::{plan_at, set_10};
 use contracts::{FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions};
 use voxel::cells::{CELL_MAX_STEPS, CellModel, Cells};
-use voxel::cuda::memory::{CELLS_BYTES_PER_VOXEL_MAX, cells_buffers, cells_bytes};
+use voxel::cuda::memory::{
+    CELLS_BYTES_PER_VOXEL_MAX, cells_buffers, cells_bytes, cells_bytes_per_voxel_max,
+};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{PlanSizes, Transport, TransportPlan};
@@ -83,7 +85,8 @@ impl Perfused {
             let (spec, perfusion_spec, field, raw) = set_10(case.mode, case.voxel_um);
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let device = Device::Cuda(dev.clone());
-            let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+            let flow =
+                perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
             Perfused {
                 problem,
                 flow,
@@ -1101,6 +1104,8 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     };
     let per_cell = cells_bytes(&sizes, &model, Precision::Single) as f64 / sizes.cells as f64;
     eprintln!("the cells of four stored states in single: {per_cell:.3} bytes per cell");
+    assert_eq!(model.mapped_count(), 0);
+    assert_eq!(cells_bytes_per_voxel_max(&model), CELLS_BYTES_PER_VOXEL_MAX);
     assert!(per_cell <= CELLS_BYTES_PER_VOXEL_MAX as f64, "{per_cell}");
     assert!((per_cell - 20.0).abs() < 0.1, "{per_cell}");
 }
@@ -2165,6 +2170,22 @@ fn the_zonated_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
         );
         assert!(buffers.contains(&mapped), "{buffers:?}");
         assert_eq!(dev.live_bytes() - before, counted, "{precision:?}");
+        if precision == Precision::Single {
+            // Per cell of a grid of 2e8 voxels, all cells: above the budget of a model without
+            // mapped parameters, within this model's, which adds the two values per cell.
+            let large = PlanSizes {
+                voxels: 200_000_000,
+                dims: [1000, 1000, 200],
+                cells: 200_000_000,
+                ..sizes
+            };
+            let per_cell = cells_bytes(&large, &model, precision) as f64 / large.cells as f64;
+            let budget = cells_bytes_per_voxel_max(&model);
+            eprintln!("the zonated SPT cells: {per_cell:.3} bytes per cell, budget {budget}");
+            assert_eq!(budget, CELLS_BYTES_PER_VOXEL_MAX + 2 * 4);
+            assert!(per_cell > CELLS_BYTES_PER_VOXEL_MAX as f64, "{per_cell}");
+            assert!(per_cell <= budget as f64, "{per_cell}");
+        }
         drop(cells);
         assert_eq!(
             dev.live_bytes(),

@@ -88,7 +88,8 @@
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
 //! their amounts ([`cells_buffers`]): 20 bytes per cell in single for four stored states, within
-//! [`CELLS_BYTES_PER_VOXEL_MAX`]. Measured on an RTX 4090 in single precision with the flows of
+//! [`CELLS_BYTES_PER_VOXEL_MAX`], and with mapped parameters within the model's own budget
+//! ([`cells_bytes_per_voxel_max`]). Measured on an RTX 4090 in single precision with the flows of
 //! six neighbours per slot (before the voxels' map took their place, 16 bytes per cell less), the
 //! gadoxetate model's cells add 18.9 bytes per voxel to the steps' peak of set 10 trees at 200 um,
 //! and 20.0 with beads at 200 um and at 100 um, without an observation; the observation's arrays
@@ -106,7 +107,8 @@
 //! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
 //! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
 //! regions, with three fields, and with three fields of the blood and one of the bile, in either
-//! precision). With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! precision). With the cells its buffers stay within the cells' budget
+//! ([`cells_bytes_per_voxel_max`]).
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
@@ -1187,9 +1189,23 @@ pub fn transport_bytes(
         .saturating_add(sweep_graph_bytes(launches))
 }
 
-/// The most device memory the cells of a cell model may take per voxel in single precision, in
-/// bytes ([`cells_bytes`]): the budget of the cells, the coupling and the observation.
+/// The most device memory the cells of a cell model without mapped parameters may take per voxel
+/// in single precision, in bytes ([`cells_bytes`]): the budget of the cells, the coupling and the
+/// observation, which the gadoxetate model's cells (four stored states, 20 bytes per cell) and
+/// the SPT model's without its zonation (24.6 per cell, two laws) stay within. A model's mapped
+/// parameters add theirs per cell ([`cells_bytes_per_voxel_max`]): the zonated SPT model's two
+/// take it to 32.6 per cell, and a run of the SPT study on the 1 um slab in single to a peak of
+/// 97.1 bytes per voxel: within [`BYTES_PER_VOXEL_MAX`] and that model's budget together (64 and
+/// 38), above the 94 of this constant's.
 pub const CELLS_BYTES_PER_VOXEL_MAX: u64 = 30;
+
+/// The most device memory the cells of `model` may take per voxel in single precision, in bytes:
+/// [`CELLS_BYTES_PER_VOXEL_MAX`], and per mapped parameter ([`CellModel::mapped_count`]) its value
+/// per cell in single precision, 4 bytes ([`cells_buffers`]).
+pub fn cells_bytes_per_voxel_max(model: &CellModel) -> u64 {
+    let mapped = model.mapped_count() as u64;
+    CELLS_BYTES_PER_VOXEL_MAX.saturating_add(mapped.saturating_mul(real_bytes(Precision::Single)))
+}
 
 /// The part of a run the cells of `model` are, as [`VoxelError::Memory`] names it: by the fields
 /// they are coupled to.
