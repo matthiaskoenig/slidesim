@@ -70,7 +70,7 @@ extern "C" __global__ void compact_fill(u32 nx, u32 ny, u32 nz, Wells wells,
 // The finest level of the perfusion's operator, its tissue block (the Rust `FineArg` in
 // crates/voxel/src/perfusion/cuda.rs), from which every kernel recomputes a voxel's diagonal:
 // the conductances of the voxels' faces towards +x, +y and +z in double (the problem's, those
-// beside a bead voxel among them), the voxels' bead tags (none without beads), and the wells
+// beside a held voxel among them), the voxels' held tags (none without held voxels), and the wells
 // with the voxels' tissue fractions (none without wells) and their compact table of links
 // (`start` none where they are found from the balls). The multigrid reads the diagonal as REAL
 // from `diagonal` where the solve keeps it (none else, `store_diagonal`), the same values.
@@ -88,8 +88,8 @@ static_assert(sizeof(Fine) == 136, "the Rust FineArg");
 // NVRTC has no offsetof: `wells`, the last member, of 8-byte alignment, ends the struct.
 static_assert(sizeof(Fine) - sizeof(Wells) == 64, "the Rust FineArg's wells");
 
-// Whether the voxel at `at` lies in a bead, held at its bead's pressure: no unknown.
-__device__ __forceinline__ bool in_bead(const Fine& op, u64 at) {
+// Whether the voxel at `at` is held at its boundary's pressure: no unknown.
+__device__ __forceinline__ bool is_held(const Fine& op, u64 at) {
     return op.tags != nullptr && op.tags[at] != 0;
 }
 
@@ -127,11 +127,11 @@ __device__ __forceinline__ double face_sum(const Fine& op, u64 i, u64 j, u64 k, 
 }
 
 // The diagonal of the voxel (i, j, k) at `at`: the conductances of its faces plus those of its
-// wells' links, 0 in a bead; the CPU's (`Tissue::new` in crates/voxel/src/perfusion/mod.rs),
+// wells' links, 0 in a held voxel; the CPU's (`Tissue::new` in crates/voxel/src/perfusion/mod.rs),
 // bit for bit. A voxel is an unknown where it is above 0.
 __device__ __forceinline__ double fine_diagonal(const Fine& op, u64 i, u64 j, u64 k, u64 at,
                                                 u64 nx, u64 ny, u64 nz) {
-    if (in_bead(op, at)) return 0.0;
+    if (is_held(op, at)) return 0.0;
     double well, flow;
     well_links(op, (u32)i, (u32)j, (u32)k, at, nullptr, well, flow);
     return face_sum(op, i, j, k, at, nx, ny, nz) + well;
@@ -143,7 +143,7 @@ __device__ __forceinline__ double fine_diagonal(const Fine& op, u64 i, u64 j, u6
 template <typename T>
 __device__ __forceinline__ bool fine_unknown(const Fine& op, u64 i, u64 j, u64 k, u64 at, u64 nx,
                                              u64 ny, u64 nz) {
-    if (in_bead(op, at)) return false;
+    if (is_held(op, at)) return false;
     const double faces = face_sum(op, i, j, k, at, nx, ny, nz);
     if ((T)faces > (T)0) return true;
     double well, flow;
@@ -153,19 +153,19 @@ __device__ __forceinline__ bool fine_unknown(const Fine& op, u64 i, u64 j, u64 k
 
 // The conductance of the face of the voxel (i, j, k) at `at` towards +`d` that joins two
 // unknowns, 0 for any other: on the upper side of the grid of nx by ny by nz voxels or beside a
-// bead voxel (a face of a conductance above 0 adds it to the diagonals of both its voxels).
+// held voxel (a face of a conductance above 0 adds it to the diagonals of both its voxels).
 __device__ __forceinline__ double open_face(const Fine& op, u32 d, u64 i, u64 j, u64 k, u64 at,
                                             u64 nx, u64 ny, u64 nz) {
     const u64 ijk[3] = {i, j, k};
     const u64 n[3] = {nx, ny, nz};
     const u64 stride[3] = {1, nx, nx * ny};
-    if (ijk[d] + 1 >= n[d] || in_bead(op, at) || in_bead(op, at + stride[d])) return 0.0;
+    if (ijk[d] + 1 >= n[d] || is_held(op, at) || is_held(op, at + stride[d])) return 0.0;
     return op.face[d][at];
 }
 
-// The part of the diagonal of the voxel (i, j, k) at `at` from its faces to bead voxels, whose
-// far side is held, from 0 in the order of the faces; 0 in a bead and without beads (the CPU's
-// `Tissue::held`).
+// The part of the diagonal of the voxel (i, j, k) at `at` from its faces to held voxels, whose far
+// side is held, from 0 in the order of the faces; 0 in a held voxel and without held voxels (the
+// CPU's `Tissue::held`).
 __device__ __forceinline__ double held_sum(const Fine& op, u64 i, u64 j, u64 k, u64 at, u64 nx,
                                            u64 ny, u64 nz) {
     if (op.tags == nullptr || op.tags[at] != 0) return 0.0;

@@ -3,15 +3,15 @@
 //!
 //! Every flow of the transport, a tissue face's, an edge's and a well link's (with the series
 //! conductance of its terminal), is `g (p_a - p_b)` with `g > 0` of one pressure field, the
-//! perfusion's; the beads and the roots are boundaries, no cells. A flow therefore runs from a
-//! cell of a higher pressure to one of a lower, and the upwind graph, an edge from each cell to
-//! every cell its flows run into, is acyclic: visited by falling pressure, every cell comes
-//! after the cells upwind of it. The depth of a cell is the longest upwind path into it, 0 for a
-//! cell nothing flows into, and the cells of one depth, a wavefront, depend on cells of earlier
+//! perfusion's; the held voxels and the roots are boundaries, no cells. A flow therefore runs from
+//! a cell of a higher pressure to one of a lower, and the upwind graph, an edge from each cell to
+//! every cell its flows run into, is acyclic: visited by falling pressure, every cell comes after
+//! the cells upwind of it. The depth of a cell is the longest upwind path into it, 0 for a cell
+//! nothing flows into, and the cells of one depth, a wavefront, depend on cells of earlier
 //! wavefronts alone: a sweep in this order solves the implicit upwind transport exactly, one
-//! wavefront at a time. The flows' directions are read from the plan's flows, which the
-//! perfusion computed from the same stored pressures (in double) as the order compares; a flow
-//! whose direction disagrees with them is refused ([`VoxelError::Cycle`]).
+//! wavefront at a time. The flows' directions are read from the plan's flows, which the perfusion
+//! computed from the same stored pressures (in double) as the order compares; a flow whose
+//! direction disagrees with them is refused ([`VoxelError::Cycle`]).
 //!
 //! Within a wavefront the tissue cells follow the Morton order of their voxels (`morton`),
 //! then the nodes ascending: the cells a warp of the device's sweep takes together lie close in
@@ -69,10 +69,10 @@ pub struct OrderTimes {
 impl SweepOrder {
     /// The sweep order of `plan`'s cells for the flows of `plan`, which `flow` (the perfusion
     /// solution the plan was built of) drives, as [`TransportPlan::new`] builds it at its end
-    /// ([`TransportPlan::order`]): the cells sorted by the pressures of `flow`, then
-    /// each cell's depth from the cells upwind of it over its faces and well links. The boundary
-    /// faces (beads and roots) join no two cells and add no edge; a field without advection has
-    /// no flow, and every cell is in the one wavefront.
+    /// ([`TransportPlan::order`]): the cells sorted by the pressures of `flow`, then each cell's
+    /// depth from the cells upwind of it over its faces and well links. The boundary faces (held
+    /// links and roots) join no two cells and add no edge; a field without advection has no flow,
+    /// and every cell is in the one wavefront.
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow above 0 from a cell whose pressure is not above
     /// its downwind cell's (a flow against the pressures, which would close a cycle), naming

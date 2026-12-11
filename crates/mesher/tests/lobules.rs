@@ -5,7 +5,8 @@
 use std::time::Instant;
 
 use contracts::{HoleSpec, LobuleSize, LobuleSpec, ZonationSpec};
-use mesher::{Domain, Lobules, MesherError, generate};
+use lobules::{LobuleError, Lobules};
+use mesher::{Domain, generate, lobule_domain, lobule_size};
 use petsc::Petsc;
 
 type P = [f64; 2];
@@ -106,13 +107,18 @@ fn assert_relative(what: &str, value: f64, expected: f64, tolerance: f64) {
 #[test]
 fn single_lobule_area() {
     let l = lobules(0, 0.0, 0);
-    assert_relative("area", tissue_area(l.domain()), 227072.43481658038, 1e-3);
+    assert_relative(
+        "area",
+        tissue_area(&lobule_domain(&l)),
+        227072.43481658038,
+        1e-3,
+    );
 }
 
 #[test]
 fn single_lobule_wall_lengths() {
     let l = lobules(0, 0.0, 0);
-    let d = l.domain();
+    let d = &lobule_domain(&l);
     assert_relative("centre", wall_length(d, "centre"), 188.49555921538757, 5e-3);
     assert_relative("corner", wall_length(d, "corner"), 314.1592653589793, 5e-3);
     assert_relative("outer", wall_length(d, "outer"), 1500.0, 5e-3);
@@ -123,7 +129,7 @@ fn single_lobule_wall_lengths() {
 #[test]
 fn ring_1_geometry() {
     let l = lobules(1, 0.0, 0);
-    let d = l.domain();
+    let d = &lobule_domain(&l);
     assert_eq!(l.veins().len(), 7);
     assert_eq!(l.corners().len(), 24);
     assert_relative("area", tissue_area(d), 1589507.0437160626, 1e-3);
@@ -134,11 +140,23 @@ fn ring_1_geometry() {
 
 #[test]
 fn jitter_is_seeded() {
-    assert_eq!(lobules(1, 0.1, 1).domain(), lobules(1, 0.1, 1).domain());
-    assert_ne!(lobules(1, 0.1, 1).domain(), lobules(1, 0.1, 2).domain());
+    assert_eq!(
+        lobule_domain(&lobules(1, 0.1, 1)),
+        lobule_domain(&lobules(1, 0.1, 1))
+    );
+    assert_ne!(
+        lobule_domain(&lobules(1, 0.1, 1)),
+        lobule_domain(&lobules(1, 0.1, 2))
+    );
     assert_ne!(lobules(1, 0.1, 1).veins(), lobules(1, 0.1, 2).veins());
-    assert_eq!(lobules(1, 0.0, 1).domain(), lobules(1, 0.0, 2).domain());
-    assert_eq!(lobules(1, 0.0, 1).domain(), lobules(1, 0.0, 0).domain());
+    assert_eq!(
+        lobule_domain(&lobules(1, 0.0, 1)),
+        lobule_domain(&lobules(1, 0.0, 2))
+    );
+    assert_eq!(
+        lobule_domain(&lobules(1, 0.0, 1)),
+        lobule_domain(&lobules(1, 0.0, 0))
+    );
 }
 
 #[test]
@@ -147,8 +165,8 @@ fn holes_overlap_is_an_error() {
     let mut s = spec(0, 0.0, 0);
     s.corner.radius_um = 160.0;
     match Lobules::new(&s) {
-        Err(e @ MesherError::HolesOverlap { .. }) => {
-            let MesherError::HolesOverlap { a, a_at, b, b_at } = &e else {
+        Err(e @ LobuleError::HolesOverlap { .. }) => {
+            let LobuleError::HolesOverlap { a, a_at, b, b_at } = &e else {
                 unreachable!()
             };
             assert_eq!((a.as_str(), b.as_str()), ("corner", "corner"));
@@ -171,7 +189,7 @@ fn hole_reaching_the_border_is_an_error() {
     s.centre.radius_um = 259.9;
     s.corner.radius_um = 1.0;
     match Lobules::new(&s) {
-        Err(MesherError::HoleReachesBorder { hole, at, border }) => {
+        Err(LobuleError::HoleReachesBorder { hole, at, border }) => {
             assert_eq!((hole.as_str(), border.as_str()), ("centre", "outer"));
             assert_eq!(at, [0.0, 0.0]);
         }
@@ -185,7 +203,7 @@ fn hole_reaching_the_border_is_an_error() {
 fn position_on_walls() {
     for (rings, jitter) in [(0, 0.0), (1, 0.0), (1, 0.25)] {
         let l = lobules(rings, jitter, 3);
-        let d = l.domain();
+        let d = &lobule_domain(&l);
         for points in chains(d, "corner") {
             for &x in points {
                 let p = l.position(x);
@@ -238,26 +256,26 @@ fn invalid_specs_are_errors() {
     s.jitter = 0.3;
     assert!(matches!(
         Lobules::new(&s),
-        Err(MesherError::InvalidLobules(_))
+        Err(LobuleError::InvalidLobules(_))
     ));
     let mut s = spec(0, 0.0, 0);
     s.lobule_radius_um = f64::NAN;
     assert!(matches!(
         Lobules::new(&s),
-        Err(MesherError::InvalidLobules(_))
+        Err(LobuleError::InvalidLobules(_))
     ));
     let mut s = spec(0, 0.0, 0);
     s.outer_tag = "corner".to_string();
     assert!(matches!(
         Lobules::new(&s),
-        Err(MesherError::InvalidLobules(_))
+        Err(LobuleError::InvalidLobules(_))
     ));
     let mut s = spec(0, 0.0, 0);
     s.area_tag = "depth".to_string();
-    assert!(matches!(Lobules::new(&s), Err(MesherError::InvalidTag(_))));
+    assert!(matches!(Lobules::new(&s), Err(LobuleError::InvalidTag(_))));
     let mut s = spec(0, 0.0, 0);
     s.size.wall_um = 0.0;
-    assert!(matches!(Lobules::new(&s), Err(MesherError::SizeField(_))));
+    assert!(matches!(Lobules::new(&s), Err(LobuleError::SizeField(_))));
 }
 
 /// Every seed of the largest jitter gives lobules, for the largest holes the contract allows.
@@ -284,8 +302,8 @@ fn largest_jitter_is_robust() {
 fn junctions_are_no_gaps() {
     for jitter in [0.0, 0.25] {
         let l = lobules(1, jitter, 1);
-        let size = l.size();
-        for points in chains(l.domain(), "outer") {
+        let size = &lobule_size(&l);
+        for points in chains(&lobule_domain(&l), "outer") {
             for x in [points[0], points[points.len() - 1]] {
                 assert_relative("size at a junction", size.at(x), 5.0, 1e-12);
             }
@@ -300,7 +318,7 @@ fn lobule_meshes() {
         let start = Instant::now();
         let l = lobules(rings, jitter, 1);
         let geometry = start.elapsed();
-        let (mesh, quality) = generate(&petsc, l.domain(), l.size()).unwrap();
+        let (mesh, quality) = generate(&petsc, &lobule_domain(&l), &lobule_size(&l)).unwrap();
         eprintln!(
             "rings {rings} jitter {jitter}: geometry {geometry:?}, total {:?}, {quality:?}",
             start.elapsed()
@@ -337,7 +355,7 @@ fn assert_quality_sweep(cases: &[Case]) {
         s.corner.radius_um = corner;
         let start = Instant::now();
         let l = Lobules::new(&s).unwrap();
-        let (_, q) = generate(&petsc, l.domain(), l.size()).unwrap();
+        let (_, q) = generate(&petsc, &lobule_domain(&l), &lobule_size(&l)).unwrap();
         let [low, high] = q.edge_ratio.unwrap();
         let line = format!(
             "rings {rings} jitter {jitter} seed {seed} wall {wall} interior {interior} centre \
@@ -451,13 +469,13 @@ fn small_hole_walls_are_resolved() {
     let mut s = spec(0, 0.0, 0);
     s.corner.radius_um = 1.0;
     let l = Lobules::new(&s).unwrap();
-    let size = l.size();
+    let size = &lobule_size(&l);
     let segment = std::f64::consts::TAU * 1.0 / 12.0;
     let [c, v] = [l.corners()[0], l.veins()[0]];
     assert_relative("corner wall", size.at([c[0] + 1.0, c[1]]), segment, 1e-12);
     assert_relative("centre wall", size.at([v[0] + 30.0, v[1]]), 5.0, 1e-12);
     // The walls' segments: 12 of 2 pi / 12 um on a full corner circle, 38 on the centre's.
-    let corner_wall: f64 = chains(l.domain(), "corner")
+    let corner_wall: f64 = chains(&lobule_domain(&l), "corner")
         .iter()
         .flat_map(|p| p.windows(2).map(|w| dist(w[0], w[1])))
         .fold(0.0, f64::max);

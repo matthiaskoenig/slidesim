@@ -119,7 +119,16 @@ beforeAll(async () => {
   await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
   await fixtureVoxel(join(dir, 'trees.zarr'), TREES(2))
   await fixtureVoxel(join(dir, 'unrecorded.zarr'), WRITING(2))
-  await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
+  await fixtureVoxel(
+    join(dir, 'flat.zarr'),
+    flatFixture({ dims: [16, 16], minUm: [0, 0, 50], times: TIMES }),
+  )
+  // one voxel thick along x: not the 2D picture of a store flat along z
+  await fixtureVoxel(join(dir, 'flat-x.zarr'), {
+    grid: { minUm: [0, 0, 0], voxelUm: 10, dims: [1, 16, 8] },
+    times: TIMES,
+    fields: [{ name: 'ged', levels: 2, value, units: 'mM' }],
+  })
   await fixtureVoxel(join(dir, 'gap-ended.zarr'), GAP(3, RECORD(true)))
   await fixtureVoxel(join(dir, 'gap-running.zarr'), GAP(2, RECORD(false, SCHEDULE)))
   await fixtureVoxel(join(dir, 'gap-unscheduled.zarr'), GAP(3, RECORD(false)))
@@ -355,7 +364,19 @@ describe('the source of a result/3 store', () => {
       [3, 1, 16, 16],
       [3, 1, 8, 8],
     ])
-    expect(source.layers().map((l) => l.key)).toEqual(['field:ged', 'property:zonation'])
+    expect(source.layers().map((l) => l.key)).toEqual([
+      'field:S',
+      'property:zonation',
+      'property:held_tag',
+    ])
+  })
+
+  test('a_store_flat_along_x_is_three_dimensional', async () => {
+    // the one rule of a flat store (`flatAxis`): 2D only where it is flat along z, the plane of
+    // the 2D picture; along x it shows in 3D, its volume and iso views saying why they are empty
+    const source = await openVoxelSource(`${server.url}flat-x.zarr`)
+    expect(source.dimension).toBe(3)
+    expect(source.box).toEqual({ min: [0, 0, 0], max: [10, 160, 80] })
   })
 
   test('a_store_in_memory_opens_through_its_readable', async () => {

@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 
 use common::ceed;
 use contracts::{LobuleSpec, MeshSource, Scene, Study};
+use lobules::{Lobules, Lobules3d};
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
-use mesher::{Lobules, Lobules3d};
 use pde::Flow;
 use petsc::Petsc;
 

@@ -13,6 +13,7 @@ vessels = ["dep:vessels"]
 
 [dependencies]
 contracts = { path = "../contracts" }
+lobules = { path = "../lobules" }
 mesher = { path = "../mesher" }
 petsc = { path = "../petsc" }
 thiserror = "2"

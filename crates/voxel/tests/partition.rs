@@ -6,7 +6,7 @@ mod common;
 
 use common::box_with_bead_faces;
 use common::transport::{on_one_thread, set_10_flow_at};
-use contracts::Precision;
+use contracts::{PERFUSION_RTOL, Precision};
 use voxel::partition::passes::{Crossings, PassCount, count_crossings};
 use voxel::partition::{ALIGN, Axis, Partition, layer_weights};
 use voxel::perfusion::{self, PerfusionSolution};
@@ -221,7 +221,7 @@ fn flow_along_x() -> (PerfusionProblem, PerfusionSolution) {
     problem.face_g[1].fill(0.0);
     problem.face_g[2].fill(0.0);
     let device = voxel::Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     (problem, flow)
 }
 

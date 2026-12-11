@@ -258,7 +258,7 @@ pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
 
 /// The study `path` of `testdata/studies` with its mesh (refined as the study says) and its
 /// zonation map `zonation` for the cells of this process: the raster of the scene in 2D, the
-/// position between the walls of [`mesher::Lobules3d`] at the vertices for 3D lobules (as
+/// position between the walls of [`lobules::Lobules3d`] at the vertices for 3D lobules (as
 /// `slidesim run` computes it, under the id of their spec).
 pub fn study(p: &Petsc, path: &str) -> (Study, Mesh, Maps) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -269,7 +269,7 @@ pub fn study(p: &Petsc, path: &str) -> (Study, Mesh, Maps) {
     let mesh = Mesh::load(p, &scene, study.mesh.refinements, &mut |_| {}).unwrap();
     let maps = match &scene.mesh {
         MeshSource::Lobules(spec) if scene.dimension == 3 => {
-            let lobules = mesher::Lobules3d::new(spec).unwrap();
+            let lobules = lobules::Lobules3d::new(spec).unwrap();
             let mut maps = Maps::default();
             maps.insert_vertices(maps::VertexMap::new(&spec.zonation.map, move |x| {
                 lobules.position([x[0], x[1], x[2]])

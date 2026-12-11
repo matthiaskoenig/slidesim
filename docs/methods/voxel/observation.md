@@ -34,10 +34,14 @@ fractions](geometry.md#volume-fractions)): \(\lambda_v^{\text{bile}}\) is the sh
 inside a capsule of B, \(\lambda_v^{\text{blood}} = 1 - \theta_v - \lambda_v^{\text{bile}}\) the
 rest, so the two add up to the voxel's lumen exactly (a sample inside both B's and another tree's
 capsule is B's). B's lumen holds bile, never blood: in a study without a field of the bile phase it
-holds no agent and counts in no term. A bead voxel holds none of the compartments: its signal and
-its attenuation are NaN, and every mean below leaves it out. A field the cells do not take up, or a
-run without cells, has no concentration in the hepatocytes. The beads mode does not transport the
-trees, so its voxels have no lumen.
+holds no agent and counts in no term. A held voxel (a bead's, or a lobule's vein's) holds none of
+the compartments: its signal and its attenuation are NaN, and every mean below leaves it out. A
+field the cells do not take up, or a run without cells, has no concentration in the hepatocytes.
+The beads mode does not transport the trees, so its voxels have no lumen. A lobule's grid holds no
+vessels either: a voxel without tissue (in a vein's lumen but not held, or past the lobules' outer
+border) shows the baseline signal, of no agent. The agent in the veins themselves is not
+transported, so a lobule's MRI never shows it there: its veins read as unobserved (NaN) or
+baseline, not as free of agent.
 
 **The lumen map.** Each phase has its lumen map, of the pieces of its trees. The vessel pieces of
 a phase's graph lie each in the voxel of its midpoint ([Grid and geometry](geometry.md)), and a

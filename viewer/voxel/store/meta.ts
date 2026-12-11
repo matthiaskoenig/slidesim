@@ -12,6 +12,16 @@ export interface VoxelGrid {
   dims: [number, number, number]
 }
 
+/**
+ * The axis along which `grid` is one voxel thick (a 2D lobule's z), the last such where more are;
+ * undefined for a grid of more than one layer along every axis. Every level of a flat grid is
+ * flat along the same axis (a level halves the voxels, rounding up).
+ */
+export function flatAxis(grid: VoxelGrid): 0 | 1 | 2 | undefined {
+  const axes = ([2, 1, 0] as const).filter((a) => grid.dims[a] === 1)
+  return axes[0]
+}
+
 /** One level of an image's pyramid. */
 export interface VoxelLevel {
   level: number
@@ -75,7 +85,8 @@ export interface Provenance {
 export interface SimulationRecord {
   study: InputFile
   scene: InputFile
-  vessels: InputFile
+  /** `null` for a scene without a vessel set (ideal lobules). */
+  vessels: InputFile | null
   cell_model: InputFile | null
 }
 
@@ -117,7 +128,7 @@ export interface CompositionRecord {
   pieces: Record<string, number>
   terminals: Record<string, number>
   roots: Record<string, number>
-  bead_voxels: number
+  held_voxels: number
   secreting_voxels: number | null
 }
 
@@ -348,7 +359,7 @@ const SECTIONS: { [K in keyof Provenance]: Shape } = {
   simulation: object({
     study: INPUT_FILE,
     scene: INPUT_FILE,
-    vessels: INPUT_FILE,
+    vessels: nullable(INPUT_FILE),
     cell_model: nullable(INPUT_FILE),
   }),
   engine: object({
@@ -375,7 +386,7 @@ const SECTIONS: { [K in keyof Provenance]: Shape } = {
     pieces: numbers,
     terminals: numbers,
     roots: numbers,
-    bead_voxels: num,
+    held_voxels: num,
     secreting_voxels: nullable(num),
   }),
   settings: isObject,

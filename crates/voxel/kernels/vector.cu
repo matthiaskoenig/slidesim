@@ -1,6 +1,6 @@
 // The vectors of the perfusion's conjugate gradient on the device, a value per voxel of the
 // grid: the operator of the tissue block, the vector updates, the dot product, the magnitudes of
-// the imbalance's check, the gather of the bead faces' voxels and the right-hand side at them.
+// the imbalance's check, the gather of the held faces' voxels and the right-hand side at them.
 // The iterate, the residual and the operator's product are in double; the search direction and
 // the preconditioned residual in REAL (`_real` kernels), the same as double in a double
 // precision solve. The operator is the finest level's (`Fine`, wells.cu, which comes before
@@ -26,7 +26,7 @@ __device__ __forceinline__ void apply_t(u32 nx, u32 ny, u32 nz, const Fine& op, 
     const u64 at = cell(i, j, k, nx, ny);
     double well, flow;
     const bool linked = well_links(op, (u32)i, (u32)j, (u32)k, at, node, well, flow);
-    const double d = in_bead(op, at) ? 0.0 : face_sum(op, i, j, k, at, nx, ny, nz) + well;
+    const double d = is_held(op, at) ? 0.0 : face_sum(op, i, j, k, at, nx, ny, nz) + well;
     double value;
     if (!(d > 0.0)) {
         value = (double)x[at];
@@ -193,20 +193,20 @@ extern "C" __global__ void dot_tree(Plain* partial, u64 n, double* out) {
     if (threadIdx.x == 0) out[0] = n > 0 ? partial[0].sum : 0.0;
 }
 
-// `out[m] = x[cells[m]]` for the `m` voxels of the bead faces.
+// `out[m] = x[cells[m]]` for the `m` voxels of the held faces.
 extern "C" __global__ void gather(u32 m, const u32* cells, const double* x, double* out) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) out[i] = x[cells[i]];
 }
 
-// `y[cells[m]] = values[m]` for the `m` voxels of the bead faces: the right-hand side `values`
+// `y[cells[m]] = values[m]` for the `m` voxels of the held faces: the right-hand side `values`
 // into a vector of 0 elsewhere.
 extern "C" __global__ void put_at(u32 m, const u32* cells, const double* values, double* y) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) y[cells[i]] = values[i];
 }
 
-// `y[cells[m]] = values[m] + y[cells[m]]` for the `m` voxels of the bead faces: the right-hand
+// `y[cells[m]] = values[m] + y[cells[m]]` for the `m` voxels of the held faces: the right-hand
 // side `values` added where it is not 0, `b - A x` from `0 - A x` (`negate`).
 extern "C" __global__ void add_at(u32 m, const u32* cells, const double* values, double* y) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
@@ -214,17 +214,18 @@ extern "C" __global__ void add_at(u32 m, const u32* cells, const double* values,
 }
 
 // The pressures of the voxels of a grid of nx by ny by nz voxels from the unknowns' `x`, in
-// place: a bead voxel's its bead's (`op`'s tags its tag, 0 for a free voxel; `bead` the pressures
-// by tag), an unknown's (a voxel of positive diagonal) its value, NaN at any other voxel.
-extern "C" __global__ void pressures(u32 nx, u32 ny, u32 nz, Fine op, double bead1, double bead2,
-                                     double bead3, double* x) {
+// place: a held voxel's its boundary's (`op`'s tags its tag, 0 for a free voxel; `held` the
+// pressures by tag less 1), an unknown's (a voxel of positive diagonal) its value, NaN at any
+// other voxel.
+extern "C" __global__ void pressures(u32 nx, u32 ny, u32 nz, Fine op, const double* held,
+                                     double* x) {
     const u64 i = row_thread();
     if (i >= nx) return;
     const u64 j = blockIdx.y, k = blockIdx.z;
     const u64 at = cell(i, j, k, nx, ny);
     const unsigned char tag = op.tags != nullptr ? op.tags[at] : 0;
     if (tag != 0) {
-        x[at] = tag == 1 ? bead1 : tag == 2 ? bead2 : bead3;
+        x[at] = held[tag - 1];
     } else if (!fine_unknown<double>(op, i, j, k, at, nx, ny, nz)) {
         x[at] = __longlong_as_double(0x7ff8000000000000ll);
     }

@@ -92,7 +92,8 @@ fn device_record(device: &CudaDevice) -> DeviceRecord {
 /// The input files of a run as its record and its store take them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunInputs {
-    /// The records of the study, the scene, the vessel set and the cell model.
+    /// The records of the study, the scene, the vessel set (where the scene has one) and the
+    /// cell model.
     pub simulation: SimulationRecord,
     /// The study as the run loaded it ([`RESOLVED_STUDY`]), a JSON object.
     pub settings: serde_json::Value,
@@ -102,18 +103,19 @@ pub struct RunInputs {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-/// The input files of the run of the study `study`, loaded from the file `study_path` of the
-/// bytes `study_bytes`, its scene (`study.scene`) loaded from `scene_bytes`, with cells its cell
-/// model (`cells.model`, relative to the study's directory) read as `model_bytes`
+/// The input files of the run of the study `study`, loaded from the file `study_path` of the bytes
+/// `study_bytes`, its scene (`study.scene`) loaded from `scene_bytes`, with cells its cell model
+/// (`cells.model`, relative to the study's directory) read as `model_bytes`
 /// ([`crate::cells::CellModel::sbml`]), and of its vessel set in the directory `vessels`
-/// ([`vessel_set`]). The record has the name (the file's own, whatever it is), the SHA-256 and the
-/// size of the bytes of each file as the run read them; the store holds each copy by a plain name
-/// of its own ([`stored_name`]): the study and the scene with each of their paths cut to its file
-/// name (`Study::json_without_directories`, `Scene::json_without_directories`) and the study's
-/// scene and cell model named by their copies' names, so that the copies name no directory of the
-/// machine and the stored study loads with the stored scene and model beside it, the cell model
-/// as written, and the resolved study ([`RESOLVED_STUDY`]), its scene and model named so too; the
-/// vessel set, of any size, digested but not stored.
+/// ([`vessel_set`]; `None` for a lobules scene, which has none). The record has the name (the
+/// file's own, whatever it is), the SHA-256 and the size of the bytes of each file as the run read
+/// them; the store holds each copy by a plain name of its own ([`stored_name`]): the study and the
+/// scene with each of their paths cut to its file name (`Study::json_without_directories`,
+/// `Scene::json_without_directories`) and the study's scene and cell model named by their copies'
+/// names, so that the copies name no directory of the machine and the stored study loads with the
+/// stored scene and model beside it, the cell model as written, and the resolved study
+/// ([`RESOLVED_STUDY`]), its scene and model named so too; the vessel set, of any size, digested
+/// but not stored.
 ///
 /// Errors: [`VoxelError::Store`] for a vessel set that cannot be read, a path that names no file
 /// and a study with cells without `model_bytes`; [`VoxelError::Contract`] for a study or a scene
@@ -124,7 +126,7 @@ pub fn run_inputs(
     study_bytes: &[u8],
     scene_bytes: &[u8],
     model_bytes: Option<&[u8]>,
-    vessels: &Path,
+    vessels: Option<&Path>,
 ) -> Result<RunInputs, VoxelError> {
     let unread = |path: &Path, e: io::Error| {
         VoxelError::Store(format!(
@@ -211,7 +213,7 @@ pub fn run_inputs(
         }
         _ => None,
     };
-    let vessels = vessel_set(vessels).map_err(|e| unread(vessels, e))?;
+    let vessels = (vessels.map(|dir| vessel_set(dir).map_err(|e| unread(dir, e)))).transpose()?;
     let mut settings = serde_json::to_value(study.without_directories()).expect("a study is JSON");
     copy_names(&mut settings);
     let resolved = serde_json::to_string_pretty(&settings).expect("a study is JSON") + "\n";
@@ -327,13 +329,13 @@ pub fn voxels(grid: &Grid) -> VoxelsRecord {
 
 /// What the grid of the blood's problem `problem` is made of, with the bile's problem `bile` and
 /// the voxels that secrete `secreting` of a run with the bile phase: the voxels with tissue (a
-/// tissue fraction above 0, outside the beads) and the tissue's volume, the sum of the tissue
+/// tissue fraction above 0, not held) and the tissue's volume, the sum of the tissue
 /// fraction times the voxel's volume over them (in a fixed order, the same on any number of
 /// threads: [`grid_sum`]); the blood's volume, the tissue's times `blood_porosity` (the porosity
 /// of the study's first field of the blood phase), and the bile's, the tissue's times the bile's
 /// fraction; per tree of the graphs the run simulates (the blood's, and B's with the bile; none
 /// with beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces,
-/// terminals and roots; the voxels in the beads, and those that secrete.
+/// terminals and roots; the held voxels (`held_voxels`), and those that secrete.
 ///
 /// Runs on the threads of the rayon pool it is called in.
 pub fn composition(
@@ -344,10 +346,10 @@ pub fn composition(
 ) -> CompositionRecord {
     let grid = &problem.grid;
     let fractions = &problem.fractions;
-    let beads = &problem.bead_tag;
-    let in_bead = |v: usize| beads.get(v).is_some_and(|&tag| tag != 0);
+    let held = &problem.held_tag;
+    let is_held = |v: usize| held.get(v).is_some_and(|&tag| tag != 0);
     let tissue = |v: usize| {
-        (!in_bead(v))
+        (!is_held(v))
             .then(|| fractions.tissue(v))
             .filter(|&t| t > 0.0)
     };
@@ -369,7 +371,7 @@ pub fn composition(
         pieces: BTreeMap::new(),
         terminals: BTreeMap::new(),
         roots: BTreeMap::new(),
-        bead_voxels: beads.par_iter().filter(|&&tag| tag != 0).count() as u64,
+        held_voxels: held.par_iter().filter(|&&tag| tag != 0).count() as u64,
         secreting_voxels: secreting.map(|s| {
             s.voxels
                 .iter()

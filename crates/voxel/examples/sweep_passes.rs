@@ -34,7 +34,7 @@ use voxel::transport::TransportPlan;
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// The perfusion's relative tolerance, a run's.
-const RTOL: f64 = 1e-10;
+const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// The tolerance stop: the largest relative change of a cut value below half a `float` ulp.
 const TOLERANCE: f64 = 1.0 / (1u64 << 24) as f64;

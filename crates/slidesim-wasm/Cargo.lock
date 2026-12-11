@@ -943,6 +943,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lobules"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+ "rstar",
+ "spade",
+ "thiserror",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -986,6 +996,7 @@ name = "mesh"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "lobules",
  "mesher",
  "petsc",
  "thiserror",
@@ -997,6 +1008,7 @@ name = "mesher"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "lobules",
  "mmg-sys",
  "petsc",
  "robust",
@@ -1621,6 +1633,7 @@ dependencies = [
  "cells",
  "contracts",
  "libc",
+ "lobules",
  "maps",
  "mesh",
  "mesher",
@@ -1803,6 +1816,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "contracts",
+ "lobules",
  "mesher",
  "rstar",
  "thiserror",

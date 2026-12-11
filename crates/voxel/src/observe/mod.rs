@@ -8,10 +8,10 @@
 //! (`(1 - phi - beta) t`, `beta` the bile's share, 0 without the study's `bile`) and the lumen of
 //! the trees A, P and V; the bile's: the bile of its tissue (`beta t`) and the lumen of the tree
 //! B. A voxel's lumen `1 - t` is the two phases' together, each its share of its lumen map
-//! ([`LumenMap::of`]); with beads, which do not transport the trees, there is none. A field's
+//! ([`LumenMap::of`]); with beads or a lobule, which transport no trees, there is none. A field's
 //! concentration in its phase's tissue share is the transport's, the cells' that of the agent's
 //! species of the cell model in the hepatocytes, the lumen's that of the vessel pieces of the
-//! voxel's group in its phase's map. A bead voxel holds none of them: its signal and attenuation
+//! voxel's group in its phase's map. A held voxel holds none of them: its signal and attenuation
 //! are NaN.
 //!
 //! The MRI's rates of a voxel are `R1 = 1 / T1 + sum r1 v C` and `R2* = 1 / T2* + sum r2* v C`
@@ -96,7 +96,7 @@ pub(crate) fn phase_index(phase: Phase) -> usize {
     }
 }
 
-/// The signals of each voxel ([`Snapshot::signals`]), in double, NaN in a bead voxel.
+/// The signals of each voxel ([`Snapshot::signals`]), in double, NaN in a held voxel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signals {
     /// The MRI signal per voxel ([`crate::Grid::index`] order), where the study has MRI.
@@ -282,8 +282,9 @@ pub struct Observation {
     grid: Grid,
     /// The voxels' fractions, the problem's.
     fractions: Fractions,
-    /// The bead tag of each voxel with beads; empty in the trees mode.
-    beads: Vec<u8>,
+    /// The held tag of each voxel (a bead, a lobule's vein) with held voxels; empty in the trees
+    /// mode.
+    held: Vec<u8>,
     /// The study's fields.
     fields: Vec<ObservedField>,
     /// The bile's share `beta` of the tissue, 0 without the study's `bile`.
@@ -488,7 +489,7 @@ impl Observation {
         let mut observation = Observation {
             grid,
             fractions: fractions.clone(),
-            beads: problem.bead_tag.clone(),
+            held: problem.held_tag.clone(),
             fields,
             bile_share,
             lumen,
@@ -696,7 +697,7 @@ impl Observation {
             phases: [phase(Phase::Blood), phase(Phase::Bile)],
             regions: self.regions.len() as u64,
             quantities: self.quantities() as u64,
-            beads: !self.beads.is_empty(),
+            held: !self.held.is_empty(),
         }
     }
 
@@ -1072,7 +1073,7 @@ impl Snapshot<'_> {
         }
     }
 
-    /// The MRI signal and the CT attenuation of every voxel, in double, NaN in a bead voxel;
+    /// The MRI signal and the CT attenuation of every voxel, in double, NaN in a held voxel;
     /// `None` each where the study has no such protocol: for the tests, which a run never calls.
     /// On a CUDA device made there in a buffer of a double per voxel, freed once copied, which
     /// [`crate::cuda::memory::observe_bytes`] does not count.
@@ -1189,7 +1190,7 @@ mod tests {
         Observation {
             grid,
             fractions: Fractions::from_lumen_samples(lumen).unwrap(),
-            beads: Vec::new(),
+            held: Vec::new(),
             fields: Vec::new(),
             bile_share: 0.0,
             lumen: Default::default(),

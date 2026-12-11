@@ -3,7 +3,7 @@
 //! between transports, random states, and the couplings of each cell found from the perfusion's
 //! own arrays, of which a test computes what the sweep must give.
 
-use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
+use contracts::{Coefficient, FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions, VoxelWellLinks};
 use std::sync::Arc;
 use voxel::partition::{Axis, Partition, layer_weights};
 
@@ -73,7 +73,7 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
         node_pa: Vec::new(),
         face_flux: [along_x, vec![0.0; voxels], vec![0.0; voxels]],
         edge_flow: Vec::new(),
-        bead_flow: vec![face(0), 0.0, -face(n)],
+        held_flow: vec![face(0), 0.0, -face(n)],
         root_flow: Vec::new(),
         terminal_flow: Vec::new(),
         iterations: 0,
@@ -92,17 +92,17 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
 /// The rate per s of the secretion of the sourced perfusions ([`perfused_on_device`]).
 pub const SECRETION_PER_S: f64 = 1e-4;
 
-/// The perfusion of `problem` solved on `dev` in single precision (tolerance 1e-10), held on the
-/// device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced` with a
-/// secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a bile
-/// run's source, uploaded again with it (the same four buffers).
+/// The perfusion of `problem` solved on `dev` in single precision (at [`PERFUSION_RTOL`]), held
+/// on the device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced`
+/// with a secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a
+/// bile run's source, uploaded again with it (the same four buffers).
 pub fn perfused_on_device(
     problem: &PerfusionProblem,
     dev: &CudaDevice,
     sourced: bool,
 ) -> DevicePerfusion {
     let (mut solution, perfusion) =
-        perfusion::solve_on_device(problem, dev, Precision::Single, 1e-10).unwrap();
+        perfusion::solve_on_device(problem, dev, Precision::Single, PERFUSION_RTOL).unwrap();
     if !sourced {
         return perfusion;
     }
@@ -214,7 +214,7 @@ pub enum Other {
     Boundary(usize),
 }
 
-/// A face, edge, well link, bead link or root of a cell: what is at its other end, the flow into
+/// A face, edge, well link, held link or root of a cell: what is at its other end, the flow into
 /// the cell (negative where blood leaves) and the diffusive conductance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coupling {
@@ -228,9 +228,10 @@ pub struct Coupling {
 
 /// The couplings of each cell of `plan`, the plan of `field` through `problem` with its
 /// perfusion `flow`, found from the perfusion's own arrays and not from the plan's faces: the
-/// tissue faces between two cells and the bead links in the order of their lower voxel and then
-/// their axis, the edges, the well links and the roots. A tissue face and an arterial or portal
-/// bead link diffuse with `d phi h hmean(tissue)`; nothing flows where the field is not advected.
+/// tissue faces between two cells and the held links in the order of their lower voxel and then
+/// their axis, the edges, the well links and the roots. A tissue face and a held link of an
+/// inflow diffuse with `d phi h hmean(tissue)`, a wall face with `d phi h t / theta` of its
+/// cell's tissue fraction `t`; nothing flows where the field is not advected.
 pub fn couplings(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
@@ -264,7 +265,6 @@ pub fn couplings(
             let w = v + stride[d];
             let q = advected(flow.face_flux[d][v]);
             let conductance = open * hmean(tissue[v], tissue[w]);
-            let bead = |x: usize| problem.bead_tag.get(x).copied().unwrap_or(0);
             match (plan.cell_of_voxel(v), plan.cell_of_voxel(w)) {
                 (Some(a), Some(b)) => {
                     let face = |other, q| Coupling {
@@ -276,18 +276,27 @@ pub fn couplings(
                     couplings[b].push(face(a, q));
                 }
                 (Some(cell), None) | (None, Some(cell)) => {
-                    let (tag, into) = if plan.cell_of_voxel(v).is_some() {
-                        (bead(w), -q)
+                    // The cell's voxel and the direction from it to the held voxel, its key.
+                    let (tag, into, key) = if plan.cell_of_voxel(v).is_some() {
+                        (problem.held_at(w), -q, 6 * v as u64 + 3 + d as u64)
                     } else {
-                        (bead(v), q)
+                        (problem.held_at(v), q, 6 * w as u64 + 2 - d as u64)
                     };
                     if tag == 0 {
                         continue;
                     }
+                    let cell_voxel = (key / 6) as usize;
+                    let diffusive = match problem.wall_face(key) {
+                        _ if !problem.held[usize::from(tag) - 1].inflow => 0.0,
+                        Some(wall) => {
+                            open * (f64::from(tissue[cell_voxel]) / f64::from(wall.theta))
+                        }
+                        None => conductance,
+                    };
                     couplings[cell].push(Coupling {
                         other: Other::Boundary(usize::from(tag) - 1),
                         q: into,
-                        d: if tag == 3 { 0.0 } else { conductance },
+                        d: diffusive,
                     });
                 }
                 (None, None) => {}
@@ -314,7 +323,11 @@ pub fn couplings(
             couplings[node(well.node)].push(edge(cell, -q));
         }
     }
-    let beads = if problem.bead_tag.is_empty() { 0 } else { 3 };
+    let beads = if problem.held_tag.is_empty() {
+        0
+    } else {
+        problem.held.len()
+    };
     for (r, root) in problem.graph.roots.iter().enumerate() {
         couplings[node(root.node)].push(Coupling {
             other: Other::Boundary(beads + r),

@@ -29,6 +29,9 @@ pub enum OutputJob {
         /// The weight per voxel of its coarse levels' means (shared, not counted against the
         /// queue: the run holds it anyway), or `None` for the plain mean.
         weight: Option<Arc<[f32]>>,
+        /// The names of the tags of a property of tags ([`Store::write_tags_property`]), its
+        /// weight `None`; `None` for any other property.
+        tags: Option<Vec<String>>,
     },
     /// The levels of an image of `fields` at an output time ([`Store::write_field_levels`]): a
     /// field's, a cell state's or a signal's, once they have come ([`PendingLevels::wait`]).
@@ -77,7 +80,7 @@ pub enum OutputJob {
 /// ([`Writer::submit`]): four properties of a run (4 bytes per voxel each) wait without holding
 /// the run up. A run submits its velocities first, which it holds from its solves anyway (12
 /// bytes per voxel, 24 with the bile), and then makes each other property (the pressures, the
-/// lumen and tissue fractions, the bead tags) once the queue has room for it.
+/// lumen and tissue fractions, the held tags) once the queue has room for it.
 pub const QUEUED_BYTES_PER_VOXEL: u64 = 16;
 
 impl OutputJob {
@@ -123,7 +126,11 @@ impl OutputJob {
                 info,
                 values,
                 weight,
-            } => store.write_property(&name, &info, &values, weight.as_deref()),
+                tags,
+            } => match tags {
+                Some(tags) => store.write_tags_property(&name, &info, &values, &tags),
+                None => store.write_property(&name, &info, &values, weight.as_deref()),
+            },
             OutputJob::Image { name, time, levels } => {
                 let first = levels.first();
                 let levels = levels.wait()?;
@@ -410,6 +417,7 @@ mod tests {
             info: crate::testing::image_info("p"),
             values: vec![1.0; 24],
             weight: None,
+            tags: None,
         }
     }
 

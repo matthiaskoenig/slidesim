@@ -5,13 +5,17 @@
 //! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
 //! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
-//! A study whose scene is a voxel grid (`mesh.format` `voxels`, read from the raw JSON of the
-//! study and its scene, `contracts::names_voxel_scene`) runs on the voxel engine instead
+//! A study whose scene is a voxel grid (`mesh.format` `voxels`) or which has a `voxel` section
+//! (read from the raw JSON of the study and its scene, `contracts::runs_on_voxels`) runs on the
+//! voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
 //! writes `result/3` and the summary `voxel-summary/2`, and tells its progress on stderr
 //! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options,
 //! `--no-vtu` or `--no-zarr`, and a study of the finite elements takes no `--device` (a study
-//! that does not load reports its own error first).
+//! that does not load reports its own error first). `--engine fem|voxel` names the engine
+//! ([`engine_of`]): a lobule study of the finite elements runs on the voxel engine with
+//! `--engine voxel --voxel-um UM`, mapped at that voxel edge (`contracts::lobule_voxel_study`),
+//! the differences of the mapping printed before the run.
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
@@ -52,7 +56,7 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
+        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--engine <ENGINE>] [--voxel-um <UM>] [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
@@ -144,33 +148,40 @@ Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu o
 in DIR are removed first for enabled formats, result.zarr whole. Disabling a format preserves
 its existing files. With both formats disabled only summary.json is written.
 
-A study whose scene has mesh.format voxels runs on the voxel engine, on one process, without
-PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto: a CUDA device
-where one opens, else the CPU). It writes in DIR:
+A study whose scene has mesh.format voxels, or which has a voxel section, runs on the voxel
+engine, on one process, without PETSc (no PETSc options, --no-vtu or --no-zarr), on the device
+of --device (auto: a CUDA device where one opens, else the CPU). So does a lobule study (a scene
+of mesh.format lobules) of the finite elements with --engine voxel --voxel-um UM, mapped to
+voxels of UM um: the differences of the mapping from the finite elements' run (an anisotropic
+perfusion made isotropic, the mesh, the cell and the linear solvers, the model's outputs) are
+printed first. It writes in DIR:
   summary.json            voxel-summary/2: the device asked for and used, the threads, the grid,
-                          the perfusion (flows per root, bead tag and terminal in um^3/s, the
-                          solver's iterations, residual and imbalance; with bile B_root, the
-                          bile's solve, its secretion and the fluid balance A + P = V + B), each
-                          field's transport and phase, and the time (s) of each phase: setup,
-                          perfusion, bile, transport, cells, observation, output and total (the
-                          wall time; on a GPU the cells' split steps the time of their
-                          kernels); with cells their split steps, Rodas3 steps and largest
+                          the perfusion (flows per root, held tag (bead or vein) and terminal in
+                          um^3/s, the solver's iterations, residual and imbalance; with bile
+                          B_root, the bile's solve, its secretion and the fluid balance A + P =
+                          V + B), each field's transport and phase, and the time (s) of each
+                          phase: setup, perfusion, bile, transport, cells, observation, output
+                          and total (the wall time; on a GPU the cells' split steps the time of
+                          their kernels); with cells their split steps, Rodas3 steps and largest
                           projection; with voxel.regions, mri or ct the observation: its regions
-                          (all first), the MRI's level, per phase the lumen voxels and those
-                          no vessel piece of the phase reaches, and its times
+                          (all first), the MRI's level, per phase the lumen voxels and those no
+                          vessel piece of the phase reaches, and its times
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd), each image a pyramid of levels down to one chunk of 64^3
-                          voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction
-                          and, with beads, bead_tag; at the output times and from the levels
-                          voxel.images chooses (default every output time from level 0) the
-                          images fields/<field> (mM), with cells fields/cells.<state> (each
-                          species state of the cells, mM in its compartment), with mri
-                          fields/mri (the signal, its level mri_level of the root attributes
-                          the MRI volume) and with ct fields/ct (HU); the vessel pieces (the
-                          blood's trees, then with bile B's) with their flow and per field their
-                          lumen's concentration (NaN in the other phase's trees); the totals per
-                          field in its phase (a bile field's outflow.B_root the excreted amount),
-                          with regions per region
+                          voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction,
+                          with beads and for lobules held_tag (the bead or the vein each voxel
+                          lies in, its attribute tags their names), for lobules zonation; at the
+                          output times and from the levels voxel.images chooses (default every
+                          output time from level 0) the images fields/<field> (mM), with cells
+                          fields/cells.<state> (each species state of the cells, mM in its
+                          compartment), with mri fields/mri (the signal, its level mri_level of
+                          the root attributes the MRI volume) and with ct fields/ct (HU); the
+                          vessel pieces (the blood's trees, then with bile B's) with their flow
+                          and per field their lumen's concentration (NaN in the other phase's
+                          trees; none for lobules); the totals per field in its phase (a bile
+                          field's outflow.B_root the excreted amount, a lobule's in and out
+                          through its walls, inflow.portal_wall and outflow.central_wall), with
+                          regions per region
 
 The cell model of a study with cells is compiled at the start of the run: by the finite elements
 with $CC (or cc); by the voxel engine on the CPU as C++17 with $CXX -x c++ -std=c++17 (or c++),
@@ -197,6 +208,15 @@ struct RunArgs {
     /// processes of its node when their masks overlap.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
+    /// The engine: fem (the finite elements) or voxel (the voxel engine). Default: voxel for a
+    /// study whose scene is a voxel grid or which has a voxel section, else fem. voxel runs a
+    /// lobule study of the finite elements mapped to a voxel grid of the edge --voxel-um.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    engine: Option<EngineArg>,
+    /// The voxel edge in um a lobule study of the finite elements is mapped to with --engine
+    /// voxel: its differences from the finite elements' run are printed before the run.
+    #[arg(long, value_name = "UM")]
+    voxel_um: Option<f64>,
     /// The device of a voxel study: auto (default: a CUDA device where one opens, else the
     /// CPU), cpu or cuda. Not for a study of the finite elements.
     #[arg(long, value_enum, value_name = "DEVICE")]
@@ -206,6 +226,13 @@ struct RunArgs {
     /// PETSc options, for example -oxygen_ksp_monitor.
     #[arg(last = true, value_name = "PETSC OPTIONS")]
     petsc_options: Vec<String>,
+}
+
+/// The values of `--engine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum EngineArg {
+    Fem,
+    Voxel,
 }
 
 /// The values of `--device`.
@@ -242,9 +269,69 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
-        Command::Run(args) if contracts::names_voxel_scene(&args.study) => voxel_command(&args),
-        Command::Run(args) => run_command(&args, started),
+        Command::Run(args) => {
+            let on_voxels = contracts::runs_on_voxels(&args.study);
+            match engine_of(args.engine, args.voxel_um, on_voxels) {
+                Ok(Engine::Fem) => run_command(&args, started),
+                Ok(Engine::Voxel { map_at }) => voxel_command(&args, map_at),
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Mesh(args) => mesh(&args),
+    }
+}
+
+/// The engine of a run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Engine {
+    /// The finite elements.
+    Fem,
+    /// The voxel engine, the study mapped at the voxel edge `map_at` in um where given (a lobule
+    /// study of the finite elements).
+    Voxel {
+        /// The voxel edge of the mapping.
+        map_at: Option<f64>,
+    },
+}
+
+/// The engine of a run of `--engine` `engine` and `--voxel-um` `voxel_um` for a study which
+/// runs on voxels as it is (`on_voxels`, `contracts::runs_on_voxels`) or not: by default the
+/// study's own, `voxel` with a study of the finite elements its mapping at `--voxel-um`.
+///
+/// Errors: the message of `--engine fem` for a study of the voxel engine, of `--engine voxel` for
+/// a study of the finite elements without `--voxel-um`, and of `--voxel-um` with anything but
+/// that mapping.
+fn engine_of(
+    engine: Option<EngineArg>,
+    voxel_um: Option<f64>,
+    on_voxels: bool,
+) -> Result<Engine, String> {
+    match (engine, voxel_um, on_voxels) {
+        (Some(EngineArg::Fem), _, true) => Err(
+            "--engine fem: this study runs on the voxel engine (its scene is a voxel grid or it \
+             has a voxel section), which the finite elements do not run"
+                .into(),
+        ),
+        (Some(EngineArg::Voxel), None, false) => Err(
+            "--engine voxel runs a study of the finite elements mapped to a voxel grid: give its \
+             voxel edge with --voxel-um UM"
+                .into(),
+        ),
+        (Some(EngineArg::Voxel) | None, Some(_), true) => Err(
+            "--voxel-um maps a study of the finite elements to the voxel engine, and this study \
+             runs on it as it is: leave --voxel-um out"
+                .into(),
+        ),
+        (Some(EngineArg::Fem) | None, Some(_), _) => Err(
+            "--voxel-um maps a lobule study to the voxel engine: give it with --engine voxel"
+                .into(),
+        ),
+        (Some(EngineArg::Voxel), Some(um), false) => Ok(Engine::Voxel { map_at: Some(um) }),
+        (Some(EngineArg::Voxel) | None, None, true) => Ok(Engine::Voxel { map_at: None }),
+        (Some(EngineArg::Fem) | None, None, false) => Ok(Engine::Fem),
     }
 }
 
@@ -276,8 +363,10 @@ fn mesh(args: &MeshArgs) -> ExitCode {
     }
 }
 
-/// `slidesim run` of a voxel study: `voxel::run::run`, without PETSc.
-fn voxel_command(args: &RunArgs) -> ExitCode {
+/// `slidesim run` of a voxel study: `voxel::run::run`, without PETSc; a lobule study of the
+/// finite elements mapped at the voxel edge `map_at` in um where given, its differences from the
+/// finite elements' run printed first.
+fn voxel_command(args: &RunArgs, map_at: Option<f64>) -> ExitCode {
     let refused = if !args.petsc_options.is_empty() {
         Some(format!(
             "a voxel study runs without PETSc, and takes no PETSc options (got {})",
@@ -309,7 +398,9 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
     let options = voxel::run::RunOptions {
         device,
         threads,
+        voxel_um: map_at,
         command,
+        on_mapping: Some(print_mapping),
     };
     match voxel::run::run(&args.study, &args.out, &options) {
         Ok(summary) => {
@@ -446,6 +537,25 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints the `mapping` of a lobule study to the voxel engine on stdout, as the run maps it and
+/// before it runs: a line, then per difference its key, what the finite elements run, what the
+/// voxel engine runs, and why.
+fn print_mapping(mapping: &contracts::VoxelMappingSummary) {
+    let (count, voxel_um) = (mapping.differences.len(), mapping.voxel_um);
+    println!(
+        "the voxel engine runs the study mapped to voxels of {voxel_um} um, {count} difference{} \
+         from the finite elements:",
+        if count == 1 { "" } else { "s" }
+    );
+    for d in &mapping.differences {
+        println!(
+            "  {}: the finite elements {}; the voxel engine {}",
+            d.key, d.fem, d.voxel
+        );
+        println!("    why: {}", d.why);
     }
 }
 

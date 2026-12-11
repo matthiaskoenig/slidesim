@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 use std::time::Instant;
 
-use contracts::{MeshSource, Perfusion, Phase, Precision, Scene, Study, VoxelSpec};
+use contracts::{MeshSource, PERFUSION_RTOL, Perfusion, Phase, Precision, Scene, Study, VoxelSpec};
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::multigrid::{Multigrid, level_dims};
@@ -74,20 +74,20 @@ fn darcy_box_with_two_bead_faces_is_linear() {
         assert!(largest <= 1e-10 * q, "axis {d}: {largest}");
     }
     let total = q * (dims[1] * dims[2]) as f64;
-    assert_eq!(solution.bead_flow.len(), 3);
+    assert_eq!(solution.held_flow.len(), 3);
     assert_close(
-        solution.bead_flow[0],
+        solution.held_flow[0],
         total,
         1e-10,
         "the flow out of bead 1",
     );
     assert_close(
-        solution.bead_flow[2],
+        solution.held_flow[2],
         -total,
         1e-10,
         "the flow out of bead 3",
     );
-    assert_eq!(solution.bead_flow[1], 0.0);
+    assert_eq!(solution.held_flow[1], 0.0);
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
     assert!(solution.residual <= 1e-12, "{}", solution.residual);
 }
@@ -145,7 +145,7 @@ fn vcycle_contracts_by_at_least_five() {
             let mut multigrid = Multigrid::new(&problem);
             let rhs = vec![0.0; problem.grid.len()];
             let mut x = noise(problem.grid.len());
-            for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+            for (x, &tag) in x.iter_mut().zip(&problem.held_tag) {
                 if tag != 0 {
                     *x = 0.0;
                 }
@@ -183,7 +183,7 @@ fn a_flat_grid_vcycle_contracts_by_at_least_five() {
         let mut multigrid = Multigrid::new(&problem);
         let rhs = vec![0.0; problem.grid.len()];
         let mut x = noise(problem.grid.len());
-        for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+        for (x, &tag) in x.iter_mut().zip(&problem.held_tag) {
             if tag != 0 {
                 *x = 0.0;
             }
@@ -283,8 +283,9 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
+        held_tag: Vec::new(),
+        held: Vec::new(),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
@@ -350,8 +351,8 @@ fn peak_rss_mb() -> f64 {
 /// Solves `problem` on `device` and prints what the report of the solve states.
 fn solve_and_report(what: &str, problem: &PerfusionProblem, device: &Device) -> PerfusionSolution {
     let start = Instant::now();
-    let solution = perfusion::solve(problem, device, Precision::Double, 1e-10).unwrap();
-    let inflow: f64 = (solution.root_flow.iter().chain(&solution.bead_flow))
+    let solution = perfusion::solve(problem, device, Precision::Double, PERFUSION_RTOL).unwrap();
+    let inflow: f64 = (solution.root_flow.iter().chain(&solution.held_flow))
         .filter(|q| **q > 0.0)
         .sum();
     eprintln!(
@@ -561,21 +562,21 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
 #[test]
 fn inflow_equals_outflow() {
     let problem = set_10_problem("trees", 1000.0);
-    // The default solve holds the imbalance to its tolerance: 1e-10, or the rounding floor where
-    // that is above it (1.9e-9 here, loose in the trees mode: the trees' rows dominate the
+    // The default solve holds the imbalance to its tolerance: the run's, or the rounding floor
+    // where that is above it (1.9e-9 here, loose in the trees mode: the trees' rows dominate the
     // magnitudes).
-    let default = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    let default = perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL).unwrap();
     assert!(
         default.imbalance <= default.imbalance_tolerance,
         "{} > {}",
         default.imbalance,
         default.imbalance_tolerance
     );
-    assert!(default.imbalance_tolerance >= 1e-10);
-    // Held to 1e-10 itself, without the rounding floor.
+    assert!(default.imbalance_tolerance >= PERFUSION_RTOL);
+    // Held to the run's tolerance itself, without the rounding floor.
     let exact = Tolerances {
-        residual: 1e-10,
-        imbalance: 1e-10,
+        residual: PERFUSION_RTOL,
+        imbalance: PERFUSION_RTOL,
         rounding: 0.0,
     };
     let solution = perfusion::solve_with(&problem, &ONE, Precision::Double, &exact).unwrap();
@@ -583,8 +584,12 @@ fn inflow_equals_outflow() {
         "set 10 trees at 1000 um: {} iterations, residual {:.3e}, imbalance {:.3e}",
         solution.iterations, solution.residual, solution.imbalance
     );
-    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
-    assert!(solution.residual <= 1e-10, "{}", solution.residual);
+    assert!(
+        solution.imbalance < PERFUSION_RTOL,
+        "{}",
+        solution.imbalance
+    );
+    assert!(solution.residual <= PERFUSION_RTOL, "{}", solution.residual);
     // The terminals' flows are their wells' flows.
     for (w, well) in problem.wells.wells().iter().enumerate() {
         let sum: f64 = solution.well_flows(&problem, w).1.iter().sum();
@@ -721,8 +726,12 @@ fn set_10_trees_meets_the_calibration_targets() {
 fn beads_mode_set_10_flows_like_the_fem_in_total() {
     let problem = set_10_problem("beads", 400.0);
     let solution = solve_and_report("set 10 beads at 400 um", &problem, &ONE);
-    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
-    let inflow = solution.bead_flow[0] + solution.bead_flow[1];
+    assert!(
+        solution.imbalance < PERFUSION_RTOL,
+        "{}",
+        solution.imbalance
+    );
+    let inflow = solution.held_flow[0] + solution.held_flow[1];
     eprintln!(
         "set 10 beads at 400 um: total flow {inflow:.4e} um^3/s, {:+.2} % against the finite \
          elements' {FEM_TOTAL_FLOW:.3e}",
@@ -735,7 +744,11 @@ fn beads_mode_set_10_flows_like_the_fem_in_total() {
 fn set_10_beads_at_1000_um_solves() {
     let problem = set_10_problem("beads", 1000.0);
     let solution = solve_and_report("set 10 beads at 1000 um", &problem, &ONE);
-    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+    assert!(
+        solution.imbalance < PERFUSION_RTOL,
+        "{}",
+        solution.imbalance
+    );
 }
 
 /// The bits of each value, NaN included.
@@ -751,7 +764,7 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    all.extend(bits(&solution.bead_flow));
+    all.extend(bits(&solution.held_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));
     all.extend(bits(&[solution.residual, solution.imbalance]));
@@ -763,12 +776,12 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
 fn perfusion_is_bitwise_alike_on_one_and_four_threads() {
     for mode in ["beads", "trees"] {
         let problem = set_10_problem(mode, 1000.0);
-        let one = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+        let one = perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL).unwrap();
         let four = perfusion::solve(
             &problem,
             &Device::Cpu { threads: 4 },
             Precision::Double,
-            1e-10,
+            PERFUSION_RTOL,
         )
         .unwrap();
         assert!(solution_bits(&one) == solution_bits(&four), "{mode}");
@@ -782,7 +795,7 @@ fn a_cpu_of_no_threads_is_refused() {
         &problem,
         &Device::Cpu { threads: 0 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
@@ -805,7 +818,8 @@ fn a_rounding_floor_above_the_ceiling_fails_naming_its_cause() {
     // IMBALANCE_CEILING and the solve fails, naming the cause, instead of checking nothing.
     for (offset, fails) in [(1e7, false), (1e10, true)] {
         let problem = box_with_bead_faces([33, 17, 9], 100.0, offset + 1000.0, offset + 200.0);
-        let outcome = on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, 1e-10));
+        let outcome =
+            on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL));
         match outcome {
             Ok(solution) => {
                 assert!(!fails, "{offset:e}: no failure");
@@ -815,7 +829,7 @@ fn a_rounding_floor_above_the_ceiling_fails_naming_its_cause() {
                     solution.imbalance
                 );
                 assert!(
-                    1e-10 < tolerance && tolerance <= IMBALANCE_CEILING,
+                    PERFUSION_RTOL < tolerance && tolerance <= IMBALANCE_CEILING,
                     "{tolerance:e}"
                 );
                 assert!(solution.imbalance <= tolerance, "{:e}", solution.imbalance);
@@ -871,10 +885,11 @@ fn an_imbalance_tolerance_below_the_rounding_floor_rises_to_it() {
         solution.imbalance,
         solution.imbalance_tolerance
     );
-    // The default tolerances: the stated 1e-10 is above the floor and is the one used.
+    // The default tolerances: the run's is above the floor and is the one used.
     let solution =
-        on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, 1e-10)).unwrap();
-    assert_eq!(solution.imbalance_tolerance, 1e-10);
+        on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL))
+            .unwrap();
+    assert_eq!(solution.imbalance_tolerance, PERFUSION_RTOL);
 }
 
 /// The tolerances under which the conjugate gradient on [`rough_box`] meets the residual's
@@ -1090,7 +1105,7 @@ fn imbalance_floor_on_set_10_beads() {
         .install(|| PerfusionProblem::assemble(&spec, &perfusion, &raw))
         .unwrap();
     let cpu = Device::Cpu { threads };
-    for rtol in [1e-10, 1e-12] {
+    for rtol in [PERFUSION_RTOL, 1e-12] {
         eprintln!(
             "set 10 beads at {voxel_um} um, {} voxels, rtol {rtol:e}",
             problem.grid.len()
@@ -1113,7 +1128,7 @@ fn imbalance_floor_on_set_10_beads() {
         // Every bead face's flow out of its bead (tags 1 and 2 in, 3 out of the domain), in the
         // order of the faces.
         let grid = &problem.grid;
-        let tags = &problem.bead_tag;
+        let tags = &problem.held_tag;
         let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
         let mut flows: Vec<f64> = Vec::new();
         // `|A| |x|` of each free voxel's row: the magnitude the rounding of `A x` scales with.
@@ -1196,7 +1211,7 @@ fn imbalance_floor_on_set_10_beads() {
             past(&gpu, precision);
             let start = Instant::now();
             let solution = pool
-                .install(|| perfusion::solve(&problem, &gpu, precision, 1e-10))
+                .install(|| perfusion::solve(&problem, &gpu, precision, PERFUSION_RTOL))
                 .unwrap();
             eprintln!(
                 "GPU {precision:?}: {} iterations, residual {:e}, imbalance {:e}, {:.3} s",

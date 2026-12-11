@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use contracts::{
-    Coefficient, FieldSpec, MeshSource, Perfusion, Phase, Precision, Scene, Study, TerminalTree,
-    VoxelOptions, VoxelSpec,
+    Coefficient, FieldSpec, MeshSource, PERFUSION_RTOL, Perfusion, Phase, Precision, Scene, Study,
+    TerminalTree, VoxelOptions, VoxelSpec,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
@@ -106,8 +106,9 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
+        held_tag: Vec::new(),
+        held: Vec::new(),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
@@ -216,7 +217,7 @@ fn flow_on(
         .install(|| PerfusionProblem::assemble(&spec, &perfusion, &raw))
         .unwrap();
     let device = Device::Cpu { threads };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     (problem, flow, field)
 }
 
@@ -247,7 +248,7 @@ pub fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
         node_pa: Vec::new(),
         face_flux: std::array::from_fn(|_| vec![0.0; n]),
         edge_flow: Vec::new(),
-        bead_flow: vec![0.0; 3],
+        held_flow: vec![0.0; 3],
         root_flow: Vec::new(),
         terminal_flow: Vec::new(),
         iterations: 0,
@@ -271,8 +272,9 @@ pub fn block_of(dims: [usize; 3], h: f64) -> PerfusionProblem {
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
+        held_tag: Vec::new(),
+        held: Vec::new(),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph: super::empty_graph(),
         root_pa: Vec::new(),

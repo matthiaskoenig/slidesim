@@ -79,38 +79,6 @@ export function levelDims(dims: Vec3, level: number): Vec3 {
   return [Math.ceil(dims[0] / f), Math.ceil(dims[1] / f), Math.ceil(dims[2] / f)]
 }
 
-export interface FlatOptions {
-  /** The voxels along x and y (default 16 x 16). */
-  dims?: [number, number]
-  /** The corner of the grid, um (default the origin). */
-  minUm?: Vec3
-  /** The edge of a voxel, um (default 10). */
-  voxelUm?: number
-  /** The output times, s (default 0, 60 and 120). */
-  times?: number[]
-  /** The levels of each image (default 2): a flat grid's stay one voxel thick. */
-  levels?: number
-}
-
-/** The value of `flatFixture`'s field `ged` at voxel (`x`, `y`) of `level` at time index `t`. */
-export const flatValue = (level: number, t: number, x: number, y: number): number =>
-  1 + level * 1000 + t * 100 + x + 3 * y
-
-/**
- * A flat store (one voxel along z), as the voxel engine writes a 2D lobule: the field `ged` of
- * `flatValue` and the property `zonation` (x over the grid's width), each over `levels` levels.
- */
-export function flatFixture(options: FlatOptions = {}): VoxelFixture {
-  const [nx, ny] = options.dims ?? [16, 16]
-  const levels = options.levels ?? 2
-  return {
-    grid: { minUm: options.minUm ?? [0, 0, 0], voxelUm: options.voxelUm ?? 10, dims: [nx, ny, 1] },
-    times: options.times ?? [0, 60, 120],
-    fields: [{ name: 'ged', levels, value: (l, t, x, y) => flatValue(l, t, x, y), units: 'mM' }],
-    properties: [{ name: 'zonation', levels, value: (l, x) => (x * 2 ** l) / nx }],
-  }
-}
-
 const ZSTD = [
   { name: 'bytes', configuration: { endian: 'little' } },
   { name: 'zstd', configuration: { level: 3, checksum: false } },
@@ -442,7 +410,7 @@ export function exampleProvenance(grid: VoxelFixture['grid']): Provenance {
       pieces: { A: 332, B: 394, P: 391, V: 396 },
       terminals: { A: 11, B: 11, P: 11, V: 11 },
       roots: { A: 1, B: 1, P: 1, V: 1 },
-      bead_voxels: 0,
+      held_voxels: 0,
       secreting_voxels: 192910,
     },
     settings: {
@@ -503,7 +471,7 @@ export const GED_INFO: ImageInfo = {
     'perfusion and diffusing in the tissue.',
   derivation: {
     method:
-      "Finite volumes over the voxels of tissue and the vessel pieces of A, P and V: the advection by the steady flows of the blood's Darcy solve, first-order upwind and implicit at the end of each step, the diffusion explicit at its start (docs/methods/voxel/transport.md).",
+      "Finite volumes over the voxels of tissue and the vessel pieces of A, P and V, each step split in two: the advection by the steady flows of the blood's Darcy solve, first-order upwind and backward Euler, solved exactly by one sweep over the cells in the order of their upwind graph, then the diffusion, backward Euler, solved by the conjugate gradient (docs/methods/voxel/transport.md).",
     inputs: [
       {
         name: 'pressure',
@@ -569,4 +537,82 @@ export const MRI_INFO: ImageInfo = {
     ],
     level: 1,
   },
+}
+
+/** The value of the flat fixture's voxel (`x`, `y`) of `level` at output time `t`. */
+export function flatValue(level: number, t: number, x: number, y: number): number {
+  return 1 + 100 * level + 10 * t + 0.5 * x + 0.25 * y
+}
+
+/** The options of `flatFixture`, each with its default. */
+export interface FlatOptions {
+  /** The voxels along x and y (default 100 x 80). */
+  dims?: [number, number]
+  /** The corner of the grid, um (default the origin). */
+  minUm?: Vec3
+  /** The edge of a voxel, um (default 10). */
+  voxelUm?: number
+  /** The output times, s (default 0 and 60). */
+  times?: number[]
+  /** The levels of each image (default 2): a flat grid's stay one voxel thick. */
+  levels?: number
+}
+
+/**
+ * A flat store, as the voxel engine writes for a 2D lobule: by default 100 x 80 x 1 voxels of 10
+ * um, every level one voxel thick (100 x 80 x 1, 50 x 40 x 1); the field `S` (mM) of
+ * [`flatValue`] at the times 0 and 60 s, NaN outside a hexagon around the grid's centre (its
+ * circumradius 0.4 of the grid's width, its corners on the x axis) as the tissue of a lobule, the
+ * properties `zonation` and `held_tag` (2 within 0.04 of the width of the centre), the totals of S
+ * at its portal walls and no vessels.
+ */
+export function flatFixture(options: FlatOptions = {}): VoxelFixture {
+  const [nx, ny] = options.dims ?? [100, 80]
+  const dims: Vec3 = [nx, ny, 1]
+  const levels = options.levels ?? 2
+  const [cx, cy, radius] = [nx / 2, ny / 2, 0.4 * nx]
+  /** The distance of voxel (`x`, `y`) of `level` from the grid's centre, in voxels of level 0. */
+  const fromCentre = (level: number, x: number, y: number): number => {
+    const f = 2 ** level
+    return Math.hypot((x + 0.5) * f - cx, (y + 0.5) * f - cy)
+  }
+  const inside = (level: number, x: number, y: number): boolean => {
+    const f = 2 ** level
+    const [u, v] = [(x + 0.5) * f - cx, (y + 0.5) * f - cy]
+    const [a, b] = [Math.abs(u), Math.abs(v)]
+    return b <= radius * (Math.sqrt(3) / 2) && Math.sqrt(3) * a + b <= radius * Math.sqrt(3)
+  }
+  return {
+    grid: { minUm: options.minUm ?? [0, 0, 0], voxelUm: options.voxelUm ?? 10, dims },
+    times: options.times ?? [0, 60],
+    fields: [
+      {
+        name: 'S',
+        levels,
+        value: (level, t, x, y) => (inside(level, x, y) ? flatValue(level, t, x, y) : NaN),
+        units: 'mM',
+      },
+    ],
+    properties: [
+      {
+        name: 'zonation',
+        levels,
+        value: (level, x, y) =>
+          inside(level, x, y) ? Math.min(1, fromCentre(level, x, y) / radius) : NaN,
+      },
+      {
+        name: 'held_tag',
+        levels,
+        value: (level, x, y) => (fromCentre(level, x, y) < 0.04 * nx ? 2 : 0),
+      },
+    ],
+    totals: {
+      time: [0, 30, 60],
+      series: {
+        'S.inflow.portal_wall': [0, 4e7, 8e7],
+        'S.residual': [0, 0, 0],
+      },
+      units: { 'S.inflow.portal_wall': 'mM um^3', 'S.residual': '1' },
+    },
+  }
 }

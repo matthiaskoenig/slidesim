@@ -3,7 +3,7 @@
 // range, all from the store's metadata (voxel/store/open.ts); the engine reads the bricks through
 // the source's one opened store. A store a run is still writing grows through `refresh()`.
 import { openVoxelStore, type OpenOptions } from '../../voxel/store/open'
-import type { VoxelImage, VoxelMeta } from '../../voxel/store/meta'
+import { flatAxis, type VoxelImage, type VoxelMeta } from '../../voxel/store/meta'
 import type { Box3 } from '../slice/plane'
 import { fileTitle } from '../ui/format'
 import type { LayerOption } from '../ui/types'
@@ -155,11 +155,21 @@ function finestEverywhere(image: VoxelImage, written: number): number | undefine
   return level < 0 ? undefined : level
 }
 
-/** The box of the grid, um; a flat grid (one voxel along z) is 2D, its z from 0 to 0. */
+/**
+ * The dimension of the store of `meta`: 2 where its grid is one voxel thick along z (`flatAxis`,
+ * the voxel viewer's one rule of a flat store: a 2D lobule's), shown as a 2D result of the finite
+ * elements is; else 3. A store flat along x or y shows in 3D, where its volume and iso views draw
+ * nothing and say why (`flatNote`).
+ */
+function dimensionOf(meta: VoxelMeta): 2 | 3 {
+  return flatAxis(meta.grid) === 2 ? 2 : 3
+}
+
+/** The box of the grid, um; a 2D store's (`dimensionOf`) z from 0 to 0. */
 function boxOf(meta: VoxelMeta): Box3 {
   const { minUm, voxelUm, dims } = meta.grid
   const max = minUm.map((m, a) => m + (dims[a] ?? 0) * voxelUm) as [number, number, number]
-  if (dims[2] === 1) return { min: [minUm[0], minUm[1], 0], max: [max[0], max[1], 0] }
+  if (dimensionOf(meta) === 2) return { min: [minUm[0], minUm[1], 0], max: [max[0], max[1], 0] }
   return { min: [...minUm], max }
 }
 
@@ -212,7 +222,7 @@ export async function openVoxelSource(
     get title() {
       return titleOf(store.meta)
     },
-    dimension: meta.grid.dims[2] === 1 ? 2 : 3,
+    dimension: dimensionOf(meta),
     box: boxOf(meta),
     times: Float64Array.from(meta.times),
     caps,

@@ -10,9 +10,9 @@ mod common;
 
 use common::{ORIGIN, PIXEL, PIXELS, Scratch, ceed, read_maps, unit_cube, unit_square};
 use contracts::{Coefficient, MeshSource, Scene, Table};
+use lobules::Lobules;
 use maps::{MapRef, Maps, VertexMap};
 use mesh::Mesh;
-use mesher::Lobules;
 use pde::{Discretization, PdeError, coefficient_values};
 use petsc::{Comm, Petsc};
 

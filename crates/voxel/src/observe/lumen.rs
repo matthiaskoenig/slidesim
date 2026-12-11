@@ -59,8 +59,13 @@ impl LumenMap {
     /// The lumen map of the phase of `problem` ([`PerfusionProblem::phase`]) from its graph and
     /// its fractions ([`LumenMap::new`]): of the blood each voxel's lumen but B's share of it, of
     /// the bile B's share ([`crate::Fractions::bile_lumen`]), each piece's storage its volume. On
-    /// the threads of the rayon pool it is called in; the same on any number of them.
+    /// the threads of the rayon pool it is called in; the same on any number of them. A phase
+    /// whose graph has no pieces (beads, a lobule) has none: the default map, its voxels' lumen
+    /// (a lobule's veins and its outside) no lumen of a tree.
     pub fn of(problem: &PerfusionProblem) -> LumenMap {
+        if problem.graph.nodes.is_empty() {
+            return LumenMap::default();
+        }
         let fractions = &problem.fractions;
         let lumen: Vec<(u64, f32)> = match problem.phase {
             // The lumen and B's share of it are multiples of 1/64, so the blood's share is exact.

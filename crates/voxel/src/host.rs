@@ -28,7 +28,15 @@ pub struct HostRun {
     /// partial voxel's bound) above [`crate::transport::KAPPA_VCYCLE`], as
     /// [`crate::transport::diffusing_of`] counts them for a device.
     pub vcycle: usize,
+    /// Whether the run is a lobule's: it keeps the lobule's zonation, a `float` per voxel
+    /// ([`ZONATION_BYTES`]), from the voxelization to its end (the store's property and the
+    /// cells' map), the rest of the voxelized lobule dropped once the problem is assembled.
+    pub zonation: bool,
 }
+
+/// What a lobule's zonation adds to every phase of its run ([`HostRun::zonation`]), in bytes per
+/// voxel: a `float` per voxel, on the CPU and on a CUDA device alike.
+pub const ZONATION_BYTES: u64 = 4;
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
 /// takes the highest ([`HostPhases::bytes`]), since each phase drops what the next does not need.
@@ -78,21 +86,21 @@ pub struct HostPhases {
     /// What the index of each tissue voxel's cell adds to the transport's phase, the voxel of
     /// the cell ([`HostRun::cells`]): 4 bytes (a `u32`) on the CPU; none on a CUDA device.
     pub cell_index: u64,
-    /// What the observation adds to the transport's phase ([`HostRun::observation`]): its images
-    /// at an output time, one image's level 0 at a time with its weights and levels on the CPU,
-    /// on a CUDA device the levels of one image at a time, made there
+    /// What the observation adds to the transport's phase ([`HostRun::observation`]): its images at
+    /// an output time, one image's level 0 at a time with its weights and levels on the CPU, on a
+    /// CUDA device the levels of one image at a time, made there
     /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are, the writer
-    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with
-    /// a field of the bile phase) and, with beads, its copy of the bead tags; on a CUDA device the
-    /// problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
+    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with a
+    /// field of the bile phase) and, with held voxels, its copy of the held tags; on a CUDA device
+    /// the problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
     /// CPU the plans keep them, which the observation shares). In the perfusion's and the plan's
     /// phases it shares the problem's tissue fractions and adds its lumen maps (each voxel with
     /// lumen of a phase its index, its share and its group) and its regions: measured on set 10
     /// trees at 200 um with four regions, MRI and CT ([`CPU_PHASES`], [`CUDA_PHASES`]), 4.2 bytes
     /// per voxel to the perfusion's phase on the CPU (10.3 with the bile's solve), 14.1 to the
-    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the
-    /// bile's field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the
-    /// phases' figures staying 16 % or more below the peaks of the runs observed.
+    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the bile's
+    /// field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the phases'
+    /// figures staying 16 % or more below the peaks of the runs observed.
     pub observation: u64,
     /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), about 10 % below
     /// the growth measured ([`CPU_PHASES`], [`CUDA_PHASES`]). The bile's problem, assembled before
@@ -141,7 +149,12 @@ impl HostPhases {
             .saturating_add(observation)
             .saturating_add(vcycle);
         let first = if perfusion > plan { perfusion } else { plan };
-        if first > transport { first } else { transport }
+        let highest = if first > transport { first } else { transport };
+        if run.zonation {
+            highest.saturating_add(ZONATION_BYTES)
+        } else {
+            highest
+        }
     }
 
     /// The highest of the phases of `run` in bytes ([`HostPhases::per_voxel`]), saturating.
@@ -404,6 +417,29 @@ mod tests {
             observation: false,
             bile: false,
             vcycle: 0,
+            zonation: false,
+        }
+    }
+
+    #[test]
+    fn a_lobule_s_zonation_adds_its_float_per_voxel_to_every_phase() {
+        // The zonation is held from the voxelization to the run's end: 4 bytes per voxel on top
+        // of whichever phase peaks, on either device.
+        for phases in [CPU_PHASES, CUDA_PHASES] {
+            for plain in [run(1000, 1, None), run(1000, 2, Some(3))] {
+                let lobule = HostRun {
+                    zonation: true,
+                    ..plain
+                };
+                assert_eq!(
+                    phases.per_voxel(&lobule),
+                    phases.per_voxel(&plain) + ZONATION_BYTES
+                );
+                assert_eq!(
+                    phases.bytes(&lobule),
+                    phases.bytes(&plain) + 1000 * ZONATION_BYTES
+                );
+            }
         }
     }
 
@@ -512,6 +548,7 @@ mod tests {
             observation: false,
             bile: false,
             vcycle: fields,
+            zonation: false,
         };
         for (run, peak) in [(vcycle(1), 419.3), (vcycle(2), 811.5)] {
             let counted = CPU_PHASES.per_voxel(&run);
@@ -541,6 +578,7 @@ mod tests {
             observation,
             bile: true,
             vcycle: 0,
+            zonation: false,
         };
         for (phases, run, peak) in [
             (CPU_PHASES, bile(1, false), 353.9),

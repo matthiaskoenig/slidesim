@@ -3,8 +3,8 @@
 //! Rodas3 of sbmlsim-core's CUDA target, on the device per voxel and on the host as the CPU
 //! reference.
 //!
-//! The tissue cells of a transport (no bead and a tissue fraction above 0) hold a cell each;
-//! bead voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
+//! The tissue cells of a transport (not held and a tissue fraction above 0) hold a cell each;
+//! held voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
 //! its stored states ([`CellModel::stored`]) and its step between split steps; its linked
 //! species are the voxel's amounts of the linked fields in their phases, the blood or the bile,
 //! which the transports of the fields hold. A split step of the cells ([`Cells::step`]) is
@@ -21,6 +21,8 @@
 //! are those of its compartments in litres, `phi t h^3 LITRES_PER_UM3` L and so on, and its
 //! amounts times `h^3 LITRES_PER_UM3` are mmol ([`physical`]). `cells.atol` is a concentration
 //! ([`CellModel::integration_atol`]), so the error control does not depend on the voxel's size.
+//! The study's parameters are numbers, or on lobules tables over the zonation which each cell
+//! takes at its voxel's zonation ([`CellParameterValue`]), computed once as the cells are made.
 
 pub mod coupling;
 mod cpu;
@@ -40,8 +42,8 @@ pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::{DeviceCells, kernels_local_bytes};
 pub use model::{
-    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLaw, CellLink, CellModel, ModelInfo,
-    ParameterInfo, SpeciesInfo,
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLaw, CellLink, CellModel, CellParameterValue,
+    ModelInfo, ParameterInfo, SpeciesInfo,
 };
 
 /// The largest concentration of a field of the bile phase the cells feed, as a multiple of the
@@ -131,21 +133,24 @@ impl Cells {
     /// (`bile.fraction` of the study, 0 without its `bile`) and the blood the porosity of the
     /// fields of the blood phase ([`PhaseShares`]): each cell's stored states from
     /// [`CellModel::initial`] in its voxel (a species' concentration times its compartment's
-    /// size, [`size`]), its step 0. In single precision on a CUDA device each linked field which
-    /// does not close its law first takes the scale of its fixed-point amounts for what the
-    /// cells feed it (`scale_fed_fields`).
+    /// size, [`size`]), its step 0; each cell's values of the mapped parameters
+    /// ([`CellModel::mapped_at`]) at the value of the map `map` (one per voxel of the transports'
+    /// grid, [`crate::Grid::index`] order: the lobules' zonation) in its voxel, which a model
+    /// without mapped parameters does not read. In single precision on a CUDA device each linked
+    /// field which does not close its law first takes the scale of its fixed-point amounts for
+    /// what the cells feed it (`scale_fed_fields`).
     ///
-    /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two
-    /// of one field, none of a linked field, fields of the blood phase of different porosities,
-    /// one of the bile phase of another porosity than `bile_share`, transports on more than one
-    /// device or precision or of other tissue cells, on a CUDA device the fields of a phase on
-    /// more than one flows (a run builds one per phase), a bile share which is not finite or not in
-    /// `[0, 1)`, a bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a
-    /// model with a bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on
-    /// the CPU, single precision on the CPU (which runs the transport and the cells in double)
-    /// and on a CUDA device another precision than the flows'; [`VoxelError::Cells`] where the
-    /// host build of the model fails, and on a device for a constant of the model which is not
-    /// finite;
+    /// Errors: [`VoxelError::Contract`] for a transport of a field the model does not link, two of
+    /// one field, none of a linked field, fields of the blood phase of different porosities, one of
+    /// the bile phase of another porosity than `bile_share`, transports on more than one device or
+    /// precision or of other tissue cells, on a CUDA device the fields of a phase on more than one
+    /// flows (a run builds one per phase), a bile share which is not finite or not in `[0, 1)`, a
+    /// bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a model with a
+    /// bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on the CPU, single
+    /// precision on the CPU (which runs the transport and the cells in double) and on a CUDA device
+    /// another precision than the flows', a model with mapped parameters and no map, and a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cells`] where the host build
+    /// of the model fails, and on a device for a constant of the model which is not finite;
     /// [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`] where the
     /// cells do not fit the device's free memory ([`crate::cuda::memory::cells_bytes`]), checked
     /// before they allocate; [`VoxelError::Cuda`] where NVRTC or the driver fail.
@@ -155,8 +160,11 @@ impl Cells {
         bile_share: f64,
         threads: usize,
         precision: Precision,
+        map: Option<&[f32]>,
     ) -> Result<Cells, VoxelError> {
         let order = link_order(&model, transports)?;
+        let voxels = transports[order[0]].voxels();
+        let map = check_map(&model, map, voxels)?;
         let porosity = |l: usize| -> f64 {
             let transport = &transports[order[l]];
             match (transport.cpu_plan(), transport.device_blood()) {
@@ -210,7 +218,7 @@ impl Cells {
                 )));
             }
             let plans = on_cpu.into_iter().flatten().collect();
-            let cells = CpuCells::new(model, plans, shares, threads)?;
+            let cells = CpuCells::new(model, plans, shares, threads, map)?;
             return Ok(Cells::Cpu(Box::new(cells)));
         }
         if on_cpu.iter().any(Option::is_some) {
@@ -249,6 +257,7 @@ impl Cells {
             model,
             &as_device_fields(&fields),
             shares,
+            map,
             checked,
         )?))
     }
@@ -384,6 +393,23 @@ impl Cells {
         }
     }
 
+    /// Per mapped parameter ([`CellModel::mapped_at`], in their order) its value per voxel
+    /// ([`crate::Grid::index`] order) as the cells read it, in double (on a CUDA device in
+    /// single precision the `float` widened); NaN in a voxel without a cell. None for a model
+    /// without mapped parameters.
+    ///
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
+    ///
+    /// For the tests alone (the values per voxel against the map, across devices), not part of
+    /// the crate's API.
+    #[doc(hidden)]
+    pub fn mapped_values(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        match self {
+            Cells::Cpu(cells) => Ok(cells.mapped_values()),
+            Cells::Cuda(cells) => cells.mapped_values(),
+        }
+    }
+
     /// Sets the value of each stored state ([`CellModel::stored`]) per voxel to `values`, as
     /// [`Cells::stored`] gives them, a voxel without a cell left out: a state of the tests'
     /// choosing.
@@ -463,6 +489,42 @@ pub(crate) fn build(
         crate::Device::Cpu { .. } => model.host_library(Precision::Double).map(|_| ()),
         crate::Device::Cuda(device) => gpu::module(model, device, precision).map(|_| ()),
     }
+}
+
+/// The map `map` of the cells of `model` on a grid of `voxels` voxels: `None` for a model
+/// without mapped parameters ([`CellParameterValue::Mapped`]), which reads none, else `map`.
+///
+/// Errors: [`VoxelError::Contract`] for a model with mapped parameters and no map, naming them,
+/// and for a map of another number of values than `voxels`.
+pub(super) fn check_map<'a>(
+    model: &CellModel,
+    map: Option<&'a [f32]>,
+    voxels: usize,
+) -> Result<Option<&'a [f32]>, VoxelError> {
+    if let Some(map) = map
+        && map.len() != voxels
+    {
+        return Err(invalid(format!(
+            "the cells take the map's value in every voxel of the grid, got {} values for {voxels} \
+             voxels",
+            map.len()
+        )));
+    }
+    if model.mapped_count() == 0 {
+        return Ok(None);
+    }
+    let Some(map) = map else {
+        let ids = (model.parameters.iter().zip(model.parameter_ids()))
+            .filter(|(p, _)| p.is_mapped())
+            .map(|(_, id)| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(invalid(format!(
+            "the cells' parameters {ids} are tables over a map: the cells take its value in every \
+             voxel of the grid, got none"
+        )));
+    };
+    Ok(Some(map))
 }
 
 /// Checks the phases `shares` of the cells of `model`: a bile share finite and in `[0, 1)`, one

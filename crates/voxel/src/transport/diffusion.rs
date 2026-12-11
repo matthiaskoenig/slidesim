@@ -8,8 +8,8 @@
 //! ```text
 //! (S_c / dt) u''_c + sum_f D_f (u''_c - w_f) = (S_c / dt) u'_c
 //!   w_f = u''_nb across a tissue face; the inflow concentration at t + dt across an inflow held
-//!   link (an arterial or portal bead link); no term across an outflow held link (a venous bead
-//!   link), nor across a root
+//!   link (a bead's of A or P, a lobule's portal wall); no term across an outflow held link (a
+//!   venous bead's, a central wall), nor across a root
 //! ```
 //!
 //! with the diffusive conductances `D_f` of the plan ([`TransportPlan`]). The matrix is
@@ -62,7 +62,9 @@
 //! Every sum and every cell's operations run in a fixed order and every vector operation per
 //! voxel, so the results are the same bit for bit on any number of threads.
 
-use contracts::{Coefficient, ContractError, FieldSpec, Precision};
+use contracts::{
+    Coefficient, ContractError, DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE, FieldSpec, Precision,
+};
 use rayon::prelude::*;
 
 use super::plan::{FaceKind, NONE, TransportPlan};
@@ -77,9 +79,6 @@ use crate::partition::emulate::units;
 use crate::perfusion::BLOCK;
 use crate::reduce::{Accumulator, Neumaier, grid_sums};
 
-/// The tolerance of the diffusion's solve in double precision: `||r|| <= rtol ||b||`.
-pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
-
 /// The factor `c` of the floor of the tolerance in double, `c eps (1 + 2 kappa)` relative to
 /// `||b||`: the true residual of the solution in double cannot fall far below `eps ||A|| ||x||`,
 /// which is about `eps (1 + 2 kappa) ||b||`, and the residual computed of a row of seven terms
@@ -88,9 +87,6 @@ pub const DIFFUSION_RTOL_DOUBLE: f64 = 1e-12;
 /// at 6e-12, a kappa of 1e6 at 3.6e-9), where a floor at the bound itself left the solve within a
 /// rounding of never meeting it.
 pub const DIFFUSION_RESIDUAL_FLOOR: f64 = 8.0;
-
-/// The tolerance of the diffusion's solve in single precision.
-pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
 
 /// The most iterations of the diffusion's conjugate gradient in a step.
 pub const DIFFUSION_MAX_ITERATIONS: u32 = 200;
@@ -161,7 +157,8 @@ pub struct DiffusionStats {
     pub floored_amount: f64,
 }
 
-/// An inflow held link: a tissue cell's face to an arterial or portal bead, diffusing towards
+/// An inflow held link: a tissue cell's face to a held voxel of an inflow (an arterial or
+/// portal bead, a lobule's portal vein), diffusing towards
 /// its boundary's inflow concentration.
 #[derive(Debug, Clone, Copy)]
 struct HeldLink {
@@ -326,8 +323,8 @@ fn invalid(message: String) -> VoxelError {
 
 impl Diffusion {
     /// The implicit diffusion of the field of `plan` at the step `dt` s in `precision`: its
-    /// operator from the plan's diffusive conductances (its tissue faces' and its arterial and
-    /// portal bead links') and storages, its diffusion number and its preconditioner
+    /// operator from the plan's diffusive conductances (its tissue faces' and its inflow held
+    /// links') and storages, its diffusion number and its preconditioner
     /// ([`KAPPA_VCYCLE`]); in single precision the operator rounded to float and the fixed point
     /// of a device's sweep of the plan (`transport::gpu::fixed_scale`). `None` for a field that
     /// does not diffuse (no face of a diffusive conductance above 0): no solve, the sweep's

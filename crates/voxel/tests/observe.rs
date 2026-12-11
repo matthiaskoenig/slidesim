@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, Phase, Precision, RESULT_3_CONTRACT,
-    Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+    FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, PERFUSION_RTOL, Phase, Precision,
+    RESULT_3_CONTRACT, Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
 };
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
@@ -90,6 +90,7 @@ impl Observed {
                 0.0,
                 1,
                 Precision::Double,
+                None,
             )
             .unwrap()
         });
@@ -644,7 +645,7 @@ fn bead_voxels_have_no_signal() {
     let mut observed = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
     observed.randomize(3);
     let (signal, hu) = observed.signals();
-    let beads = &observed.problem.bead_tag;
+    let beads = &observed.problem.held_tag;
     assert!(beads.iter().any(|&b| b != 0));
     for (v, &bead) in beads.iter().enumerate() {
         let bead = bead != 0;
@@ -677,7 +678,7 @@ fn a_fully_lumen_voxel_shows_its_lumen() {
     // attenuation are those of its lumen, the concentration of its group's pieces, each piece's
     // its own.
     let problem = tube(30.0, 1000.0);
-    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL).unwrap();
     let field = common::transport::field(0.0, true, &["A_root"], 1.0);
     let mut observed = Observed::of(problem, flow, field, false, options(0, false, Vec::new()));
     assert_eq!(observed.tissue_cells(), 0);
@@ -931,7 +932,15 @@ fn every_closing_field_of_the_blood_has_its_amount_in_the_cells_per_region() {
         .map(|f| Transport::new(plan_at(&problem, &flow, f, &options, DT), 1).unwrap())
         .collect();
     let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
-    let mut cells = Cells::new(Arc::clone(&model), &mut linked, 0.0, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut linked,
+        0.0,
+        1,
+        Precision::Double,
+        None,
+    )
+    .unwrap();
     // Sc at 1 + c and Qc at 3 + c' mM in each voxel's hepatocytes, `(1 - porosity) t` of it.
     let voxels = problem.grid.len();
     let (c, d) = (random_state(voxels, 41), random_state(voxels, 42));
@@ -1213,6 +1222,7 @@ impl WithBile {
                 BILE,
                 1,
                 Precision::Double,
+                None,
             )
             .unwrap()
         });
@@ -1306,7 +1316,7 @@ fn assert_bile_signal(protocol: MriProtocol, r1_bile: f64) {
     let c = MriConstants::of(&protocol);
     let (signal, _) = with_bile.signals();
     let tissue = &with_bile.problem.fractions.tissue_values();
-    let beads = &with_bile.problem.bead_tag;
+    let beads = &with_bile.problem.held_tag;
     let mut inner = 0;
     for v in 0..signal.len() {
         if beads[v] != 0 {

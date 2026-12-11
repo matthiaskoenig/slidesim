@@ -4,12 +4,6 @@
       "additionalProperties": false,
       "description": "What the grid is made of.",
       "properties": {
-        "bead_voxels": {
-          "description": "The number of voxels in the beads of the terminals; 0 with trees.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "bile_um3": {
           "description": "The volume of the bile in um^3, the tissue's times the bile's fraction; `None` without\nbile.",
           "format": "double",
@@ -22,6 +16,12 @@
           "description": "The volume of the blood in um^3: the tissue's times the porosity of the study's first\nfield of the blood phase; 0 without one.",
           "format": "double",
           "type": "number"
+        },
+        "held_voxels": {
+          "description": "The number of voxels held at a tag's pressure: in the beads of the terminals, or in a\nlobule's veins; 0 with trees.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "lumen_um3": {
           "additionalProperties": {
@@ -87,7 +87,7 @@
         "pieces",
         "terminals",
         "roots",
-        "bead_voxels"
+        "held_voxels"
       ],
       "type": "object"
     },
@@ -582,14 +582,20 @@
           "description": "The study file."
         },
         "vessels": {
-          "$ref": "#/$defs/InputFile",
-          "description": "The vessel network file."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The vessel network file; `null` for a scene without one (ideal lobules)."
         }
       },
       "required": [
         "study",
-        "scene",
-        "vessels"
+        "scene"
       ],
       "type": "object"
     },

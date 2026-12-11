@@ -1,13 +1,16 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
 //! output contracts `result/2` and `summary.json` of the finite elements and `result/3` and
-//! `voxel-summary/2` of the voxel engine. A scene of `format: "voxels"` and the `voxel` options
-//! of a study are run by the voxel engine, every other scene by the finite elements.
+//! `voxel-summary/2` of the voxel engine. A scene of `format: "voxels"` and a study with `voxel`
+//! options are run by the voxel engine ([`runs_on_voxels`]), every other study by the finite
+//! elements; a lobule study of the finite elements maps to the voxel engine by
+//! [`lobule_voxel_study`].
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,
 //! velocity um/s, porosity dimensionless, `g0` 1/um.
 
 mod error;
+mod lobule_voxels;
 mod polygons;
 mod reserved;
 mod result;
@@ -20,6 +23,10 @@ mod voxel;
 mod voxel_summary;
 
 pub use error::ContractError;
+pub use lobule_voxels::{
+    LobuleMapping, SetupDifference, check_lobule_perfusion, check_voxel_lobules, isotropic_study,
+    lobule_voxel_study,
+};
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
@@ -49,19 +56,20 @@ pub use summary::{
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
 };
 pub use voxel::{
-    CHUNK, CURVE_TIMES_LIMIT, CtAgent, CtProtocol, DEFAULT_CURVE_DT, GADOXETATE_R1_CELLS,
-    ImageOutput, Inflow, MriAgent, MriProtocol, Precision, REGIONS_LIMIT, SINGLE_CELLS_RTOL_MIN,
-    Shares, VoxelField, VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals, ZIEMIAN_2021_BILE_R1,
-    ZIEMIAN_2021_BLOOD_R1, check_bile, check_cells_precision, check_fem, check_voxel_bile,
-    check_voxel_cells, check_voxel_perfusion, check_voxels, grid_dims, level_dims,
-    names_voxel_scene, voxel_field,
+    CHUNK, CURVE_TIMES_LIMIT, CtAgent, CtProtocol, DEFAULT_CURVE_DT, DIFFUSION_RTOL_DOUBLE,
+    DIFFUSION_RTOL_SINGLE, GADOXETATE_R1_CELLS, ImageOutput, Inflow, MriAgent, MriProtocol,
+    PERFUSION_RTOL, Precision, REGIONS_LIMIT, SINGLE_CELLS_RTOL_MIN, Shares, VoxelField,
+    VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals, ZIEMIAN_2021_BILE_R1,
+    ZIEMIAN_2021_BLOOD_R1, check_bile, check_cells_precision, check_fem, check_observation_grid,
+    check_voxel_bile, check_voxel_cells, check_voxel_perfusion, check_voxels, grid_dims,
+    level_dims, runs_on_voxels, voxel_field,
 };
 pub use voxel_summary::{
     BileTerminalFlow, DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION,
     VoxelBileSummary, VoxelCellLink, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice,
     VoxelDiffusionSummary, VoxelFluidBalance, VoxelLumenCounts, VoxelLumenPhases,
-    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
-    VoxelPreconditioner, VoxelSummary, VoxelSweepOrder, VoxelTransportSummary,
+    VoxelMappingSummary, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
+    VoxelPhases, VoxelPreconditioner, VoxelSummary, VoxelSweepOrder, VoxelTransportSummary,
     VoxelTransportTimings, VoxelWellLinks, schema_voxel_summary,
 };
 

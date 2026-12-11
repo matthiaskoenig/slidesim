@@ -78,6 +78,24 @@ model does not have, a state of the model (of a rate rule, say) and a parameter 
 rule sets (the rule would override the study's value at every point) are refused at load, naming
 the entry's key.
 
+**Parameters per voxel.** On a lobules scene a parameter of `cells.parameters` may be a table over
+the lobules' zonation, and a `replace` may be over it too (`voxel::cells::CellParameterValue`).
+Each cell takes it at the zonation of its voxel, the lobules' relative position at the voxel's
+centre ([Lobules](geometry.md#lobules)): the table at that value, and `replace.value` at it where
+the value is above `replace.above`. The finite elements take the mean of the map over an element
+(`mean > above`); a voxel's value is its own. The SPT study's `position`, the table `[[0, 0], [1,
+1]]`, is the zonation itself in every voxel, its `protein_ext`, `[[0, 0.1], [1, 1]]`, is \(0.1 +
+0.9\,z\). The values are computed once, in double, when the cells are made (`Cells::new` takes the
+zonation per voxel of the grid): on the CPU per cell in the cells' order, on a CUDA device per slot
+rounded to the cells' `REAL`, 4 bytes per voxel and mapped parameter in single and 8 in double. The
+point parameters take them in place of the study's number, so the device in double reads the
+CPU's bits. All tables of the parameters name one map; a model with a table needs its map (a
+voxels scene has none and refuses tables in the study). A mapped parameter has no one value for
+the start: its own start in the model is dropped as for any study parameter, and a start which
+reads it, directly or through an assignment rule, is refused at load, naming the start and what it
+reads (every voxel starts from one start). An assignment rule which reads it is evaluated per
+voxel and is allowed.
+
 A species of any other compartment sits in a compartment of a fixed size, the model's default in
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,
 \(V / (H \cdot 10^{-15})\): the plain model's bile `ged_bi` in `Vbi` = 1 L and its intestinal

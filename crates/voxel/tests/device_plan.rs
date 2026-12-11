@@ -11,7 +11,9 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks};
+use contracts::{
+    FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks,
+};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, flows_buffers, output_buffers,
     plan_build_bytes,
@@ -67,7 +69,7 @@ fn perfused_with(
         }
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let cpu = Device::Cpu { threads: THREADS };
-        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
         let options = Case::named(&format!("set10_{mode}_400um_bolus")).options();
         (problem, flow, field, options)
     })
@@ -163,7 +165,7 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
                 let order = order_of(&plan, &flows, &name);
                 let view = flows.view().unwrap();
-                // The boundary faces in the order of their totals: the bead links by the keys
+                // The boundary faces in the order of their totals: the held links by the keys
                 // the device wrote (their cells' voxels, then the directions), then the roots.
                 let faces = device_boundary_order(&flows);
                 assert_eq!(
@@ -172,9 +174,9 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                     "{name}: the faces' order"
                 );
                 let links = (faces.iter())
-                    .filter(|f| matches!(f, BoundaryKey::BeadLink { .. }))
+                    .filter(|f| matches!(f, BoundaryKey::HeldLink { .. }))
                     .count();
-                assert_eq!(links > 0, mode == "beads", "{name}: {links} bead links");
+                assert_eq!(links > 0, mode == "beads", "{name}: {links} held links");
                 eprintln!(
                     "{name}: {} cells, {} wavefronts, built in {:.3} s",
                     plan.cells(),
@@ -456,7 +458,8 @@ fn set_10000_sizes() -> PlanSizes {
         boundary_faces: 3,
         boundaries: 3,
         source: true,
-        beads: false,
+        held: 0,
+        wall_faces: 0,
     }
 }
 
@@ -745,6 +748,108 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
         );
         assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
     }
+}
+
+#[test]
+fn a_2d_lobule_on_the_device_plan_steps_as_the_cpu_bit_for_bit() {
+    // The 2D lobule at 5 um with the SPT study's S (700 um^2/s, 5 mM at the portal walls), 60 s
+    // at its step of 10 s in double: the device's held links read the wall faces (the
+    // diffusion from a cell's centre to a wall, none into a central vein, an outflow), so their
+    // order, every flow into each cell, and the run's concentrations, amounts and boundaries'
+    // totals are the CPU's bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dt = 10.0;
+    let (problem, flow, field, options) = on_threads(THREADS, || {
+        let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
+        let cpu = Device::Cpu { threads: THREADS };
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
+        let field = study.fields[0].clone();
+        (problem, flow, field, VoxelOptions::default())
+    });
+    assert!(!problem.wall_faces.is_empty());
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options)
+            .unwrap()
+            .with_step(dt)
+            .unwrap()
+    });
+    let flows = flows_of(&problem, &flow, &dev).unwrap();
+    assert_eq!(
+        device_boundary_order(&flows),
+        plan_boundary_order(&plan),
+        "the held links' order"
+    );
+    let view = flows.view().unwrap();
+    let host = on_threads(THREADS, || plan.upwind_flows_in(Precision::Double));
+    for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
+        assert_eq!(
+            rounded(device, |q| q),
+            rounded(host, |q| q),
+            "the flows into cell {c}"
+        );
+    }
+    drop(flows);
+    let mut cpu = Transport::new(plan, THREADS).unwrap();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            dt,
+            &dev,
+            Precision::Double,
+        )
+    });
+    assert_eq!(gpu.depth(), cpu.depth(), "the depth");
+    for t in [10.0, 20.0, 60.0] {
+        cpu.advance(t).unwrap();
+        gpu.advance(t).unwrap();
+        let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
+        let differing = (0..c.len()).filter(|&i| g[i].to_bits() != c[i].to_bits());
+        assert_eq!(differing.count(), 0, "at {t} s: the concentrations");
+        assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
+    }
+    let totals = cpu.boundary().unwrap();
+    assert!(totals.inflow[0] > 0.0, "S enters at the portal walls");
+}
+
+#[test]
+fn a_2d_lobule_in_single_on_the_device_balances_exactly_each_step() {
+    // The 2D lobule at 5 um with the SPT study's S in single precision on the device, 60 s at
+    // its step of 10 s: its balance in fixed point (the amounts, the held links' and the
+    // continuity's) closes to 0 exactly at the start and after every step, the wall faces'
+    // diffusion booked as every held link's.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dt = 10.0;
+    let (problem, flow, field) = on_threads(THREADS, || {
+        let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
+        let cpu = Device::Cpu { threads: THREADS };
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
+        (problem, flow, study.fields[0].clone())
+    });
+    let options = VoxelOptions::default();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            dt,
+            &dev,
+            Precision::Single,
+        )
+    });
+    assert_eq!(gpu.fixed_balance().unwrap(), Some(0), "at 0 s");
+    for k in 1..=6 {
+        let t = f64::from(k) * dt;
+        gpu.advance(t).unwrap();
+        assert_eq!(gpu.fixed_balance().unwrap(), Some(0), "after step {k}");
+    }
+    let totals = gpu.boundary().unwrap();
+    assert!(totals.inflow[0] > 0.0, "S enters at the portal walls");
 }
 
 #[test]
@@ -1070,16 +1175,16 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
 }
 
 #[test]
-fn the_flows_of_beads_hold_the_bytes_counted() {
+fn the_flows_of_held_links_hold_the_bytes_counted() {
     // Set 10 beads at 400 um, in double and in single: the flows hold the bytes of the buffers
-    // counted (the bead links' records among them), and the build's estimate counts its peak.
+    // counted (the held links' records among them), and the build's estimate counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, _, _) = perfused("beads", 400.0);
     let sizes = PlanSizes::of(&problem);
     assert!(
-        sizes.beads && sizes.boundary_faces > 0,
-        "the case has bead links"
+        sizes.held == 3 && sizes.boundary_faces > 0,
+        "the case has held links"
     );
     for precision in [Precision::Double, Precision::Single] {
         let before = dev.live_bytes();
@@ -1102,7 +1207,7 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
         );
         let estimate = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
         eprintln!(
-            "{precision:?}: {} bead links; the build's peak {peak} bytes, the estimate {estimate} \
+            "{precision:?}: {} held links; the build's peak {peak} bytes, the estimate {estimate} \
              ({:.4} of it)",
             sizes.boundary_faces,
             estimate as f64 / peak as f64

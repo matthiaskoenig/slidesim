@@ -126,7 +126,7 @@ impl Axis {
     }
 }
 
-/// The tissue cells of the transport (the free voxels: some tissue, no bead) in each layer of
+/// The tissue cells of the transport (the free voxels: some tissue, not held) in each layer of
 /// `problem`'s grid along `axis`, counted one layer along z at a time on the threads of the rayon
 /// pool: the weights the cuts of a [`Partition`] balance.
 pub fn layer_weights(problem: &PerfusionProblem, axis: Axis) -> Vec<u64> {

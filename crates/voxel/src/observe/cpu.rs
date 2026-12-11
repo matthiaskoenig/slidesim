@@ -85,20 +85,20 @@ impl<'a> View<'a> {
         })
     }
 
-    /// Whether the voxel `v` is a bead's.
-    fn bead(&self, v: usize) -> bool {
-        self.of.beads.get(v).is_some_and(|&b| b != 0)
+    /// Whether the voxel `v` is held.
+    fn held_voxel(&self, v: usize) -> bool {
+        self.of.held.get(v).is_some_and(|&b| b != 0)
     }
 
-    /// The MRI signal (`mri`) or the CT attenuation of the voxel `v`, NaN in a bead voxel.
+    /// The MRI signal (`mri`) or the CT attenuation of the voxel `v`, NaN in a held voxel.
     fn signal(&self, v: usize, mri: bool) -> f64 {
-        if self.bead(v) {
+        if self.held_voxel(v) {
             return f64::NAN;
         }
         let of = self.of;
         let t = f64::from(of.fractions.tissue(v));
         // The lumen of each phase, its share and its group: transported in the trees mode alone.
-        let trees = of.beads.is_empty();
+        let trees = of.held.is_empty();
         let lumen = |phase: Phase| {
             (of.lumen(phase).lumen_of(v as u64))
                 .filter(|_| trees)

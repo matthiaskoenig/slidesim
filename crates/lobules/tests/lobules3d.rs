@@ -5,7 +5,7 @@
 mod common;
 
 use common::{dist3, points_in, spec3};
-use mesher::{Curve, Lobules, Lobules3d, MAX_WALL_OVER_RADIUS, MesherError, Vessel};
+use lobules::{Curve, LobuleError, Lobules, Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
 
 type P3 = [f64; 3];
 
@@ -333,7 +333,7 @@ fn wall_size_above_its_bound_is_an_error() {
     Lobules3d::new(&spec).unwrap();
     spec.size.wall_um = 20.5;
     let e = Lobules3d::new(&spec).unwrap_err();
-    assert!(matches!(e, MesherError::InvalidLobules(_)), "{e:?}");
+    assert!(matches!(e, LobuleError::InvalidLobules(_)), "{e:?}");
     assert_eq!(
         e.to_string(),
         "lobules: size.wall_um 20.5 is more than 0.8 times the radius of the portal tracts \
@@ -362,7 +362,7 @@ fn clearance_violation_is_an_error() {
     Lobules::new(&spec).unwrap();
     let e = Lobules3d::new(&spec).unwrap_err();
     let message = e.to_string();
-    let MesherError::VesselsTooClose {
+    let LobuleError::VesselsTooClose {
         clearance_um,
         required_um,
         a_at,
@@ -402,7 +402,7 @@ fn vessel_reaching_the_border_is_an_error() {
     Lobules::new(&spec).unwrap();
     let e = Lobules3d::new(&spec).unwrap_err();
     let message = e.to_string();
-    let MesherError::VesselReachesBorder {
+    let LobuleError::VesselReachesBorder {
         vessel,
         at,
         border,
@@ -443,7 +443,7 @@ fn interior_portal_tract_reaching_the_border_is_an_error() {
     spec.size.interior_um = 25.0;
     Lobules::new(&spec).unwrap();
     let e = Lobules3d::new(&spec).unwrap_err();
-    let MesherError::VesselReachesBorder {
+    let LobuleError::VesselReachesBorder {
         vessel,
         at,
         clearance_um,
@@ -472,7 +472,7 @@ fn interior_portal_tract_reaching_the_border_is_an_error() {
 fn clearance_refusals_say_whether_they_are_proven() {
     // A search which stops at its limit of splits refuses with a clearance it found, which may be
     // above the required one: the message says that it was not proven.
-    let border = |clearance_um| MesherError::VesselReachesBorder {
+    let border = |clearance_um| LobuleError::VesselReachesBorder {
         vessel: "centre".into(),
         at: [0.0, 0.0, 10.0],
         border: "outer".into(),
@@ -492,7 +492,7 @@ fn clearance_refusals_say_whether_they_are_proven() {
          at the closest points found, but the search stopped at its limit of 2^20 splits before \
          it proved the clearance of 2 wall_um = 10.00 um"
     );
-    let unproven = MesherError::VesselBendsTooTightly {
+    let unproven = LobuleError::VesselBendsTooTightly {
         vessel: "corner".into(),
         at: [0.0; 3],
         radius_um: 20.5,
@@ -504,7 +504,7 @@ fn clearance_refusals_say_whether_they_are_proven() {
          the tightest point found, but the search stopped at its limit of 2^20 splits before it \
          proved a radius of at least its radius plus 2 wall_um = 20.00 um"
     );
-    let unproven = MesherError::VesselsTooClose {
+    let unproven = LobuleError::VesselsTooClose {
         a: "centre".into(),
         a_at: [0.0; 3],
         b: "corner".into(),
@@ -530,7 +530,7 @@ fn folding_axes_are_refused() {
         spec.size.interior_um = 12.0;
         let e = Lobules3d::new(&spec).unwrap_err();
         let message = e.to_string();
-        let MesherError::VesselBendsTooTightly {
+        let LobuleError::VesselBendsTooTightly {
             vessel,
             at,
             radius_um,
@@ -571,7 +571,7 @@ fn invalid_input_is_an_error() {
     ] {
         let spec = spec3(300.0, 0, 0.0, 0, height, spacing);
         assert!(
-            matches!(Lobules3d::new(&spec), Err(MesherError::InvalidLobules(_))),
+            matches!(Lobules3d::new(&spec), Err(LobuleError::InvalidLobules(_))),
             "{height} {spacing}"
         );
     }
@@ -579,7 +579,7 @@ fn invalid_input_is_an_error() {
     spec.jitter = 0.3;
     assert!(matches!(
         Lobules3d::new(&spec),
-        Err(MesherError::InvalidLobules(_))
+        Err(LobuleError::InvalidLobules(_))
     ));
     for points in [
         vec![[1.0; 3]],
@@ -588,7 +588,7 @@ fn invalid_input_is_an_error() {
     ] {
         assert!(matches!(
             Curve::new(points),
-            Err(MesherError::InvalidCurve(_))
+            Err(LobuleError::InvalidCurve(_))
         ));
     }
 }

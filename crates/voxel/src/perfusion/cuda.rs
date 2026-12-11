@@ -14,7 +14,7 @@
 //!
 //! The finest level of the operator ([`FineArg`]) holds the faces' conductances in double, the
 //! problem's, and recomputes each voxel's diagonal where a kernel reads it, from its faces, its
-//! bead tag and its wells' links, with the CPU's bits; but in single precision with wells the
+//! held tag and its wells' links, with the CPU's bits; but in single precision with wells the
 //! multigrid reads it as `REAL` from a vector computed once where the budget has room for it
 //! ([`keeps_diagonal`]), the same values without walking the links at every sweep. The iterate, the
 //! residual and the operator's product are in double; the search direction and the
@@ -25,8 +25,8 @@
 //! share a vector with the operator's product ([`Gpu::shared`]), which no step needs at the same
 //! time. In single precision the outer conjugate gradient, whose operator is that of the double
 //! precision problem, refines the V-cycle's result to the double precision tolerance. The
-//! right-hand side is 0 but at the free voxels beside the beads' faces, which alone hold it
-//! ([`BeadVoxels`]).
+//! right-hand side is 0 but at the free voxels beside the held faces, which alone hold it
+//! ([`HeldVoxels`]).
 //!
 //! Every reduction on the device has a fixed shape (`kernels/vector.cu`) and every other kernel
 //! writes each value from the same reads, so the solve is the same bit for bit on every run of
@@ -39,7 +39,7 @@ use contracts::{Precision, VoxelWellLinks};
 use cudarc::driver::{CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, result};
 use rayon::prelude::*;
 
-use super::balance::{self, BeadFaces};
+use super::balance::{self, HeldFaces};
 use super::cpu::{
     self, Convergence, MAX_ITERATIONS, Nodes, Pair, STAGNATION_FACTOR, STAGNATION_WINDOW,
 };
@@ -47,7 +47,7 @@ use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, FaceTerms, PerfusionSolution, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
 use crate::cuda::memory::{
-    Buffer, Released, device_perfusion_bytes, keeps_diagonal, perfusion_beads, solve_bytes_with,
+    Buffer, Released, device_perfusion_bytes, keeps_diagonal, perfusion_held, solve_bytes_with,
     solve_part, well_links_way,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
@@ -149,11 +149,11 @@ struct Kernels {
     sum_in_order: CudaFunction,
     /// The voxels' pressures from the unknowns'.
     pressures: CudaFunction,
-    /// The values at the bead faces' voxels.
+    /// The values at the held faces' voxels.
     gather: CudaFunction,
-    /// The right-hand side into the bead faces' voxels.
+    /// The right-hand side into the held faces' voxels.
     put_at: CudaFunction,
-    /// The right-hand side added at the bead faces' voxels.
+    /// The right-hand side added at the held faces' voxels.
     add_at: CudaFunction,
     /// `multigrid.cu`: the faces, held faces and wells of a coarse level.
     coarsen: Variants,
@@ -212,16 +212,16 @@ impl Kernels {
 
 /// The finest level of the operator as the kernels take it (`wells.cu`'s `Fine`): the device
 /// addresses of the conductances of the voxels' faces towards `+x`, `+y` and `+z` in double (the
-/// problem's), of the voxels' bead tags (0 without beads), of their tissue fractions (0 without
-/// wells), of their well links' compact table (0 where the links are found walking the bins) and
-/// of the diagonal in `REAL` (0 where the solve does not keep it, [`keeps_diagonal`]), and the
-/// wells. Each voxel's diagonal is recomputed from them where it is not kept.
+/// problem's), of the voxels' held tags (0 without held voxels), of their tissue fractions (0
+/// without wells), of their well links' compact table (0 where the links are found walking the
+/// bins) and of the diagonal in `REAL` (0 where the solve does not keep it, [`keeps_diagonal`]),
+/// and the wells. Each voxel's diagonal is recomputed from them where it is not kept.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct FineArg {
     /// The faces' conductances.
     face: [u64; 3],
-    /// The bead tags, a byte per voxel.
+    /// The held tags, a byte per voxel.
     tags: u64,
     /// The voxels' samples in the lumen, a byte per voxel ([`crate::Fractions::lumen_samples`]),
     /// of which the tissue fractions follow.
@@ -567,10 +567,11 @@ pub(crate) fn takes_table(
     well_links_way(can_table, needed, without, free, total) == VoxelWellLinks::Table
 }
 
-/// Whether the solve of `problem` with the beads `beads` in `precision` on `device` reads the
-/// voxels' well links from their compact table ([`CompactLinks`], [`crate::WellSizes::links`]),
-/// else finds them walking the balls' bins at each use, the way `links` says: by
-/// [`WellLinks::Fit`] as [`takes_table`] says; the solve without the table checked to fit first.
+/// Whether the solve of `problem` with the held faces' free voxels `held` in `precision` on
+/// `device` reads the voxels' well links from their compact table ([`CompactLinks`],
+/// [`crate::WellSizes::links`]), else finds them walking the balls' bins at each use, the way
+/// `links` says: by [`WellLinks::Fit`] as [`takes_table`] says; the solve without the table checked
+/// to fit first.
 ///
 /// Errors: [`VoxelError::Memory`] where the solve does not fit even without the table, or with it
 /// where `links` is [`WellLinks::Table`]; [`VoxelError::Capacity`] where `links` is
@@ -579,17 +580,17 @@ pub(crate) fn takes_table(
 fn fitting_wells(
     problem: &PerfusionProblem,
     device: &CudaDevice,
-    beads: Option<usize>,
+    held: Option<usize>,
     precision: Precision,
     links: WellLinks,
 ) -> Result<bool, VoxelError> {
     let with = problem.wells.sizes();
-    let without = solve_bytes_with(problem, beads, false, precision);
+    let without = solve_bytes_with(problem, held, false, precision);
     device.ensure_fits(&solve_part(problem.phase), without)?;
     if links == WellLinks::Bins || with.links == 0 {
         return Ok(false);
     }
-    let needed = solve_bytes_with(problem, beads, true, precision);
+    let needed = solve_bytes_with(problem, held, true, precision);
     if links == WellLinks::Table {
         check_table(with.wells)?;
         device.ensure_fits(&solve_part(problem.phase), needed)?;
@@ -617,12 +618,12 @@ fn address<T>(buffer: &Buffer<T>, device: &CudaDevice) -> u64 {
     buffer.slice.device_ptr(device.stream()).0
 }
 
-/// The free voxels beside the beads' faces on the device: the right-hand side of the tissue, the
-/// flow the beads drive into each with the free voxels at 0, is 0 at every other voxel, so it is
+/// The free voxels beside the held faces on the device: the right-hand side of the tissue, the flow
+/// the held voxels drive into each with the free voxels at 0, is 0 at every other voxel, so it is
 /// kept at them alone; and the imbalance reads their pressures, gathered there and downloaded
 /// alone.
-struct BeadVoxels {
-    /// The voxels' positions inside the card's slab, those of [`BeadFaces::voxels`].
+struct HeldVoxels {
+    /// The voxels' positions inside the card's slab, those of [`HeldFaces::voxels`].
     cells: Buffer<u32>,
     /// The right-hand side at each cell of `cells` ([`FaceTerms::driven`]).
     rhs: Buffer<f64>,
@@ -632,7 +633,7 @@ struct BeadVoxels {
     host: Vec<f64>,
 }
 
-impl BeadVoxels {
+impl HeldVoxels {
     /// The voxels `voxels` (their positions in the whole grid) of `problem` on the card's slab
     /// `slab` of `device`, by their positions inside the slab, with their right-hand side; `None`
     /// where there are none.
@@ -646,20 +647,20 @@ impl BeadVoxels {
         problem: &PerfusionProblem,
         slab: &Slab,
         voxels: &[u64],
-    ) -> Result<Option<BeadVoxels>, VoxelError> {
+    ) -> Result<Option<HeldVoxels>, VoxelError> {
         if voxels.is_empty() {
             return Ok(None);
         }
         let local: Vec<u32> = (voxels.par_iter())
             .map(|&v| {
                 slab.local(v)
-                    .expect("a bead face's voxel of the card's slab")
+                    .expect("a held face's voxel of the card's slab")
             })
             .collect();
         let rhs: Vec<f64> = (voxels.par_iter())
             .map(|&v| FaceTerms::of(problem, v as usize).driven)
             .collect();
-        Ok(Some(BeadVoxels {
+        Ok(Some(HeldVoxels {
             cells: Buffer::from_host(device, &local)?,
             rhs: Buffer::from_host(device, &rhs)?,
             values: Buffer::zeros(device, voxels.len())?,
@@ -683,7 +684,7 @@ impl BeadVoxels {
         (device
             .stream()
             .memcpy_dtoh(&self.values.slice, &mut self.host))
-        .map_err(|e| cuda_error("the bead faces' pressures from the device", e))?;
+        .map_err(|e| cuda_error("the held faces' pressures from the device", e))?;
         device.synchronize()?;
         Ok(&self.host)
     }
@@ -720,7 +721,7 @@ const Z: usize = 2;
 const P: usize = 3;
 /// The operator times the search direction; the true residual where the solve checks it.
 const Q: usize = 4;
-/// The right-hand side, over the tissue at the bead faces' voxels alone ([`BeadVoxels`]).
+/// The right-hand side, over the tissue at the held faces' voxels alone ([`HeldVoxels`]).
 const B: usize = 5;
 
 /// The element `i` of `v` and the element `j` mutably, `i != j`.
@@ -758,8 +759,8 @@ struct Gpu<'a, R> {
     shared: Buffer<R>,
     /// The conductances of the voxels' faces towards `+x`, `+y` and `+z`, the problem's.
     faces: [Buffer<f64>; 3],
-    /// The voxels' bead tags, where the problem has beads: held while the kernels read them at
-    /// their address ([`FineArg::tags`]).
+    /// The voxels' held tags, where the problem has held voxels: held while the kernels read them
+    /// at their address ([`FineArg::tags`]).
     _tags: Option<Buffer<u8>>,
     /// Every coarse level's iterate, right-hand side, diagonal and faces, one after the other:
     /// held while the kernels read them at their addresses ([`Level`], [`CoarseCoeffs`]).
@@ -775,17 +776,17 @@ struct Gpu<'a, R> {
     wells: Option<Wells>,
     /// The finest level of the operator, as the kernels take it.
     fine: FineArg,
-    /// The faces of the beads, whose flows the imbalance sums.
-    bead_faces: BeadFaces,
-    /// The free voxels of `bead_faces` on the device.
-    beads: Option<BeadVoxels>,
+    /// The held faces, whose flows the imbalance sums.
+    held_faces: HeldFaces,
+    /// The free voxels of `held_faces` on the device.
+    held_voxels: Option<HeldVoxels>,
     /// The volume source's flow into the domain, which the imbalance counts
     /// ([`PerfusionProblem::volume_source_total`]).
     source: f64,
     /// The right-hand side's tissue part in double where the problem has a volume source
-    /// ([`PerfusionProblem::volume_source`]), which is not 0 at its voxels: the beads' driven
+    /// ([`PerfusionProblem::volume_source`]), which is not 0 at its voxels: the held voxels' driven
     /// flows plus the source, the CPU's ([`super::Tissue::rhs`]). Without a source the
-    /// right-hand side is 0 but at the bead faces' voxels ([`BeadVoxels`]).
+    /// right-hand side is 0 but at the held faces' voxels ([`HeldVoxels`]).
     rhs: Option<Buffer<f64>>,
     /// The dot product's sums per brick of the grid ([`crate::reduce`]).
     partial: Buffer<f64>,
@@ -860,9 +861,9 @@ pub(crate) fn solve_timed(
     links: WellLinks,
 ) -> Result<(PerfusionSolution, Kept, Times), VoxelError> {
     let slab = one_card_slab(problem.grid.dims)?;
-    let faces = BeadFaces::new(problem);
-    let beads = (!problem.bead_tag.is_empty()).then_some(faces.voxels.len());
-    let links = fitting_wells(problem, device, beads, precision, links)?;
+    let faces = HeldFaces::new(problem);
+    let held = (!problem.held_tag.is_empty()).then_some(faces.voxels.len());
+    let links = fitting_wells(problem, device, held, precision, links)?;
     check_launch_dims(problem.grid.dims)?;
     let start = Instant::now();
     let mut times = Times::default();
@@ -906,9 +907,9 @@ pub(crate) fn check_at(
     x: Pair,
 ) -> Result<(f64, f64), VoxelError> {
     let slab = one_card_slab(problem.grid.dims)?;
-    let faces = BeadFaces::new(problem);
-    let beads = perfusion_beads(problem);
-    let links = fitting_wells(problem, device, beads, Precision::Double, WellLinks::Fit)?;
+    let faces = HeldFaces::new(problem);
+    let held = perfusion_held(problem);
+    let links = fitting_wells(problem, device, held, Precision::Double, WellLinks::Fit)?;
     check_launch_dims(problem.grid.dims)?;
     let checked = Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|mut gpu| {
         upload(device, &x.t, &mut gpu.x)?;
@@ -923,7 +924,7 @@ pub(crate) fn check_at(
 
 /// The perfusion of a problem on a CUDA device, what the transport's plan is built from on it
 /// ([`crate::transport::DeviceFlows::build`]): the voxels' pressures and the conductances of their
-/// faces towards `+x`, `+y` and `+z` in double on the device (the problem's, those to a bead
+/// faces towards `+x`, `+y` and `+z` in double on the device (the problem's, those to a held
 /// voxel among them), and the nodes' pressures and the edges' and roots' flows on the host.
 pub struct DevicePerfusion {
     /// The precision of the transport built from it.
@@ -1080,7 +1081,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         problem: &'a PerfusionProblem,
         device: &'a CudaDevice,
         slab: &Slab,
-        bead_faces: BeadFaces,
+        held_faces: HeldFaces,
         links: bool,
     ) -> Result<Self, VoxelError> {
         let start = Instant::now();
@@ -1100,9 +1101,9 @@ impl<'a, R: Real> Gpu<'a, R> {
             Buffer::from_host(device, f1)?,
             Buffer::from_host(device, f2)?,
         ];
-        let tags = match problem.bead_tag.is_empty() {
+        let tags = match problem.held_tag.is_empty() {
             true => None,
-            false => Some(Buffer::from_host(device, &problem.bead_tag)?),
+            false => Some(Buffer::from_host(device, &problem.held_tag)?),
         };
         // Each coarse level's iterate, right-hand side, diagonal and faces, one after the other.
         let coarse_cells: usize = all[1..].iter().map(|d| d.iter().product::<usize>()).sum();
@@ -1131,11 +1132,11 @@ impl<'a, R: Real> Gpu<'a, R> {
             at += 6 * bytes;
         }
         let wells = Wells::new(problem, device, &module, links)?;
-        let beads_of = (!problem.bead_tag.is_empty()).then_some(bead_faces.voxels.len());
+        let held_of = (!problem.held_tag.is_empty()).then_some(held_faces.voxels.len());
         let sizes = problem.wells.sizes();
         let source = problem.volume_source.is_some();
         let dims = problem.grid.dims;
-        let diagonal = match keeps_diagonal(dims, &sizes, beads_of, source, R::PRECISION) {
+        let diagonal = match keeps_diagonal(dims, &sizes, held_of, source, R::PRECISION) {
             true => Some(Buffer::<R>::zeros(device, voxels)?),
             false => None,
         };
@@ -1159,7 +1160,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             launch!(device, k.store_diagonal, cfg, &nx, &ny, &nz, &fine, &at)?;
             fine.diagonal = at;
         }
-        let beads = BeadVoxels::new(device, problem, slab, &bead_faces.voxels)?;
+        let held_voxels = HeldVoxels::new(device, problem, slab, &held_faces.voxels)?;
         let rhs = match problem.volume_source {
             Some(_) => {
                 let rhs = super::tissue_rhs(problem, &cpu::well_diagonal(problem));
@@ -1186,8 +1187,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             coarse_coeffs,
             wells,
             fine,
-            bead_faces,
-            beads,
+            held_faces,
+            held_voxels,
             source: problem.volume_source_total(),
             rhs,
             partial: Buffer::zeros(device, brick_count(problem.grid.dims).max(1))?,
@@ -1217,7 +1218,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let device = self.device;
         let k = &self.k;
         for l in 1..self.levels.len() {
-            // The bead voxels are cells of the finest level, beside the free voxels; on the
+            // The held voxels are cells of the finest level, beside the free voxels; on the
             // coarser levels the held faces lie inside the cells and scale as the faces.
             let held_scale: f64 = if l == 1 { 1.0 } else { 0.5 };
             let (fine, level) = (self.levels[l - 1], self.levels[l]);
@@ -1313,15 +1314,15 @@ impl<'a, R: Real> Gpu<'a, R> {
     }
 
     /// The right-hand side's tissue part into the vector in double at the device address `y`:
-    /// with a volume source the whole of it ([`Gpu::rhs`]), else 0 and its values at the bead
+    /// with a volume source the whole of it ([`Gpu::rhs`]), else 0 and its values at the held
     /// faces' voxels.
     fn rhs_into(&self, y: u64) -> Result<(), VoxelError> {
         if let Some(rhs) = &self.rhs {
             return copy_on_device(self.device, address(rhs, self.device), y, 8 * self.voxels());
         }
         zero(self.device, y, 8 * self.voxels())?;
-        match &self.beads {
-            Some(beads) => beads.rhs_into(self.device, &self.k.put_at, y),
+        match &self.held_voxels {
+            Some(held) => held.rhs_into(self.device, &self.k.put_at, y),
             None => Ok(()),
         }
     }
@@ -1545,16 +1546,16 @@ impl<'a, R: Real> Gpu<'a, R> {
     }
 
     /// The balance of the flows with the pressures of slot `X` and the magnitudes `S` there,
-    /// with the CPU's bits ([`cpu::check_at`]): the pressures of the bead faces' voxels gathered
+    /// with the CPU's bits ([`cpu::check_at`]): the pressures of the held faces' voxels gathered
     /// on the device and downloaded alone, the magnitudes summed on the device
     /// ([`Gpu::magnitude`]).
     fn check(&mut self) -> Result<(balance::Balance, f64), VoxelError> {
         let (tx, _) = self.at(X);
-        let pressures = match &mut self.beads {
-            Some(beads) => beads.gather(self.device, &self.k, tx)?,
+        let pressures = match &mut self.held_voxels {
+            Some(held) => held.gather(self.device, &self.k, tx)?,
             None => &[],
         };
-        let (faces, source) = (&self.bead_faces, self.source);
+        let (faces, source) = (&self.held_faces, self.source);
         let balance = balance::balance(self.problem, faces, source, &self.n[X], pressures);
         Ok((balance, self.magnitude()?))
     }
@@ -1570,7 +1571,7 @@ impl<'a, R: Real> Gpu<'a, R> {
     }
 
     /// The true relative residual `|b - A x| / |b|` of slot `X` into slot `Q`: `A x` there,
-    /// negated, the right-hand side added (with a volume source the whole of it, else at the bead
+    /// negated, the right-hand side added (with a volume source the whole of it, else at the held
     /// faces' voxels, 0 elsewhere), with the bits of `b + (-1) A x`.
     fn true_residual(&mut self, b_norm: f64) -> Result<f64, VoxelError> {
         self.apply(X)?;
@@ -1589,8 +1590,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             let cfg = linear(n as usize, BLOCK);
             let tb = address(rhs, self.device);
             launch!(self.device, self.k.axpy, cfg, &n, &one, &tb, &tq)?;
-        } else if let Some(beads) = &self.beads {
-            beads.rhs_into(self.device, &self.k.add_at, tq)?;
+        } else if let Some(held) = &self.held_voxels {
+            held.rhs_into(self.device, &self.k.add_at, tq)?;
         }
         let (nb, nq) = two(&mut self.n, B, Q);
         (nq.par_iter_mut().zip(nb.par_iter())).for_each(|(q, b)| *q = b + -1.0 * *q);
@@ -1619,8 +1620,8 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// The conjugate gradient of the CPU's solve ([`cpu::solve`]) on the device.
     ///
     /// As on the CPU, the imbalance is checked only where the true residual is within the
-    /// tolerance, and then on the host from the pressures of the bead faces' voxels alone,
-    /// gathered on the device ([`BeadVoxels`]). From then on every iteration checks both while
+    /// tolerance, and then on the host from the pressures of the held faces' voxels alone,
+    /// gathered on the device ([`HeldVoxels`]). From then on every iteration checks both while
     /// the imbalance falls, until [`cpu::IMBALANCE_ITERATIONS`] iterations have not lowered it
     /// below 0.9 times its lowest ([`Convergence`]), the recurrence's residual replaced by the
     /// true one only at the end of a window. The pressures of every voxel are downloaded once,
@@ -1730,7 +1731,7 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// The solution of the pressures of slot `X` after `iterations` iterations of the residual
     /// `residual` and the imbalance's tolerance `imbalance_tolerance`, and the voxels' pressures
     /// on the device (those of its [`PerfusionSolution::tissue_pa`]): slot `X` made the voxels'
-    /// pressures in place (a bead voxel's its bead's, NaN where no unknown) and downloaded
+    /// pressures in place (a held voxel's its boundary's, NaN where no unknown) and downloaded
     /// ([`download_staged`]), the terminals' flows summed on the device per well with the CPU's
     /// bits ([`cpu::terminal_flows`]), the other flows on the host ([`cpu::solution_of`]).
     fn finish(
@@ -1743,7 +1744,14 @@ impl<'a, R: Real> Gpu<'a, R> {
         let voxels = problem.grid.len();
         let dims = problem.grid.dims;
         let [nx, ny, nz] = dims32(dims);
-        let [_, bead1, bead2, bead3] = problem.bead_pa;
+        // The held boundaries' pressures by tag less 1, held to the solution's download; one NaN
+        // without held voxels, never read.
+        let held_pa: Vec<f64> = match problem.held.is_empty() {
+            true => vec![f64::NAN],
+            false => problem.held.iter().map(|held| held.pressure_pa).collect(),
+        };
+        let held_pa = Buffer::from_host(device, &held_pa)?;
+        let held_at = address(&held_pa, device);
         let (tx, _) = self.at(X);
         launch!(
             device,
@@ -1753,9 +1761,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             &ny,
             &nz,
             &self.fine,
-            &bead1,
-            &bead2,
-            &bead3,
+            &held_at,
             &tx
         )?;
         let mut terminal_flow = vec![0.0; problem.graph.terminals.len()];
@@ -1780,7 +1786,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             x: pressure,
             faces,
             n: [node_pa, ..],
-            bead_faces,
+            held_faces,
             source,
             ..
         } = self;
@@ -1792,7 +1798,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         };
         let solution = cpu::solution_of(
             problem,
-            &bead_faces,
+            &held_faces,
             source,
             pressures,
             iterations,
@@ -2155,7 +2161,8 @@ mod tests {
             boundary_faces: 3,
             boundaries: 3,
             source: true,
-            beads: false,
+            held: 0,
+            wall_faces: 0,
         }
     }
 

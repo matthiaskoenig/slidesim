@@ -4,11 +4,11 @@
 use contracts::Precision;
 
 use super::{
-    BALL, DeviceFlows, FACES, Flows, FlowsIn, FoundLinks, NODE, SLOT_BEADS, download, slot_tissue,
+    BALL, DeviceFlows, FACES, Flows, FlowsIn, FoundLinks, NODE, SLOT_HELD, download, slot_tissue,
 };
 use crate::VoxelError;
 use crate::cuda::Real;
-use crate::cuda::memory::BEAD_GROUP;
+use crate::cuda::memory::HELD_GROUP;
 use crate::cuda::wells::LINK_INSIDE_BITS;
 use crate::partition::ALIGN;
 use crate::reduce;
@@ -34,7 +34,7 @@ pub struct FlowsView {
     pub offsets: Vec<usize>,
     /// The flows into each cell above 0 in um^3/s (each as the device holds it), in the order
     /// of the cell's row: a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, its well
-    /// links, its bead links; a node's edges, its wells' links, its roots.
+    /// links, its held links; a node's edges, its wells' links, its roots.
     pub in_flows: Vec<Vec<(Upwind, f64)>>,
     /// The continuity residual of each cell as the device holds it.
     pub continuity: Vec<f64>,
@@ -68,7 +68,7 @@ impl DeviceFlows {
         }
     }
 
-    /// The boundary faces in the order the totals sum them in and the bead links' keys, as the
+    /// The boundary faces in the order the totals sum them in and the held links' keys, as the
     /// build read them back ([`Flows::bound_order`], [`Flows::bound_keys`]).
     pub(crate) fn boundary_order(&self) -> (&[u32], &[u64]) {
         match &self.inner {
@@ -78,10 +78,10 @@ impl DeviceFlows {
     }
 }
 
-/// The directions of the bead links of the voxel `v` of the records `records` (bit k for the
-/// direction k) and its first bead link: `kernels/beads.cuh`'s `bead_links_of` on the host.
-fn bead_links_of(records: &[u32], v: usize) -> (u32, u32) {
-    let group = BEAD_GROUP as usize;
+/// The directions of the held links of the voxel `v` of the records `records` (bit k for the
+/// direction k) and its first held link: `kernels/held.cuh`'s `held_links_of` on the host.
+fn held_links_of(records: &[u32], v: usize) -> (u32, u32) {
+    let group = HELD_GROUP as usize;
     let (g, r) = (v / group, v % group);
     let record = &records[8 * g..8 * g + 8];
     let bytes = |i: usize| (record[1 + i / 4] >> (8 * (i % 4))) & 0xff;
@@ -245,7 +245,7 @@ impl<R: Real> Flows<R> {
         let c = self.cells;
         let word = download(d, &self.word, 0..c, what)?;
         let voxel = download(d, &self.voxel, 0..c, what)?;
-        let records = match &self.bead_links {
+        let records = match &self.held_links {
             Some(records) => download(d, records, 0..records.slice.len(), what)?,
             None => Vec::new(),
         };
@@ -347,11 +347,11 @@ impl<R: Real> Flows<R> {
                         into.push((Upwind::Cell(slot_cell[from as usize]), q));
                     }
                 }
-                // The bead links of a cell whose word has the bit, as the sweep finds them.
-                let (mask, first) = if w & SLOT_BEADS == 0 || records.is_empty() {
+                // The held links of a cell whose word has the bit, as the sweep finds them.
+                let (mask, first) = if w & SLOT_HELD == 0 || records.is_empty() {
                     (0, 0)
                 } else {
-                    bead_links_of(&records, v)
+                    held_links_of(&records, v)
                 };
                 for k in 0..FACES {
                     if mask >> k & 1 == 0 {

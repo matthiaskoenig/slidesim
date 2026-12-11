@@ -5,10 +5,11 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 use contracts::SizeField;
+use lobules::{Lobules, ramp};
 use rstar::primitives::{GeomWithData, Line};
 use rstar::{PointDistance, RTree};
 
-use crate::{Domain, MesherError};
+use crate::{Domain, MesherError, lobule_domain};
 
 /// The cap of the size at a boundary point in units of the width of the gap there (the distance
 /// to the boundary across): 0.4 puts at least two element layers across a gap (the size grows by
@@ -113,18 +114,6 @@ impl Threshold {
             .nearest_neighbor(x)
             .map_or(f64::INFINITY, |s| s.distance_2(&x).sqrt());
         ramp(self.min, self.max, self.dist_min, self.dist_max, d)
-    }
-}
-
-/// The threshold of a size field at the distance `d` from its wall: `min` up to `dist_min`,
-/// linear up to `max` at `dist_max`, `max` beyond.
-pub(crate) fn ramp(min: f64, max: f64, dist_min: f64, dist_max: f64, d: f64) -> f64 {
-    if d <= dist_min {
-        min
-    } else if d >= dist_max {
-        max
-    } else {
-        min + (max - min) * (d - dist_min) / (dist_max - dist_min)
     }
 }
 
@@ -443,4 +432,13 @@ impl Size {
     pub(crate) fn min(&self) -> f64 {
         self.min.min(self.gap_min)
     }
+}
+
+/// The size field of the domain of `lobules` ([`lobule_domain`]): the minimum of
+/// [`Lobules::size_fields`], [`LobuleSpec::size_field`](contracts::LobuleSpec::size_field) with
+/// each hole wall at the size of its polygon's segments where that is finer than `wall_um`. It
+/// measures the gaps of the domain, which only the process which meshes needs: build it once.
+pub fn lobule_size(lobules: &Lobules) -> Size {
+    Size::min_of(lobules.size_fields(), &lobule_domain(lobules))
+        .expect("Lobules::new checks the sizes, and the domain has both walls")
 }

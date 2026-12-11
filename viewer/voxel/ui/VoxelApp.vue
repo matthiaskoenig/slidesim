@@ -14,7 +14,7 @@ import {
   VoxelEngine,
   type PanelView,
 } from '../render/engine'
-import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
+import { flatAxis, imageOf, levelBricks, type VoxelMeta } from '../store/meta'
 import { openVoxelStore } from '../store/open'
 import type { Camera } from '../../src/gpu/view'
 import { pictureSign, toPicture } from '../../src/slice/plane'
@@ -324,10 +324,18 @@ function panelSize(i: number): [number, number] {
   return engine.value?.canvasSize(ids[i] ?? -1) ?? [400, 300]
 }
 
+/**
+ * The panel a store opens in: its first image in a volume; a store one voxel thick (a 2D
+ * lobule's) in a slice across its flat axis, which alone shows it.
+ */
 function defaultPanel(store: number): PanelState | undefined {
   const m = metas.value[store]
   const image = m?.fields[0]?.name ?? m?.properties[0]?.name
-  return image ? { store, image, view: 'volume', axis: 2, colormap: 'viridis' } : undefined
+  if (!m || !image) return undefined
+  const flat = flatAxis(m.grid)
+  return flat === undefined
+    ? { store, image, view: 'volume', axis: 2, colormap: 'viridis' }
+    : { store, image, view: 'slice', axis: flat, colormap: 'viridis' }
 }
 
 function centreSlices(): void {

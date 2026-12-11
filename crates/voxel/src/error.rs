@@ -10,6 +10,10 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
+    /// The lobules of a lobules scene cannot be built ([`lobules::Lobules::new`],
+    /// [`lobules::Lobules3d::new`]): the message names what of the spec is wrong.
+    #[error(transparent)]
+    Lobules(#[from] lobules::LobuleError),
     /// A count past what the engine holds: past its 32-bit indices (the voxels of a card's slab
     /// with its halo, the vessel pieces of the graph, the cells and faces of the transport).
     #[error("at least {count} {what}, more than the {limit} {within}")]
@@ -88,7 +92,7 @@ pub enum VoxelError {
     /// gradient stopped after its most iterations
     /// ([`crate::transport::DIFFUSION_MAX_ITERATIONS`]) or broke down, its residual relative to
     /// its right-hand side still above the tolerance of the precision
-    /// ([`crate::transport::DIFFUSION_RTOL_DOUBLE`], [`crate::transport::DIFFUSION_RTOL_SINGLE`]).
+    /// ([`contracts::DIFFUSION_RTOL_DOUBLE`], [`contracts::DIFFUSION_RTOL_SINGLE`]).
     /// The message names the step's diffusion number and a shorter `time.dt` as the remedy (the
     /// number scales with the step).
     #[error(

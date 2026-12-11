@@ -32,8 +32,8 @@
 // the bits of its slot's word in the phase's flows: the blood or the bile) and in the trees mode
 // its share of the phase's lumen (the concentration of its group of the phase's lumen map), and
 // its cells (`(1 - porosity - OBS_BILE) t`, where it holds a cell); a voxel without a slot holds
-// no tissue (the transport's tissue cells are the voxels with tissue but the beads'), a bead voxel
-// no signal (NaN). Each phase's lumen map is the host's (`observe::LumenMap`), as it is: the
+// no tissue (the transport's tissue cells are the voxels with tissue but the held ones), a held
+// voxel no signal (NaN). Each phase's lumen map is the host's (`observe::LumenMap`), as it is: the
 // voxels with lumen ascending with their share and their group (OBS_NONE where none), the voxels
 // holding pieces ascending (a group each) with their pieces in compressed rows, the pieces outside
 // the box ascending.
@@ -75,7 +75,7 @@ static_assert(sizeof(ObservePhase) == 16 * 8, "the Rust PhaseArg");
 struct Observe {
     u64 nx, ny, nz;              // the voxels along x, y and z
     const REAL* y;               // per stored state and slot of the blood: the cells' states
-    const u32* beads;            // a bit per voxel, set for a bead's; null in the trees mode
+    const u32* held;             // a bit per voxel, set for a held one; null without held voxels
     const u64* fields;           // per field: the addresses of its values and its amounts in fixed
                                  // point (single precision), and the bits of the double scale
                                  // of the fixed point, 2^e
@@ -200,12 +200,12 @@ struct Voxel {
     VoxelPhase bile;
 };
 
-// Whether the voxel v is a bead's.
-__device__ __forceinline__ bool bead(const Observe& a, u64 v) {
-    return a.beads != nullptr && ((a.beads[v >> 5] >> (v & 31)) & 1u) != 0;
+// Whether the voxel v is held.
+__device__ __forceinline__ bool held_voxel(const Observe& a, u64 v) {
+    return a.held != nullptr && ((a.held[v >> 5] >> (v & 31)) & 1u) != 0;
 }
 
-// The voxel v (no bead's) of the phase p, none (no slot, no lumen) where the phase has no fields.
+// The voxel v (not held) of the phase p, none (no slot, no lumen) where the phase has no fields.
 __device__ __forceinline__ VoxelPhase voxel_phase(const Observe& a, u64 v, int p) {
     VoxelPhase x;
     x.slot = OBS_NONE;
@@ -215,7 +215,7 @@ __device__ __forceinline__ VoxelPhase voxel_phase(const Observe& a, u64 v, int p
     if (phase_fields(p) == 0) return x;
     const ObservePhase& ph = a.phase[p];
     x.slot = ph.voxel_slot[v];
-    // A voxel that is no cell and no bead's has no tissue.
+    // A voxel that is no cell and not held has no tissue.
     x.t = x.slot != OBS_NONE ? (double)slot_tissue(ph.word[x.slot]) : 0.0;
     // The lumen is transported in the trees mode alone; a voxel all tissue has none.
     if (OBS_TREES && x.t < 1.0) {
@@ -228,7 +228,7 @@ __device__ __forceinline__ VoxelPhase voxel_phase(const Observe& a, u64 v, int p
     return x;
 }
 
-// The voxel v (no bead's), of the phases with fields.
+// The voxel v (not held), of the phases with fields.
 __device__ __forceinline__ Voxel voxel_of(const Observe& a, u64 v) {
     Voxel x;
     x.blood = voxel_phase(a, v, 0);
@@ -276,10 +276,10 @@ __device__ __forceinline__ double agent_rate(const Observe& a, const Voxel& x, d
     return sum;
 }
 
-// The MRI signal (mri) or the CT attenuation of the voxel v, NaN in a bead voxel (the CPU's
+// The MRI signal (mri) or the CT attenuation of the voxel v, NaN in a held voxel (the CPU's
 // `View::signal`).
 __device__ __forceinline__ double voxel_signal(const Observe& a, u64 v, bool mri) {
-    if (bead(a, v)) return obs_nan_d();
+    if (held_voxel(a, v)) return obs_nan_d();
     const Voxel x = voxel_of(a, v);
     if (mri) {
         const double r1 = agent_rate(a, x, OBS_R1_0, OBS_MRI_N, OBS_MRI_FIELD, OBS_MRI_CELL,

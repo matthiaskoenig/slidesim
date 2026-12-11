@@ -11,7 +11,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
+use contracts::{
+    FieldSpec, Inflow, PERFUSION_RTOL, Precision, VoxelOptions, VoxelWellLinks, voxel_field,
+};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE, PhaseNeed,
     can_table_well_links, early_depth, early_need, ensure_run_fits, flows_bytes, output_buffers,
@@ -90,7 +92,8 @@ impl Perfused {
                 case.name()
             );
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-            let flow = perfusion::solve(&problem, device, Precision::Double, 1e-10).unwrap();
+            let flow =
+                perfusion::solve(&problem, device, Precision::Double, PERFUSION_RTOL).unwrap();
             Perfused {
                 problem,
                 flow,
@@ -1368,7 +1371,7 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
             &problem,
             &Device::Cuda(dev.clone()),
             Precision::Double,
-            1e-10,
+            PERFUSION_RTOL,
         )
     })
     .unwrap();
@@ -1832,7 +1835,7 @@ fn the_device_depths_apart_equal_the_cpu_orders() {
         &problem,
         &Device::Cpu { threads: 1 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap();
     studies.push((
@@ -1900,7 +1903,7 @@ fn an_empty_tree_part_takes_one_pass_on_the_card() {
         &problem,
         &Device::Cpu { threads: 1 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap();
     let field = common::transport::field(0.0, true, &["A_root"], 1.0);
@@ -1949,7 +1952,7 @@ fn a_venous_ball_feeding_tissue_on_the_card() {
         &problem,
         &Device::Cpu { threads: 1 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap();
     let field = common::transport::field(0.0, true, &["A_root"], 1.0);
@@ -2649,7 +2652,7 @@ fn the_sweep_reads_back_the_state_in_voxel_order() {
 #[test]
 fn the_staged_neighbours_stay_within_their_scratch_on_a_small_plan() {
     // A channel of 20 voxels between two beads has far fewer cells than STAGE_CELLS, and its
-    // every wavefront but the first is staged, with its bead links: the kernels write and read
+    // every wavefront but the first is staged, with its held links: the kernels write and read
     // the staged neighbours within the scratch the host allocates for its cells, a guard past it
     // untouched, in both precisions.
     let Some(dev) = cuda_or_skip() else { return };
@@ -2704,7 +2707,7 @@ fn a_dropped_gpu_sweep_gives_back_its_device_memory() {
     let perfused = on_threads(THREADS, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let device = Device::Cuda(dev.clone());
-        let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &device, Precision::Single, PERFUSION_RTOL).unwrap();
         let options = Case::named("set10_beads_400um_bolus").options();
         Perfused {
             problem,
@@ -2806,12 +2809,13 @@ fn gpu_sweep_timings_on_set_10() {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let perfusion = if voxel_um < 200.0 && !mode.ends_with(".json") {
                 let device = Device::Cpu { threads: 32 };
-                let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
+                let flow =
+                    perfusion::solve(&problem, &device, Precision::Single, PERFUSION_RTOL).unwrap();
                 DevicePerfusion::upload(&problem, &flow, &dev)
                     .unwrap()
                     .with_precision(Precision::Single)
             } else {
-                perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, PERFUSION_RTOL)
                     .unwrap()
                     .1
             };
@@ -2902,12 +2906,13 @@ fn gpu_output_timings_on_set_10() {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let perfusion = if voxel_um < 200.0 && !mode.ends_with(".json") {
                 let device = Device::Cpu { threads: 32 };
-                let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
+                let flow =
+                    perfusion::solve(&problem, &device, Precision::Single, PERFUSION_RTOL).unwrap();
                 DevicePerfusion::upload(&problem, &flow, &dev)
                     .unwrap()
                     .with_precision(Precision::Single)
             } else {
-                perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, PERFUSION_RTOL)
                     .unwrap()
                     .1
             };
@@ -3032,7 +3037,7 @@ fn the_default_step_at_100_um() {
     let (problem, flow) = on_threads(32, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let device = Device::Cpu { threads: 32 };
-        let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
         (problem, flow)
     });
     let regions = Regions::columns(&problem.grid, case.lumen());
@@ -3411,9 +3416,10 @@ fn measure_the_device_preconditioners_cost_by_kappa() {
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
         let (problem, perfusion) = on_threads(32, || {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-            let perfusion = perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
-                .unwrap()
-                .1;
+            let perfusion =
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, PERFUSION_RTOL)
+                    .unwrap()
+                    .1;
             (problem, perfusion)
         });
         let flows = on_threads(32, || {

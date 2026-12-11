@@ -11,12 +11,12 @@
 //! - the operator's three faces in double, the problem's, 24 bytes: the outer conjugate
 //!   gradient's matrix-vector product is that of the double precision problem, for it to reach
 //!   the tolerance (1e-10) in single precision too. No diagonal: each kernel recomputes a voxel's
-//!   from its faces, its bead tag and its wells' links, with the CPU's bits; but in single
+//!   from its faces, its held tag and its wells' links, with the CPU's bits; but in single
 //!   precision with wells the multigrid reads it from a vector in `REAL`, 4 bytes, where the
 //!   budget has room for it (`keeps_diagonal`), as walking each voxel's links at every sweep
 //!   cost the solve more than any other step;
-//! - with beads their tags, a byte per voxel; the right-hand side is 0 but at the free voxels
-//!   beside the beads' faces, which alone hold it (with an index and a pressure gathered for the
+//! - with held voxels their tags, a byte per voxel; the right-hand side is 0 but at the free voxels
+//!   beside the held faces, which alone hold it (with an index and a pressure gathered for the
 //!   imbalance each, 20 bytes); with a volume source (the bile's secretion, or the blood's loss
 //!   of it, [`crate::perfusion::VolumeSource`]) the whole right-hand side in double, 8 bytes per
 //!   voxel;
@@ -53,41 +53,43 @@
 //! direction in `REAL` and a byte of its samples in the lumen, 9 bytes in single (the iterate takes
 //! the values at the step's start, which the sweep is done with), and where its step takes the
 //! V-cycle the preconditioned residual per voxel and the coarse levels ([`vcycle_buffers`]), about
-//! 7.4 bytes more per voxel in single. With beads the records of the bead links come on top, 32
-//! bytes per [`BEAD_GROUP`] voxels. In the trees mode the wells' boxes and tasks come on top, and
-//! what the sweep finds the well links with at each use: the voxels' pressures (8 bytes per voxel),
-//! in double their samples in the lumen (a byte), the wells' arrays, and the links' compact table
-//! by slot (8 bytes per slot and 4 per link, [`compact_link_bytes`], [`FlowCounts::table_links`])
-//! wherever the run with it leaves a tenth of the card free ([`table_fits`]), else the bins of the
-//! balls to walk (their records, 32 bytes per entry of the bins), the way [`BYTES_PER_VOXEL_MAX`]
-//! bounds. Besides: the nodes' storages, in-flows and slots, the boundary faces, the blocks' sums
-//! and the CUDA graph of a step, a kernel per launch ([`sweep_graph_bytes`]; with the trees apart
-//! the trees' wavefronts are launched up to 256 at once, the tissue's one each). With the trees
-//! apart and the implicit diffusion under Jacobi, measured on an RTX 4090 in single precision on
-//! 2026-12-11, set 1000 trees at 100 um held 81.7 bytes per voxel at the sweep's peak with the
-//! table and 60.2 walking the bins (its perfusion's solve 83.3 and 61.8), set 10 trees at 200 um
-//! 70.1 and 61.5; with the explicit diffusion before (12 bytes per cell of its conductances, which
-//! the implicit diffusion's 9 bytes per voxel under Jacobi replace) 82.9 and 61.4, 72.0 and 63.4 at
-//! 46fd1adc (tag `measured/scale-pr2-trees`). The run's output comes on top once, the one pyramid
-//! its flows hold ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a
-//! chunk of 256 blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's
-//! level 0 as `float` gathered from the values (or written by the image's kernel) and its levels up
-//! to [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they
-//! are made, no level 0 held whole; the coarser levels are made on the host; every field's image,
-//! every cell state's and the observation's take it in turn. Measured on an RTX 4090 in single
-//! precision with the explicit diffusion before, set 10 trees at 200 um held 63.43 bytes per voxel
-//! with the output from the flows' build through ten steps and an output's levels between them
-//! (63.55 with a volume source) at eaac8e73, 59.79 and 59.91 at b2835982, where level 0 held whole
-//! took 63.79 and 63.91. The build of the flows ([`plan_build_bytes`]) peaks in the order of the
-//! cells with the perfusion's pressures and conductances: 49.3 bytes per voxel estimated for set 10
-//! trees at 200 um, 51.3 for set 10 beads at 100 um and 60.3 for set 1000 trees at 100 um at
-//! eaac8e73 (at b2835982 48.9 measured for set 10, and 61.6 estimated for set 1000, of which the
-//! voxels of the balls' links into their nodes 13.5).
+//! 7.4 bytes more per voxel in single. With held voxels the records of the held links come on top,
+//! 32 bytes per [`HELD_GROUP`] voxels. In the trees mode the wells' boxes and tasks come on top,
+//! and what the sweep finds the well links with at each use: the voxels' pressures (8 bytes per
+//! voxel), in double their samples in the lumen (a byte), the wells' arrays, and the links' compact
+//! table by slot (8 bytes per slot and 4 per link, [`compact_link_bytes`],
+//! [`FlowCounts::table_links`]) wherever the run with it leaves a tenth of the card free
+//! ([`table_fits`]), else the bins of the balls to walk (their records, 32 bytes per entry of the
+//! bins), the way [`BYTES_PER_VOXEL_MAX`] bounds. Besides: the nodes' storages, in-flows and slots,
+//! the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel per launch
+//! ([`sweep_graph_bytes`]; with the trees apart the trees' wavefronts are launched up to 256 at
+//! once, the tissue's one each). With the trees apart and the implicit diffusion under Jacobi,
+//! measured on an RTX 4090 in single precision on 2026-12-11, set 1000 trees at 100 um held 81.7
+//! bytes per voxel at the sweep's peak with the table and 60.2 walking the bins (its perfusion's
+//! solve 83.3 and 61.8), set 10 trees at 200 um 70.1 and 61.5; with the explicit diffusion before
+//! (12 bytes per cell of its conductances, which the implicit diffusion's 9 bytes per voxel under
+//! Jacobi replace) 82.9 and 61.4, 72.0 and 63.4 at 46fd1adc (tag `measured/scale-pr2-trees`). The
+//! run's output comes on top once, the one pyramid its flows hold ([`output_buffers`], 9.6 MB
+//! whatever the grid): an image at an output time made a chunk of 256 blocks of 16^3 voxels at a
+//! time into a staging buffer of two chunks, each chunk's level 0 as `float` gathered from the
+//! values (or written by the image's kernel) and its levels up to
+//! [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they are
+//! made, no level 0 held whole; the coarser levels are made on the host; every field's image, every
+//! cell state's and the observation's take it in turn. Measured on an RTX 4090 in single precision
+//! with the explicit diffusion before, set 10 trees at 200 um held 63.43 bytes per voxel with the
+//! output from the flows' build through ten steps and an output's levels between them (63.55 with a
+//! volume source) at eaac8e73, 59.79 and 59.91 at b2835982, where level 0 held whole took 63.79 and
+//! 63.91. The build of the flows ([`plan_build_bytes`]) peaks in the order of the cells with the
+//! perfusion's pressures and conductances: 49.3 bytes per voxel estimated for set 10 trees at 200
+//! um, 51.3 for set 10 beads at 100 um and 60.3 for set 1000 trees at 100 um at eaac8e73 (at
+//! b2835982 48.9 measured for set 10, and 61.6 estimated for set 1000, of which the voxels of the
+//! balls' links into their nodes 13.5).
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
 //! their amounts ([`cells_buffers`]): 20 bytes per cell in single for four stored states, within
-//! [`CELLS_BYTES_PER_VOXEL_MAX`]. Measured on an RTX 4090 in single precision with the flows of
+//! [`CELLS_BYTES_PER_VOXEL_MAX`], and with mapped parameters within the model's own budget
+//! ([`cells_bytes_per_voxel_max`]). Measured on an RTX 4090 in single precision with the flows of
 //! six neighbours per slot (before the voxels' map took their place, 16 bytes per cell less), the
 //! gadoxetate model's cells add 18.9 bytes per voxel to the steps' peak of set 10 trees at 200 um,
 //! and 20.0 with beads at 200 um and at 100 um, without an observation; the observation's arrays
@@ -95,19 +97,18 @@
 //! well. [`cells_bytes`] counts 1.1 % above the bytes the cells add.
 //!
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
-//! device the lumen map of each phase, the blood's and the bile's (12 bytes per voxel with lumen
-//! of the phase: its index, its share and its group; 12 per vessel piece at most), with beads a
-//! bit per voxel, per field and group of its phase's lumen map its amount and volume, and per
-//! fixed brick and region the partial sums of its quantities ([`observe_buffers`]), in three
-//! buffers; its
+//! device the lumen map of each phase, the blood's and the bile's (12 bytes per voxel with lumen of
+//! the phase: its index, its share and its group; 12 per vessel piece at most), with held voxels a
+//! bit per voxel, per field and group of its phase's lumen map its amount and volume, and per fixed
+//! brick and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
 //! driver takes them in the pool's steps of 32 MiB ([`POOL_CHUNK`], [`observe_bytes`]) with a
 //! granule for its program; its kernels take no local memory, the sums of a region and a part of
 //! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
 //! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
 //! regions, with three fields, and with three fields of the blood and one of the bile, in either
-//! precision). With the cells its buffers stay within
-//! [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! precision). With the cells its buffers stay within the cells' budget
+//! ([`cells_bytes_per_voxel_max`]).
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
@@ -144,7 +145,7 @@ use super::wells::wells_buffers;
 use super::{CudaDevice, cuda_error, fits};
 use crate::cells::CellModel;
 use crate::multigrid::level_dims;
-use crate::perfusion::balance::BeadFaces;
+use crate::perfusion::balance::HeldFaces;
 use crate::reduce;
 use crate::transport::PlanSizes;
 use crate::transport::device_plan::BALL_TASK_BYTES;
@@ -195,28 +196,28 @@ pub const POOL_CHUNK: u64 = 32 << 20;
 pub const OBSERVE_PROGRAM_BYTES: u64 = GRANULE;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
-/// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
-/// links from the balls alone), with the beads `beads` (the free voxels beside the beads' faces;
-/// `None` without beads) and, with `source`, a volume source
-/// ([`crate::perfusion::VolumeSource`]), in `precision`, in the order the solve allocates them,
-/// the finest level's diagonal in `REAL` where the solve keeps it ([`keeps_diagonal`]); saturating
-/// at `u64::MAX`.
+/// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the links
+/// from the balls alone), with the held faces' free voxels `held` (those beside the held faces;
+/// `None` without held voxels) and, with `source`, a volume source
+/// ([`crate::perfusion::VolumeSource`]), in `precision`, in the order the solve allocates them, the
+/// finest level's diagonal in `REAL` where the solve keeps it ([`keeps_diagonal`]); saturating at
+/// `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     wells: &WellSizes,
-    beads: Option<usize>,
+    held: Option<usize>,
     source: bool,
     precision: Precision,
 ) -> Vec<u64> {
-    let diagonal = keeps_diagonal(dims, wells, beads, source, precision);
-    perfusion_buffers_with(dims, wells, beads, source, precision, diagonal)
+    let diagonal = keeps_diagonal(dims, wells, held, source, precision);
+    perfusion_buffers_with(dims, wells, held, source, precision, diagonal)
 }
 
 /// [`perfusion_buffers`] with the finest level's diagonal in `REAL` where `diagonal`.
 fn perfusion_buffers_with(
     dims: [usize; 3],
     wells: &WellSizes,
-    beads: Option<usize>,
+    held: Option<usize>,
     source: bool,
     precision: Precision,
     diagonal: bool,
@@ -236,8 +237,8 @@ fn perfusion_buffers_with(
     ];
     // The operator's faces in double.
     buffers.extend([voxels.saturating_mul(8); 3]);
-    // The voxels' bead tags.
-    if beads.is_some() {
+    // The voxels' held tags.
+    if held.is_some() {
         buffers.push(voxels);
     }
     // Every coarse level's iterate, right-hand side, diagonal and three faces in one buffer.
@@ -260,8 +261,8 @@ fn perfusion_buffers_with(
     if wells.links > 0 {
         buffers.extend(compact_link_buffers(voxels, wells.links, true));
     }
-    // The bead faces' voxels: an index, the right-hand side and a pressure each.
-    if let Some(m) = beads.filter(|&m| m > 0) {
+    // The held faces' voxels: an index, the right-hand side and a pressure each.
+    if let Some(m) = held.filter(|&m| m > 0) {
         let m = m as u64;
         buffers.extend([
             m.saturating_mul(4),
@@ -283,8 +284,8 @@ fn perfusion_buffers_with(
 
 /// The device memory in bytes a perfusion solve of a grid of `dims` voxels needs in
 /// `precision`, its wells' arrays of the counts `wells` ([`crate::Wells::sizes`],
-/// [`WellSizes::default`] without wells), its beads `beads` (the free voxels beside their
-/// faces, `None` without beads) and, with `source`, its volume source
+/// [`WellSizes::default`] without wells), its held faces' free voxels `held` (those beside the
+/// held faces, `None` without held voxels) and, with `source`, its volume source
 /// ([`crate::perfusion::VolumeSource`]), as the driver's pool takes its buffers: each of a
 /// [`GRANULE`] or more rounded up to it, the smaller ones together, their sum at least the pool's
 /// step ([`POOL_CHUNK`]), saturating at `u64::MAX`. From the dims and the counts alone, so a grid
@@ -292,33 +293,33 @@ fn perfusion_buffers_with(
 pub fn perfusion_bytes(
     dims: [usize; 3],
     wells: &WellSizes,
-    beads: Option<usize>,
+    held: Option<usize>,
     source: bool,
     precision: Precision,
 ) -> u64 {
-    pool_bytes(&perfusion_buffers(dims, wells, beads, source, precision))
+    pool_bytes(&perfusion_buffers(dims, wells, held, source, precision))
 }
 
 /// Whether a perfusion solve of a grid of `dims` voxels with wells of the counts `with` (its
-/// `links` aside), the beads `beads` and the volume source `source` (as [`perfusion_buffers`]
-/// takes them) in `precision` keeps the finest level's diagonal in `REAL`, which the multigrid's
-/// kernels then read in place of each voxel's faces and wells' links (`kernels/multigrid.cu`): in
-/// single precision with wells, where the solve with it and without the links takes at most
-/// [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Without wells a voxel's diagonal is the sum of its
-/// faces, which the kernels read anyway; in double precision the conjugate gradient's own vectors
-/// take more than the budget, which binds single precision alone. The values are the same
-/// either way.
+/// `links` aside), the held faces' free voxels `held` and the volume source `source` (as
+/// [`perfusion_buffers`] takes them) in `precision` keeps the finest level's diagonal in `REAL`,
+/// which the multigrid's kernels then read in place of each voxel's faces and wells' links
+/// (`kernels/multigrid.cu`): in single precision with wells, where the solve with it and without
+/// the links takes at most [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Without wells a voxel's
+/// diagonal is the sum of its faces, which the kernels read anyway; in double precision the
+/// conjugate gradient's own vectors take more than the budget, which binds single precision alone.
+/// The values are the same either way.
 pub(crate) fn keeps_diagonal(
     dims: [usize; 3],
     with: &WellSizes,
-    beads: Option<usize>,
+    held: Option<usize>,
     source: bool,
     precision: Precision,
 ) -> bool {
     let without = WellSizes { links: 0, ..*with };
     let bytes = || {
         pool_bytes(&perfusion_buffers_with(
-            dims, &without, beads, source, precision, true,
+            dims, &without, held, source, precision, true,
         ))
     };
     with.wells > 0 && precision == Precision::Single && bytes() <= budget_bytes(dims)
@@ -353,10 +354,10 @@ pub(crate) fn compact_link_buffers(rows: u64, links: u64, scan: bool) -> Vec<u64
     buffers
 }
 
-/// The beads of `problem` as [`perfusion_bytes`] counts them: the free voxels beside the beads'
-/// faces ([`BeadFaces`]), `None` without beads.
-pub(crate) fn perfusion_beads(problem: &PerfusionProblem) -> Option<usize> {
-    (!problem.bead_tag.is_empty()).then(|| BeadFaces::new(problem).voxels.len())
+/// The held faces of `problem` as [`perfusion_bytes`] counts them: the free voxels beside the
+/// held faces ([`HeldFaces`]), `None` without held voxels.
+pub(crate) fn perfusion_held(problem: &PerfusionProblem) -> Option<usize> {
+    (!problem.held_tag.is_empty()).then(|| HeldFaces::new(problem).voxels.len())
 }
 
 /// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
@@ -458,17 +459,17 @@ impl FlowCounts {
     }
 }
 
-/// The voxels of a group of the bead links' records of the flows (`sweep.cu`'s `BEAD_GROUP`): a
-/// record of 32 bytes holds the group's first bead link and a byte per voxel of it, the
-/// directions of its bead links.
-pub const BEAD_GROUP: u64 = 28;
+/// The voxels of a group of the held links' records of the flows (`sweep.cu`'s `HELD_GROUP`): a
+/// record of 32 bytes holds the group's first held link and a byte per voxel of it, the
+/// directions of its held links.
+pub const HELD_GROUP: u64 = 28;
 
-/// The bytes of a record of [`BEAD_GROUP`] voxels' bead links.
-const BEAD_RECORD_BYTES: u64 = 32;
+/// The bytes of a record of [`HELD_GROUP`] voxels' held links.
+const HELD_RECORD_BYTES: u64 = 32;
 
-/// The bytes of the records of the bead links of a plan of `sizes` ([`BEAD_GROUP`]).
-fn bead_records_bytes(sizes: &PlanSizes) -> u64 {
-    (sizes.voxels.div_ceil(BEAD_GROUP).max(1)).saturating_mul(BEAD_RECORD_BYTES)
+/// The bytes of the records of the held links of a plan of `sizes` ([`HELD_GROUP`]).
+fn held_records_bytes(sizes: &PlanSizes) -> u64 {
+    (sizes.voxels.div_ceil(HELD_GROUP).max(1)).saturating_mul(HELD_RECORD_BYTES)
 }
 
 /// The bytes of the argument of the sweep's walk of the wells' balls on the device: nine
@@ -536,8 +537,8 @@ fn well_link_buffers(sizes: &PlanSizes, table: bool, precision: Precision) -> Ve
 /// double a double and its samples in the lumen, 9 bytes; the wells' arrays, and their compact
 /// table by slot or the bins' records, as [`FlowCounts::table_links`] says, `well_link_buffers`);
 /// then per well its box's rows, the wells of each node, and per task of the nodes'
-/// balls its description, 32 bytes. With beads per group of [`BEAD_GROUP`] voxels a
-/// record of the directions of their bead links. Per node its storage (in single also as a float,
+/// balls its description, 32 bytes. With held voxels per group of [`HELD_GROUP`] voxels a
+/// record of the directions of their held links. Per node its storage (in single also as a float,
 /// with the sum of its in-flows), its in-flows and its slot; per boundary face its cell,
 /// boundary, flow and the harmonic mean of its voxels' tissue fractions; per brick of the grid its
 /// first cell in the residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which
@@ -571,8 +572,8 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
             bytes(counts.tasks, BALL_TASK_BYTES),
         ]);
     }
-    if s.beads {
-        buffers.push(bead_records_bytes(s));
+    if s.held > 0 {
+        buffers.push(held_records_bytes(s));
     }
     let entries = counts.in_flows;
     buffers.extend([
@@ -788,7 +789,7 @@ pub fn transport_buffers(
 }
 
 /// The most cells of a wavefront whose cells' neighbours the launch of the wavefront before it
-/// stages ([`stage_stride`]): their slots, and with beads the cells' bead links, read
+/// stages ([`stage_stride`]): their slots, and with held voxels the cells' held links, read
 /// in one coalesced round with the cells' words in place of a round of gathers through the
 /// voxels' map after them. On set 10 beads at 100 um (an RTX 4090, single) a step took 111.3 ms
 /// staging wavefronts of at most 8192 cells, 109.2 at most 32768, 107.4 at most 131072 and 107.5
@@ -922,15 +923,15 @@ fn scan_bytes(n: u64, size: u64) -> Vec<u64> {
 /// ([`crate::transport::DeviceFlows::build`]), the perfusion on the device
 /// ([`device_perfusion_bytes`]) included: the most of its phases.
 ///
-/// - Throughout: the voxels' samples in the lumen (and with beads their tags), the wells, the
+/// - Throughout: the voxels' samples in the lumen (and with held voxels their tags), the wells, the
 ///   nodes' pressures and rows.
 /// - The order: the perfusion, each voxel's index (its cell, then its slot), per cell its id
 ///   (the sorts' values, their keys read from the pressures and the depths; twice in the sorts),
 ///   per id its depth; in the sorts their counts, a 16th of a value per cell, with their scans'
 ///   scratch; in the depths' pass, in the trees mode, the voxels of the balls' links into their
 ///   nodes (room for every link) by row of their boxes, a 64-bit start per row.
-/// - The faces' flows: the perfusion, the voxels' slots, with beads the records of their bead
-///   links and their groups' counts, the slots' flows and the boundary faces with the bead links'
+/// - The faces' flows: the perfusion, the voxels' slots, with held voxels the records of their held
+///   links and their groups' counts, the slots' flows and the boundary faces with the held links'
 ///   keys.
 /// - The rows: the voxels' pressures and slots (with a volume source its voxels' bits), the slots'
 ///   flows and words, voxels and residuals, the boundary faces, and per well whether a link of it
@@ -947,13 +948,16 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     let c = s.cells.max(1);
     let ids = s.voxels.saturating_add(s.nodes);
     let wells = s.wells.wells > 0;
-    let bead_tags = if s.beads { 3 } else { 0 };
-    let roots = s.boundaries.saturating_sub(bead_tags);
+    let roots = s.boundaries.saturating_sub(s.held);
     let entries = s.edges.saturating_mul(2);
-    // The problem's arrays (`Inputs`), held to the rows.
+    // The problem's arrays (`Inputs`), held to the rows: with held voxels their tags, with a
+    // lobule's wall faces their keys and distances.
     let mut inputs = vec![v];
-    if s.beads {
+    if s.held > 0 {
         inputs.push(v);
+    }
+    if s.wall_faces > 0 {
+        inputs.extend([bytes(s.wall_faces, 8), bytes(s.wall_faces, 4)]);
     }
     if wells {
         inputs.extend(wells_buffers(&s.wells));
@@ -1008,10 +1012,10 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     ]));
 
     // The faces' flows.
-    let groups = s.voxels.div_ceil(BEAD_GROUP).max(1);
-    let mut beads = Vec::new();
-    if s.beads {
-        beads.push(bead_records_bytes(s));
+    let groups = s.voxels.div_ceil(HELD_GROUP).max(1);
+    let mut held_records = Vec::new();
+    if s.held > 0 {
+        held_records.push(held_records_bytes(s));
     }
     let bound = [
         bytes(s.boundary_faces, 4),
@@ -1021,7 +1025,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     ];
     let flow = bytes(c.saturating_mul(3), real);
     let mut group_counts = Vec::new();
-    if s.beads {
+    if s.held > 0 {
         group_counts.push(bytes(groups.saturating_add(1), 4));
         group_counts.extend(scan_bytes(groups.saturating_add(1), 4));
     }
@@ -1029,7 +1033,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
         &inputs,
         &conductances,
         &[pressure, index, node_slot, flow],
-        &beads,
+        &held_records,
         &bound,
         &group_counts,
         &[bytes(s.boundary_faces, 8)],
@@ -1053,7 +1057,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     let rows = phase(&[
         &inputs,
         &[pressure, index, node_slot, flow],
-        &beads,
+        &held_records,
         &bound,
         &[bytes(c, 4), bytes(c, 4), bytes(c, real)],
         &source,
@@ -1067,7 +1071,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
         true => phase(&[
             &inputs,
             &[pressure, index, node_slot, flow],
-            &beads,
+            &held_records,
             &bound,
             &[bytes(c, 4), bytes(c, 4), bytes(c, real)],
             &source,
@@ -1185,9 +1189,23 @@ pub fn transport_bytes(
         .saturating_add(sweep_graph_bytes(launches))
 }
 
-/// The most device memory the cells of a cell model may take per voxel in single precision, in
-/// bytes ([`cells_bytes`]): the budget of the cells, the coupling and the observation.
+/// The most device memory the cells of a cell model without mapped parameters may take per voxel
+/// in single precision, in bytes ([`cells_bytes`]): the budget of the cells, the coupling and the
+/// observation, which the gadoxetate model's cells (four stored states, 20 bytes per cell) and
+/// the SPT model's without its zonation (24.6 per cell, two laws) stay within. A model's mapped
+/// parameters add theirs per cell ([`cells_bytes_per_voxel_max`]): the zonated SPT model's two
+/// take it to 32.6 per cell, and a run of the SPT study on the 1 um slab in single to a peak of
+/// 97.1 bytes per voxel: within [`BYTES_PER_VOXEL_MAX`] and that model's budget together (64 and
+/// 38), above the 94 of this constant's.
 pub const CELLS_BYTES_PER_VOXEL_MAX: u64 = 30;
+
+/// The most device memory the cells of `model` may take per voxel in single precision, in bytes:
+/// [`CELLS_BYTES_PER_VOXEL_MAX`], and per mapped parameter ([`CellModel::mapped_count`]) its value
+/// per cell in single precision, 4 bytes ([`cells_buffers`]).
+pub fn cells_bytes_per_voxel_max(model: &CellModel) -> u64 {
+    let mapped = model.mapped_count() as u64;
+    CELLS_BYTES_PER_VOXEL_MAX.saturating_add(mapped.saturating_mul(real_bytes(Precision::Single)))
+}
 
 /// The part of a run the cells of `model` are, as [`VoxelError::Memory`] names it: by the fields
 /// they are coupled to.
@@ -1215,7 +1233,9 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// bile phase, whose fields share the bile's flows, the bile's slot of each slot (`u32`), 4
 /// bytes per cell more; and with links in no law ([`crate::cells::CellLink::law`]) per such
 /// link what each cell gave its field in a split step (`f64`), 8 bytes per cell, and its
-/// compensated sum per fixed brick.
+/// compensated sum per fixed brick; with mapped parameters ([`CellModel::mapped_count`], the
+/// tables over the lobules' zonation) each cell's value of each in `REAL`, 4 bytes per cell and
+/// mapped parameter in single, 8 in double.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -1236,6 +1256,10 @@ pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision)
     if unlawed > 0 {
         buffers.push(bytes(sizes.cells.saturating_mul(unlawed), 8));
         buffers.push(bytes(bricks.saturating_mul(unlawed).saturating_mul(2), 8));
+    }
+    let mapped = model.mapped_count() as u64;
+    if mapped > 0 {
+        buffers.push(bytes(sizes.cells.saturating_mul(mapped), real));
     }
     buffers
 }
@@ -1299,8 +1323,8 @@ pub struct ObserveSizes {
     pub regions: u64,
     /// The quantities summed per region over its voxels.
     pub quantities: u64,
-    /// Whether the problem has beads, whose voxels the observation marks.
-    pub beads: bool,
+    /// Whether the problem has held voxels, which the observation marks.
+    pub held: bool,
 }
 
 impl ObserveSizes {
@@ -1331,7 +1355,7 @@ pub struct LumenSizes {
 /// the lumen maps, the fields' addresses and the sums, each part of a buffer at least one value.
 /// A lumen map, the blood's and then the bile's: per voxel with lumen its index, its share and
 /// its group, 12 bytes; the lumen map's groups (their voxels and where their pieces start), its
-/// pieces in and outside the box; after them, with beads, a bit per voxel. Per field the
+/// pieces in and outside the box; after them, with held voxels, a bit per voxel. Per field the
 /// addresses of its values and fixed-point amounts and the fixed point's scale. The sums: per
 /// field the amount and volume of each group of its phase's map in double and the compensated
 /// sums of the pieces outside the box; per fixed brick of the grid ([`crate::reduce::BRICK`]) a
@@ -1342,7 +1366,7 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     let total = |parts: &[u64]| (parts.iter()).fold(0u64, |n, &p| n.saturating_add(p.max(1)));
     let count = |dims: [usize; 3]| (dims.iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64));
     let bricks = count(crate::reduce::bricks(o.dims));
-    let beads = if o.beads {
+    let held = if o.held {
         count(o.dims).div_ceil(32)
     } else {
         0
@@ -1358,7 +1382,7 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
             p.outside,
         ]))
     });
-    let map = maps.saturating_add(beads.max(1));
+    let map = maps.saturating_add(held.max(1));
     let fields = o.fields();
     let groups = (o.phases.iter()).fold(0u64, |n, p| {
         n.saturating_add(total(&[p
@@ -1384,20 +1408,20 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
 /// rounded up to it, the smaller ones together, their sum up to the pool's step, [`POOL_CHUNK`], as
 /// they are the first buffers of the pool, trimmed before them) with the load of its program
 /// ([`OBSERVE_PROGRAM_BYTES`]), saturating at `u64::MAX`: checked with the transport's before the
-/// perfusion is solved ([`ensure_run_fits`]) and against the free memory before the
-/// observation allocates any. The observation makes its arrays before the perfusion, in the pool
-/// its check trimmed: on an RTX 4090 the device's free memory fell by 32 MiB, one step of the pool,
-/// for its 2.6 MB on set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels
-/// take no local memory, so the driver reserves none for them); on set 10 trees at 100 um with the
-/// shipped cell study's regions and MRI and a CT by 130 MiB for its buffers' 121.4 MiB (128 MiB for
-/// them, four steps, and 2 MiB for its program; counted 130 MiB), and with beads by 64 MiB for
+/// perfusion is solved ([`ensure_run_fits`]) and against the free memory before the observation
+/// allocates any. The observation makes its arrays before the perfusion, in the pool its check
+/// trimmed: on an RTX 4090 the device's free memory fell by 32 MiB, one step of the pool, for its
+/// 2.6 MB on set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels take no
+/// local memory, so the driver reserves none for them); on set 10 trees at 100 um with the shipped
+/// cell study's regions and MRI and a CT by 130 MiB for its buffers' 121.4 MiB (128 MiB for them,
+/// four steps, and 2 MiB for its program; counted 130 MiB), and with held voxels by 64 MiB for
 /// their 47.5 MiB, its program loaded in the first's granule (counted 66 MiB).
 pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
     in_chunks(granule_bytes(&observe_buffers(observe))).saturating_add(OBSERVE_PROGRAM_BYTES)
 }
 
 /// The device memory in bytes the perfusion solve of `problem` takes in `precision`
-/// ([`perfusion_bytes`]) with its beads' faces and its volume source: with `links` the compact
+/// ([`perfusion_bytes`]) with its held faces and its volume source: with `links` the compact
 /// table of its wells' links where the table holds them (`table_holds`), else
 /// the links found walking the balls' bins at each use, the least the solve takes (where the
 /// table would not leave a tenth of the card free, [`table_fits`]). The one count of a solve: the
@@ -1413,17 +1437,17 @@ pub fn solve_bytes(
     precision: Precision,
 ) -> Result<u64, VoxelError> {
     crate::partition::one_card_slab(problem.grid.dims)?;
-    let beads = perfusion_beads(problem);
+    let held = perfusion_held(problem);
     let table = links && super::wells::table_holds(problem.wells.sizes().wells);
-    Ok(solve_bytes_with(problem, beads, table, precision))
+    Ok(solve_bytes_with(problem, held, table, precision))
 }
 
-/// [`perfusion_bytes`] of the solve of `problem` whose beads' faces have the free voxels `beads`
-/// beside them ([`perfusion_beads`], counted by the solve, which has them), with `links` the
+/// [`perfusion_bytes`] of the solve of `problem` whose held faces have the free voxels `held`
+/// beside them ([`perfusion_held`], counted by the solve, which has them), with `links` the
 /// compact table of its wells' links.
 pub(crate) fn solve_bytes_with(
     problem: &PerfusionProblem,
-    beads: Option<usize>,
+    held: Option<usize>,
     links: bool,
     precision: Precision,
 ) -> u64 {
@@ -1434,7 +1458,7 @@ pub(crate) fn solve_bytes_with(
         WellSizes { links: 0, ..with }
     };
     let source = problem.volume_source.is_some();
-    perfusion_bytes(problem.grid.dims, &wells, beads, source, precision)
+    perfusion_bytes(problem.grid.dims, &wells, held, source, precision)
 }
 
 /// What a phase of a run, the blood's or the bile's, holds on the device, as the run's early

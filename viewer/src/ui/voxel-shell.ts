@@ -44,7 +44,9 @@ export const HELD_IN_PART =
 /**
  * What a panel says of its picture: the bricks of its image the atlas left out at rest (`cut`;
  * while playing, playback's note says it of the times played), and what its layers say
- * (`VoxelEngine.notesOf`: a cut iso-surface, a flow or lines held in part), each a sentence.
+ * (`VoxelEngine.notesOf`: why a store one voxel thick draws nothing in the view, a volume,
+ * iso-surfaces or a slice across another axis than the flat one; a cut iso-surface; a flow or
+ * lines held in part), each a sentence.
  */
 export function panelSentences(cut: number, layers: readonly string[], playing: boolean): string[] {
   return [...(cut > 0 && !playing ? [HELD_IN_PART] : []), ...layers.map(errorSentence)]

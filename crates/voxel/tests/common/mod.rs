@@ -5,12 +5,14 @@
 
 use contracts::Phase;
 use voxel::perfusion::PerfusionSolution;
+use voxel::problem::HeldBoundary;
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 
 pub mod balls;
 pub mod bile;
 pub mod cells;
 pub mod entries;
+pub mod lobule;
 pub mod observe;
 pub mod reference;
 pub mod studies;
@@ -56,8 +58,8 @@ pub fn wells_of(problem: &PerfusionProblem) -> Vec<WellLinks> {
         .collect()
 }
 
-/// The tolerance of every solve, that of the design.
-pub const RTOL: f64 = 1e-10;
+/// The tolerance of every perfusion solve of the tests, the run's ([`contracts::PERFUSION_RTOL`]).
+pub const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// The largest difference between `actual` and `expected` relative to the largest magnitude of
 /// `expected`, both NaN at the same entries (a voxel that is no unknown).
@@ -137,7 +139,7 @@ pub fn box_with_bead_faces(
             .map(|i| if grid.ijk(i)[d] + 1 < dims[d] { g } else { 0.0 })
             .collect()
     });
-    let bead_tag = (0..grid.len())
+    let held_tag = (0..grid.len())
         .map(|i| match grid.ijk(i)[0] {
             0 => 1,
             x if x + 1 == dims[0] => 3,
@@ -147,8 +149,9 @@ pub fn box_with_bead_faces(
     PerfusionProblem {
         grid,
         face_g,
-        bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
-        bead_tag,
+        held_tag,
+        held: bead_boundaries([p_low, f64::NAN, p_high]),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
@@ -178,6 +181,19 @@ pub fn rough_box(dims: [usize; 3], voxel_um: f64, p_low: f64, p_high: f64) -> Pe
     problem
 }
 
+/// The held boundaries of the beads mode, `A_terminal`, `P_terminal` (inflows) and `V_terminal`
+/// (an outflow), at the pressures `pressures` in Pa, as [`PerfusionProblem::assemble`] gives them.
+pub fn bead_boundaries(pressures: [f64; 3]) -> Vec<HeldBoundary> {
+    let tags = ["A_terminal", "P_terminal", "V_terminal"];
+    (tags.iter().zip(pressures))
+        .map(|(&tag, pressure_pa)| HeldBoundary {
+            tag: tag.into(),
+            pressure_pa,
+            inflow: tag != "V_terminal",
+        })
+        .collect()
+}
+
 /// A vessel graph without nodes.
 pub fn empty_graph() -> VesselGraph {
     VesselGraph {
@@ -195,8 +211,9 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
     PerfusionProblem {
         grid,
         face_g: [Vec::new(), Vec::new(), Vec::new()],
-        bead_pa: [f64::NAN, 1000.0, f64::NAN, 500.0],
-        bead_tag: vec![1],
+        held_tag: vec![1],
+        held: bead_boundaries([1000.0, f64::NAN, 500.0]),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),

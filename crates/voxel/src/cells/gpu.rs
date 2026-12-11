@@ -38,8 +38,8 @@ use sha2::{Digest, Sha256};
 use contracts::{Phase, Precision};
 
 use super::{
-    CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, LITRES_PER_UM3,
-    PhaseShares, failure, size,
+    CellAmounts, CellCompartment, CellInitial, CellModel, CellParameterValue, CellStats, EachState,
+    LITRES_PER_UM3, PhaseShares, failure, size,
 };
 use crate::VoxelError;
 use crate::cuda::memory::{
@@ -81,10 +81,11 @@ struct CellsArg {
     y: u64,
     h: u64,
     counts: u64,
+    mapped: u64,
 }
 
-// The kernels' `Cells` holds 12 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<CellsArg>() == 12 * 8);
+// The kernels' `Cells` holds 13 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 13 * 8);
 
 // SAFETY: plain old data of the kernels' `Cells`, field for field.
 unsafe impl DeviceRepr for CellsArg {}
@@ -191,6 +192,9 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
     /// [`DeviceCells::stored`].
     fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError>;
 
+    /// [`DeviceCells::mapped_values`].
+    fn mapped_values(&self) -> Result<Vec<Vec<f64>>, VoxelError>;
+
     /// [`DeviceCells::stats`].
     fn stats(&self) -> CellStats;
 
@@ -245,8 +249,10 @@ impl DeviceCells {
     /// flows of the first link of the blood phase, whose flows are the cells': the model's
     /// program compiled (or the module of the same program and defines found), the bile's slot
     /// of each of the cells' slots where the model links fields of the bile, each cell's stored
-    /// states from [`CellModel::initial`] in its voxel, its step 0; the tissue's phases
-    /// `shares`, the blood's the porosity of the fields of the blood phase.
+    /// states from [`CellModel::initial`] in its voxel, its step 0, its values of the mapped
+    /// parameters at the value of `map` in its voxel (one per voxel of the grid; `None` for a
+    /// model without mapped parameters) in `REAL`; the tissue's phases `shares`, the blood's the
+    /// porosity of the fields of the blood phase.
     ///
     /// The cells checked by [`DeviceCells::check`] (`checked`, of the same model and of the
     /// fields of the same transports), which neither checks the device's free memory nor looks
@@ -255,8 +261,10 @@ impl DeviceCells {
     ///
     /// Errors: [`VoxelError::Contract`] for fields on flows of another precision, a field of the
     /// blood phase on other flows than the first's, fields of the bile phase on more than one
-    /// flows or on flows of other tissue cells, and fields on another device
-    /// ([`super::other_device`]); [`VoxelError::Cuda`] where the driver fails.
+    /// flows or on flows of other tissue cells, fields on another device
+    /// ([`super::other_device`]), and a model with mapped parameters without a map or a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cuda`] where the driver
+    /// fails.
     ///
     /// # Panics
     ///
@@ -266,6 +274,7 @@ impl DeviceCells {
         model: Arc<CellModel>,
         fields: &[DeviceField<'_>],
         shares: PhaseShares,
+        map: Option<&[f32]>,
         checked: Checked,
     ) -> Result<DeviceCells, VoxelError> {
         let inner: Box<dyn OnDevice> = match cells_flows(&model, fields) {
@@ -274,6 +283,7 @@ impl DeviceCells {
                 Arc::clone(f),
                 fields,
                 shares,
+                map,
                 checked.module_of(Precision::Single),
             )?),
             FlowsIn::Double(f) => Box::new(GpuCells::<f64>::new(
@@ -281,6 +291,7 @@ impl DeviceCells {
                 Arc::clone(f),
                 fields,
                 shares,
+                map,
                 checked.module_of(Precision::Double),
             )?),
         };
@@ -360,6 +371,13 @@ impl DeviceCells {
     /// Errors: [`VoxelError::Cuda`] where a copy fails.
     pub(crate) fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
         self.inner.stored()
+    }
+
+    /// The value of each mapped parameter per voxel in double ([`super::Cells::mapped_values`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    pub(crate) fn mapped_values(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        self.inner.mapped_values()
     }
 
     /// The counts of the split steps so far.
@@ -536,6 +554,9 @@ struct GpuCells<R: CellsReal> {
     y: Buffer<R>,
     /// The step of each slot's cell in the model's time, 0 for an estimate.
     h: Buffer<R>,
+    /// The values of the mapped parameters, `mapped[m * slots + s]` for the mapped parameter `m`
+    /// and the slot `s` (0 in a node's slot); `None` for a model without mapped parameters.
+    mapped: Option<Buffer<R>>,
     /// The counts of a split step ([`CELL_COUNTS`]).
     counts: Buffer<u64>,
     /// The bricks' compensated sums of the amounts.
@@ -654,8 +675,12 @@ impl<R: CellsReal> GpuCells<R> {
         flows: Arc<Flows<R>>,
         fields: &[DeviceField<'_>],
         shares: PhaseShares,
+        map: Option<&[f32]>,
         module: Arc<Module>,
     ) -> Result<GpuCells<R>, VoxelError> {
+        // The map again here, the cells' own: a mapped parameter read without one would read an
+        // address of no buffer on the device.
+        let map = super::check_map(&model, map, flows.voxel_slot.len())?;
         let device = flows.device.clone();
         let (links, others) = GpuCells::<R>::links_of(&model, &flows, fields)?;
         let blood = &fields[(model.phase_links(Phase::Blood).next())
@@ -690,6 +715,22 @@ impl<R: CellsReal> GpuCells<R> {
                 since: vec![Neumaier::default(); n],
             }),
         };
+        let mapped = match map {
+            Some(map) => {
+                let n = model.mapped_count();
+                let mut values = vec![R::from_f64(0.0); n * slots];
+                for (v, &s) in flows.voxel_slot.iter().enumerate() {
+                    if s != NONE {
+                        let at = model.mapped_at(f64::from(map[v]));
+                        for (m, value) in at.enumerate() {
+                            values[m * slots + s as usize] = R::from_f64(value);
+                        }
+                    }
+                }
+                Some(Buffer::from_host(&device, &values)?)
+            }
+            None => None,
+        };
         let cells = GpuCells {
             device: device.clone(),
             model,
@@ -703,6 +744,7 @@ impl<R: CellsReal> GpuCells<R> {
             k,
             y,
             h,
+            mapped,
             counts,
             partials: Mutex::new(partials),
             gave,
@@ -739,6 +781,7 @@ impl<R: CellsReal> GpuCells<R> {
             y: address(&self.y, stream),
             h: address(&self.h, stream),
             counts: address(&self.counts, stream),
+            mapped: (self.mapped.as_ref()).map_or(0, |m| address(m, stream)),
         }
     }
 
@@ -955,6 +998,26 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
             Ok(())
         })?;
         Ok(stored)
+    }
+
+    fn mapped_values(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        let Some(mapped) = &self.mapped else {
+            return Ok(Vec::new());
+        };
+        let slots = self.flows.cells;
+        let what = "the cells' mapped parameters from the device";
+        let count = self.model.mapped_count();
+        let values = download(&self.device, mapped, 0..count * slots, what)?;
+        Ok((0..count)
+            .map(|m| {
+                (self.flows.voxel_slot.iter())
+                    .map(|&s| match s {
+                        NONE => f64::NAN,
+                        s => values[m * slots + s as usize].to_f64(),
+                    })
+                    .collect()
+            })
+            .collect())
     }
 
     fn stats(&self) -> CellStats {
@@ -1235,8 +1298,25 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     );
     let w = doubles(&mut terms.iter().map(|&(_, w)| w), "a coefficient of a law")?;
     constants += &constexpr_array("double", "CELL_LAW_W", &w);
-    let parameters = doubles(&mut model.parameters.iter().copied(), "a parameter")?;
+    let constant = |p: &CellParameterValue| match p {
+        CellParameterValue::Constant(value) => *value,
+        CellParameterValue::Mapped { .. } => 0.0,
+    };
+    let parameters = doubles(&mut model.parameters.iter().map(constant), "a parameter")?;
     constants += &array("double", "CELL_PARAMETER", &parameters);
+    let mut next = 0;
+    let mapped_of = (model.parameters.iter()).map(|p| match p.is_mapped() {
+        true => {
+            next += 1;
+            next - 1
+        }
+        false => -1,
+    });
+    constants += &array(
+        "int",
+        "CELL_PARAMETER_MAPPED",
+        &ints(&mut mapped_of.into_iter()),
+    );
     let litres = doubles(
         &mut model.fixed.iter().copied(),
         "a fixed compartment's size",

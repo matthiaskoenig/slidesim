@@ -15,8 +15,8 @@
 //! true residual, the search direction and the four sums of the first iteration at once (the case
 //! of the vessel sets, which converge in one iteration or two). The finest level stores no
 //! coefficient: per voxel a byte of its samples in the lumen gives its faces' conductances and its
-//! storage over the step from two tables, and its held links' conductances come from its bead
-//! links; the V-cycle's coarse levels hold theirs, built on the device from the finest level (in
+//! storage over the step from two tables, and its held links' conductances come from their boundary
+//! faces; the V-cycle's coarse levels hold theirs, built on the device from the finest level (in
 //! single from the levels as float holds them) when the step changes. Each iteration's dot products
 //! are sums per brick of the grid combined in the fixed tree ([`crate::reduce`]), read by the host,
 //! which runs the conjugate gradient's scalars in double as the CPU does. The solution is applied
@@ -30,8 +30,8 @@ use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg};
 
 use super::device_plan::{address, download};
 use super::diffusion::{
-    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
-    DIFFUSION_RTOL_SINGLE, DiffusionTally, KAPPA_VCYCLE, Preconditioner,
+    DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DiffusionTally, KAPPA_VCYCLE,
+    Preconditioner,
 };
 use super::gpu::ArraysArg;
 use super::plan::TissueCoefficients;
@@ -44,6 +44,7 @@ use crate::cuda::{
 use crate::fractions::{SAMPLES, tissue_of};
 use crate::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use crate::reduce::{LANES, Neumaier, brick_count};
+use contracts::{DIFFUSION_RTOL_DOUBLE, DIFFUSION_RTOL_SINGLE};
 
 /// The amounts the held links moved per boundary face since time 0: what entered, what left.
 type HeldTotals = (Vec<Neumaier>, Vec<Neumaier>);

@@ -1688,7 +1688,7 @@ fn flow_on_the_small_lobule_3d() {
     let contracts::MeshSource::Lobules(spec) = &scene.mesh else {
         panic!("not lobules: {:?}", scene.mesh);
     };
-    let lobules = mesher::Lobules3d::new(spec).unwrap();
+    let lobules = lobules::Lobules3d::new(spec).unwrap();
     let mut maps = Maps::default();
     maps.insert_vertices(VertexMap::new(&spec.zonation.map, move |x| {
         lobules.position([x[0], x[1], x[2]])

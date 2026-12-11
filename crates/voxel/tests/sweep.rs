@@ -215,8 +215,9 @@ const BALANCE_STEPS: usize = 20;
 fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
     // Set 10 trees and beads at 400 um in single precision, the trees apart and the well links
     // summed in the passes before and after the tissue (the emulation of a device's sweep), the
-    // beads' links booked as the tissue's boundary faces: after every sweep (a step without its
-    // diffusion) the amounts in fixed point are the first's and the units booked, to the unit.
+    // beads' links booked as the tissue's boundary faces: after every whole step, the sweep and
+    // its diffusion, the amounts in fixed point are the first's, the units the sweeps booked and
+    // those the diffusion's held links moved, to the unit.
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
@@ -226,13 +227,28 @@ fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
         let plan = plan_at(&problem, &flow, &field, &bolus(mode).options(), DEFAULT_DT);
         let apart = Partition::whole(problem.grid.dims).trees_apart();
         let sweep = PartedSweep::new(&plan, &apart, Precision::Single).unwrap();
+        let unit = 2f64.powi(-sweep.scale().expect("a fixed point in single"));
         let first = sweep.initial();
         let mut state = first.clone();
+        // The units the diffusion's held links moved into the tissue, each link's amount a whole
+        // number of units.
+        let mut diffused: i128 = 0;
         pool.install(|| {
             for k in 0..BALANCE_STEPS {
                 let t = k as f64 * DEFAULT_DT;
-                state = sweep.sweep(&state, t, DEFAULT_DT).unwrap().0;
-                assert_eq!(state.fixed_balance(&first), 0, "{mode}: step {k}");
+                let (next, _, step) = sweep.step(&state, t, DEFAULT_DT).unwrap();
+                let step = step.expect("the bolus diffuses");
+                for &amount in &step.links {
+                    let units = amount / unit;
+                    assert_eq!(units.fract(), 0.0, "{mode}: step {k}: {amount:e}");
+                    diffused += units as i128;
+                }
+                state = next;
+                assert_eq!(
+                    state.fixed_balance(&first) - diffused,
+                    0,
+                    "{mode}: step {k}"
+                );
             }
         });
         assert!(
@@ -240,6 +256,9 @@ fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
             "{mode}: the bolus entered: {} units",
             state.moved
         );
+        if mode == "beads" {
+            assert_ne!(diffused, 0, "beads: the held links diffused nothing");
+        }
     }
 }
 
@@ -399,12 +418,12 @@ fn boundaries_take_their_value_by_the_sign_of_their_flow() {
     // the venous bead, bringing 0 (a venous tag takes no inflow), and leaves into the portal
     // bead, its amount all outflow of `P_terminal` (advected and diffused away alike).
     let mut problem = box_with_bead_faces([12, 4, 4], 100.0, 0.0, 1.0);
-    for tag in &mut problem.bead_tag {
+    for tag in &mut problem.held_tag {
         if *tag == 1 {
             *tag = 2;
         }
     }
-    problem.bead_pa = [f64::NAN, f64::NAN, 0.0, 1.0];
+    problem.held = common::bead_boundaries([f64::NAN, 0.0, 1.0]);
     let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let field = field(0.5, true, &[], 0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());

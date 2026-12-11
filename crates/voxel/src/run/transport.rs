@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals, VoxelWellLinks};
+use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelWellLinks};
 
 use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{FieldNeed, ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
@@ -46,12 +46,12 @@ pub(super) fn check_steps(
     Ok(())
 }
 
-/// The tags of the boundaries of a field of `phase` in the terminal mode `terminals`, whose totals
-/// it takes: the mode's tags for the blood ([`VoxelTerminals::tags`]), B's root `B_root` for the
-/// bile.
-pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String> {
+/// The tags of the boundaries of a field of `phase`, whose totals it takes: the blood's tags
+/// `blood` for the blood (a voxels scene's terminal mode's, [`contracts::VoxelTerminals::tags`],
+/// or a lobule's walls), B's root `B_root` for the bile.
+pub(super) fn phase_tags(blood: &[String], phase: Phase) -> Vec<String> {
     match phase {
-        Phase::Blood => terminals.tags().map(String::from).into(),
+        Phase::Blood => blood.to_vec(),
         Phase::Bile => vec!["B_root".into()],
     }
 }
@@ -361,15 +361,14 @@ pub(super) struct Curves {
 }
 
 impl Curves {
-    /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
+    /// No values yet, of a field of `phase` with the boundaries' tags `tags` ([`phase_tags`]),
     /// with the curves of the cells `cells` where the field is linked, closing `balance`.
     pub(super) fn new(
-        terminals: VoxelTerminals,
+        tags: Vec<String>,
         phase: Phase,
         cells: Option<CellCurves>,
         balance: Balance,
     ) -> Curves {
-        let tags = phase_tags(terminals, phase);
         Curves {
             phase,
             balance,
@@ -495,10 +494,10 @@ impl Curves {
 ///
 /// - `<id>.amount.<phase>`, `<id>.amount.lumen`: the amounts in the tissue's share of the field's
 ///   phase (`blood` or `bile`) and in the lumen of the phase's trees;
-/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase
-///   ([`phase_tags`]): the amounts that entered and left through the tag's beads or roots since
-///   time 0, 0 throughout for a tag without any (a tree that does not enter the box); a field of
-///   the bile phase's `<id>.outflow.B_root` is the excreted amount;
+/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase ([`phase_tags`]):
+///   the amounts that entered and left through the tag's held voxels or roots since time 0, 0
+///   throughout for a tag without any (a tree that does not enter the box); a field of the bile
+///   phase's `<id>.outflow.B_root` is the excreted amount;
 /// - `<id>.continuity`: the amount the compensation of the flows' continuity residual added
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
@@ -694,7 +693,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             let sizes = PlanSizes::of(&problem);
@@ -832,7 +831,7 @@ mod tests {
     /// The diffusion of the tests' fields, preconditioned by Jacobi at their steps.
     const JACOBI: Diffusing = Diffusing::Jacobi;
 
-    /// The blood's phase of a problem of `sizes` without beads whose solve takes nothing, its
+    /// The blood's phase of a problem of `sizes` without held voxels whose solve takes nothing, its
     /// fields `fields`.
     fn blood<'a>(sizes: &PlanSizes, fields: &'a [FieldNeed<'a>]) -> PhaseNeed<'a> {
         PhaseNeed {
@@ -921,7 +920,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             // The flows of a phase with its well links read from their compact table where
@@ -1129,7 +1128,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             let build = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
@@ -1190,7 +1189,7 @@ mod tests {
             phases: [LumenSizes::default(), LumenSizes::default()],
             regions: 1,
             quantities: 2,
-            beads: false,
+            held: false,
         };
         let room = FlowCounts::room(&sizes);
         for precision in [Precision::Single, Precision::Double] {

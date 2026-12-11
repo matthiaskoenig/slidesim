@@ -1,6 +1,7 @@
 //! The domain to mesh: tagged areas (polygons with holes) and tagged edge chains.
 
 use contracts::Polygons;
+use lobules::Lobules;
 use serde::{Deserialize, Serialize};
 
 use crate::MesherError;
@@ -80,4 +81,11 @@ impl Domain {
             .collect();
         Ok(Domain { tags, areas, edges })
     }
+}
+
+/// The tagged domain of `lobules` ([`Lobules::polygons`]): the tissue with the area tag, the outer
+/// border with the outer tag, the hole walls with the centre and corner tags.
+pub fn lobule_domain(lobules: &Lobules) -> Domain {
+    Domain::from_polygons(lobules.polygons())
+        .expect("Lobules::new checks the tag names, and every tag has the value 1")
 }

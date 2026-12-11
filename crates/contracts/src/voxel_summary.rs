@@ -12,7 +12,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{GridMeta, Phase, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
+use crate::{
+    GridMeta, Phase, Precision, SetupDifference, TerminalTree, ThreadsSummary, VoxelTerminals,
+};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
 pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/2";
@@ -65,6 +67,23 @@ pub struct VoxelSummary {
     pub observation: Option<VoxelObservationSummary>,
     /// The time of each phase.
     pub phases: VoxelPhases,
+    /// The mapping of a lobule study of the finite elements to the voxel engine the run ran
+    /// (`slidesim run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel
+    /// edge and every difference in setup from the finite elements' run; `None` (`null`) for a
+    /// study run as it is.
+    pub mapping: Option<VoxelMappingSummary>,
+}
+
+/// The mapping of a lobule study of the finite elements to the voxel engine a run ran
+/// ([`VoxelSummary::mapping`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelMappingSummary {
+    /// The voxel edge in um the study was mapped at.
+    pub voxel_um: f64,
+    /// Every difference in setup between the finite elements' run of the study and the voxel
+    /// engine's, in the order of [`crate::LobuleMapping::differences`].
+    pub differences: Vec<SetupDifference>,
 }
 
 /// The time in s of each phase of a voxel run: the wall time, but the cells' split steps on a
@@ -118,22 +137,24 @@ pub struct DeviceSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelPerfusionSummary {
-    /// How the terminals meet the tissue.
-    pub terminals: VoxelTerminals,
-    /// The vessel pieces of the trees' graph (trees mode); 0 with beads.
+    /// How the terminals of a voxels scene's trees meet the tissue; `None` (`null`) for a
+    /// lobules scene, whose blood enters and leaves at its veins' walls.
+    pub terminals: Option<VoxelTerminals>,
+    /// The vessel pieces of the trees' graph (trees mode); 0 with beads and for lobules.
     pub nodes: usize,
-    /// Each root of the trees (trees mode; none with beads), in the order of the graph: the
-    /// tree's root tag, the pressure at the root point and the flow from it into the tree. With
-    /// the bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow
-    /// negative: the bile leaves there.
+    /// Each root of the trees (trees mode; none with beads and for lobules), in the order of the
+    /// graph: the tree's root tag, the pressure at the root point and the flow from it into the
+    /// tree. With the bile phase the biliary tree's root `B_root` comes last, from the bile's
+    /// solve, its flow negative: the bile leaves there.
     pub roots: Vec<TagFlow>,
-    /// The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,
-    /// `V_terminal`: their pressure and the flow out of them into the tissue around (negative
-    /// for the draining beads).
-    pub beads: Vec<TagFlow>,
+    /// The voxels held at a tag's pressure, per tag (none with trees): the beads `A_terminal`,
+    /// `P_terminal`, `V_terminal`, or a lobule's veins, its portal and its central walls
+    /// (`corner.tag`, `centre.tag`); their pressure and the flow out of them into the tissue
+    /// around (negative where the blood drains into them).
+    pub held: Vec<TagFlow>,
     /// Each terminal of the arterial, portal and venous trees and the flow from its vessel into
-    /// the tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:
-    /// row by row, the trees of a row in the order of its columns.
+    /// the tissue (trees mode; empty with beads and for lobules), in the order of the vessel
+    /// set's `T.arrow`: row by row, the trees of a row in the order of its columns.
     pub terminal_flows: Vec<TerminalFlow>,
     /// The conjugate gradient's iterations.
     pub iterations: u32,
@@ -145,7 +166,7 @@ pub struct VoxelPerfusionSummary {
     pub well_links: Option<VoxelWellLinks>,
     /// The relative residual `|b - A x| / |b|` of the pressure solution.
     pub residual: f64,
-    /// `|inflow - outflow| / inflow` over the roots and the beads.
+    /// `|inflow - outflow| / inflow` over the roots and the held voxels.
     pub imbalance: f64,
     /// The tolerance the imbalance was held to: `max(rtol, eps * S / inflow)`, `S` the sum over
     /// the unknowns of `|A| |x| + |b|` (the magnitudes the residual is computed from, whose

@@ -29,10 +29,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use contracts::{ContractError, MeshSource, Polygons, Scene};
-use mesher::{
-    Domain, GeneratedMesh, Lobules, Lobules3d, MeshQuality, Size, TaggedMesh, TetMesh,
-    generated_to_dm,
-};
+use lobules::{LobuleError, Lobules, Lobules3d};
+use mesher::{Domain, GeneratedMesh, MeshQuality, Size, TaggedMesh, TetMesh, generated_to_dm};
 use petsc::{Comm, Dm, Petsc, Point};
 
 mod canonical;
@@ -934,23 +932,24 @@ pub fn mesh_serial(
         MeshSource::Lobules(spec) => {
             let cannot = |e: mesher::MesherError| match e {
                 // Its own message starts with "lobules: ".
-                mesher::MesherError::InvalidLobules(m) => {
+                mesher::MesherError::Lobules(LobuleError::InvalidLobules(m)) => {
                     mesher(format!("cannot mesh the lobules: {m}"))
                 }
                 e => mesher(format!("cannot mesh the lobules: {e}")),
             };
             if scene.dimension == 3 {
-                let lobules = Lobules3d::new(spec).map_err(cannot)?;
-                let (mesh, quality) =
-                    mesher::generate_volume(&lobules.domain(spec), log).map_err(cannot)?;
+                let lobules = Lobules3d::new(spec).map_err(|e| cannot(e.into()))?;
+                let domain = mesher::lobule_volume_domain(&lobules, spec);
+                let (mesh, quality) = mesher::generate_volume(&domain, log).map_err(cannot)?;
                 Ok((
                     GeneratedMesh::Tetrahedra(mesh),
                     MeshQuality::Tetrahedra(quality),
                 ))
             } else {
-                let lobules = Lobules::new(spec).map_err(cannot)?;
-                let (mesh, quality) =
-                    mesher::generate(petsc, lobules.domain(), lobules.size()).map_err(cannot)?;
+                let lobules = Lobules::new(spec).map_err(|e| cannot(e.into()))?;
+                let domain = mesher::lobule_domain(&lobules);
+                let size = mesher::lobule_size(&lobules);
+                let (mesh, quality) = mesher::generate(petsc, &domain, &size).map_err(cannot)?;
                 Ok((
                     GeneratedMesh::Triangles(mesh),
                     MeshQuality::Triangles(quality),

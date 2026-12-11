@@ -146,6 +146,35 @@
         }
       ]
     },
+    "SetupDifference": {
+      "additionalProperties": false,
+      "description": "One difference in setup between a lobule study on the finite elements and its mapping to the\nvoxel engine ([`lobule_voxel_study`]), for the app and the command line to list beside the\nresults (a mapped run's summary keeps them, [`crate::VoxelMappingSummary`]): the key of the\nstudy it concerns, what each engine runs and why they differ.",
+      "properties": {
+        "fem": {
+          "description": "What the finite elements run.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The key of the study, such as `perfusion` or `cells.solver`.",
+          "type": "string"
+        },
+        "voxel": {
+          "description": "What the voxel engine runs.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why the two differ.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "fem",
+        "voxel",
+        "why"
+      ],
+      "type": "object"
+    },
     "TagFlow": {
       "additionalProperties": false,
       "description": "The pressure of a tag and the flow through it.",
@@ -611,6 +640,29 @@
       ],
       "type": "object"
     },
+    "VoxelMappingSummary": {
+      "additionalProperties": false,
+      "description": "The mapping of a lobule study of the finite elements to the voxel engine a run ran\n([`VoxelSummary::mapping`]).",
+      "properties": {
+        "differences": {
+          "description": "Every difference in setup between the finite elements' run of the study and the voxel\nengine's, in the order of [`crate::LobuleMapping::differences`].",
+          "items": {
+            "$ref": "#/$defs/SetupDifference"
+          },
+          "type": "array"
+        },
+        "voxel_um": {
+          "description": "The voxel edge in um the study was mapped at.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "voxel_um",
+        "differences"
+      ],
+      "type": "object"
+    },
     "VoxelObservationSummary": {
       "additionalProperties": false,
       "description": "The observation of a voxel run: the region curves at every output and curve time, and the\nimages of the MRI signal and the CT attenuation at every output time.",
@@ -672,13 +724,6 @@
       "additionalProperties": false,
       "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
       "properties": {
-        "beads": {
-          "description": "The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,\n`V_terminal`: their pressure and the flow out of them into the tissue around (negative\nfor the draining beads).",
-          "items": {
-            "$ref": "#/$defs/TagFlow"
-          },
-          "type": "array"
-        },
         "bile": {
           "anyOf": [
             {
@@ -701,8 +746,15 @@
           ],
           "description": "The balance of the fluid of a study with the bile phase, `A + P = V + B`; `None` (`null`)\nwithout it."
         },
+        "held": {
+          "description": "The voxels held at a tag's pressure, per tag (none with trees): the beads `A_terminal`,\n`P_terminal`, `V_terminal`, or a lobule's veins, its portal and its central walls\n(`corner.tag`, `centre.tag`); their pressure and the flow out of them into the tissue\naround (negative where the blood drains into them).",
+          "items": {
+            "$ref": "#/$defs/TagFlow"
+          },
+          "type": "array"
+        },
         "imbalance": {
-          "description": "`|inflow - outflow| / inflow` over the roots and the beads.",
+          "description": "`|inflow - outflow| / inflow` over the roots and the held voxels.",
           "format": "double",
           "type": "number"
         },
@@ -718,7 +770,7 @@
           "type": "integer"
         },
         "nodes": {
-          "description": "The vessel pieces of the trees' graph (trees mode); 0 with beads.",
+          "description": "The vessel pieces of the trees' graph (trees mode); 0 with beads and for lobules.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -729,22 +781,29 @@
           "type": "number"
         },
         "roots": {
-          "description": "Each root of the trees (trees mode; none with beads), in the order of the graph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree. With\nthe bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow\nnegative: the bile leaves there.",
+          "description": "Each root of the trees (trees mode; none with beads and for lobules), in the order of the\ngraph: the tree's root tag, the pressure at the root point and the flow from it into the\ntree. With the bile phase the biliary tree's root `B_root` comes last, from the bile's\nsolve, its flow negative: the bile leaves there.",
           "items": {
             "$ref": "#/$defs/TagFlow"
           },
           "type": "array"
         },
         "terminal_flows": {
-          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:\nrow by row, the trees of a row in the order of its columns.",
+          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads and for lobules), in the order of the vessel\nset's `T.arrow`: row by row, the trees of a row in the order of its columns.",
           "items": {
             "$ref": "#/$defs/TerminalFlow"
           },
           "type": "array"
         },
         "terminals": {
-          "$ref": "#/$defs/VoxelTerminals",
-          "description": "How the terminals meet the tissue."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelTerminals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the terminals of a voxels scene's trees meet the tissue; `None` (`null`) for a\nlobules scene, whose blood enters and leaves at its veins' walls."
         },
         "well_links": {
           "anyOf": [
@@ -759,10 +818,9 @@
         }
       },
       "required": [
-        "terminals",
         "nodes",
         "roots",
-        "beads",
+        "held",
         "terminal_flows",
         "iterations",
         "residual",
@@ -1021,6 +1079,17 @@
     "grid": {
       "$ref": "#/$defs/GridMeta",
       "description": "The voxel grid."
+    },
+    "mapping": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoxelMappingSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The mapping of a lobule study of the finite elements to the voxel engine the run ran\n(`slidesim run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel\nedge and every difference in setup from the finite elements' run; `None` (`null`) for a\nstudy run as it is."
     },
     "observation": {
       "anyOf": [

@@ -1155,8 +1155,8 @@ fn three_d_run_writes_result_2() {
         let MeshSource::Lobules(spec) = &scene.mesh else {
             panic!("the tiny scene is of lobules");
         };
-        let lobules = mesher::Lobules3d::new(spec).unwrap();
-        let domain = lobules.domain(spec);
+        let lobules = lobules::Lobules3d::new(spec).unwrap();
+        let domain = mesher::lobule_volume_domain(&lobules, spec);
         let surfaces: Vec<&mesher::Surface> = (domain.surfaces.iter())
             .chain(domain.level_sets.iter().flat_map(|l| &l.surfaces))
             .collect();

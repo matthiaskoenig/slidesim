@@ -177,8 +177,8 @@ export function compositionFacts(c: CompositionRecord, voxels: VoxelsRecord | un
   if (c.secreting_voxels !== null) {
     facts.push({ label: 'Secreting voxels', value: grouped(c.secreting_voxels) })
   }
-  if (c.bead_voxels > 0 || Object.keys(c.pieces).length === 0) {
-    facts.push({ label: 'Bead voxels', value: grouped(c.bead_voxels) })
+  if (c.held_voxels > 0 || Object.keys(c.pieces).length === 0) {
+    facts.push({ label: 'Held voxels', value: grouped(c.held_voxels) })
   }
   return facts
 }

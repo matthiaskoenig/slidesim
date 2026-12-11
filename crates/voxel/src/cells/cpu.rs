@@ -40,6 +40,9 @@ pub struct CpuCells {
     voxels: Vec<u64>,
     /// Per cell its step and then its stored states, a cell after the other.
     cells: Vec<f64>,
+    /// Per cell the values of the mapped parameters ([`CellModel::mapped_at`] of its voxel's
+    /// map), a cell after the other; empty for a model without mapped parameters.
+    mapped: Vec<f64>,
     /// The links in no law ([`super::CellLink::law`]), by their places among the model's links:
     /// the fields whose exchange with the cells the cells book.
     unlawed: Vec<usize>,
@@ -70,16 +73,19 @@ impl CpuCells {
     /// The cells of the tissue cells of the plans `plans` of the linked fields (one per link of
     /// `model`, in their order) with the cell model `model` and the tissue's phases `shares`, on
     /// a pool of `threads` threads, each cell's stored states from [`CellModel::initial`] in its
-    /// voxel, its step 0.
+    /// voxel, its step 0, its values of the mapped parameters at the value of `map` (one per
+    /// voxel of the grid; `None` for a model without mapped parameters) in its voxel.
     ///
-    /// Errors: [`VoxelError::Contract`] for other than a plan per link and for plans whose tissue
-    /// cells are not the first's; [`VoxelError::Cells`] where the host build of the model fails;
-    /// [`VoxelError::Solver`] where the pool cannot be built.
+    /// Errors: [`VoxelError::Contract`] for other than a plan per link, for plans whose tissue
+    /// cells are not the first's, and for a model with mapped parameters without a map or a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cells`] where the host build
+    /// of the model fails; [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
         plans: Vec<Arc<TransportPlan>>,
         shares: PhaseShares,
         threads: usize,
+        map: Option<&[f32]>,
     ) -> Result<CpuCells, VoxelError> {
         if plans.len() != model.links.len() {
             return Err(super::invalid(format!(
@@ -101,6 +107,9 @@ impl CpuCells {
                 ));
             }
         }
+        // The map again here, the cells' own: a mapped parameter read without one would read past
+        // the cells' values.
+        let map = super::check_map(&model, map, plan.voxel_cell.len())?;
         let integrator = HostIntegrator::new(&model)?;
         let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
             .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
@@ -123,6 +132,12 @@ impl CpuCells {
                 };
             }
         }
+        let mapped: Vec<f64> = match map {
+            Some(map) => (voxels.iter())
+                .flat_map(|&v| model.mapped_at(f64::from(map[v as usize])))
+                .collect(),
+            None => Vec::new(),
+        };
         let unlawed: Vec<usize> = (model.links.iter().enumerate())
             .filter(|(_, l)| l.law.is_none())
             .map(|(l, _)| l)
@@ -138,6 +153,7 @@ impl CpuCells {
             pool,
             voxels,
             cells,
+            mapped,
             stats: CellStats::default(),
         })
     }
@@ -182,6 +198,7 @@ impl CpuCells {
             &self.voxels,
             self.shares,
         );
+        let (mapped, per_cell) = (&self.mapped, model.mapped_count());
         let plan = &plans[0];
         // The storage of a cell in a field of each phase, from a plan of the phase.
         let of_phase = |phase: Phase| (model.phase_links(phase).next()).map(|(l, _)| &plans[l]);
@@ -229,6 +246,7 @@ impl CpuCells {
                                 blood_plan.map_or(0.0, |p| p.storage[c]),
                                 bile_plan.map_or(0.0, |p| p.storage[c]),
                             ],
+                            mapped: &mapped[c * per_cell..(c + 1) * per_cell],
                         };
                         let (h, stored) = cell.split_first_mut().expect("a cell's step");
                         // The amount of each field in no law before the step.
@@ -378,6 +396,23 @@ impl CpuCells {
                 })
                 .collect()
         })
+    }
+
+    /// Per mapped parameter its value per voxel, NaN where the voxel holds no cell
+    /// ([`super::Cells::mapped_values`]).
+    pub(crate) fn mapped_values(&self) -> Vec<Vec<f64>> {
+        let per_cell = self.model.mapped_count();
+        let plan = self.plan();
+        (0..per_cell)
+            .map(|m| {
+                (plan.voxel_cell.iter())
+                    .map(|&c| match c {
+                        NONE => f64::NAN,
+                        c => self.mapped[c as usize * per_cell + m],
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// The counts of the steps so far.

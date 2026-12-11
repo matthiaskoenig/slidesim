@@ -481,7 +481,10 @@ well. The A and P roots take the root node
 pressures of the vessel set unless the study gives `A_root` or `P_root`; the venous tree states
 none, so the study gives `V_root`. Blood enters the domain at the A and P roots and leaves at the
 V root (trees mode), or enters at the A and P beads and leaves at the V beads (beads mode). The
-faces of the box are closed.
+faces of the box are closed. A lobules scene has neither trees nor beads: the voxels of its veins
+are held at the pressures of its walls, the blood enters at the portal walls and leaves at the
+central walls, and the faces from the tissue to a wall reach only to the wall
+([Lobules](geometry.md#lobules)).
 
 ## The pressure system
 

@@ -145,7 +145,7 @@ describe('voxel store', () => {
         bytes: 1938,
         stored: 'inputs/voxel.study.json',
       })
-      expect(p?.simulation?.vessels.stored).toBeNull()
+      expect(p?.simulation?.vessels?.stored).toBeNull()
       expect(p?.engine?.commit).toBe('ede008a9dea0d6637c2647cf19f252d2aae97761')
       expect(p?.engine?.cuda).toBe(true)
       expect(p?.voxels?.dims).toEqual([70, 66, 40])
@@ -215,6 +215,21 @@ describe('voxel store', () => {
     expect(provenanceOf(record)?.runtimes).toBeNull()
     expect(provenanceOf({ ...record, runtimes: 'none' })?.runtimes).toBeUndefined()
     expect(provenanceOf('a record')).toBeUndefined()
+  })
+
+  test('a_lobule_s_record_without_a_vessel_set_reads_its_simulation', () => {
+    // a run of ideal lobules has no vessel set: its simulation reads with vessels null, and
+    // its held voxels (the veins') as its composition holds them
+    const example = exampleProvenance(FIXTURE.grid)
+    const record = {
+      ...example,
+      simulation: { ...example.simulation, vessels: null },
+      composition: { ...example.composition, held_voxels: 296 },
+    }
+    const p = provenanceOf(record)
+    expect(p?.simulation?.vessels).toBeNull()
+    expect(p?.simulation?.study.name).toBe(example.simulation.study.name)
+    expect(p?.composition?.held_voxels).toBe(296)
   })
 
   test('an_input_s_url_keeps_the_store_s_query_and_resolves_against_the_page', () => {

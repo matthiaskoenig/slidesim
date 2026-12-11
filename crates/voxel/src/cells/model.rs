@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use contracts::{CellParameter, CellsSpec, Coefficient, FieldSpec, Phase, Precision};
+use contracts::{CellParameter, CellsSpec, Coefficient, FieldSpec, Phase, Precision, Replace};
 use sbmlsim_abi::{Entity, EntityKind};
 use sbmlsim_c::{BuildOptions, ConservationLaw, CudaSource, Library, generate_cuda_model};
 use sbmlsim_ir::{Expr, Model, Op, SelectionKind, SpeciesValue, Symbol};
@@ -52,6 +52,56 @@ pub enum CellCompartment {
     /// A state which is no species (a parameter or a compartment of a rate rule, or a species
     /// stored as its concentration).
     None,
+}
+
+/// The value of a study's parameter (`cells.parameters`) in the voxels: one number in every
+/// voxel, or a table over a map of the scene (the lobules' zonation) with its `replace`, taken at
+/// the map's value of each voxel ([`CellParameterValue::at`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellParameterValue {
+    /// The number of every voxel: a number without a `replace`.
+    Constant(f64),
+    /// A value per voxel: a table over the map, or a number, with the `replace` where given.
+    Mapped {
+        /// The value: a number or a table over the map.
+        value: Coefficient,
+        /// The value which replaces it where the map is above a threshold.
+        replace: Option<Replace>,
+    },
+}
+
+impl CellParameterValue {
+    /// The value of the study's parameter `parameter`: [`CellParameterValue::Constant`] for a
+    /// number without a `replace`, else [`CellParameterValue::Mapped`].
+    pub fn of(parameter: &CellParameter) -> CellParameterValue {
+        match (&parameter.value, &parameter.replace) {
+            (Coefficient::Constant(value), None) => CellParameterValue::Constant(*value),
+            (value, replace) => CellParameterValue::Mapped {
+                value: value.clone(),
+                replace: replace.clone(),
+            },
+        }
+    }
+
+    /// The value in a voxel of the map's value `map`: the number of a constant; of a mapped
+    /// value its table at `map` ([`Coefficient::eval`]), and `replace.value` at `map` where `map`
+    /// is above `replace.above`. The finite elements take the means of the maps over an element
+    /// (`mean > above`); a voxel takes the map at its centre, its own value.
+    pub fn at(&self, map: f64) -> f64 {
+        match self {
+            CellParameterValue::Constant(value) => *value,
+            CellParameterValue::Mapped {
+                replace: Some(replace),
+                ..
+            } if map > replace.above => replace.value.eval(map),
+            CellParameterValue::Mapped { value, .. } => value.eval(map),
+        }
+    }
+
+    /// Whether the value is one per voxel ([`CellParameterValue::Mapped`]).
+    pub fn is_mapped(&self) -> bool {
+        matches!(self, CellParameterValue::Mapped { .. })
+    }
 }
 
 /// The value a state of the cell model starts at in a voxel.
@@ -118,8 +168,9 @@ pub struct CellModel {
     /// The sizes in litres (the model's defaults) of the compartments of a fixed size of the
     /// model's species, point parameters after the voxel's phases, in their order.
     pub fixed: Vec<f64>,
-    /// The values of the study's parameters, in the order of `cells.parameters`.
-    pub parameters: Vec<f64>,
+    /// The values of the study's parameters, in the order of `cells.parameters`: the mapped ones
+    /// take a value per voxel ([`CellModel::mapped_at`]).
+    pub parameters: Vec<CellParameterValue>,
     /// Seconds per time unit of the model.
     pub time_unit_s: f64,
     /// The relative tolerance of the integration.
@@ -339,20 +390,15 @@ impl CellModel {
             .map_err(|e| refused(format!("cannot read {}: {e}", path.display())))?;
         // The guards of `contracts::check_voxel_cells`: the spec comes unchecked.
         let linked = linked_phases(spec, fields)?;
-        let parameters = (spec.parameters.iter().enumerate())
-            .map(|(i, p)| match (&p.value, &p.replace) {
-                (Coefficient::Constant(value), None) => Ok(*value),
-                _ => Err(refused(format!(
-                    "cells.parameters[{i}] '{}': the voxel engine takes a number",
-                    p.id
-                ))),
-            })
-            .collect::<Result<Vec<f64>, VoxelError>>()?;
+        one_map(&spec.parameters)?;
+        let parameters: Vec<CellParameterValue> =
+            spec.parameters.iter().map(CellParameterValue::of).collect();
         let document = sbmlsim_sbml::read(&sbml).map_err(|e| refused(e.to_string()))?;
         let info = ModelInfo::read(&sbml)?;
         let mut ir = sbmlsim_ir::build(&document).map_err(|e| refused(e.to_string()))?;
         check_study_parameters(&ir, &spec.parameters)?;
         with_study_values(&mut ir, &spec.parameters, &parameters);
+        starts_read_no_mapped(&ir, &spec.parameters, &parameters)?;
         let (blood, cells) = (&spec.volumes.blood, &spec.volumes.cells);
         let bile = spec.volumes.bile.as_ref();
         let phases: Vec<&String> = [blood, cells].into_iter().chain(bile).collect();
@@ -503,23 +549,61 @@ impl CellModel {
     }
 
     /// The point parameters of a voxel of the tissue fraction `tissue` and the phases `shares`,
-    /// `volume_um3` um^3 in all, in double in the order of [`CudaSource::parameter_ids`]: the
-    /// compartments in units of the voxel's volume, the blood `phi t`, the hepatocytes
-    /// `(1 - phi - beta) t`, the bile `beta t` (where the model has it), each fixed compartment
-    /// its litres over the voxel's, `litres / (h^3 LITRES_PER_UM3)` (so a compartment of a fixed
-    /// size is that size in litres in every voxel); then the study's parameters. The CUDA kernel
-    /// computes the same values with the same operations.
-    pub fn point(
-        &self,
+    /// `volume_um3` um^3 in all, the values of the mapped parameters `mapped` (one per mapped
+    /// parameter, in their order: [`CellModel::mapped_at`] of the voxel's map), in double in the
+    /// order of [`CudaSource::parameter_ids`]: the compartments in units of the voxel's volume,
+    /// the blood `phi t`, the hepatocytes `(1 - phi - beta) t`, the bile `beta t` (where the model
+    /// has it), each fixed compartment its litres over the voxel's, `litres / (h^3
+    /// LITRES_PER_UM3)` (so a compartment of a fixed size is that size in litres in every voxel);
+    /// then the study's parameters, a constant its number, a mapped one its value of `mapped`.
+    /// The CUDA kernel computes the same values with the same operations, and reads the same
+    /// mapped values.
+    ///
+    /// # Panics
+    ///
+    /// Where `mapped` is not one value per mapped parameter.
+    pub fn point<'a>(
+        &'a self,
         shares: PhaseShares,
         tissue: f64,
         volume_um3: f64,
-    ) -> impl Iterator<Item = f64> + '_ {
+        mapped: &'a [f64],
+    ) -> impl Iterator<Item = f64> + 'a {
+        assert_eq!(
+            mapped.len(),
+            self.mapped_count(),
+            "a value per mapped parameter"
+        );
         let phases = [shares.blood * tissue, shares.cells() * tissue];
         let bile = self.bile.then_some(shares.bile * tissue);
+        let mut mapped = mapped.iter();
         (phases.into_iter().chain(bile))
             .chain((self.fixed.iter()).map(move |&litres| fixed_size(litres, volume_um3)))
-            .chain(self.parameters.iter().copied())
+            .chain(self.parameters.iter().map(move |p| match p {
+                CellParameterValue::Constant(value) => *value,
+                CellParameterValue::Mapped { .. } => *mapped.next().expect("a mapped value"),
+            }))
+    }
+
+    /// The ids of the study's parameters ([`CellModel::parameters`]), in their order: the last
+    /// point parameters ([`CellModel::point`]).
+    pub fn parameter_ids(&self) -> &[String] {
+        let ids = &self.source.parameter_ids;
+        &ids[ids.len() - self.parameters.len()..]
+    }
+
+    /// The number of the study's parameters which take a value per voxel
+    /// ([`CellParameterValue::Mapped`]).
+    pub fn mapped_count(&self) -> usize {
+        self.parameters.iter().filter(|p| p.is_mapped()).count()
+    }
+
+    /// The values of the mapped parameters ([`CellParameterValue::Mapped`]) in their order in a
+    /// voxel of the map's value `map` ([`CellParameterValue::at`]).
+    pub fn mapped_at(&self, map: f64) -> impl Iterator<Item = f64> + '_ {
+        (self.parameters.iter())
+            .filter(|p| p.is_mapped())
+            .map(move |p| p.at(map))
     }
 
     /// The integrator's absolute tolerance of the amounts in units of the voxel's volume in a
@@ -880,16 +964,105 @@ fn check_study_parameters(ir: &Model, parameters: &[CellParameter]) -> Result<()
 /// in the model `ir` to the study's value and drops its own start (an initial assignment): the
 /// model's start is then evaluated with the study's values, so a start which reads such a
 /// parameter (an initial concentration `c` set by the study, say) starts the voxels where the
-/// study's model starts, not at the model's default. The parameters are the CUDA source's point
-/// parameters, which take the study's value per point anyway; each is a parameter of the model
-/// which no assignment rule sets ([`check_study_parameters`]).
-fn with_study_values(ir: &mut Model, parameters: &[CellParameter], values: &[f64]) {
-    for (p, &value) in parameters.iter().zip(values) {
+/// study's model starts, not at the model's default. A mapped parameter, a value per voxel, has
+/// no one value: it keeps the model's default, its start dropped as well, and no start may read
+/// it ([`starts_read_no_mapped`]). The parameters are the CUDA source's point parameters, which
+/// take the study's value per point anyway; each is a parameter of the model which no
+/// assignment rule sets ([`check_study_parameters`]).
+fn with_study_values(ir: &mut Model, parameters: &[CellParameter], values: &[CellParameterValue]) {
+    for (p, value) in parameters.iter().zip(values) {
         if let Some(Symbol::Param(i)) = ir.symbol(&p.id) {
-            ir.parameters[i as usize].default = value;
+            if let CellParameterValue::Constant(value) = value {
+                ir.parameters[i as usize].default = *value;
+            }
             ir.initial.retain(|a| a.target != Symbol::Param(i));
         }
     }
+}
+
+/// Checks that the study's parameters `parameters` (`cells.parameters`) name one map in all
+/// their tables and replaces: the cells take one map's value per voxel (the lobules' zonation,
+/// which `contracts::check_voxel_lobules` requires).
+///
+/// Errors: [`VoxelError::Cells`] naming the first parameter of another map, the map and the
+/// first map.
+fn one_map(parameters: &[CellParameter]) -> Result<(), VoxelError> {
+    let mut first: Option<&str> = None;
+    for (i, p) in parameters.iter().enumerate() {
+        let replace = p
+            .replace
+            .iter()
+            .flat_map(|r| [Some(r.map.as_str()), r.value.maps()]);
+        for map in std::iter::once(p.value.maps()).chain(replace).flatten() {
+            match first {
+                None => first = Some(map),
+                Some(first) if first != map => {
+                    return Err(refused(format!(
+                        "cells.parameters[{i}] '{}': map '{map}': the voxel engine takes the cell \
+                         parameters' tables over one map, the lobules' zonation, and they name \
+                         '{first}' as well",
+                        p.id
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that no start of the model `ir` (with the study's values, [`with_study_values`])
+/// reads a parameter of the study's `parameters` of a value per voxel (`values`,
+/// [`CellParameterValue::Mapped`]), directly or through an assignment rule: the engine starts
+/// every voxel from one start ([`CellInitial`]), which the model evaluates at the parameter's
+/// default. An assignment rule reading one is evaluated per point, so it is allowed; a start
+/// which reads its value is not.
+///
+/// Errors: [`VoxelError::Cells`] naming the start and the parameter or the rule it reads.
+fn starts_read_no_mapped(
+    ir: &Model,
+    parameters: &[CellParameter],
+    values: &[CellParameterValue],
+) -> Result<(), VoxelError> {
+    let mut params = vec![false; ir.parameters.len()];
+    let mut states = vec![false; ir.states.len()];
+    for (p, value) in parameters.iter().zip(values) {
+        if let (true, Some(Symbol::Param(i))) = (value.is_mapped(), ir.symbol(&p.id)) {
+            params[i as usize] = true;
+        }
+    }
+    // The starts in their order of dependency, the assignment rules' among them.
+    for start in &ir.initial {
+        let mut read = None;
+        start.expr.visit_symbols(&mut |symbol| {
+            let mapped = match symbol {
+                Symbol::Param(i) => params[i as usize],
+                Symbol::State(k) => states[k as usize],
+                _ => false,
+            };
+            if read.is_none() && mapped {
+                read = Some(symbol);
+            }
+        });
+        let Some(read) = read else { continue };
+        let target = start.target;
+        if (ir.assignment_rules.iter()).any(|r| r.target == target) {
+            match target {
+                Symbol::Param(i) => params[i as usize] = true,
+                Symbol::State(k) => states[k as usize] = true,
+                _ => {}
+            }
+            continue;
+        }
+        return Err(refused(format!(
+            "the start of '{}' reads '{}', which a cell parameter's table over a map sets per \
+             voxel: the voxel engine starts every voxel from one start, so a start may not read \
+             such a parameter",
+            ir.entity(target).id,
+            ir.entity(read).id
+        )));
+    }
+    Ok(())
 }
 
 /// Checks that the start of the model `ir` is the same at every scale of its compartments' sizes

@@ -1,5 +1,5 @@
-//! Parametric ideal lobules: a tagged [`Domain`] from a [`LobuleSpec`], and the relative position
-//! of a point between the walls of its holes.
+//! Parametric ideal lobules: tagged [`Polygons`] from a [`LobuleSpec`], the relative position of a
+//! point between the walls of its holes, and the signed distances of the walls and the border.
 //!
 //! The veins lie on a hexagonal lattice of spacing `sqrt(3) R` (`R` the circumradius of a cell),
 //! ring by ring up to ring `rings + 1`, each displaced by a uniform point of the disc of radius
@@ -16,13 +16,17 @@
 //! corner radius at both ends of each of its edges, and the arc between two trimmed ends runs
 //! through the tissue with the same vertex spacing. Every point of the outer ring is computed
 //! once and copied into the edge chains, so the rings and the chains share their vertices bit for
-//! bit, and the domain is one area: the outer ring and the holes inside the tissue.
+//! bit, and the polygons are one area: the outer ring and the holes inside the tissue.
+//!
+//! The signed distances are those of the circles and of the bisector, not of the polygons: the
+//! wall distance `|x - c| - r` of the nearest vein or corner, the border distance `(d_g - d_t) /
+//! 2` of the nearest vein of the tissue and of the outer ring, as [`Lobules3d`](crate::Lobules3d)
+//! has them in 3D.
 //!
 //! The veins and the corners of one height come from one function, which
 //! [`Lobules3d`](crate::Lobules3d) calls at each of its control heights.
 
 use std::f64::consts::TAU;
-use std::sync::OnceLock;
 
 use contracts::{AreaPolygon, EdgeChain, HoleSpec, LobuleSpec, Polygons, SizeField};
 use rstar::RTree;
@@ -31,7 +35,7 @@ use spade::handles::FixedVertexHandle;
 use spade::{DelaunayTriangulation, Point2, Triangulation};
 
 use crate::random::Random;
-use crate::{Domain, MesherError, Size};
+use crate::{LobuleError, Vessel};
 
 type P = [f64; 2];
 
@@ -43,8 +47,8 @@ fn distance(a: P, b: P) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
-fn invalid(message: String) -> MesherError {
-    MesherError::InvalidLobules(message)
+fn invalid(message: String) -> LobuleError {
+    LobuleError::InvalidLobules(message)
 }
 
 /// The axial coordinates of the hexagonal lattice and the ring of each, ring by ring up to
@@ -98,7 +102,7 @@ fn arc(c: P, r: f64, start: f64, sweep: f64, n: usize) -> Vec<P> {
 /// `min(wall_um, 2 pi r / 12)`, which bounds the segments of the hole's polygon (`max(12,
 /// ceil(2 pi r / wall_um))` vertices), up to twice that from the wall: the field and the polygon
 /// agree for any radius, and a small hole gets a fine zone of its own size only.
-pub(crate) fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
+fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
     let min = spec.size.wall_um.min(TAU * hole.radius_um / 12.0);
     SizeField {
         min_um: min,
@@ -110,7 +114,7 @@ pub(crate) fn wall_field(spec: &LobuleSpec, hole: &HoleSpec) -> SizeField {
 
 /// The checks of a spec which both [`Lobules::new`] and [`Lobules3d::new`](crate::Lobules3d::new)
 /// make (see [`Lobules::new`]).
-pub(crate) fn check_spec(spec: &LobuleSpec) -> Result<(), MesherError> {
+pub(crate) fn check_spec(spec: &LobuleSpec) -> Result<(), LobuleError> {
     let radius = spec.lobule_radius_um;
     let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
     for (key, v) in [
@@ -136,7 +140,7 @@ pub(crate) fn check_spec(spec: &LobuleSpec) -> Result<(), MesherError> {
     ];
     for (i, (key, tag)) in tags.iter().enumerate() {
         contracts::check_tag_name(tag)
-            .map_err(|e| MesherError::InvalidTag(format!("{key}: {e}")))?;
+            .map_err(|e| LobuleError::InvalidTag(format!("{key}: {e}")))?;
         if let Some((other, _)) = tags[..i].iter().find(|(_, t)| t == tag) {
             return Err(invalid(format!(
                 "{key} {tag:?} equals {other}: the tags must differ"
@@ -144,9 +148,10 @@ pub(crate) fn check_spec(spec: &LobuleSpec) -> Result<(), MesherError> {
         }
     }
     let (wall, interior) = (spec.size.wall_um, spec.size.interior_um);
-    // What `Size::new` checks of the size field (`size` cannot fail).
+    // What the mesher's `Size::new` checks of the size field (`mesher::lobule_size` cannot
+    // fail).
     if !(wall > 0.0 && wall <= interior && (10.0 * interior).is_finite()) {
-        return Err(MesherError::SizeField(format!(
+        return Err(LobuleError::SizeField(format!(
             "wall_um {wall} and interior_um {interior}: need 0 < wall_um <= interior_um"
         )));
     }
@@ -175,7 +180,7 @@ pub(crate) struct Cells {
 /// The veins of `spec` displaced by the draws of `random` (two per vein in lattice order), their
 /// Delaunay triangulation and the corners of the tissue: the one function of the per-height
 /// geometry of the 2D [`Lobules`] and of each control height of [`Lobules3d`](crate::Lobules3d).
-pub(crate) fn cells(spec: &LobuleSpec, random: &mut Random) -> Result<Cells, MesherError> {
+pub(crate) fn cells(spec: &LobuleSpec, random: &mut Random) -> Result<Cells, LobuleError> {
     let radius = spec.lobule_radius_um;
     // The veins, displaced in lattice order.
     let rings = i64::from(spec.rings);
@@ -244,32 +249,59 @@ pub(crate) fn cells(spec: &LobuleSpec, random: &mut Random) -> Result<Cells, Mes
     })
 }
 
-/// Ideal lobules: the veins, the corners, the tagged domain and its size field.
+/// An R-tree of points, each with its index.
+type Tree = RTree<GeomWithData<P, usize>>;
+
+/// The R-tree of `points`, each with its index.
+fn tree(points: &[P]) -> Tree {
+    RTree::bulk_load(
+        (points.iter().enumerate())
+            .map(|(i, &p)| GeomWithData::new(p, i))
+            .collect(),
+    )
+}
+
+/// The distance from `x` to the nearest point of `tree` and its index, of two equally near the
+/// smaller index; infinite (and `usize::MAX`) for an empty tree.
+fn nearest(tree: &Tree, x: P) -> (f64, usize) {
+    let mut found = tree.nearest_neighbor_iter_with_distance_2(x);
+    let Some((first, d2)) = found.next() else {
+        return (f64::INFINITY, usize::MAX);
+    };
+    let index =
+        (found.take_while(|&(_, e2)| e2 <= d2)).fold(first.data, |index, (g, _)| index.min(g.data));
+    (distance(*first.geom(), x), index)
+}
+
+/// Ideal lobules: the veins, the corners, the tagged polygons, the size fields of their walls and
+/// the signed distances.
 #[derive(Clone, Debug)]
 pub struct Lobules {
     veins: Vec<P>,
     corners: Vec<P>,
-    domain: Domain,
-    /// The size fields of the hole walls, and the size field they make (built when needed).
+    polygons: Polygons,
+    /// The size fields of the hole walls.
     size_fields: Vec<SizeField>,
-    size: OnceLock<Size>,
     centre_radius: f64,
     corner_radius: f64,
-    vein_tree: RTree<P>,
-    corner_tree: RTree<P>,
+    vein_tree: Tree,
+    corner_tree: Tree,
+    /// The veins of the outer ring, which bound the tissue.
+    ghost_tree: Tree,
+    bounds: [P; 2],
 }
 
 impl Lobules {
     /// The lobules of `spec`: geometry only (no mesh), deterministic, and the same on every
     /// process.
     ///
-    /// Errors ([`MesherError::InvalidLobules`]) for a radius which is not finite and positive, a
-    /// jitter outside `[0, 0.25]` or tags which are not distinct; [`MesherError::InvalidTag`] for
-    /// a reserved or empty tag; [`MesherError::SizeField`] for sizes which are not finite with
-    /// `0 < wall_um <= interior_um`; [`MesherError::HolesOverlap`] if two holes overlap or touch,
-    /// [`MesherError::HoleReachesBorder`] if a hole reaches the outer border (with the tags and
+    /// Errors ([`LobuleError::InvalidLobules`]) for a radius which is not finite and positive, a
+    /// jitter outside `[0, 0.25]` or tags which are not distinct; [`LobuleError::InvalidTag`] for
+    /// a reserved or empty tag; [`LobuleError::SizeField`] for sizes which are not finite with
+    /// `0 < wall_um <= interior_um`; [`LobuleError::HolesOverlap`] if two holes overlap or touch,
+    /// [`LobuleError::HoleReachesBorder`] if a hole reaches the outer border (with the tags and
     /// centres of the holes), which the contract's bounds on the radii rule out.
-    pub fn new(spec: &LobuleSpec) -> Result<Lobules, MesherError> {
+    pub fn new(spec: &LobuleSpec) -> Result<Lobules, LobuleError> {
         check_spec(spec)?;
         let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
         let wall = spec.size.wall_um;
@@ -348,7 +380,7 @@ impl Lobules {
                 .filter(|&j| j > i && distance(c, holes[j].0) <= r + holes[j].1)
                 .min();
             if let Some(j) = other {
-                return Err(MesherError::HolesOverlap {
+                return Err(LobuleError::HolesOverlap {
                     a: tag.to_string(),
                     a_at: c,
                     b: holes[j].2.to_string(),
@@ -385,7 +417,7 @@ impl Lobules {
                 .map(|g| g.data)
                 .any(|s| corner_hole(i).is_none_or(|h| h != ring[s] && h != ring[(s + 1) % k]));
             if reaches {
-                return Err(MesherError::HoleReachesBorder {
+                return Err(LobuleError::HoleReachesBorder {
                     hole: tag.to_string(),
                     at: c,
                     border: spec.outer_tag.clone(),
@@ -451,24 +483,38 @@ impl Lobules {
             rings.push(hole);
         }
 
-        let domain = Domain::from_polygons(&Polygons {
+        let polygons = Polygons {
             areas: vec![AreaPolygon {
                 tag: spec.area_tag.clone(),
                 value: 1,
                 rings,
             }],
             edges,
-        })?;
+        };
+        let ghosts: Vec<P> = (0..positions.len())
+            .filter(|&i| !tissue[i])
+            .map(|i| positions[i])
+            .collect();
+        let [lo, hi] = corners.iter().fold(
+            [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
+            |[lo, hi], c| {
+                [
+                    [lo[0].min(c[0]), lo[1].min(c[1])],
+                    [hi[0].max(c[0]), hi[1].max(c[1])],
+                ]
+            },
+        );
         Ok(Lobules {
-            vein_tree: RTree::bulk_load(veins.clone()),
-            corner_tree: RTree::bulk_load(corners.clone()),
+            vein_tree: tree(&veins),
+            corner_tree: tree(&corners),
+            ghost_tree: tree(&ghosts),
+            bounds: [lo.map(|v| v - rk), hi.map(|v| v + rk)],
             veins,
             corners,
-            domain,
+            polygons,
             size_fields: [&spec.centre, &spec.corner]
                 .map(|h| wall_field(spec, h))
                 .to_vec(),
-            size: OnceLock::new(),
             centre_radius: rc,
             corner_radius: rk,
         })
@@ -484,30 +530,28 @@ impl Lobules {
         &self.corners
     }
 
-    /// The tagged domain: the tissue with the area tag, the outer border with the outer tag, the
-    /// hole walls with the centre and corner tags.
-    pub fn domain(&self) -> &Domain {
-        &self.domain
+    /// The tagged polygons: one area (the area tag) whose rings are the outer border and the holes
+    /// inside the tissue, and the edge chains of the outer border (the outer tag) and of the hole
+    /// walls (the centre and corner tags), every tag of value 1.
+    pub fn polygons(&self) -> &Polygons {
+        &self.polygons
     }
 
-    /// The size field of the domain: [`LobuleSpec::size_field`], but each hole wall with the
-    /// size of its polygon's segments where that is finer than `wall_um` (`min(wall_um, 2 pi r /
-    /// 12)`, `r` the radius of the hole). Built on the first call (it measures the gaps of the
-    /// domain, which only the process which meshes needs), then kept.
-    pub fn size(&self) -> &Size {
-        self.size.get_or_init(|| {
-            Size::min_of(&self.size_fields, &self.domain)
-                .expect("Lobules::new checks the sizes, and the domain has both walls")
-        })
+    /// The size fields of the hole walls, the centre's then the corner's:
+    /// [`LobuleSpec::size_field`], but each wall with the size of its polygon's segments where
+    /// that is finer than `wall_um` (`min(wall_um, 2 pi r / 12)`, `r` the radius of the hole).
+    /// The mesher's size field is their minimum.
+    pub fn size_fields(&self) -> &[SizeField] {
+        &self.size_fields
     }
 
     /// The relative position of `x` between the walls: `d_p / (d_p + d_c)` with `d_p` the
     /// distance to the nearest corner wall and `d_c` to the nearest centre wall (the circles,
     /// both clamped at 0 inside a hole): 0 on the corner walls, 1 on the centre walls.
     pub fn position(&self, x: P) -> f64 {
-        let wall = |tree: &RTree<P>, r: f64| {
+        let wall = |tree: &Tree, r: f64| {
             tree.nearest_neighbor(x)
-                .map_or(f64::INFINITY, |c| (distance(*c, x) - r).max(0.0))
+                .map_or(f64::INFINITY, |c| (distance(*c.geom(), x) - r).max(0.0))
         };
         let d_p = wall(&self.corner_tree, self.corner_radius);
         let d_c = wall(&self.vein_tree, self.centre_radius);
@@ -517,5 +561,43 @@ impl Lobules {
             // On both walls at once, which overlapping holes only could give.
             0.5
         }
+    }
+
+    /// The signed distance from `x` to the nearest wall, `|x - c| - r` (`c` the centre of a vein
+    /// or a corner, `r` the radius of its hole): negative inside a vein, whose index it names. Of
+    /// a central vein and a portal tract at the same distance, the central vein; of two of one
+    /// kind, the smaller index. The circles of the corners on the border are whole: their parts
+    /// outside the tissue are beyond the border too.
+    pub fn vessel_distance(&self, x: P) -> (f64, Vessel) {
+        let (dc, c) = nearest(&self.vein_tree, x);
+        let (dp, p) = nearest(&self.corner_tree, x);
+        let (dc, dp) = (dc - self.centre_radius, dp - self.corner_radius);
+        if dc <= dp {
+            (dc, Vessel::Central(c))
+        } else {
+            (dp, Vessel::Portal(p))
+        }
+    }
+
+    /// The signed distance to the outer border, `(d_g - d_t) / 2` with `d_t` the distance to the
+    /// nearest vein of the tissue and `d_g` to the nearest vein of the outer ring: zero on the
+    /// border (the Voronoi edges between the two), positive in the tissue, a lower bound of the
+    /// distance to the border (as [`Lobules3d::border_distance`](crate::Lobules3d) in 3D).
+    pub fn border_distance(&self, x: P) -> f64 {
+        let (dt, _) = nearest(&self.vein_tree, x);
+        let (dg, _) = nearest(&self.ghost_tree, x);
+        0.5 * (dg - dt)
+    }
+
+    /// The level set of the tissue: the smaller of [`Lobules::vessel_distance`] and
+    /// [`Lobules::border_distance`], positive in the tissue, zero on its walls and its border.
+    pub fn level_set(&self, x: P) -> f64 {
+        self.vessel_distance(x).0.min(self.border_distance(x))
+    }
+
+    /// The box `[lo, hi]` of the corners widened by the corner radius: it holds the tissue, the
+    /// union of the cells within `rings`, a polygon whose vertices are corners.
+    pub fn bounds(&self) -> [P; 2] {
+        self.bounds
     }
 }

@@ -19,7 +19,8 @@ rayon.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
-# The generated zonation of lobules at the vertices (`zonation_is_bounded_on_every_level`).
+# The zonation of lobules at the vertices (`zonation_is_bounded_on_every_level`).
+lobules = { path = "../lobules" }
 mesher = { path = "../mesher" }
 petsc = { path = "../petsc", features = ["test-counters"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

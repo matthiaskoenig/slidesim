@@ -245,7 +245,7 @@ impl Fixed {
                 }
             }
         }
-        // The boundary faces: a tissue cell's bead links, a node's roots.
+        // The boundary faces: a tissue cell's held links, a node's roots.
         let n_faces = plan.faces.len();
         for &f in bounds {
             let face = &plan.boundary_faces[f as usize - n_faces];

@@ -3,7 +3,8 @@
 !!! success "Implemented"
 
     The grid, the vessel graph and the volume fractions run today on the CPU (`crates/voxel`:
-    `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), each rule below with its tests.
+    `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), each rule below with its tests; the
+    lobules of a lobules scene on their grid in `lobule.rs` (`crates/voxel/tests/lobule.rs`).
 
 The geometry of a run is built once: the grid over the box of the scene, the trees of the vessel
 set drawn into it as graphs of vessel pieces (the blood's of the A, P and V trees, the bile's of
@@ -252,6 +253,69 @@ Set 10 measurements at 400 um: the lumen of A, P and V takes 12.2 cm^3 of the bl
 B's lumen is 14.2 mm^3 in the graph and 12.9 mm^3 by the samples, of which 3.2 mm^3 lie inside
 the blood's vessels it crosses, mostly the portal and venous ones (the generated trees of the set
 do not avoid each other): carving B takes 9.7 mm^3 more from the tissue.
+
+## Lobules
+
+A scene of `format: "lobules"` has no vessel set: its geometry is that of the ideal lobules the
+finite elements mesh (`crates/lobules`, the same signed distances), voxelized once
+(`LobuleVoxels`).
+
+**The grid.** It covers the box of the lobules from its lower corner (in 2D the box of the
+corners widened by the portal radius, in 3D that of the portal tubes in x and y), \(\lceil
+\text{extent} / h \rceil\) voxels per axis: unlike a voxels scene's, the box is rounded up to whole
+voxels. A 2D scene is one voxel thick, \(z \in [0, h]\), the geometry the same at every height
+and its amounts per unit thickness those over \(h\); a 3D slab of height \(H\) runs over \(z \in
+[0, \lceil H / h \rceil h]\), its top layer partial where \(H\) is no whole number of voxels (the
+75 um slab at 10 um: 8 layers, the top one half tissue).
+
+**Tissue.** A voxel's tissue fraction is the share of its 64 samples (those of [Volume
+fractions](#volume-fractions)) where the lobules' level set is above 0, off the veins and inside
+the outer border, and in 3D at \(z \le H\); the rest is lumen, the vein's or outside. The level
+set is a signed distance (or a lower bound of one, at the outer border), so a voxel whose centre
+lies farther from its zero than the samples reach is decided by its centre alone. The 2D lobule
+of radius 300 um at 5 um has 227 147 um^2 of tissue against the 227 072 of the hexagon less its
+central disc and six thirds of its portal discs (+0.03 %).
+
+**Held voxels.** A voxel whose centre lies inside a vein, its signed distance to the nearest
+vessel wall below 0, is held at that wall's pressure and concentration, as a bead holds its
+voxels ([beads mode](perfusion.md#beads-mode-the-finite-element-equivalent)): tag 1 in a portal
+vein (`corner.tag`, where the blood enters, an inflow) and tag 2 in a central vein (`centre.tag`,
+an outflow). In 3D the centre's height is taken within \([0, H]\), so a vein holds its column to
+the top layer and the rounded cap of a tube holds nothing above \(H\).
+
+**Wall faces.** A face between a free voxel \(v\) (some tissue, not held) and a held voxel
+\(w\) crosses the wall between their centres. The distance \(d\) from \(v\)'s centre to the wall
+along the face's axis is found by bisecting the signed distance to the vessel walls on the segment
+between the two centres to \(10^{-6} h\), and
+
+\[
+\vartheta = \max(d / h,\ 1/8).
+\]
+
+The pressure and the concentration drop from \(v\)'s centre to the wall, through \(v\)'s tissue:
+with \(t_v\) the tissue fraction of \(v\), the face's conductance is
+\(\sigma h\, t_v / \vartheta\) in the perfusion and the diffusive conductance
+\(D\, \phi\, h\, t_v / \vartheta\) in the transport, in place of the harmonic mean of the two
+voxels' tissue fractions over the distance \(h\) between their centres (a held voxel deep in a
+vein has no tissue, which would close the face). The floor of 1/8 bounds a face
+at 8 times the conductance of a face between two voxels of the same tissue. A central vein's
+faces carry the flow out and no diffusion, the finite elements' natural condition there. The wall
+faces are kept sorted by the key \(6 v + k\) of the free voxel and the direction \(k\) to the held
+one (\(-z, -y, -x, +x, +y, +z\)), the key of the transport's held links, by which the device's
+plan finds a link's \(\vartheta\).
+
+**Zonation.** A voxel's zonation is the lobules' relative position at its centre, 0 on the portal
+walls and 1 on the central walls, as the finite elements sample the zonation map.
+
+**Veins too thin for the grid.** Every vein must hold a voxel beside the tissue, or its wall would
+hold no voxel and no blood would cross it there. A voxel edge too coarse for a vein (the portal
+radius of 25 um at 60 um voxels) or a portal vein at a corner of the outer border cut to a sliver
+is refused before any solve, naming each such vein's kind and centre and the voxel edge.
+
+**Measured.** The 2D lobule of rings 0 at 5 um: 114 x 130 voxels, 136 wall faces; the SPT
+study's pressures (390 Pa at the portal walls, 0 at the central) on its isotropic tissue drive a
+portal inflow that leaves at the central vein to \(10^{-9}\) of it. The 75 um slab at 10 um: 60 x
+65 x 8 voxels, 579 wall faces.
 
 ## References
 

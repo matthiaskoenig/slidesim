@@ -170,7 +170,10 @@ Panels show one image each, a field or a property, as a **volume** (ray marched,
 by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, typed in the panel's
 field; by default three inside its range) or as a **slice** (one plane along x, y or z, panned by a
 drag and zoomed by the wheel). The panels share the time, the camera and the slice positions (um);
-a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis.
+a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis. A store
+one voxel thick (a 2D lobule's, `slidesim run --engine voxel`) opens in a slice across its flat
+axis, the one plane it has; a volume or iso-surfaces of it draw nothing and say that they need
+more than one layer.
 
 The time slider steps through the output times. **Play** plays them at a speed of 0.5, 1, 2, 5 or
 10 output times a second (the menu beside it; 1 by default), and the loop toggle (off by default)

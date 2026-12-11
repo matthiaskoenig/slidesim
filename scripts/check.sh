@@ -15,8 +15,9 @@
 #    (scripts/tests/nextest_config.py), the lint of the workflows of CI (actionlint, with
 #    ShellCheck on their scripts), the tests of the Python scripts (pytest), the generated cell
 #    model of the bile phase against its generator (scripts/tests/bile_variant_current.sh), Clippy
-#    and the dependencies of the voxel engine, free of the finite element stack (PETSc, libCEED,
-#    Mmg, the mesher, pde, parallel, cells, simulation; scripts/tests/voxel_deps.sh);
+#    and the dependencies of the voxel engine and of the lobule geometry, free of the finite
+#    element stack (PETSc, libCEED, Mmg, the mesher, pde, parallel, cells, simulation;
+#    scripts/tests/voxel_deps.sh);
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests, those which take several CPUs alone), the doctests and the API docs without
 #    warnings (`cargo doc`, broken or private links fail);
@@ -138,7 +139,8 @@ step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests
 # The generated bile variant of the gadoxetate cell model is its generator's output.
 step "generated cell model" bash scripts/tests/bile_variant_current.sh
 step clippy cargo clippy --workspace --all-targets -- -D warnings
-# The voxel engine stays free of the finite element stack (scripts/tests/voxel_deps.sh).
+# The voxel engine and the lobule geometry stay free of the finite element stack
+# (scripts/tests/voxel_deps.sh).
 step "voxel dependencies" bash scripts/tests/voxel_deps.sh
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \

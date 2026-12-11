@@ -5,8 +5,8 @@ compiles the cell model if the study has one, solves the flow, steps the fields 
 to every output time and writes the results.
 
 ```text
-slidesim run <STUDY> --out <DIR> [--threads <N>] [--device <DEVICE>] [--no-vtu] [--no-zarr]
-             [-- <PETSC OPTIONS>...]
+slidesim run <STUDY> --out <DIR> [--threads <N>] [--engine fem|voxel] [--voxel-um <UM>]
+             [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]
 ```
 
 ```bash
@@ -27,8 +27,11 @@ the cells by up to 1.4e-10, and a cell whose step control decides otherwise by i
 speed; how far their runs on different numbers of processes differ is not measured, but it is
 bounded by those errors. `slidesim run --help` describes the outputs.
 
-A study whose scene is a voxel grid (`mesh.format` `voxels`) runs on the voxel engine instead,
-see [The voxel engine](#the-voxel-engine); `--device` is for it alone.
+A study whose scene is a voxel grid (`mesh.format` `voxels`), or which has a `voxel` section,
+runs on the voxel engine instead, see [The voxel engine](#the-voxel-engine); `--device` is for
+it alone. `--engine` names the engine, `fem` (the finite elements) or `voxel`; by default the
+study's own. With `--engine voxel --voxel-um UM` a lobule study of the finite elements runs on the
+voxel engine, mapped to voxels of `UM` um ([Lobules on the voxel engine](#lobules-on-the-voxel-engine)).
 
 ## What a run does
 
@@ -315,6 +318,45 @@ residual, here of the shipped trees study (`vessels_10_ged_trees.study.json`) on
 ```text
 transport of ged: 1200 steps of 2.500e-1 s (diffusion number 4.442e-3, 3 iterations at most, 2.4 mean (jacobi)), sweep depth 2924 with the trees apart, Courant number 1.355e2, balance residual 1.016e-15
 ```
+
+### Lobules on the voxel engine
+
+A study of ideal lobules (a scene of `mesh.format` `lobules`) for the finite elements runs on the
+voxel engine as it is, mapped to a voxel grid of the edge `--voxel-um`
+([Lobules on the voxel engine](contracts.md#lobules-on-the-voxel-engine)):
+
+```bash
+# The SPT model on the 2D lobule at 10 um (57 x 65 x 1 voxels) on the CPU.
+target/release/slidesim run testdata/studies/lobules/spt_batched.study.json \
+  --out out --engine voxel --voxel-um 10 --device cpu
+```
+
+Before the run it prints what the voxel engine runs otherwise than the finite elements, each with
+its key, what either engine runs and why (its `summary.json` keeps them, `mapping`):
+
+```text
+the voxel engine runs the study mapped to voxels of 10 um, 5 differences from the finite elements:
+  perfusion: the finite elements anisotropic: k_along 0.0156 um^2 along the gradient of the map 'zonation', k_across 0.0175 um^2 across it; the voxel engine isotropic: k_across 0.0175 um^2 in every direction
+    why: the voxel engine's permeability is isotropic: a tensor on a voxel grid needs a wider stencil, whose face flows no longer follow one pressure order, which its upwind sweep relies on; k_along differs from k_across by 11 %, and run beside the voxel engine the finite elements take the isotropic variant
+  mesh: the finite elements triangles of 5 um at the vein walls to 20 um in the interior, 1 uniform refinement; the voxel engine a grid of voxels of 10 um, one voxel thick, each holding its tissue fraction; its amounts and flows are those of a layer 10 um thick (mM um^3, um^3/s): over 10 they are the finite elements' per um (mM um^2, um^2/s)
+    why: ...
+  cells.solver: ...
+  cells.outputs: ...
+  solver: ...
+perfusion: 11 iterations, residual 1.747e-12, imbalance 4.489e-13 (tolerance 1.000e-10); cpu in double precision, 4 threads
+```
+
+The lobule is voxelized at that edge (a 2D lobule one voxel thick), its portal veins held at
+their pressure and the fields' concentrations, its central veins at theirs; the cells' tables
+over the zonation take each voxel's own value. The store has the properties `held_tag` (the
+portal and the central walls) and `zonation` and no vessels; the totals count what enters at the
+portal walls and leaves at the central ones (`<id>.inflow.portal_wall`,
+`<id>.outflow.central_wall`). A 2D lobule's totals and flows are those of its layer one voxel
+thick (mM*um^3, um^3/s): divided by `--voxel-um` they are the finite elements' per um of
+thickness (mM*um^2, um^2/s). `--engine voxel` without `--voxel-um` on such a study, `--voxel-um`
+without `--engine voxel` or on a study of the voxel engine, and `--engine fem` on a study of the
+voxel engine are refused, each with its reason. A study written for the voxel engine (with a
+`voxel` section that gives `voxel.voxel_um`) runs without these options.
 
 A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree
 B after the blood's, with the hepatocytes' secretion its source and the blood's matching sink
