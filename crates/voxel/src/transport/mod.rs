@@ -426,6 +426,22 @@ fn invalid(message: String) -> VoxelError {
     VoxelError::Contract(ContractError::Invalid(message))
 }
 
+/// Refuses a partition with the trees apart ([`Partition::trees_apart`]): its sweep is not built
+/// yet, only its count of the passes ([`crate::partition::passes`]) and its emulation
+/// ([`crate::partition::emulate`]) take it.
+///
+/// Errors: [`VoxelError::Contract`] for a partition with the trees apart.
+pub(crate) fn refuse_trees_apart(partition: &Partition) -> Result<(), VoxelError> {
+    if partition.has_trees_apart() {
+        return Err(invalid(
+            "a partition with the trees apart: the transport does not sweep it yet, only its \
+             count of the passes and its emulation take it"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The rayon pool of `threads` threads of a transport of `plan` on the CPU.
 ///
 /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`]) and
@@ -465,7 +481,7 @@ impl Transport {
     /// [`Transport::new`]'s bit for bit; [`Transport::passes`] counts the passes of its steps.
     ///
     /// Errors: those of [`Transport::new`]; [`VoxelError::Contract`] for a partition of another
-    /// grid.
+    /// grid or with the trees apart ([`Partition::trees_apart`], not swept yet).
     pub fn on_parts(
         plan: TransportPlan,
         partition: &Partition,
@@ -478,9 +494,10 @@ impl Transport {
                 plan.dims
             )));
         }
+        refuse_trees_apart(partition)?;
         let pool = Arc::new(cpu_pool(&plan, threads)?);
         let plan = Arc::new(plan);
-        let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool));
+        let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool))?;
         let state = CpuState::Parts(Box::new(parts));
         Ok(Transport::on_cpu_with(plan, pool, state))
     }
