@@ -214,7 +214,7 @@ pub enum Other {
     Boundary(usize),
 }
 
-/// A face, edge, well link, bead link or root of a cell: what is at its other end, the flow into
+/// A face, edge, well link, held link or root of a cell: what is at its other end, the flow into
 /// the cell (negative where blood leaves) and the diffusive conductance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coupling {

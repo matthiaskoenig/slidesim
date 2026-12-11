@@ -109,7 +109,7 @@ pub struct SumParts {
 }
 
 /// The amounts of the field that crossed each boundary since time 0, in mM um^3, in the order of
-/// [`TransportPlan::boundaries`] (per bead tag, then per root), and the amount the compensation
+/// [`TransportPlan::boundaries`] (per held tag, then per root), and the amount the compensation
 /// of the continuity residual added: the balance `amount(t) - amount(0) - inflow + outflow -
 /// continuity` closes to rounding.
 #[derive(Debug, Clone, PartialEq)]
@@ -946,7 +946,7 @@ impl Transport {
     }
 
     /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), `f32::NAN`
-    /// outside the blood compartment (a bead voxel, a voxel without tissue) and where a value is
+    /// outside the blood compartment (a held voxel, a voxel without tissue) and where a value is
     /// NaN.
     ///
     /// Errors: those of [`Transport::state`].
@@ -1275,15 +1275,16 @@ impl Transport {
     /// The amounts that entered and left through each boundary since time 0, and the amount
     /// the compensation of the continuity residual added.
     ///
-    /// Blood that enters at an arterial or portal root or bead carries the inflow concentration
-    /// of its tag; at a venous root or bead (backflow), 0 unless the study gives the tag one.
-    /// Blood that leaves carries the concentration of the cell it leaves. Arterial and portal
-    /// bead links also diffuse towards the inflow concentration (a Dirichlet boundary, as the
-    /// finite elements' beads); venous bead links do not (an outflow, the finite elements'
-    /// natural condition), and roots do not. The sweep books a face's blood, entering at the
-    /// inflow concentration at the step's end or leaving at the cell's new value; the diffusion
-    /// books a link's flux at the step's end ([`Diffusion`]) by its sign: a field diffusing back
-    /// into an arterial bead leaves through it.
+    /// Blood that enters at an inflow root or held voxel (an arterial or portal root or bead, a
+    /// lobule's portal vein) carries the inflow concentration of its tag; at an outflow (a venous
+    /// root or bead, a central vein: backflow), 0 unless the study gives the tag one. Blood that
+    /// leaves carries the concentration of the cell it leaves. The held links of an inflow also
+    /// diffuse towards the inflow concentration (a Dirichlet boundary, as the finite elements'
+    /// beads); those of an outflow do not (the finite elements' natural condition), and roots do
+    /// not. The sweep books a face's blood, entering at the inflow concentration at the step's
+    /// end or leaving at the cell's new value; the diffusion books a link's flux at the step's
+    /// end ([`Diffusion`]) by its sign: a field diffusing back into an inflow's held voxel leaves
+    /// through it.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {

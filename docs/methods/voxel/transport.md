@@ -44,11 +44,11 @@ There is no dispersion along the vessels (Taylor dispersion is out of scope).
 The cells of the transport are the free tissue voxels, with the storage \(S_i = \phi\, \theta_i\,
 h^3\) (their blood volume), and the vessel nodes, with \(S_n = \pi r_n^2 L_n\) (their lumen). The
 faces are the tissue faces, the edges of the graph, the well links (from a terminal node to each
-voxel of its ball) and the bead links (from a bead voxel to a free neighbour). Every face \(f\)
-between cells \(a\) and \(b\) carries the volumetric flux \(Q_f\) of the perfusion, positive from
-\(a\) to \(b\), and a tissue face also a diffusive conductance \(D_f = d\, \phi\, h\,
-\operatorname{hmean}(\theta_a, \theta_b)\), the face conductance of the perfusion with \(d\, \phi\)
-in place of \(\sigma\). The semi-discrete scheme is in flux form:
+voxel of its ball) and the held links (from a held voxel, a bead's or a lobule vein's, to a free
+neighbour). Every face \(f\) between cells \(a\) and \(b\) carries the volumetric flux \(Q_f\) of
+the perfusion, positive from \(a\) to \(b\), and a tissue face also a diffusive conductance \(D_f =
+d\, \phi\, h\, \operatorname{hmean}(\theta_a, \theta_b)\), the face conductance of the perfusion
+with \(d\, \phi\) in place of \(\sigma\). The semi-discrete scheme is in flux form:
 
 \[
 S_c\, \frac{d u_c}{dt} = -\sum_{f \ni c} \pm F_f, \qquad
@@ -65,10 +65,10 @@ root or bead tag, linear between its points and constant before the first and af
 constant infusion as in the finite element study, or a bolus); a tag without a table takes the
 field's `dirichlet` value on it, else 0.
 
-**Boundaries.** A boundary face (a bead link or a root) is classified by the sign of its flow, not
+**Boundaries.** A boundary face (a held link or a root) is classified by the sign of its flow, not
 by its tag: blood that enters carries the inflow concentration of its tag, blood that leaves the
 concentration of its cell. A venous root or bead into which blood flows back carries 0, as no study
-gives a venous tag a concentration. The bead links of A and P beads also diffuse towards the inflow
+gives a venous tag a concentration. The held links of A and P beads also diffuse towards the inflow
 concentration, with the conductance \(D_f\) of a tissue face (a Dirichlet boundary, as the finite
 elements' beads); those of V beads do not (an outflow, the natural condition of the finite
 elements), nor do the roots. A lobule's veins are held voxels alike, its portal veins an inflow and
@@ -281,19 +281,19 @@ diffuse), from the sweep's values \(u'\) to the step's end \(u''\),
 \]
 
 with \(w_f\) the new value of the other cell across a tissue face and the inflow concentration at
-\(t + \Delta t\) across an arterial or portal bead link (a held link); a venous bead link has no
-term, as before. The system is symmetric and positive definite, and with its two-point fluxes an
-M-matrix: its solution is not negative where \(u'\) and the inflows are not, and lies within their
-range, at any step. It is solved by the conjugate gradient (`transport/diffusion.rs`) to a relative
-residual of 1e-12 in double (checked on the true residual, restarting where the recurrence's
-drifted) and 1e-6 in single, preconditioned by Jacobi or by one V-cycle of the tissue multigrid by
-the diffusion number \(\kappa = \Delta t \max_c \sum_f D_f / S_c\) ([The tissue
-multigrid](solver.md#the-tissue-multigrid)). The solution is applied in flux form: each cell's
-amount \(S_c u_c'\) less its faces' and held links' fluxes \(\Delta t\, D_f (u_c'' - w_f)\), its
-value that amount over its storage; a held link's flux is booked into its boundary's totals, so the
-balance closes ([Conservation](#conservation)). A value below 0 that the solve's tolerance leaves
-(at most \(2 \Delta t \|r\| / S_{\min}\) below) is set to 0 and counted. A field of diffusion 0
-skips the solve and keeps the sweep's bits.
+\(t + \Delta t\) across a held link of an inflow (an arterial or portal bead's, a lobule's portal
+wall); one of an outflow has no term, as before. The system is symmetric and positive definite, and
+with its two-point fluxes an M-matrix: its solution is not negative where \(u'\) and the inflows are
+not, and lies within their range, at any step. It is solved by the conjugate gradient
+(`transport/diffusion.rs`) to a relative residual of 1e-12 in double (checked on the true residual,
+restarting where the recurrence's drifted) and 1e-6 in single, preconditioned by Jacobi or by one
+V-cycle of the tissue multigrid by the diffusion number \(\kappa = \Delta t \max_c \sum_f D_f /
+S_c\) ([The tissue multigrid](solver.md#the-tissue-multigrid)). The solution is applied in flux
+form: each cell's amount \(S_c u_c'\) less its faces' and held links' fluxes
+\(\Delta t\, D_f (u_c'' - w_f)\), its value that amount over its storage; a held link's flux is
+booked into its boundary's totals, so the balance closes ([Conservation](#conservation)). A value
+below 0 that the solve's tolerance leaves (at most \(2 \Delta t \|r\| / S_{\min}\) below) is set to
+0 and counted. A field of diffusion 0 skips the solve and keeps the sweep's bits.
 
 In a full voxel \(\sum_f D_f / S_c = 6\, d / h^2\), and in the partial voxels at a vessel's wall
 the harmonic means of the tissue fractions let it reach twice that. The shipped vessel studies at
@@ -336,8 +336,8 @@ graph that holds almost nothing and carries the flow of its vessel.
 
 The amounts of a step are booked at the new values. The boundary faces take each its own
 ([Boundaries](#finite-volumes)): blood entering takes \(\Delta t\, Q\, c_{\text{in}}(t + \Delta
-t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the implicit diffusion of an arterial or portal
-bead link \(\Delta t\, D\, (c_{\text{in}}(t + \Delta t) - u_c'')\) in or out by its sign, summed per
+t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the implicit diffusion of a held link of an
+inflow \(\Delta t\, D\, (c_{\text{in}}(t + \Delta t) - u_c'')\) in or out by its sign, summed per
 face over the steps in a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c
 u_c'\) over the cells and the steps, with \(d_c\) the residual net of the source (the net outflow
 less \(Q_c\)). The source itself books no amount: its water carries no agent. Every sum over the
@@ -346,11 +346,11 @@ summed per fixed brick of \(16^3\) voxels of the grid (a brick's voxels dealt to
 \(j\) adding every 32nd from \(j\), the lanes merged in order), the nodes per chunk of 4096 in the
 same lanes, and the bricks' and chunks' compensated sums are combined in a fixed tree (aligned
 pairs, level by level). The continuity amount is such a sum per brick and chunk over the steps; a
-boundary's totals add its faces in the order of their keys (a bead link's cell's voxel, then the
-direction to the bead; the roots after the bead links). Summing the step's equation over all cells,
-the fluxes between cells cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f
-u'\)), the loss \(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains
-is the boundaries' amounts and the continuity amount:
+boundary's totals add its faces in the order of their keys (a held link's cell's voxel, then the
+direction to the held voxel; the roots after the held links). Summing the step's equation over all
+cells, the fluxes between cells cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow
+\(Q_f u'\)), the loss \(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what
+remains is the boundaries' amounts and the continuity amount:
 
 \[
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
@@ -457,21 +457,21 @@ voxel's neighbours in the run's map of the voxels' slots, 8 bytes per cell in pl
 slots stored. Gathered through the map, they cost a round of dependent loads per cell (a step 11 %
 longer with beads and 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes
 back: beside its own cells it **stages the next wavefront's neighbours**, a thread per cell of the
-next wavefront of at most 131 072 cells writing its six neighbours' slots and its bead links'
+next wavefront of at most 131 072 cells writing its six neighbours' slots and its held links'
 directions and first to a scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest
 wavefront, 2 MiB on set 10 at 200 um), which the next wavefront reads side by side with its words,
-off the chain of the values. A tissue cell's word marks the cells with bead links (bit 30, always 0
+off the chain of the values. A tissue cell's word marks the cells with held links (bit 30, always 0
 in a fraction of at most 1), so only those load their record. Medians of five alternating runs of
 40 steps on an RTX 4090 in single:
 
-| Set 10 at 200 um | Six slots stored | Through the map | Staged | Staged, bead bit |
+| Set 10 at 200 um | Six slots stored | Through the map | Staged | Staged, held bit |
 | --- | --- | --- | --- | --- |
 | beads | 19.44 ms | 21.67 ms | 20.37 ms | 19.09 ms |
 | trees | 27.51 ms | 29.00 ms | 28.30 ms | 26.75 ms |
 
-The bead links are numbered by their cell's voxel and direction, and a record of 32 bytes per 28
-voxels (the first bead link of the 28, then per voxel a byte of the directions of its bead links)
-gives a cell its own from its voxel in one load; the face of a bead link is the boundary face's.
+The held links are numbered by their cell's voxel and direction, and a record of 32 bytes per 28
+voxels (the first held link of the 28, then per voxel a byte of the directions of its held links)
+gives a cell its own from its voxel in one load; the face of a held link is the boundary face's.
 When the sweep still carried an explicit diffusion, recomputing its conductances from the tissue
 fractions instead of storing them took 43 % more time.
 
@@ -716,18 +716,18 @@ double, where 64 took all 255 registers and spilled 56 bytes a thread; in double
 9.85 ms with 48 against 9.82 with 64 (Nsight Systems, 20 steps of set 1000 trees at 100 um,
 2026-12-11). The right-hand side and the product \(A p\) are recomputed where they are read.
 
-**The fine level stores no coefficient.** A byte per voxel holds its samples in the lumen (of 64,
-or none for a voxel without a tissue cell) and a bit for a cell with bead links. A face's
-conductance comes from a table per pair of samples, \(\text{open}\, \text{hmean}(t, t')\) in double
-rounded to `REAL` once, the CPU's; a cell's storage over the step from a table per samples,
-rebuilt when the step changes; its held links' conductances from its bead links, as the sweep
-reads them. A cell's diagonal is their sum in `REAL` in the CPU's order: the faces to the tissue
-cells beside it towards \(-x, +x, -y, +y, -z, +z\), then its held links in the order of its row,
-then its storage over the step. The CPU builds the same coefficients in single precision the same
-way, in `float`, so the two hold the same bits. The V-cycle's coarse levels hold their
-coefficients, built on the device from the finest level when the step changes (in double sums
-rounded to `REAL` once, as the CPU's), and its kernels are the perfusion's multigrid's
-(`kernels/multigrid.cu`), generic over the level they read.
+**The fine level stores no coefficient.** A byte per voxel holds its samples in the lumen (of 64, or
+none for a voxel without a tissue cell) and a bit for a cell with held links. A face's conductance
+comes from a table per pair of samples, \(\text{open}\, \text{hmean}(t, t')\) in double rounded to
+`REAL` once, the CPU's; a cell's storage over the step from a table per samples, rebuilt when the
+step changes; its held links' conductances from their boundary faces, as the sweep reads them. A
+cell's diagonal is their sum in `REAL` in the CPU's order: the faces to the tissue cells beside it
+towards \(-x, +x, -y, +y, -z, +z\), then its held links in the order of its row, then its storage
+over the step. The CPU builds the same coefficients in single precision the same way, in `float`, so
+the two hold the same bits. The V-cycle's coarse levels hold their coefficients, built on the device
+from the finest level when the step changes (in double sums rounded to `REAL` once, as the CPU's),
+and its kernels are the perfusion's multigrid's (`kernels/multigrid.cu`), generic over the level
+they read.
 
 **The sums.** Every dot product is a plain sum in double of the products of two `REAL` values (exact
 for `float`), in the brick shape of `reduce::grid_sums`: a warp per brick of 16^3 voxels, lane \(j\)

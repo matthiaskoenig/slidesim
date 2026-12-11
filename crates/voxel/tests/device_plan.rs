@@ -163,7 +163,7 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
                 let order = order_of(&plan, &flows, &name);
                 let view = flows.view().unwrap();
-                // The boundary faces in the order of their totals: the bead links by the keys
+                // The boundary faces in the order of their totals: the held links by the keys
                 // the device wrote (their cells' voxels, then the directions), then the roots.
                 let faces = device_boundary_order(&flows);
                 assert_eq!(
@@ -172,9 +172,9 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                     "{name}: the faces' order"
                 );
                 let links = (faces.iter())
-                    .filter(|f| matches!(f, BoundaryKey::BeadLink { .. }))
+                    .filter(|f| matches!(f, BoundaryKey::HeldLink { .. }))
                     .count();
-                assert_eq!(links > 0, mode == "beads", "{name}: {links} bead links");
+                assert_eq!(links > 0, mode == "beads", "{name}: {links} held links");
                 eprintln!(
                     "{name}: {} cells, {} wavefronts, built in {:.3} s",
                     plan.cells(),
@@ -1136,16 +1136,16 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
 }
 
 #[test]
-fn the_flows_of_beads_hold_the_bytes_counted() {
+fn the_flows_of_held_links_hold_the_bytes_counted() {
     // Set 10 beads at 400 um, in double and in single: the flows hold the bytes of the buffers
-    // counted (the bead links' records among them), and the build's estimate counts its peak.
+    // counted (the held links' records among them), and the build's estimate counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, _, _) = perfused("beads", 400.0);
     let sizes = PlanSizes::of(&problem);
     assert!(
         sizes.held == 3 && sizes.boundary_faces > 0,
-        "the case has bead links"
+        "the case has held links"
     );
     for precision in [Precision::Double, Precision::Single] {
         let before = dev.live_bytes();
@@ -1168,7 +1168,7 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
         );
         let estimate = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
         eprintln!(
-            "{precision:?}: {} bead links; the build's peak {peak} bytes, the estimate {estimate} \
+            "{precision:?}: {} held links; the build's peak {peak} bytes, the estimate {estimate} \
              ({:.4} of it)",
             sizes.boundary_faces,
             estimate as f64 / peak as f64

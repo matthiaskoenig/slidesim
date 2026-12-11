@@ -21,10 +21,10 @@
 // are read. The finest level stores no coefficient: each voxel's samples in the lumen
 // (`Dif::samples`, with a bit for a cell with held links) give its faces' conductances from a table
 // per pair of samples (`open hmean(t, t')` in double rounded to REAL once, the CPU's), its storage
-// over the step from a table per samples, and its held links' conductances come from its bead links
-// (`Arrays::bound_diffusive`); its diagonal is their sum in REAL, the faces in the order -x, +x,
-// -y, +y, -z, +z, then the held links in the order of its row, then its storage over the step (the
-// CPU's `diagonal_of`).
+// over the step from a table per samples, and its held links' conductances from their boundary
+// faces (`Arrays::bound_diffusive`); its diagonal is their sum in REAL, the faces in the order -x,
+// +x, -y, +y, -z, +z, then the held links in the order of its row, then its storage over the step
+// (the CPU's `diagonal_of`).
 //
 // Under Jacobi the first pass of a step (`dif_start`) gives the true residual, the search direction
 // and the four sums of the first iteration, `b . b`, `r . r`, `r . z` and `p . A p`, the last with
@@ -45,7 +45,7 @@ static_assert(WELL_SAMPLES <= 64, "a voxel's samples in the lumen take six bits"
 static_assert((WELL_SAMPLES & (WELL_SAMPLES - 1)) == 0, "WELL_SAMPLES is a power of two");
 
 // A voxel's byte of samples (`Dif::samples`): no tissue cell, or its samples in the lumen with
-// HELD where its cell has bead links.
+// HELD where its cell has held links.
 constexpr unsigned char NO_CELL = 0xffu;
 constexpr unsigned char HELD = 0x80u;
 constexpr unsigned char LUMEN = 0x3fu;
@@ -115,17 +115,17 @@ __device__ __forceinline__ REAL row_face(const Dif& d, unsigned char s, const un
 }
 
 // The sum in REAL of the conductances of the held links of the voxel `v` of the samples `s`: its
-// bead links of a conductance above 0 in the order of its row (the CPU's held part of the
+// held links of a conductance above 0 in the order of its row (the CPU's held part of the
 // diagonal).
 __device__ __forceinline__ REAL held_of(const Arrays& a, u64 v, unsigned char s) {
     REAL held = 0;
     if (!(s & HELD)) return held;
     u32 first;
-    const u32 mask = bead_mask(a, (u32)v, first);
+    const u32 mask = held_mask(a, (u32)v, first);
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (!(mask >> k & 1u)) continue;
-        const REAL c = a.bound_diffusive[bead_link_at(mask, first, k)];
+        const REAL c = a.bound_diffusive[held_link_at(mask, first, k)];
         if (c > (REAL)0) held += c;
     }
     return held;
@@ -166,11 +166,11 @@ __device__ __forceinline__ REAL rhs_of(const Arrays& a, const Dif& d, u64 v, uns
     REAL rhs = d.volume[s & LUMEN] * uc;
     if (!(s & HELD)) return rhs;
     u32 first;
-    const u32 mask = bead_mask(a, (u32)v, first);
+    const u32 mask = held_mask(a, (u32)v, first);
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (!(mask >> k & 1u)) continue;
-        const u32 f = bead_link_at(mask, first, k);
+        const u32 f = held_link_at(mask, first, k);
         const REAL c = a.bound_diffusive[f];
         if (c > (REAL)0) rhs += c * held_inflow(a, a.bound_of[f]);
     }
@@ -314,7 +314,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     const u32 w = a.word[s];
     // `t = 1 - m / WELL_SAMPLES` exactly (`fractions::tissue_of`), so `m` is exact.
     const u32 m = (u32)((float)WELL_SAMPLES - (float)WELL_SAMPLES * slot_tissue(w));
-    samples[v] = (unsigned char)(m | ((w & SLOT_BEADS) ? HELD : 0u));
+    samples[v] = (unsigned char)(m | ((w & SLOT_HELD) ? HELD : 0u));
 }
 
 // The first iterate: each tissue cell's value after the sweep `u'` from its slot to its voxel's
@@ -583,7 +583,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
         const u32 s = a.voxel_slot[v];
         const REAL xc = x[v];
         u32 first = 0;
-        const u32 beads = (sc & HELD) ? bead_mask(a, (u32)v, first) : 0u;
+        const u32 held = (sc & HELD) ? held_mask(a, (u32)v, first) : 0u;
         if constexpr (SINGLE) {
             long long moved = 0;
 #pragma unroll
@@ -595,8 +595,8 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
             }
 #pragma unroll
             for (int e = 0; e < 6; ++e) {
-                if (!(beads >> e & 1u)) continue;
-                const u32 f = bead_link_at(beads, first, e);
+                if (!(held >> e & 1u)) continue;
+                const u32 f = held_link_at(held, first, e);
                 const float c = a.bound_diffusive[f];
                 if (c > 0.0f) moved -= units(fx, c * (xc - inflow_end_f(a, a.bound_of[f])), fx.k);
             }
@@ -614,8 +614,8 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
             }
 #pragma unroll
             for (int e = 0; e < 6; ++e) {
-                if (!(beads >> e & 1u)) continue;
-                const u32 f = bead_link_at(beads, first, e);
+                if (!(held >> e & 1u)) continue;
+                const u32 f = held_link_at(held, first, e);
                 const double c = a.bound_diffusive[f];
                 if (c > 0.0) amount -= h * (c * ((double)xc - inflow_end(a, a.bound_of[f])));
             }

@@ -1,8 +1,8 @@
 //! The geometric multigrid of the tissue's voxels, on the CPU in double: a preconditioner of the
 //! systems on the voxels of a grid with two-point couplings between neighbours, which an
 //! [`Operator`] describes. The perfusion's pressures (the tissue block, the nodes of the trees held
-//! at 0, the beads and the wells as diagonal terms, [`Multigrid::new`]) and the transport's
-//! implicit diffusion (the faces' diffusive conductances, the arterial and portal bead links as
+//! at 0, the held voxels and the wells as diagonal terms, [`Multigrid::new`]) and the transport's
+//! implicit diffusion (the faces' diffusive conductances, the arterial and portal held links as
 //! held faces, the storages over the step as volume terms, [`crate::transport::Diffusion`]) share
 //! it.
 //!
@@ -22,7 +22,7 @@
 //! the conductance of the coarse cells' distance through the same thickness. The terms of the
 //! diagonal that couple to no other unknown are restricted by what they are: the volume terms
 //! ([`Operator::volume`], the wells, the storages over the step) as the sum of the children's;
-//! the faces to held voxels ([`Operator::held`], the beads) as that sum at the first coarsening
+//! the faces to held voxels ([`Operator::held`]) as that sum at the first coarsening
 //! (the held voxels are cells of the finest level beside the free ones, and the sum is the
 //! conductance of a planar held face to the coarse cell's free half) and as half the sum below,
 //! like the faces. Summed on every level, they grow by 4 per level against the faces' 2 and the
@@ -72,8 +72,8 @@ pub struct Operator {
     /// The conductance between each voxel and its neighbour along `+d`, read where both are
     /// unknowns (0 elsewhere and on the upper faces).
     pub face: [Vec<f64>; 3],
-    /// The part of the diagonal from the faces to held voxels, whose far side is held (the
-    /// beads): it scales as a face on the coarse levels.
+    /// The part of the diagonal from the faces to held voxels, whose far side is held: it
+    /// scales as a face on the coarse levels.
     pub held: Vec<f64>,
     /// The part of the diagonal from volume terms (the wells' conductances, the storage over the
     /// step): it scales as a sum on the coarse levels. Empty for none.

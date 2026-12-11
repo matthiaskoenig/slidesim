@@ -3,8 +3,8 @@
 //! Rodas3 of sbmlsim-core's CUDA target, on the device per voxel and on the host as the CPU
 //! reference.
 //!
-//! The tissue cells of a transport (no bead and a tissue fraction above 0) hold a cell each;
-//! bead voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
+//! The tissue cells of a transport (not held and a tissue fraction above 0) hold a cell each;
+//! held voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
 //! its stored states ([`CellModel::stored`]) and its step between split steps; its linked
 //! species are the voxel's amounts of the linked fields in their phases, the blood or the bile,
 //! which the transports of the fields hold. A split step of the cells ([`Cells::step`]) is

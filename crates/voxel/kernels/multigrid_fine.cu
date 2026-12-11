@@ -47,7 +47,7 @@ extern "C" __global__ void __launch_bounds__(COARSEST_THREADS)
 }
 
 // The finest level as a coarse level is built from it, each value recomputed from `op`: the
-// faces that join two unknowns (`open_face`), each voxel's faces to bead voxels (`held_sum`) and
+// faces that join two unknowns (`open_face`), each voxel's faces to held voxels (`held_sum`) and
 // its wells' links (the CPU's `Tissue::held` and `Tissue::well`).
 struct FineSource {
     const Fine& op;

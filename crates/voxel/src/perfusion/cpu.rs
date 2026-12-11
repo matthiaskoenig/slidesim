@@ -859,7 +859,7 @@ pub(crate) fn face_fluxes(problem: &PerfusionProblem, tissue_pa: &[f64]) -> [Vec
 /// pressures `tissue_pa`, um/s, a value per voxel: the mean of the flows through the voxel's two
 /// faces along the axis (each `g (p_v - p_w)` towards `+axis`, as `PerfusionSolution::face_flux`
 /// holds them, 0 through a closed face and past the grid) over a face's area `h^2`, so positive
-/// along `+axis`; NaN outside the tissue (a tissue fraction of 0) and in a voxel a bead holds at
+/// along `+axis`; NaN outside the tissue (a tissue fraction of 0) and in a held voxel at
 /// its pressure, where the vessel holds the blood. Rounded to `f32` once made; on the threads of
 /// the rayon pool, one layer of voxels at a time, the same on any number of them.
 ///

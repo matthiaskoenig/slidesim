@@ -2649,7 +2649,7 @@ fn the_sweep_reads_back_the_state_in_voxel_order() {
 #[test]
 fn the_staged_neighbours_stay_within_their_scratch_on_a_small_plan() {
     // A channel of 20 voxels between two beads has far fewer cells than STAGE_CELLS, and its
-    // every wavefront but the first is staged, with its bead links: the kernels write and read
+    // every wavefront but the first is staged, with its held links: the kernels write and read
     // the staged neighbours within the scratch the host allocates for its cells, a guard past it
     // untouched, in both precisions.
     let Some(dev) = cuda_or_skip() else { return };

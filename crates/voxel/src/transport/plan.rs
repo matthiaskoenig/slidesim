@@ -11,7 +11,7 @@
 //! between two free voxels and the edges of the graph, and the well links from a terminal node to
 //! each voxel of its ball are found from the wells' balls ([`PlanWells`]), their flows computed
 //! where they are used; the boundary faces are the held links (a held voxel to a free neighbour:
-//! a bead link, a lobule's wall face) and the roots of the trees. Held voxels are no cells: those
+//! a bead's, a lobule's wall face) and the roots of the trees. Held voxels are no cells: those
 //! of an inflow (an arterial or portal bead, a lobule's portal vein) hold the inflow
 //! concentration of its tag, those of an outflow (a venous bead, a central vein) absorb what
 //! reaches them.
@@ -157,7 +157,7 @@ pub(crate) struct Face {
     pub(crate) kind: FaceKind,
 }
 
-/// A face between a cell and the outside: a bead link or a root.
+/// A face between a cell and the outside: a held link or a root.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BoundaryFace {
     /// The cell.
@@ -176,18 +176,18 @@ pub(crate) struct BoundaryFace {
     pub(crate) outside: u64,
 }
 
-/// The key of a held link (a bead link, a lobule's wall face) whose cell is the voxel of global
+/// The key of a held link (a held link, a lobule's wall face) whose cell is the voxel of global
 /// index `voxel` and whose held voxel lies in the `direction` of it, in the order of a cell's row
 /// (0 to 5: `-z, -y, -x, +x, +y, +z`): `6 voxel + direction`, the key of its wall face
 /// ([`crate::problem::WallFace::key`]). A boundary's totals sum its held links in the order of
 /// their keys ([`TransportPlan::boundary_order`]; `kernels/plan.cu`'s `tissue_flows` writes the
 /// same).
-pub(crate) fn bead_link_key(voxel: u64, direction: u64) -> u64 {
+pub(crate) fn held_link_key(voxel: u64, direction: u64) -> u64 {
     6 * voxel + direction
 }
 
 /// The boundary faces in the order their totals sum them in, of the keys `keys` of the first
-/// faces, the bead links ([`bead_link_key`]), and `faces` faces in all: the bead links by their
+/// faces, the held links ([`held_link_key`]), and `faces` faces in all: the held links by their
 /// keys, then the other faces, the roots, in their order.
 pub(crate) fn boundary_order(keys: &[u64], faces: usize) -> Vec<u32> {
     let mut order: Vec<u32> = (0..keys.len() as u32).collect();
@@ -245,7 +245,7 @@ impl TissueCoefficients {
 
 /// The weight of a wall face's diffusive conductance over [`TissueCoefficients::open`]: `t /
 /// theta` in double for the cell's tissue fraction `t` and the wall face's `theta`
-/// (`kernels/plan.cu`'s `bound_hmean` of a wall face).
+/// (`kernels/plan.cu`'s `bound_weight` of a wall face).
 pub(crate) fn wall_weight(t: f32, theta: f32) -> f64 {
     f64::from(t) / f64::from(theta)
 }
@@ -253,7 +253,7 @@ pub(crate) fn wall_weight(t: f32, theta: f32) -> f64 {
 /// The finite volumes of a transport ([`crate::transport::Transport`]), the order of its sweep
 /// and its step, built once from a perfusion problem and its steady flows.
 ///
-/// The cells are the free tissue voxels (no bead and a tissue fraction above 0), in the order of
+/// The cells are the free tissue voxels (not held and a tissue fraction above 0), in the order of
 /// the voxels, then the nodes of the graph in their order. The faces are the tissue faces and the
 /// edges; the well links of the trees mode are found from the wells' balls (`PlanWells`), none
 /// kept, and a cell's row runs over its faces, its well links, then its boundary faces.
@@ -996,46 +996,46 @@ impl TransportPlan {
     }
 
     /// The cell of voxel `voxel` (its linear index, [`crate::Grid::index`]), `None` for a voxel
-    /// outside the blood compartment: a bead voxel or a voxel without tissue.
+    /// outside the blood compartment: a held voxel or a voxel without tissue.
     pub fn cell_of_voxel(&self, voxel: usize) -> Option<usize> {
         let cell = *self.voxel_cell.get(voxel)?;
         (cell != NONE).then_some(cell as usize)
     }
 
-    /// The boundary faces in the order their totals sum them in: the bead links by their keys
-    /// ([`bead_link_key`]: the global voxel of the face's cell, then the direction to the bead),
-    /// then the roots by their index. The order depends on the grid alone, not on how a
+    /// The boundary faces in the order their totals sum them in: the held links by their keys
+    /// ([`held_link_key`]: the global voxel of the face's cell, then the direction to the held
+    /// voxel), then the roots by their index. The order depends on the grid alone, not on how a
     /// partition cuts it.
     pub(crate) fn boundary_order(&self) -> Vec<u32> {
-        boundary_order(&self.bead_link_keys(), self.boundary_faces.len())
+        boundary_order(&self.held_link_keys(), self.boundary_faces.len())
     }
 
-    /// The key of each bead link, the first boundary faces ([`bead_link_key`]).
-    pub(crate) fn bead_link_keys(&self) -> Vec<u64> {
+    /// The key of each held link, the first boundary faces ([`held_link_key`]).
+    pub(crate) fn held_link_keys(&self) -> Vec<u64> {
         let links = (self.boundary_faces.iter())
             .take_while(|face| face.outside != NO_VOXEL)
             .count();
         (self.boundary_faces[..links].par_iter())
-            .map(|face| self.bead_link_key(face))
+            .map(|face| self.held_link_key(face))
             .collect()
     }
 
-    /// The key of the bead link `face` ([`bead_link_key`]), from its cell and its bead voxel.
-    fn bead_link_key(&self, face: &BoundaryFace) -> u64 {
+    /// The key of the held link `face` ([`held_link_key`]), from its cell and its held voxel.
+    fn held_link_key(&self, face: &BoundaryFace) -> u64 {
         let dims = self.dims;
-        let bead = face.outside as usize;
-        let ijk = self.grid.ijk(bead);
+        let held = face.outside as usize;
+        let ijk = self.grid.ijk(held);
         let stride = [1, dims[0], dims[0] * dims[1]];
         for (d, &step) in stride.iter().enumerate() {
-            // The cell below the bead along axis `d`: the bead lies towards `+d` of it.
-            if ijk[d] > 0 && self.voxel_cell[bead - step] == face.cell {
-                return bead_link_key((bead - step) as u64, 3 + d as u64);
+            // The cell below the held voxel along axis `d`: it lies towards `+d` of the cell.
+            if ijk[d] > 0 && self.voxel_cell[held - step] == face.cell {
+                return held_link_key((held - step) as u64, 3 + d as u64);
             }
-            if ijk[d] + 1 < dims[d] && self.voxel_cell[bead + step] == face.cell {
-                return bead_link_key((bead + step) as u64, 2 - d as u64);
+            if ijk[d] + 1 < dims[d] && self.voxel_cell[held + step] == face.cell {
+                return held_link_key((held + step) as u64, 2 - d as u64);
             }
         }
-        unreachable!("a bead link's cell lies beside its bead")
+        unreachable!("a held link's cell lies beside its held voxel")
     }
 
     /// The storage of each cell in um^3: a tissue voxel's blood volume `phi * tissue * h^3`, a
@@ -1341,7 +1341,7 @@ fn tissue_faces(
                     // An outflow (a venous bead, a central vein) takes no diffusion, as the
                     // finite elements' natural condition there; an inflow's diffuses through
                     // the tissue face or, across a wall, from the cell's centre to the wall.
-                    let key = bead_link_key(voxel as u64, direction as u64);
+                    let key = held_link_key(voxel as u64, direction as u64);
                     let diffusive = if !problem.held[usize::from(tag) - 1].inflow {
                         0.0
                     } else if let Some(wall) = problem.wall_face(key) {
@@ -1628,7 +1628,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bead_links_sum_in_the_order_of_their_cells_voxels_then_directions() {
+    fn the_held_links_sum_in_the_order_of_their_cells_voxels_then_directions() {
         // An arterial bead inside the block beside six cells, below and above it along every
         // axis, and a venous bead at its last corner beside three: the plan lists the links by
         // their lower voxels, the totals sum them by their cells' voxels, then by the direction

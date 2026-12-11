@@ -835,25 +835,25 @@ pub fn venous_nodes(plan: &TransportPlan) -> Vec<bool> {
     crate::transport::parts::venous_nodes(plan)
 }
 
-/// A boundary face as the totals order it: a bead link by the global voxel of its cell and the
-/// direction from it to the bead (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
+/// A boundary face as the totals order it: a held link by the global voxel of its cell and the
+/// direction from it to the held voxel (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundaryKey {
-    /// A bead link.
-    BeadLink {
+    /// A held link.
+    HeldLink {
         /// The global index of the voxel of the face's cell.
         voxel: u64,
-        /// The direction from the cell to the bead.
+        /// The direction from the cell to the held voxel.
         direction: u8,
     },
     /// A root of the trees, by its index among the roots.
     Root(usize),
 }
 
-/// The boundary faces of the CPU's `plan` in the order their totals sum them in: the bead links
+/// The boundary faces of the CPU's `plan` in the order their totals sum them in: the held links
 /// by their keys, then the roots.
 pub fn plan_boundary_order(plan: &TransportPlan) -> Vec<BoundaryKey> {
-    keyed(&plan.boundary_order(), &plan.bead_link_keys())
+    keyed(&plan.boundary_order(), &plan.held_link_keys())
 }
 
 /// The boundary faces of the device's `flows` in the order their totals sum them in, from the
@@ -863,12 +863,12 @@ pub fn device_boundary_order(flows: &DeviceFlows) -> Vec<BoundaryKey> {
     keyed(order, keys)
 }
 
-/// The faces `order` as [`BoundaryKey`]s, `keys` the bead links' keys, the faces before the
+/// The faces `order` as [`BoundaryKey`]s, `keys` the held links' keys, the faces before the
 /// roots.
 fn keyed(order: &[u32], keys: &[u64]) -> Vec<BoundaryKey> {
     (order.iter())
         .map(|&f| match keys.get(f as usize) {
-            Some(&key) => BoundaryKey::BeadLink {
+            Some(&key) => BoundaryKey::HeldLink {
                 voxel: key / 6,
                 direction: (key % 6) as u8,
             },

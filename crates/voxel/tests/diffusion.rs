@@ -409,7 +409,7 @@ fn results(transport: &Transport) -> Vec<u64> {
 #[test]
 fn the_diffusion_is_bitwise_alike_on_one_and_four_threads() {
     // The pulse at kappa 1680 (the V-cycle) and set 10 beads at 1000 um with its bolus (Jacobi,
-    // its arterial and portal bead links diffusing), 10 steps each: the same bits on one thread
+    // its arterial and portal held links diffusing), 10 steps each: the same bits on one thread
     // and on four.
     let (_, pulse_plan, u) = pulse(10.0);
     let case = *(Case::ALL.iter())

@@ -72,7 +72,7 @@ struct Plan {
     u32* level;        // per id: its depth plus one once known, 0 before
     u32* cycle;        // the first sorted position of a flow against the pressures, NONE for none
     u32* node_slot;    // per node: its slot
-    u32* bead_links;   // per group of BEAD_GROUP voxels: the record of its held links (beads.cuh)
+    u32* held_links;   // per group of HELD_GROUP voxels: the record of its held links (held.cuh)
     u32* word;         // per slot: a tissue cell's fraction's bits, a node's NODE | n (| BALL)
     u32* voxel;        // per slot: a tissue cell's voxel, NONE for a node
     REAL* flow;        // per axis and slot: the signed flow of its face towards +axis
@@ -80,7 +80,7 @@ struct Plan {
     u32* bound_cell;   // per held link: its cell's slot
     u32* bound_of;     // per held link: its boundary
     REAL* bound_flow;  // per held link: the flow into the cell
-    double* bound_hmean;  // per held link: its diffusive conductance over `open` (`held_weight`)
+    double* bound_weight;  // per held link: its diffusive conductance over `open` (`held_weight`)
     u64* bound_key;    // per held link: its key, 6 v + k of its cell's voxel v and direction k
     u32* into_node;    // per well: its flags, INTO_NODE and OUT_OF_NODE (`row_counts`)
     double rate;       // the volume source per s and um^3 of tissue
@@ -669,17 +669,17 @@ extern "C" __global__ void __launch_bounds__(THREADS)
 // --- The arrays of the slots. ---
 
 // Whether the voxel `w` beside the cell `v` is a held voxel, joined to it by a held link.
-__device__ __forceinline__ bool bead_beside(const Plan& a, u64 w) {
+__device__ __forceinline__ bool held_beside(const Plan& a, u64 w) {
     return !is_free(a, w) && held_of(a, w) != 0;
 }
 
-// The record of each group of BEAD_GROUP voxels of the bead links (beads.cuh) but its first
-// bead link, a thread per group: per voxel the directions of its bead links (the voxel a cell,
-// its neighbour a bead's voxel), and the group's bead links into `counts` (scanned after, the
+// The record of each group of HELD_GROUP voxels of the held links (held.cuh) but its first
+// held link, a thread per group: per voxel the directions of its held links (the voxel a cell,
+// its neighbour a held voxel), and the group's held links into `counts` (scanned after, the
 // one past the last group 0).
-extern "C" __global__ void __launch_bounds__(THREADS) bead_masks(const Plan a, u32* counts) {
+extern "C" __global__ void __launch_bounds__(THREADS) held_masks(const Plan a, u32* counts) {
     const u64 g = thread_index();
-    const u64 groups = (a.voxels + BEAD_GROUP - 1) / BEAD_GROUP;
+    const u64 groups = (a.voxels + HELD_GROUP - 1) / HELD_GROUP;
     if (g > groups) return;
     if (g == groups) {
         counts[g] = 0;
@@ -687,8 +687,8 @@ extern "C" __global__ void __launch_bounds__(THREADS) bead_masks(const Plan a, u
     }
     u32 words[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     u32 count = 0;
-    for (u32 r = 0; r < BEAD_GROUP; ++r) {
-        const u64 v = g * BEAD_GROUP + r;
+    for (u32 r = 0; r < HELD_GROUP; ++r) {
+        const u64 v = g * HELD_GROUP + r;
         if (v >= a.voxels || !is_free(a, v)) continue;
         u64 ijk[3];
         ijk_of(a, v, ijk);
@@ -696,29 +696,29 @@ extern "C" __global__ void __launch_bounds__(THREADS) bead_masks(const Plan a, u
         for (int k = 0; k < 6; ++k) {
             u64 w, stride;
             int axis;
-            if (neighbour(a, v, ijk, k, w, axis, stride) && bead_beside(a, w)) mask |= 1u << k;
+            if (neighbour(a, v, ijk, k, w, axis, stride) && held_beside(a, w)) mask |= 1u << k;
         }
         words[1 + r / 4] |= mask << (8 * (r % 4));
         count += __popc(mask);
     }
-    u32* record = a.bead_links + 8 * g;
+    u32* record = a.held_links + 8 * g;
     for (int i = 1; i < 8; ++i) record[i] = words[i];
     counts[g] = count;
 }
 
-// The first bead link of each group, `counts` scanned, into its record: a thread per group.
+// The first held link of each group, `counts` scanned, into its record: a thread per group.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    bead_firsts(const Plan a, const u32* counts, u64 groups) {
+    held_firsts(const Plan a, const u32* counts, u64 groups) {
     const u64 g = thread_index();
-    if (g < groups) a.bead_links[8 * g] = counts[g];
+    if (g < groups) a.held_links[8 * g] = counts[g];
 }
 
 // Per voxel that is a cell: the flows of its tissue faces towards +x, +y, +z at its slot (the faces
 // to a cell; 0 at the others), and its held links in the order of their directions: their cell's
 // slot, boundary, flow into the cell, the diffusive conductance over `open` (`held_weight`: 0 for
 // an outflow's) and the key the totals sum them in, `6 v + k` of the cell's voxel `v` and the
-// direction `k` from it to the bead in the order of a row (-z, -y, -x, +x, +y, +z). The host's
-// `tissue_faces`, `Slots::faces` and `bead_link_key`.
+// direction `k` from it to the held voxel in the order of a row (-z, -y, -x, +x, +y, +z). The
+// host's `tissue_faces`, `Slots::faces` and `held_link_key`.
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
@@ -732,9 +732,9 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a)
         const double q = flux(a, d, v, strides[d]);
         a.flow[(u64)d * a.cells + s] = (REAL)(q == 0.0 ? 0.0 : q);
     }
-    if (a.bead_links == nullptr) return;
+    if (a.held_links == nullptr) return;
     u32 f;
-    const u32 mask = bead_links_of(a.bead_links, v, f);
+    const u32 mask = held_links_of(a.held_links, v, f);
     for (int k = 0; k < 6; ++k) {
         if (!(mask >> k & 1u)) continue;
         u64 w, stride;
@@ -749,7 +749,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a)
         a.bound_cell[f] = s;
         a.bound_of[f] = tag - 1;
         a.bound_flow[f] = (REAL)(below ? q : -q);
-        a.bound_hmean[f] = held_weight(a, tag, key, v, lower, stride);
+        a.bound_weight[f] = held_weight(a, tag, key, v, lower, stride);
         a.bound_key[f] = key;
         ++f;
     }
@@ -760,9 +760,9 @@ __device__ __forceinline__ double link_flow_of(double q) {
     return q > 0.0 || q < 0.0 ? q : 0.0;
 }
 
-// Per tissue cell (a thread per voxel): its word (with SLOT_BEADS where it has bead links,
+// Per tissue cell (a thread per voxel): its word (with SLOT_HELD where it has held links,
 // common.cuh), its voxel and its continuity residual from the flows as the slots hold them (in
-// REAL), summed in the order of its row: its tissue faces, its well links, its bead links, less
+// REAL), summed in the order of its row: its tissue faces, its well links, its held links, less
 // its volume source in REAL where the perfusion has one (the host's `net_outflows_of`;
 // `volume_source`, common.cuh, as the sweep finds it).
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) {
@@ -783,15 +783,15 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) 
     }
     for_each_covering_link(a, v, ijk,
                            [&](u32, double q) { inflow += (double)(REAL)link_flow_of(q); });
-    u32 beads = 0;
-    if (a.bead_links != nullptr) {
+    u32 held = 0;
+    if (a.held_links != nullptr) {
         u32 first;
-        beads = bead_links_of(a.bead_links, v, first);
+        held = held_links_of(a.held_links, v, first);
         for (int k = 0; k < 6; ++k) {
-            if (beads >> k & 1u) inflow += (double)a.bound_flow[bead_link_at(beads, first, k)];
+            if (held >> k & 1u) inflow += (double)a.bound_flow[held_link_at(held, first, k)];
         }
     }
-    a.word[s] = __float_as_uint(tissue_of(a, v)) | (beads != 0 ? SLOT_BEADS : 0u);
+    a.word[s] = __float_as_uint(tissue_of(a, v)) | (held != 0 ? SLOT_HELD : 0u);
     if (a.source_voxels == nullptr) {
         a.residual[s] = (REAL)(-inflow);
         return;

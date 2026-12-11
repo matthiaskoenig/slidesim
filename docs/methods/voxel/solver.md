@@ -206,8 +206,8 @@ the coarse cells' distance. The Galerkin product with piecewise constant transfe
 faces and give twice that, the known flaw of the simplest cell-centred transfers. A fine face
 that is closed (a vessel's lumen) contributes nothing, so the coarse faces see the closures as
 reduced conductance. The diagonal terms that couple to no other free voxel are restricted by what
-they are: the wells, volume terms, as the sum of the children's; the faces to bead voxels as
-that sum at the first coarsening (where the bead voxels are cells of the finest level beside
+they are: the wells, volume terms, as the sum of the children's; the faces to held voxels as
+that sum at the first coarsening (where the held voxels are cells of the finest level beside
 the free ones) and as half the sum below it, as the faces are. Summed on every level they would
 grow by 4 per level against the faces' 2, and the V-cycle would slow with the depth (residual
 factors of 0.25, 0.38 and 0.49 per cycle on 32^3, 64^3 and 128^3 voxels held at two faces,
@@ -232,10 +232,10 @@ that grows only slowly with the voxel count
 **One operator, two systems.** The V-cycle reads its finest level through an operator
 (`multigrid::Operator`) of a value per voxel: the conductances of the faces towards \(+x, +y,
 +z\), the diagonal terms of faces to held voxels, the diagonal volume terms and which voxels are
-unknowns. The perfusion's pressures give it the tissue's conductances, the faces to the beads as
-held and the wells as volume terms; the transport's implicit diffusion
+unknowns. The perfusion's pressures give it the tissue's conductances, the faces to the held voxels
+as held and the wells as volume terms; the transport's implicit diffusion
 ([Transport](transport.md#time-step-and-the-implicit-diffusion)) gives it the faces' diffusive
-conductances, the arterial and portal bead links as held faces and the storages over the step,
+conductances, the held links of an inflow as held faces and the storages over the step,
 \(S_c / \Delta t\), as volume terms. Both build their coarse levels from it by the rules above, so
 the two systems share one multigrid and its tests. The perfusion's pressures keep their bits in
 the trees mode; in the beads mode the sum of a cell's diagonal now takes its terms in the
@@ -293,8 +293,8 @@ GPU:
   its residual and the operator's product are on the device in double, its search direction and
   preconditioned residual in the study's precision (`voxel.precision`, single by default), and
   the operator's faces in double; its vectors over the nodes are on the host. The operator's
-  kernels recompute a voxel's diagonal from its faces, its bead tag and its wells' links, with
-  the CPU's bits. The right-hand side is 0 but at the free voxels beside the beads' faces, which
+  kernels recompute a voxel's diagonal from its faces, its held tag and its wells' links, with
+  the CPU's bits. The right-hand side is 0 but at the free voxels beside the held faces, which
   alone hold it;
 - the V-cycle runs in the study's precision with the CPU's rules: the finest level's smoother
   and residual read the operator's faces and its diagonal in either precision, the coarse levels
@@ -335,7 +335,7 @@ GPU:
   2026-12-10, c06bdc31: 5.29, 5.28 and 5.29 s, the rounds alternating), the same store bit for
   bit;
 - the imbalance's check runs on the device but for the nodes' rows: the pressures gathered at the
-  bead faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
+  held faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
   at their voxels) and the terminals' flows are computed there too, and the pressures downloaded
   through page-locked buffers;
@@ -392,7 +392,7 @@ balls, as its balls overlap little, while on set 1000 at 100 um stored links wou
 of the solve (measured with the links stored by a switch for the test).
 
 With the search direction and the preconditioned residual in single precision, the V-cycle's
-finest vectors in the memory of the operator's product and the right-hand side at the bead faces'
+finest vectors in the memory of the operator's product and the right-hand side at the held faces'
 voxels alone (measured on 2026-12-08, one RTX 4090, 32 host threads, the solve alone, the median of
 15 solves in 5 processes alternating with the build before, 6 in 3 for set 1000), a solve in single
 precision takes 2.63 s for set 10 with beads at 100 um (4.30 s before, 16 iterations either way)

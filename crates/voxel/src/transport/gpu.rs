@@ -9,18 +9,18 @@
 //! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its word,
 //! its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours), the
 //! signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in `REAL`
-//! and, where the perfusion has one, the voxels' bits of its volume source, with beads the records
-//! of the bead links, in the trees mode what the sweep finds its well links with at each use (their
-//! compact table, or the bins of the wells' balls), with the same bits; per node its storage and
-//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
-//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
-//! their boxes. Of its own the sweep holds the field's diffusive conductances of the boundary faces
-//! in `REAL`, computed on the device from the bead links' tissue fractions, and the values at a
-//! step's start and at its end, two buffers that swap at each step, read back in the order of the
-//! cells. A field that is not advected steps every slot in one launch, its flows (and its source)
-//! unread. The sweep carries no diffusion: a field that diffuses solves its implicit diffusion
-//! after each step's graph ([`DeviceDiffusion`]), its iterate in the buffer of the values at the
-//! step's start.
+//! and, where the perfusion has one, the voxels' bits of its volume source, with held voxels the
+//! records of the held links, in the trees mode what the sweep finds its well links with at each
+//! use (their compact table, or the bins of the wells' balls), with the same bits; per node its
+//! storage and its in-flowing edges and roots; per boundary face its cell's slot, boundary and
+//! flow; the wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32
+//! rows of their boxes. Of its own the sweep holds the field's diffusive conductances of the
+//! boundary faces in `REAL`, computed on the device from the held links' tissue fractions, and the
+//! values at a step's start and at its end, two buffers that swap at each step, read back in the
+//! order of the cells. A field that is not advected steps every slot in one launch, its flows (and
+//! its source) unread. The sweep carries no diffusion: a field that diffuses solves its implicit
+//! diffusion after each step's graph ([`DeviceDiffusion`]), its iterate in the buffer of the values
+//! at the step's start.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -42,7 +42,7 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::device_plan::{
-    BALL, Flows, NODE, Wavefront, address, beads_source, download, slot_tissue,
+    BALL, Flows, NODE, Wavefront, address, download, held_links_source, slot_tissue,
 };
 use super::diffusion::DiffusionTally;
 use super::diffusion_gpu::DeviceDiffusion;
@@ -305,7 +305,7 @@ pub(crate) struct ArraysArg {
     voxel: u64,
     voxel_slot: u64,
     dims: [u32; 4],
-    bead_links: u64,
+    held_links: u64,
     walk: u64,
     flow: u64,
     amount: u64,
@@ -330,7 +330,7 @@ pub(crate) struct ArraysArg {
     bound_of: u64,
     bound_flow: u64,
     bound_diffusive: u64,
-    bound_hmean: u64,
+    bound_weight: u64,
     inflow: u64,
     outflow: u64,
     continuity: u64,
@@ -451,7 +451,7 @@ fn sweep_source() -> (String, Vec<String>) {
     let source = format!(
         "{REDUCE}\n{}\n{}\n{SOURCE}\n{MULTIGRID}\n{DIFFUSION}",
         wells_source(),
-        beads_source()
+        held_links_source()
     );
     let kept = match REWALK.load(Ordering::Relaxed) {
         true => 0,
@@ -1148,7 +1148,7 @@ impl<R: Real> Sweep<R> {
             voxel: address(&f.voxel, stream),
             voxel_slot: address(&f.voxel_slots, stream),
             dims: [dims[0] as u32, dims[1] as u32, dims[2] as u32, 0],
-            bead_links: f.bead_links.as_ref().map_or(0, |b| address(b, stream)),
+            held_links: f.held_links.as_ref().map_or(0, |b| address(b, stream)),
             walk: found.map_or(0, |w| address(&w.walk, stream)),
             flow: address(&f.flow, stream),
             amount: if single {
@@ -1194,7 +1194,7 @@ impl<R: Real> Sweep<R> {
             bound_of: address(&f.bound_of, stream),
             bound_flow: address(&f.bound_flow, stream),
             bound_diffusive: address(&sweep.bound_diffusive, stream),
-            bound_hmean: address(&f.bound_hmean, stream),
+            bound_weight: address(&f.bound_weight, stream),
             inflow: address(&sweep.inflow, stream),
             outflow: address(&sweep.outflow, stream),
             continuity: address(&sweep.continuity, stream),

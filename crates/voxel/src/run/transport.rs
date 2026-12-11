@@ -495,10 +495,10 @@ impl Curves {
 ///
 /// - `<id>.amount.<phase>`, `<id>.amount.lumen`: the amounts in the tissue's share of the field's
 ///   phase (`blood` or `bile`) and in the lumen of the phase's trees;
-/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase
-///   ([`phase_tags`]): the amounts that entered and left through the tag's beads or roots since
-///   time 0, 0 throughout for a tag without any (a tree that does not enter the box); a field of
-///   the bile phase's `<id>.outflow.B_root` is the excreted amount;
+/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase ([`phase_tags`]):
+///   the amounts that entered and left through the tag's held voxels or roots since time 0, 0
+///   throughout for a tag without any (a tree that does not enter the box); a field of the bile
+///   phase's `<id>.outflow.B_root` is the excreted amount;
 /// - `<id>.continuity`: the amount the compensation of the flows' continuity residual added
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
@@ -694,7 +694,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             let sizes = PlanSizes::of(&problem);
@@ -832,7 +832,7 @@ mod tests {
     /// The diffusion of the tests' fields, preconditioned by Jacobi at their steps.
     const JACOBI: Diffusing = Diffusing::Jacobi;
 
-    /// The blood's phase of a problem of `sizes` without beads whose solve takes nothing, its
+    /// The blood's phase of a problem of `sizes` without held voxels whose solve takes nothing, its
     /// fields `fields`.
     fn blood<'a>(sizes: &PlanSizes, fields: &'a [FieldNeed<'a>]) -> PhaseNeed<'a> {
         PhaseNeed {
@@ -921,7 +921,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             // The flows of a phase with its well links read from their compact table where
@@ -1129,7 +1129,7 @@ mod tests {
             ],
             regions: 5,
             quantities: 8,
-            beads: false,
+            held: false,
         };
         for precision in [Precision::Single, Precision::Double] {
             let build = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
@@ -1190,7 +1190,7 @@ mod tests {
             phases: [LumenSizes::default(), LumenSizes::default()],
             regions: 1,
             quantities: 2,
-            beads: false,
+            held: false,
         };
         let room = FlowCounts::room(&sizes);
         for precision in [Precision::Single, Precision::Double] {

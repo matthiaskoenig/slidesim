@@ -327,13 +327,13 @@ pub fn voxels(grid: &Grid) -> VoxelsRecord {
 
 /// What the grid of the blood's problem `problem` is made of, with the bile's problem `bile` and
 /// the voxels that secrete `secreting` of a run with the bile phase: the voxels with tissue (a
-/// tissue fraction above 0, outside the beads) and the tissue's volume, the sum of the tissue
+/// tissue fraction above 0, not held) and the tissue's volume, the sum of the tissue
 /// fraction times the voxel's volume over them (in a fixed order, the same on any number of
 /// threads: [`grid_sum`]); the blood's volume, the tissue's times `blood_porosity` (the porosity
 /// of the study's first field of the blood phase), and the bile's, the tissue's times the bile's
 /// fraction; per tree of the graphs the run simulates (the blood's, and B's with the bile; none
 /// with beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces,
-/// terminals and roots; the voxels in the beads, and those that secrete.
+/// terminals and roots; the held voxels (`bead_voxels`), and those that secrete.
 ///
 /// Runs on the threads of the rayon pool it is called in.
 pub fn composition(
@@ -344,10 +344,10 @@ pub fn composition(
 ) -> CompositionRecord {
     let grid = &problem.grid;
     let fractions = &problem.fractions;
-    let beads = &problem.held_tag;
-    let in_bead = |v: usize| beads.get(v).is_some_and(|&tag| tag != 0);
+    let held = &problem.held_tag;
+    let is_held = |v: usize| held.get(v).is_some_and(|&tag| tag != 0);
     let tissue = |v: usize| {
-        (!in_bead(v))
+        (!is_held(v))
             .then(|| fractions.tissue(v))
             .filter(|&t| t > 0.0)
     };
@@ -369,7 +369,7 @@ pub fn composition(
         pieces: BTreeMap::new(),
         terminals: BTreeMap::new(),
         roots: BTreeMap::new(),
-        bead_voxels: beads.par_iter().filter(|&&tag| tag != 0).count() as u64,
+        bead_voxels: held.par_iter().filter(|&&tag| tag != 0).count() as u64,
         secreting_voxels: secreting.map(|s| {
             s.voxels
                 .iter()

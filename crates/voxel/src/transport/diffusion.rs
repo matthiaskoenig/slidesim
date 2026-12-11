@@ -8,8 +8,8 @@
 //! ```text
 //! (S_c / dt) u''_c + sum_f D_f (u''_c - w_f) = (S_c / dt) u'_c
 //!   w_f = u''_nb across a tissue face; the inflow concentration at t + dt across an inflow held
-//!   link (an arterial or portal bead link); no term across an outflow held link (a venous bead
-//!   link), nor across a root
+//!   link (a bead's of A or P, a lobule's portal wall); no term across an outflow held link (a
+//!   venous bead's, a central wall), nor across a root
 //! ```
 //!
 //! with the diffusive conductances `D_f` of the plan ([`TransportPlan`]). The matrix is
@@ -157,7 +157,8 @@ pub struct DiffusionStats {
     pub floored_amount: f64,
 }
 
-/// An inflow held link: a tissue cell's face to an arterial or portal bead, diffusing towards
+/// An inflow held link: a tissue cell's face to a held voxel of an inflow (an arterial or
+/// portal bead, a lobule's portal vein), diffusing towards
 /// its boundary's inflow concentration.
 #[derive(Debug, Clone, Copy)]
 struct HeldLink {
@@ -322,8 +323,8 @@ fn invalid(message: String) -> VoxelError {
 
 impl Diffusion {
     /// The implicit diffusion of the field of `plan` at the step `dt` s in `precision`: its
-    /// operator from the plan's diffusive conductances (its tissue faces' and its arterial and
-    /// portal bead links') and storages, its diffusion number and its preconditioner
+    /// operator from the plan's diffusive conductances (its tissue faces' and its inflow held
+    /// links') and storages, its diffusion number and its preconditioner
     /// ([`KAPPA_VCYCLE`]); in single precision the operator rounded to float and the fixed point
     /// of a device's sweep of the plan (`transport::gpu::fixed_scale`). `None` for a field that
     /// does not diffuse (no face of a diffusive conductance above 0): no solve, the sweep's

@@ -236,8 +236,8 @@ mod tests {
     use crate::{Fractions, Grid, VesselGraph};
 
     /// A box of 24 x 20 x 18 voxels of tags 0 to 3 drawn at random (half of them free), so that
-    /// every axis has faces between a bead and a free voxel and between two beads, with face
-    /// conductances drawn from [0.5, 1.5) and every tenth 0; and pressures of the free voxels.
+    /// every axis has faces between a held voxel and a free one and between two held voxels, with
+    /// face conductances drawn from [0.5, 1.5) and every tenth 0; and pressures of the free voxels.
     fn random_box() -> (PerfusionProblem, Vec<f64>) {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = move || {
@@ -304,8 +304,8 @@ mod tests {
             0 => x_t[i],
             tag => problem.held_pa(tag),
         };
-        // Every face of the grid: the flows out of each tag, the free voxels beside a bead and
-        // the faces of each kind on each axis.
+        // Every face of the grid: the flows out of each tag, the free voxels beside a held voxel
+        // and the faces of each kind on each axis.
         let mut flows = [0.0; 3];
         let mut magnitude = 0.0;
         let mut voxels = Vec::new();

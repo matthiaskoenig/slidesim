@@ -78,21 +78,21 @@ pub struct HostPhases {
     /// What the index of each tissue voxel's cell adds to the transport's phase, the voxel of
     /// the cell ([`HostRun::cells`]): 4 bytes (a `u32`) on the CPU; none on a CUDA device.
     pub cell_index: u64,
-    /// What the observation adds to the transport's phase ([`HostRun::observation`]): its images
-    /// at an output time, one image's level 0 at a time with its weights and levels on the CPU,
-    /// on a CUDA device the levels of one image at a time, made there
+    /// What the observation adds to the transport's phase ([`HostRun::observation`]): its images at
+    /// an output time, one image's level 0 at a time with its weights and levels on the CPU, on a
+    /// CUDA device the levels of one image at a time, made there
     /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are, the writer
-    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with
-    /// a field of the bile phase) and, with beads, its copy of the bead tags; on a CUDA device the
-    /// problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
+    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with a
+    /// field of the bile phase) and, with held voxels, its copy of the held tags; on a CUDA device
+    /// the problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
     /// CPU the plans keep them, which the observation shares). In the perfusion's and the plan's
     /// phases it shares the problem's tissue fractions and adds its lumen maps (each voxel with
     /// lumen of a phase its index, its share and its group) and its regions: measured on set 10
     /// trees at 200 um with four regions, MRI and CT ([`CPU_PHASES`], [`CUDA_PHASES`]), 4.2 bytes
     /// per voxel to the perfusion's phase on the CPU (10.3 with the bile's solve), 14.1 to the
-    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the
-    /// bile's field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the
-    /// phases' figures staying 16 % or more below the peaks of the runs observed.
+    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the bile's
+    /// field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the phases'
+    /// figures staying 16 % or more below the peaks of the runs observed.
     pub observation: u64,
     /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), about 10 % below
     /// the growth measured ([`CPU_PHASES`], [`CUDA_PHASES`]). The bile's problem, assembled before
