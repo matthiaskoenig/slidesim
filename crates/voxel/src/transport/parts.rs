@@ -46,7 +46,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::PassStats;
-use super::order::{SweepOrder, TreesApart, spatial_order, tissue_parts};
+use super::order::{Spatial, SweepOrder, TreesApart, tissue_parts};
 use super::pass_loop::{Buffers, PartSweep, step_on_rank};
 use super::plan::{NONE, TransportPlan};
 use super::sweep::{self, Every, LinkSums, Visit};
@@ -416,8 +416,8 @@ struct PartSegments<'a> {
     /// The sums `[q, q u']` of each segment received.
     received: &'a [[f64; 2]],
     /// With the trees apart the in-flows `[q, q u']` of each tissue cell from its nodes, its own
-    /// cells' summed in the pass before the tissue; empty with the trees in the chain.
-    links: &'a [[f64; 2]],
+    /// cells' summed in the pass before the tissue; `None` with the trees in the chain.
+    links: Option<&'a [[f64; 2]]>,
 }
 
 impl LinkSums for PartSegments<'_> {
@@ -430,7 +430,7 @@ impl LinkSums for PartSegments<'_> {
     }
 
     fn links(&self, c: usize) -> Option<[f64; 2]> {
-        self.links.get(c).copied()
+        self.links.map(|links| links[c])
     }
 }
 
@@ -515,7 +515,7 @@ pub(crate) struct CpuPart {
 impl CpuPart {
     /// The part `part` of the sweep that `shared` describes, every cell at the field's initial
     /// concentration.
-    fn new(shared: &Arc<Shared>, spatial: &[u32], part: usize) -> CpuPart {
+    fn new(shared: &Arc<Shared>, spatial: &Spatial, part: usize) -> CpuPart {
         let plan = &*shared.plan;
         let partition = &shared.partition;
         let (tissue, nodes) = (plan.tissue_cells, plan.cells() - plan.tissue_cells);
@@ -531,7 +531,8 @@ impl CpuPart {
                 of(order.draining_fronts()),
             )
         } else {
-            let order = SweepOrder::of_part_in_plan(plan, &shared.tissue_part, spatial, part);
+            let order =
+                SweepOrder::of_part_in_plan(plan, &shared.tissue_part, &spatial.cells, part);
             let venous = |c: usize| c >= tissue && shared.venous[c - tissue];
             let fronts = Fronts::of(&order, |c| !venous(c));
             let venous_fronts = Fronts::of(&order, venous);
@@ -640,7 +641,7 @@ impl CpuPart {
             part: self.part,
             shared: &self.shared,
             received: &self.received,
-            links: &self.links,
+            links: self.shared.apart.then_some(self.links.as_slice()),
         };
         let Inflows { h, start, end } = &self.inflows;
         self.shared.pool.install(|| {
@@ -984,7 +985,7 @@ impl Parts {
         shared.layout = Layout::of(&shared);
         let shared = Arc::new(shared);
         // The order of a wavefront's cells, the same for every part: sorted once.
-        let spatial = spatial_order(plan).expect("the plan's own order took its keys");
+        let spatial = Spatial::of(plan).expect("the plan's own order took its keys");
         let blocks = partition.blocks();
         let ranks = (0..partition.cards())
             .map(|card| {

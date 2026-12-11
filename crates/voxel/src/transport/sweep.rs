@@ -183,7 +183,7 @@ impl LinkSums for Summed<'_> {
     }
 
     fn links(&self, c: usize) -> Option<[f64; 2]> {
-        self.links.get(c).copied()
+        Some(self.links[c])
     }
 
     fn ball(&self, w: usize) -> Option<[f64; 2]> {
@@ -272,7 +272,8 @@ pub(crate) fn tissue_links(
     coefficient: &impl Fn(f64) -> f64,
     sums: &impl LinkSums,
 ) -> [f64; 2] {
-    if c >= plan.tissue_cells {
+    // A node's links are its ball's; without wells there are none (and no pass summed them).
+    if c >= plan.tissue_cells || plan.wells.is_none() {
         return [0.0, 0.0];
     }
     sums.links(c)

@@ -440,16 +440,18 @@ card free in any phase:
 
 | Case | Well links | Perfusion | Plan build | Sweep | Output | Least free |
 | --- | --- | --- | --- | --- | --- | --- |
-| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.8 | 63.8 | 63.8 | 92 % |
-| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 71.5 | 71.5 | 71.5 | 91 % |
-| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.5 | 61.5 | 61.5 | 49 % |
-| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 82.1 | 82.1 | 82.1 | 32 % |
+| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.9 | 63.9 | 63.9 | 92 % |
+| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 72.4 | 72.4 | 72.4 | 91 % |
+| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.6 | 61.6 | 61.6 | 49 % |
+| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 83.0 | 83.0 | 83.0 | 32 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
-the output hold the build's peak and add nothing; the graph of a step takes 1.85 of these bytes per
-voxel at 200 um and 0.50 at 100 um. Set 1000 at 100 um reads the table of its 6.7e8 well links (3.35
-per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.4 GB at the sweep, and walks the bins on
-a card with less room, 12.3 GB, at about 1.4 times the step's time (163 ms against 117). At 64 bytes
+the output hold the build's peak and add nothing; the graph of a step takes 2.10 of these bytes per
+voxel at 200 um and 0.56 at 100 um (the sweep with the trees apart,
+[Transport](methods/voxel/transport.md#the-trees-and-the-chain)). Set 1000 at 100 um reads the
+table of its 6.7e8 well links (3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.6 GB
+at the sweep, and walks the bins on a card with less room, 12.3 GB, at about 1.09 times the step's
+time (101.4 ms against 93.0). At 64 bytes
 per voxel with a tenth of the card free, an RTX 4090 holds some 3.5e8 voxels. The cells of the
 gadoxetate model and the observation take their own budget of at most 30 bytes per voxel beside
 these (four stored states and the step in `float` per voxel of tissue): measured on set 10 with

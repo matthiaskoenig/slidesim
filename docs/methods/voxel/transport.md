@@ -418,7 +418,8 @@ through the map, they cost a round of dependent loads per cell (a step 11 % long
 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
 cells it **stages the next wavefront's neighbours**, a thread per cell of the next wavefront of at
 most 131 072 cells writing its six neighbours' slots and its bead links' directions and first to a
-scratch of two halves (32 bytes a cell, 8 MiB), which the next wavefront reads side by side with
+scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest wavefront, 2 MiB on set
+10 at 200 um), which the next wavefront reads side by side with
 its words, off the chain of the values. A tissue cell's word marks the cells with bead links (bit
 30, always 0 in a fraction of at most 1), so only those load their record. Medians of five
 alternating runs of 40 steps on an RTX 4090 in single:
@@ -436,10 +437,10 @@ Recomputing the conductances from the tissue fractions instead of storing them t
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
 step at 200 um where loading behind the branches took 39 ms. The sums, the products and the update
-run in the order of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\), the edges,
-the well links, the boundary faces; the CPU's reference sums a tissue cell's well links first since
-the trees went apart, [The trees and the chain](#the-trees-and-the-chain), and the device follows
-in Task 7), and the kernels are compiled without fused multiply-adds: in
+run in the order of the cell's row, the CPU's (a tissue cell's well links first, then its tissue
+faces towards \(-z, -y, -x, +x, +y, +z\) and its boundary faces; a node's edges, its balls' links,
+its roots: [The trees and the chain](#the-trees-and-the-chain)), and the kernels are compiled
+without fused multiply-adds: in
 double every operation rounds as on the CPU; in single they are in `float` and each cell's amount in
 fixed point ([Precision, balance and determinism](#precision-balance-and-determinism)), and the
 wavefront kernel has no instruction in double (a test reads its PTX). The edges and the boundary faces keep their
@@ -464,9 +465,9 @@ kept (in single a pair of floats, 8 bytes per voxel; in double a double and the 
 in the lumen, 9 bytes) and each flow \(g\,(p_n - p_v)\) is found again from the ball and the
 pressures, the host plan's bits. A run takes the table where the table holds the wells (fewer
 than \(2^{24}\)) and the run with it leaves a tenth of the card free (the rule every card keeps)
-or takes no more than walking the bins, else it walks the bins: on set 1000 trees at 100 um a run
-with the table holds 82.1 bytes per voxel at its peak and takes a step of 116.9 ms on one RTX 4090,
-walking the bins 61.5 bytes per voxel and 163.3 ms. A run chooses in its early check, before the
+or takes no more than walking the bins, else it walks the bins: on set 1000 trees at 100 um (the
+calibrated perfusion, the trees apart) a run with the table holds 83.0 bytes per voxel at its peak
+and takes a step of 93.0 ms on one RTX 4090, walking the bins 61.6 bytes per voxel and 101.4 ms. A run chooses in its early check, before the
 perfusion, which counts the need of both (the build of the flows and the arrays held after it, with
 every field, the cells and the observation) and the card's size; the build takes its choice, and the
 run's
@@ -490,7 +491,9 @@ pressures holds. A link of pressures that agree to about \(2^{-48}\) of themselv
 single (82 of 20 736 pairs of adjacent and nearly adjacent pressures in the host's test); the
 residuals in single are summed from the same flows, so the continuity books it. Each way has a
 kernel of its own in single (`wavefront_table`, `wavefront_walked`), so the one's code and
-registers do not slow the other's step. How the walk was brought from 330 ms a step on set 1000 at
+registers do not slow the other's step. With the trees apart (the calibrated perfusions) no wavefront
+takes a link: the passes before and after the tissue's wavefronts do, a kernel per way each (The
+trees apart on the card, [The trees and the chain](#the-trees-and-the-chain)). How the walk was brought from 330 ms a step on set 1000 at
 100 um towards 112 ms, and the table built, is in [The wavefront chain](#the-wavefront-chain) (The
 walk at the table's speed, The compact table). A node's in-flows from a ball, its continuity
 residual and its rate in the Courant number are sums over the ball in the shape of every ball sum
@@ -952,7 +955,8 @@ order with the warp-combined passes (the controller's ruling S5-b); the runs of 
 on top of it for the trees' own fronts there, and kept only where they gain on the card. The goal's
 gate is set from the spike's row within 10 % (ruling S5-d): on the calibrated perfusion at 100 um,
 single, one RTX 4090, table links, a step of set 1000 trees at most 99 ms (90.0 measured) and of
-set 10 at most 74 ms (67.5 measured), with an end-to-end time measured in Task 7.
+set 10 at most 74 ms (67.5 measured), with an end-to-end time measured with the device's sweep
+(below, The trees apart on the card).
 
 **The trees apart on the CPU (Task 6).** The CPU's sweep takes this order as its own
 (`TransportPlan::trees_apart`, `TreesApart`): one order holds the A and P nodes' wavefronts (each
@@ -979,7 +983,7 @@ bit, the chain's tissue cell sums its well links' in-flows before its faces, as 
 tissue does: the reference itself moved to this order (`sweep::sums_in`, and the single precision
 emulation's `Fixed::links_in`, which a device's pass before the tissue mirrors). A node keeps its
 order (its edges, its balls, its roots). The CPU in double, the single precision emulation and the
-device after Task 7 all take this order. The values moved by the rounding of the sums alone, the
+device all take this order. The values moved by the rounding of the sums alone, the
 balance exact: on set 10 trees at 400 um after 80 steps of 0.25 s by at most 5.6e-16 mM in double
 and 3.0e-7 mM in single (the emulation of a device, 6.0e-7 of the 0.5 mM field), at 1000 um after
 40 steps by 3.3e-16 and 2.4e-7 mM; the sweep's extracts at 1000 um (`testdata/voxels/sweep`) hold
@@ -995,8 +999,103 @@ same bits, its step slower. Refusing such a study would refuse perfusions that a
 terminal whose ball reaches tissue at a higher pressure) and the frozen references the accuracy
 tests compare with; the chain is the reference the trees apart are tested against anyway, so the
 fallback costs no second sum. The summary names the order of each field's sweep
-(`transport[].order`, `trees_apart` or `chain`); a CUDA device sweeps the chain until Task 7 moves
-it.
+(`transport[].order`, `trees_apart` or `chain`), on the CPU and on a CUDA device alike.
+
+**The trees apart on the card (Task 7).** The device builds the same order from its own flows
+(`device_plan.rs`, `plan.cu`): the build's count of the well links per row of the balls' boxes
+flags each well whose links flow into its node and each whose links flow out of it; with the
+nodes' edges (an edge from a later phase's node) these decide, as on the CPU, whether the trees go
+apart or stay on the one chain. Apart, `depths_apart` gives each cell its depth within its phase (A
+and P nodes, tissue, V and B nodes) from its upwind cells of the same phase alone, without links
+and ball voxels, and `apart_levels` moves each phase's wavefronts behind the earlier phases'
+(\(F_0\), \(F_0 + F_1\)): the depths and wavefronts equal the CPU's
+(`the_device_depths_apart_equal_the_cpu_orders`). A step then launches:
+
+1. the A and P nodes' wavefronts;
+2. before each part of the tissue's wavefronts, the pass before it (`links_before_table` or
+   `links_before_bins`, a thread per tissue cell): each cell's in-flows from its links' nodes and
+   their advected amounts, summed from 0 in the order of the wells as `Fixed::links_in` and
+   `sweep::links_before` sum them. In single the lanes of a warp take their links together, a link
+   each at a time, and take the links' units from the nodes' amounts with integer atomics combined
+   within the warp per node (the lanes of one node sum by shuffles, one atomic per node), and adds
+   them to the cell's own amount (an integer sum, the same in any order); its sums are 8 bytes a
+   cell, two floats. In double each thread sums its own links (two doubles), no atomics;
+3. the tissue's wavefronts in the kernel `wavefront`, which has no link code (70 registers against
+   the table chain's 192): a tissue cell starts its sums from its pass's;
+4. the pass after the tissue: in single each tissue cell's links out (`links_after_table` or
+   `links_after_bins`), their units at the cell's new value added to the nodes' amounts and even
+   amounts (integer atomics combined within the warp) and taken from the cell's; in double the
+   balls' in-flows into their nodes (`balls_after`, a warp per task over 32 rows of a ball's box,
+   the rows summed in the fixed tree of every ball sum, two doubles per well);
+5. the V and B nodes' wavefronts, a node adding its balls' sums after its edges in the order of its
+   wells (`node_balls`, double; in single the node's amount holds them already).
+
+The parts of the tissue's wavefronts are whole wavefronts of at most \(\max(\lceil T / P
+\rceil, \text{largest front})\) cells together (\(T\) the tissue cells), so the sums of one part
+are held at a time, 16 bytes a cell (two floats and the units in single, two doubles in double),
+where sums for every cell would take 16 bytes a cell and break the limit of 64 bytes per voxel the
+bins keep. Reading the table \(P = 16\), a byte per tissue cell; walking the bins, the limit's
+way, \(P = 128\), an eighth: a launch of a pass ends with its slowest warps, so parts cost time
+(64 in place of 16 took 2.5 ms a step more on set 1000 at 100 um). Before its first step the
+transport flags the links of each group of 32 slots, two bits a group from the passes' own flows
+(`link_flags_table` or `link_flags_bins`): a link in, a link out. The passes skip the groups
+without, and a tissue cell of a group without a link in reads no sum; the cells of a group, side by
+side in their wavefront's Morton order, mostly lie in the same balls or in none. On set 10 at 100
+um, where 4.3 million of 188 million tissue cells have a link in, the flags took the step from 87.6
+to 66.5 ms, on set 1000 (163 million of 182 million) from 93.4 to 91.5 ms (flags per cell, which
+took a quarter of a byte a cell; per group set 10 takes 0.6 ms less, set 1000 0.9 ms more). The
+order apart has more wavefronts than the one chain, each a node of the step's graph of some 7 kB
+(the graph of set 10 at 200 um 52.4 MB against 46.3), and the staged neighbours' scratch is now
+two of the largest wavefront at most (2 MiB on set 10 at 200 um, 8 MiB before): walking the bins
+there, the flows and the sweep hold 63.52 bytes per voxel at their peak, 63.65 with a volume source
+(`the_sweep_takes_at_most_64_bytes_per_voxel_in_single`), and every phase of a run 63.90 (63.80
+before, `the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel`). A study whose terminals drain keeps the one
+chain's kernels with the links on it (`wavefront_table` and `wavefront_walked` in single,
+`wavefront_chain` in double). In double the device equals the CPU to the bit either way, in single
+the emulation of the device (`partition::emulate`) with the fixed point's balance exact at every
+step, and two runs give the same bits: no float atomics, the integer atomics' sums do not depend on
+their order (`the_device_links_off_the_chain_equal_the_cpu_bit_for_bit`, set 10 trees at 400 um in
+double and at 200 um in single, 40 steps each).
+
+The step on the calibrated perfusion at 100 um, single, one RTX 4090 of hu-gpu (GPU 2, idle), the
+median of 20 timed steps after one, three rounds alternating the builds (the range of their
+medians); main is 3f314650 (its voxel crate fd157b96's, the branch's base: each tissue cell on the
+chain reads the table or walks the bins), c24c1fc2 the commit before #84 (the links stored per
+cell, or walked):
+
+| Step (ms) | Set 1000, table | Set 1000, bins | Set 10, table | Set 10, bins |
+| --- | --- | --- | --- | --- |
+| main | 128.6 | 192.2 | 109.3 to 109.4 | 108.7 |
+| c24c1fc2 (stored, walked) | 111.0 | 361.8 to 361.9 | 66.4 | 100.5 |
+| The trees apart on the card | 92.9 to 93.1 (-27.7 %) | 101.4 to 101.5 (-47.2 %) | 65.6 to 65.7 (-39.9 %) | 65.8 (-39.5 %) |
+
+The goal's gate (ruling S5-d) holds: set 1000 at most 99 ms (93.1), set 10 at most 74 ms (65.7);
+against c24c1fc2's stored links set 1000 takes 16 % less and set 10 1 % less. Walking the bins
+costs 8.5 ms a step on set 1000 over the table, against 64 before: only the passes walk them, in
+128 parts. A trace (Nsight Systems, the graph's kernels one by one, set 1000, the table) splits the
+step's 94.3 ms into the A and P nodes' 2126 wavefronts 6.5 ms, the tissue's 11 607 wavefronts 56.5
+ms, the V nodes' 1847 wavefronts 4.7 ms, the passes before 13.4 ms and the pass after 12.5 ms;
+walking the bins the passes take 15.9 and 13.6 ms and the tissue's wavefronts 61.3 ms (the walks
+between them take the cache from the wavefronts). The passes are a quarter of the step: run beside
+the tissue's wavefronts (in a branch of the step's graph, the next part's pass beside a part's
+wavefronts, the pass after a part beside the next parts' wavefronts) they would leave its chain
+alone: a lever not measured here.
+
+**Node chains on the trees' wavefronts, measured and dropped.** Task 5's runs of nodes along the
+chains of the trees (`SweepOrder::with_node_chains`: a node continues its only upwind node's run
+where it is that node's only downwind node) would put a run of nodes on one thread within the trees'
+own wavefronts. A timing-only prototype on the card (set 1000, table, the A and P nodes' 2126
+wavefronts become 94 of 4002 runs, the longest 241 nodes and the longest of each wavefront 8625
+nodes together; the V nodes' 1847 become 73 of 2001 runs, the longest 144, together 3240) took the
+step from 90.9 to 95.0 ms: a node on a run's thread costs about 1.2 us of dependent loads, against
+the 2.5 to 3 us of a wavefront of its own, and the runs' longest nodes per wavefront together are
+3.0 times the wavefronts they replace. The order keeps a wavefront per depth.
+
+End to end, the release CLI on set 1000 trees at 100 um (the calibrated perfusion, single, 300 s
+of 1200 steps, 32 threads, the same RTX 4090, two rounds alternating): main 183.2 to 183.4 s wall
+(the transport 163.0 to 163.2 s), the trees apart on the card 139.2 to 140.0 s (the transport 119.5
+to 119.6 s: 24 % less wall time, 27 % less transport), the setup 8.4 to 8.8 s, the perfusion 2.9 s
+and the output 5.3 to 6.0 s alike; the steps' peak 82.4 bytes per voxel with the table.
 
 The partitioned CPU sweep (`Transport::on_parts`) takes the trees apart where the partition and the
 plan do: each pass sweeps the A and P nodes, its own tissue cells' pass before the tissue and its

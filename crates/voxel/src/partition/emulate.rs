@@ -616,21 +616,25 @@ impl<'a> PartedSweep<'a> {
         match &self.fixed {
             Some(fixed) => {
                 let k = fixed.k(h as f32);
-                summed.links_single = (cells.into_par_iter())
-                    .map(|c| {
-                        let q = self.part[c] as usize;
-                        let ahead = |u: usize| ahead(c, q, u) as f32;
-                        fixed.links_in(plan, c, &ahead, k, &mut |_, _| {})
-                    })
-                    .collect();
+                summed.links_single = Some(
+                    (cells.into_par_iter())
+                        .map(|c| {
+                            let q = self.part[c] as usize;
+                            let ahead = |u: usize| ahead(c, q, u) as f32;
+                            fixed.links_in(plan, c, &ahead, k, &mut |_, _| {})
+                        })
+                        .collect(),
+                );
             }
             None => {
-                summed.links = (cells.into_par_iter())
-                    .map(|c| {
-                        let q = self.part[c] as usize;
-                        link_in_flow(plan, c, &|u| ahead(c, q, u), &|x| x)
-                    })
-                    .collect();
+                summed.links = Some(
+                    (cells.into_par_iter())
+                        .map(|c| {
+                            let q = self.part[c] as usize;
+                            link_in_flow(plan, c, &|u| ahead(c, q, u), &|x| x)
+                        })
+                        .collect(),
+                );
             }
         }
         summed
@@ -655,31 +659,35 @@ impl<'a> PartedSweep<'a> {
         match &self.fixed {
             Some(fixed) => {
                 let k = fixed.k(h as f32);
-                summed.balls_single = (tissue_cells..plan.cells())
-                    .into_par_iter()
-                    .map(|c| match draining(c) {
-                        true => {
-                            let ahead = |u: usize| ahead(c, 0, u) as f32;
-                            let uc = state.u[c] as f32;
-                            fixed.ball_in(plan, c, uc, &ahead, k, &mut |_, _| {})
-                        }
-                        false => BallIn::default(),
-                    })
-                    .collect();
+                summed.balls_single = Some(
+                    (tissue_cells..plan.cells())
+                        .into_par_iter()
+                        .map(|c| match draining(c) {
+                            true => {
+                                let ahead = |u: usize| ahead(c, 0, u) as f32;
+                                let uc = state.u[c] as f32;
+                                fixed.ball_in(plan, c, uc, &ahead, k, &mut |_, _| {})
+                            }
+                            false => BallIn::default(),
+                        })
+                        .collect(),
+                );
             }
             None => {
                 let all = wells.wells.wells();
-                summed.balls = (0..all.len())
-                    .into_par_iter()
-                    .map_init(Rows::default, |rows, w| {
-                        let c = tissue_cells + all[w].node as usize;
-                        if !draining(c) {
-                            return [0.0; 2];
-                        }
-                        let ahead = |u: usize| ahead(c, 0, u);
-                        ball_in_flow(plan, w, &ahead, &|x| x, rows, &Whole)
-                    })
-                    .collect();
+                summed.balls = Some(
+                    (0..all.len())
+                        .into_par_iter()
+                        .map_init(Rows::default, |rows, w| {
+                            let c = tissue_cells + all[w].node as usize;
+                            if !draining(c) {
+                                return [0.0; 2];
+                            }
+                            let ahead = |u: usize| ahead(c, 0, u);
+                            ball_in_flow(plan, w, &ahead, &|x| x, rows, &Whole)
+                        })
+                        .collect(),
+                );
             }
         }
         summed
@@ -914,10 +922,12 @@ impl<'a> PartedSweep<'a> {
                 let old = |o: usize| state.u[o] as f32;
                 let ahead = |u: usize| ahead(u) as f32;
                 let (start, end) = floats;
-                let links = summed.links_single.get(c).copied();
+                let links = (summed.links_single.as_ref())
+                    .filter(|_| c < tissue_cells)
+                    .map(|links| links[c]);
                 let ball = c
                     .checked_sub(tissue_cells)
-                    .and_then(|n| summed.balls_single.get(n).copied());
+                    .and_then(|n| summed.balls_single.as_ref().map(|balls| balls[n]));
                 let (amount, h) = (state.amount[c], h as f32);
                 let value = fixed.value(plan, c, amount, &old, &ahead, start, end, h, links, ball);
                 f64::from(value)
@@ -933,20 +943,20 @@ impl<'a> PartedSweep<'a> {
 }
 
 /// The in-flows the passes before and after the tissue sum with the trees apart, which the cells
-/// then read instead of summing them; each empty where its cells sum their own (the trees in the
-/// chain, the inflow trees' phase, the other precision).
+/// then read instead of summing them; each `None` where its cells sum their own (the trees in the
+/// chain, the inflow trees' phase, the passes' recomputation, the other precision, no wells).
 #[derive(Debug, Default)]
 struct Summed {
     /// In double, each tissue cell's in-flows `[q, q u']` from its nodes ([`link_in_flow`]).
-    links: Vec<[f64; 2]>,
+    links: Option<Vec<[f64; 2]>>,
     /// In double, each well's in-flows `[q, q u']` from its ball into its node, the draining
     /// trees' wells' ([`ball_in_flow`]).
-    balls: Vec<[f64; 2]>,
+    balls: Option<Vec<[f64; 2]>>,
     /// In single, each tissue cell's in-flows from its nodes ([`Fixed::links_in`]).
-    links_single: Vec<LinksIn>,
+    links_single: Option<Vec<LinksIn>>,
     /// In single, each node's in-flows from its balls, the draining trees' nodes'
     /// ([`Fixed::ball_in`]).
-    balls_single: Vec<BallIn>,
+    balls_single: Option<Vec<BallIn>>,
 }
 
 impl LinkSums for Summed {
@@ -959,11 +969,11 @@ impl LinkSums for Summed {
     }
 
     fn links(&self, c: usize) -> Option<[f64; 2]> {
-        self.links.get(c).copied()
+        self.links.as_ref().map(|links| links[c])
     }
 
     fn ball(&self, w: usize) -> Option<[f64; 2]> {
-        self.balls.get(w).copied()
+        self.balls.as_ref().map(|balls| balls[w])
     }
 }
 
