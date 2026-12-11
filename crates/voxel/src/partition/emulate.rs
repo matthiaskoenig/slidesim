@@ -42,7 +42,7 @@ use super::Partition;
 use crate::VoxelError;
 use crate::transport::TransportPlan;
 use crate::transport::gpu::{FixedBounds, fixed_scale};
-use crate::transport::order::phase_of;
+use crate::transport::order::{Spatial, TreesApart, phase_of};
 use crate::transport::sweep::{
     CELLS_PER_TASK, LinkSums, Rows, Whole, ball_in_flow, link_in_flow, new_value, sums_in,
 };
@@ -149,13 +149,14 @@ pub struct PartedSweep<'a> {
     /// The copies of each node: one on every part with the trees in the chain, one with the
     /// trees apart ([`Partition::trees_apart`]).
     copies: usize,
-    /// With the trees apart, the phase of each node in a pass: 0 for a node swept before the
-    /// tissue (A and P, [`super::swept_before`]), 2 for one swept after it; empty with the trees
-    /// in the chain.
+    /// With the trees apart, the phase of each node in a pass ([`phase_of`]): 0 for a node swept
+    /// before the tissue (A and P, [`super::swept_before`]), 2 for one swept after it; empty with
+    /// the trees in the chain.
     node_phase: Vec<u8>,
     /// With the trees apart the wavefronts of each phase's cells (the inflow trees' nodes, the
-    /// tissue, the draining trees' nodes), the plan's own wavefronts each kept to the phase's
-    /// cells; empty with the trees in the chain.
+    /// tissue, the draining trees' nodes) of the order with the trees apart (the plan's own,
+    /// [`TransportPlan::trees_apart`], else [`TreesApart::with_drains`]); empty with the trees in
+    /// the chain.
     phase_fronts: Vec<Vec<Vec<u32>>>,
     /// The part of each tissue cell.
     part: Vec<u32>,
@@ -244,27 +245,33 @@ impl<'a> PartedSweep<'a> {
         }
         let apart = partition.has_trees_apart();
         let node_phase: Vec<u8> = match apart {
-            true => (plan.node_tree.iter())
-                .map(|&t| if super::swept_before(t) { 0 } else { 2 })
+            true => (tissue_cells..plan.cells())
+                .map(|c| phase_of(plan, c) as u8)
                 .collect(),
             false => Vec::new(),
         };
         let copies = if apart { 1 } else { parts };
+        // The phases' wavefronts of the order with the trees apart, the plan's own where it
+        // takes them apart; else a flow against the phases read from the pass before.
         let phase_fronts: Vec<Vec<Vec<u32>>> = match apart {
-            true => (0..3)
-                .map(|phase| {
-                    let order = plan.order();
-                    (0..order.depth())
-                        .map(|d| {
-                            let front = order.wavefront(d).iter().copied();
-                            front
-                                .filter(|&c| phase_of(plan, c as usize) == phase)
-                                .collect()
-                        })
-                        .filter(|front: &Vec<u32>| !front.is_empty())
-                        .collect()
-                })
-                .collect(),
+            true => {
+                let built;
+                let order = match plan.trees_apart() {
+                    Some(order) => order,
+                    None => {
+                        built = TreesApart::with_drains(plan, &Spatial::of(plan)?);
+                        &built
+                    }
+                };
+                let fronts = [
+                    order.inflow_fronts(),
+                    order.tissue_fronts(),
+                    order.draining_fronts(),
+                ];
+                (fronts.into_iter())
+                    .map(|range| order.fronts(range).map(<[u32]>::to_vec).collect())
+                    .collect()
+            }
             false => Vec::new(),
         };
         // A cell is a cut value where a cell reads it as upwind from the pass before: with the

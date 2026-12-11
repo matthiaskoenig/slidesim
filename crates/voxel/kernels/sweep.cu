@@ -834,6 +834,20 @@ __device__ __forceinline__ float new_value_fixed(Fixed& x, float uc, long long a
 constexpr int WALKED_OUT = SWEEP_WALKED_OUT;
 constexpr u32 WALK_BATCH = SWEEP_WALK_BATCH;
 
+// The bin of the voxel (i, j, k) (`bin_of`) and the voxel's centre in voxels from the bin's lower
+// corner, at which the walk tests the bin's balls' samples (`walk_inside`): one computation for
+// the walk (`walk_covering`) and the passes (`PassLinks`), whose single precision bits its floats
+// feed.
+struct BinCentre {
+    u64 bin;
+    float x, y, z;
+};
+__device__ __forceinline__ BinCentre bin_centre(const Wells& wells, u32 i, u32 j, u32 k) {
+    const u32 e = wells.edge;
+    return {bin_of(wells, i, j, k), (float)(i % e) + 0.5f, (float)(j % e) + 0.5f,
+            (float)(k % e) + 0.5f};
+}
+
 // Calls `f(w, slot, ql)` with the well, its node's slot and the flow of the link from the node
 // into the voxel (i, j, k) of the tissue fraction `t` and the pressure `pv` of each link of the
 // voxel in single precision (`link_flow_single`; 0 left out), the wells in their order
@@ -844,14 +858,9 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
                                               float2 pv, F f) {
     const Wells& wells = wk.wells;
     if (wells.count == 0 || !(t > 0.0f)) return;
-    const u32 e = wells.edge;
-    const u32 bi = i / e, bj = j / e, bk = k / e;
-    const u64 bin = bi + (u64)wells.bins[0] * (bj + (u64)wells.bins[1] * bk);
-    // The voxel's centre from the bin's lower corner.
-    const float x = (float)(i - bi * e) + 0.5f, y = (float)(j - bj * e) + 0.5f,
-                z = (float)(k - bk * e) + 0.5f;
-    const u64 end = wells.bin_offsets[bin + 1];
-    for (u64 at = wells.bin_offsets[bin]; at < end; at += WALK_BATCH) {
+    const BinCentre c = bin_centre(wells, i, j, k);
+    const u64 end = wells.bin_offsets[c.bin + 1];
+    for (u64 at = wells.bin_offsets[c.bin]; at < end; at += WALK_BATCH) {
         WalkBall b[WALK_BATCH];
         u32 inside[WALK_BATCH];
 #pragma unroll
@@ -860,9 +869,9 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
-            inside[q] = at + q < end
-                            ? walk_inside(wells, b[q], x, y, z, i, j, k, wk.inner2, wk.outer2)
-                            : 0u;
+            inside[q] = at + q < end ? walk_inside(wells, b[q], c.x, c.y, c.z, i, j, k,
+                                                   wk.inner2, wk.outer2)
+                                     : 0u;
         }
 #pragma unroll
         for (u32 q = 0; q < WALK_BATCH; ++q) {
@@ -1495,15 +1504,12 @@ struct PassLinks {
             const Wells& wells = wk.wells;
             if (wells.count == 0) return;
             voxel_ijk(a, v, ijk);
-            const u32 e = wells.edge;
-            const u32 bi = ijk[0] / e, bj = ijk[1] / e, bk = ijk[2] / e;
-            const u64 bin = bi + (u64)wells.bins[0] * (bj + (u64)wells.bins[1] * bk);
-            // The voxel's centre from the bin's lower corner.
-            x = (float)(ijk[0] - bi * e) + 0.5f;
-            y = (float)(ijk[1] - bj * e) + 0.5f;
-            z = (float)(ijk[2] - bk * e) + 0.5f;
-            at = wells.bin_offsets[bin];
-            count = (u32)(wells.bin_offsets[bin + 1] - at);
+            const BinCentre c = bin_centre(wells, ijk[0], ijk[1], ijk[2]);
+            x = c.x;
+            y = c.y;
+            z = c.z;
+            at = wells.bin_offsets[c.bin];
+            count = (u32)(wells.bin_offsets[c.bin + 1] - at);
         }
     }
 
