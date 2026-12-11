@@ -96,9 +96,9 @@ macro_rules! launch {
         $(builder.arg($arg);)+
         // SAFETY: the arguments match the kernel's parameters in number, type and order (the
         // structs [`ArraysArg`], [`PartsArg`] and [`TreeFrontsArg`] those of the kernels, field
-        // for field, their sizes asserted on both sides), and its buffers hold every value it reads and writes:
-        // the counts passed are within the buffers allocated from the same flows, and the
-        // pointers are of the sweep's buffers and its flows', alive while it is.
+        // for field, their sizes asserted on both sides), and its buffers hold every value it
+        // reads and writes: the counts passed are within the buffers allocated from the same
+        // flows, and the pointers are of the sweep's buffers and its flows', alive while it is.
         unsafe { builder.launch($cfg) }
             .map(|_| ())
             .map_err(|e| cuda_error(concat!("the kernel ", stringify!($f)), e))
