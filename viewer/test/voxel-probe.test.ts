@@ -122,6 +122,8 @@ beforeAll(async () => {
   await fixtureVoxel(join(dir, 'early.zarr'), EARLY)
   await fixtureVoxel(join(dir, 'holes.zarr'), HOLES)
   await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
+  // one voxel thick along x (flatAxis 0)
+  await fixtureVoxel(join(dir, 'flat-x.zarr'), { ...ALL, grid: { ...GRID, dims: [1, 64, 8] } })
   server = await serve(dir)
 })
 
@@ -164,8 +166,16 @@ describe('the probe of a voxel store', () => {
     // a flat store: its one layer, whatever the point's z (the plane of a 2D result is z 0)
     const flat = await open('flat.zarr')
     for (const z of [0, 55, -10]) {
-      expect(await flat.valueAt('field:ged', 2, [125, 35, z])).toEqual({
-        value: flatValue(0, 2, 12, 3),
+      expect(await flat.valueAt('field:S', 1, [505, 405, z])).toEqual({
+        value: flatValue(0, 1, 50, 40),
+        level: 0,
+      })
+    }
+    // flat along x: its one layer, whatever the point's x (the one rule of a flat store)
+    const flatX = await open('flat-x.zarr')
+    for (const x of [5, 500, -10]) {
+      expect(await flatX.valueAt('field:ged', 1, [x, 35, 45])).toEqual({
+        value: value(0, 1, 0, 3, 4),
         level: 0,
       })
     }

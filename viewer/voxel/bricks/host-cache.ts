@@ -7,7 +7,7 @@
 import { LruBytes } from '../../src/gpu/lru'
 import { isFolder } from '../../src/source/location'
 import type { StoreLocation } from '../../src/source/types'
-import { BRICK, imageOf } from '../store/meta'
+import { BRICK, flatAxis, imageOf } from '../store/meta'
 import type { VoxelStore } from '../store/open'
 import { DecodePool, type PoolWorker } from './pool'
 
@@ -146,8 +146,9 @@ export class BrickCache {
   /**
    * The value of image `image` at `um` at output time index `t`, of the finest level written at
    * that time (a property: its finest level), and that level; undefined off the grid (its edges
-   * are on it) and where no level is written at `t`. A flat grid (one voxel along z) reads its
-   * one layer whatever `um[2]`. NaN where the store holds no value there.
+   * are on it) and where no level is written at `t`. A flat grid (one voxel thick along an axis,
+   * `flatAxis`: a 2D lobule's z) reads its one layer whatever `um` along that axis. NaN where the
+   * store holds no value there.
    */
   async valueAt(
     image: string,
@@ -163,11 +164,11 @@ export class BrickCache {
     const lv = img.levels[level]
     if (!lv) return undefined
     const { minUm, voxelUm, dims } = meta.grid
-    const flat = dims[2] === 1
+    const flat = flatAxis(meta.grid)
     const shape = lv.shape
     const at: [number, number, number] = [0, 0, 0]
     for (let a = 0; a < 3; a++) {
-      if (a === 2 && flat) continue
+      if (a === flat) continue
       const from = (um[a] ?? NaN) - (minUm[a] ?? 0)
       if (!(from >= 0 && from <= (dims[a] ?? 0) * voxelUm)) return undefined
       const n = shape[shape.length - 1 - a] ?? 1
