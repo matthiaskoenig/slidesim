@@ -55,6 +55,45 @@ fn the_2d_level_set_is_zero_on_the_walls_and_the_border() {
 }
 
 #[test]
+fn the_border_distance_is_zero_along_the_border_and_positive_in_the_tissue() {
+    // The bisectors themselves, not only their midpoints: points at the thirds of each border
+    // edge are on the border; a step of 5 um towards the nearest vein of the tissue enters the
+    // tissue (positive), the same step away from it leaves it (negative).
+    let spec = demo(1, 0.1);
+    let lobules = Lobules::new(&spec).unwrap();
+    let mut edges = 0;
+    for chain in (lobules.polygons().edges.iter()).filter(|c| c.tag == spec.outer_tag) {
+        let [a, b] = [chain.points[0], chain.points[1]];
+        for t in [1.0 / 3.0, 2.0 / 3.0] {
+            let x = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+            let on = lobules.border_distance(x);
+            assert!(on.abs() <= 1e-9, "border distance {on} at {x:?}");
+            let vein = (lobules.veins().iter())
+                .min_by(|p, q| {
+                    let d = |v: &&P| (v[0] - x[0]).hypot(v[1] - x[1]);
+                    d(p).total_cmp(&d(q))
+                })
+                .unwrap();
+            let length = (vein[0] - x[0]).hypot(vein[1] - x[1]);
+            let towards = [(vein[0] - x[0]) / length, (vein[1] - x[1]) / length];
+            let step = |s: f64| [x[0] + s * towards[0], x[1] + s * towards[1]];
+            let (inside, outside) = (
+                lobules.border_distance(step(5.0)),
+                lobules.border_distance(step(-5.0)),
+            );
+            assert!(inside > 0.0, "{inside} inside at {x:?}");
+            assert!(outside < 0.0, "{outside} outside at {x:?}");
+        }
+        edges += 1;
+    }
+    assert_eq!(edges, 18);
+    // Each vein's centre lies deep in the tissue.
+    for v in lobules.veins() {
+        assert!(lobules.border_distance(*v) > 0.0, "{v:?}");
+    }
+}
+
+#[test]
 fn the_2d_vessel_distance_names_the_nearest_vein() {
     let spec = demo(1, 0.1);
     let lobules = Lobules::new(&spec).unwrap();

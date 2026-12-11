@@ -1,4 +1,5 @@
-//! The vectors of 3D points, shared by the curves and the tetrahedral meshes of the mesher.
+//! The vectors of 3D points, shared by the curves and the tetrahedral meshes of the mesher: an
+//! internal helper of the lobules and the mesher, not for other crates.
 
 /// A point or a vector of 3D space, in um.
 pub type P3 = [f64; 3];

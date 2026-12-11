@@ -18,6 +18,8 @@ mod error;
 mod lobules;
 mod lobules3d;
 mod random;
+#[doc(hidden)]
+pub mod testing;
 pub mod vector;
 
 pub use curve::{Curve, Nearest};
