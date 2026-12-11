@@ -16,8 +16,8 @@ use super::studies;
 /// The permeability of the bile phase in um^2 the tests take.
 pub const BILE_K: f64 = 1e-3;
 
-/// The relative tolerance of the tests' solves.
-pub const BILE_RTOL: f64 = 1e-10;
+/// The relative tolerance of the tests' solves, the run's ([`contracts::PERFUSION_RTOL`]).
+pub const BILE_RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// One CPU thread: the reference.
 pub const ONE: Device = Device::Cpu { threads: 1 };

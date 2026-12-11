@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use contracts::{
-    Coefficient, FieldSpec, MeshSource, Perfusion, Phase, Precision, Scene, Study, TerminalTree,
-    VoxelOptions, VoxelSpec,
+    Coefficient, FieldSpec, MeshSource, PERFUSION_RTOL, Perfusion, Phase, Precision, Scene, Study,
+    TerminalTree, VoxelOptions, VoxelSpec,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
@@ -217,7 +217,7 @@ fn flow_on(
         .install(|| PerfusionProblem::assemble(&spec, &perfusion, &raw))
         .unwrap();
     let device = Device::Cpu { threads };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     (problem, flow, field)
 }
 

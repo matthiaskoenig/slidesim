@@ -203,7 +203,7 @@ pub fn three_entries_problem() -> PerfusionProblem {
 /// Asserts the balance of the perfusion `solution` of [`three_entries_problem`] under `what`:
 /// blood enters at the arterial root and leaves at the venous; each tree's root carries the sum of
 /// its terminals' flows, to 1e-9 of the inflow; and the imbalance of the solve is within its
-/// tolerance, at most 1e-10.
+/// tolerance, at most the run's ([`contracts::PERFUSION_RTOL`]).
 pub fn assert_three_entries_balance(
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
@@ -231,7 +231,8 @@ pub fn assert_three_entries_balance(
     assert_eq!(flows.len(), 3, "{what}: a root per tree");
     assert!(flows[0].1 > 0.0 && flows[2].1 < 0.0, "{what}: {flows:?}");
     assert!(
-        solution.imbalance <= solution.imbalance_tolerance && solution.imbalance <= 1e-10,
+        solution.imbalance <= solution.imbalance_tolerance
+            && solution.imbalance <= contracts::PERFUSION_RTOL,
         "{what}: imbalance {:e}, tolerance {:e}",
         solution.imbalance,
         solution.imbalance_tolerance

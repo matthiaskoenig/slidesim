@@ -3,7 +3,7 @@
 //! between transports, random states, and the couplings of each cell found from the perfusion's
 //! own arrays, of which a test computes what the sweep must give.
 
-use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
+use contracts::{Coefficient, FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions, VoxelWellLinks};
 use std::sync::Arc;
 use voxel::partition::{Axis, Partition, layer_weights};
 
@@ -92,17 +92,17 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
 /// The rate per s of the secretion of the sourced perfusions ([`perfused_on_device`]).
 pub const SECRETION_PER_S: f64 = 1e-4;
 
-/// The perfusion of `problem` solved on `dev` in single precision (tolerance 1e-10), held on the
-/// device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced` with a
-/// secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a bile
-/// run's source, uploaded again with it (the same four buffers).
+/// The perfusion of `problem` solved on `dev` in single precision (at [`PERFUSION_RTOL`]), held
+/// on the device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced`
+/// with a secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a
+/// bile run's source, uploaded again with it (the same four buffers).
 pub fn perfused_on_device(
     problem: &PerfusionProblem,
     dev: &CudaDevice,
     sourced: bool,
 ) -> DevicePerfusion {
     let (mut solution, perfusion) =
-        perfusion::solve_on_device(problem, dev, Precision::Single, 1e-10).unwrap();
+        perfusion::solve_on_device(problem, dev, Precision::Single, PERFUSION_RTOL).unwrap();
     if !sourced {
         return perfusion;
     }

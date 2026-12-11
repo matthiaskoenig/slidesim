@@ -3310,6 +3310,7 @@ fn a_lobule_study_without_cells_maps_its_curve_times_to_its_steps() {
     assert_eq!(voxel.curve_dt, Some(10.0));
     assert_eq!(mapping.study.curve_dt(), 10.0);
 }
+
 #[test]
 fn the_mapping_runs_in_single_where_the_cells_tolerance_allows_and_says_so() {
     let (mut study, scene) = lobule_study("spt_batched.study.json");

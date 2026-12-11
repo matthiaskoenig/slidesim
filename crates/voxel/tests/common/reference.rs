@@ -473,7 +473,7 @@ pub struct Perfused {
     pub case: Case,
     /// Set 10 in the case's mode at its voxel size.
     pub problem: PerfusionProblem,
-    /// The perfusion of the problem, on the CPU in double to 1e-10.
+    /// The perfusion of the problem, on the CPU in double to [`contracts::PERFUSION_RTOL`].
     pub flow: PerfusionSolution,
     /// The study's field.
     pub field: FieldSpec,

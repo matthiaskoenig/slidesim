@@ -5,7 +5,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{CellsSpec, Coefficient, FieldSpec, Precision, SpeciesLink, Study, VolumeLink};
+use contracts::{
+    CellsSpec, Coefficient, FieldSpec, PERFUSION_RTOL, Precision, SpeciesLink, Study, VolumeLink,
+};
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
@@ -73,7 +75,7 @@ pub fn tissue_box_at(
         voxel::testing::set_lumen_samples(&mut problem.fractions, v, samples);
     }
     let device = Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     (problem, flow)
 }
 
