@@ -68,10 +68,14 @@ function fixture(dims: [number, number, number] = DIMS): VoxelFixture {
 let dir: string
 let server: Served
 /**
- * The same directory, `decades.zarr`'s coarsest bricks held back 0.4 s: its sample, and so its
- * range, decided after the panel's finer bricks have arrived.
+ * The same directory, `decades.zarr`'s coarsest bricks of ged held back until one of its finer
+ * bricks has been answered (`fineAnswered`): its sample, and so its range, decided after the
+ * panel's own bricks have arrived.
  */
 let sampled: Served
+/** Answered once a brick of the panel's own level of decades.zarr's ged has been answered. */
+let fineAnswered = Promise.resolve()
+let answerFine: () => void = () => undefined
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-shell-voxel-'))
@@ -157,11 +161,15 @@ test.beforeAll(async () => {
     ),
   })
   server = await serve(dir)
+  // the sample's bricks (the coarsest, level 1) of decades.zarr's ged are answered after one of
+  // the panel's own (level 0): a state, not a delay, which a loaded machine could outrun
   sampled = await serve(dir, {
-    before: (path) =>
-      path.includes('/decades.zarr/fields/ged/1/c/0/')
-        ? new Promise((done) => setTimeout(done, 400))
-        : Promise.resolve(),
+    before: async (path) => {
+      if (!path.includes('/decades.zarr/fields/ged/')) return
+      if (path.includes('/ged/1/c/')) await fineAnswered
+      // once this response has left
+      else setTimeout(answerFine, 0)
+    },
   })
 })
 
@@ -1094,9 +1102,10 @@ test('a_field_whose_least_voxel_is_far_below_its_bulk_opens_on_a_linear_range', 
 })
 
 test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', async ({ page }) => {
-  // the sample's bricks (the coarsest) arrive after the panel's finer ones: the panel waits for
-  // them (at most 0.7 s), so its first picture is in the log range it keeps, not linear and log
+  // the sample's bricks (the coarsest) arrive after one of the panel's finer ones: the panel waits
+  // for them (at most 0.7 s), so its first picture is in the log range it keeps, not linear and log
   // after it. Every scale drawn is seen, from the page's first frame on.
+  fineAnswered = new Promise((done) => (answerFine = done))
   await page.addInitScript(() => {
     const seen: boolean[] = []
     ;(window as unknown as { scalesSeen: boolean[] }).scalesSeen = seen
@@ -1111,9 +1120,11 @@ test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', asy
   await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
   await settled(page, 'field:ged@0')
   await expect(viewer(page)).toHaveAttribute('data-drawn-scale', 'log')
-  expect(
-    await page.evaluate(() => (window as unknown as { scalesSeen: boolean[] }).scalesSeen),
-  ).toEqual([true])
+  // the frame which drew it seen too (the look runs on the frame after a draw)
+  const scalesSeen = () =>
+    page.evaluate(() => (window as unknown as { scalesSeen: boolean[] }).scalesSeen)
+  await expect.poll(async () => (await scalesSeen()).length).toBeGreaterThan(0)
+  expect(await scalesSeen()).toEqual([true])
   await expect(logSwitch(page)).toBeChecked()
   await expect(legend(page).locator('.note')).toContainText('log')
 })
