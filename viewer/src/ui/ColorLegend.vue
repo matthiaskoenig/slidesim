@@ -23,10 +23,10 @@ import type { ImageInfo as ImageDescription } from '../../voxel/store/meta'
 import ImageInfo from './ImageInfo.vue'
 import { formatFixed, isoShown, levelText, spreadLabels, type IsoSlot } from './iso'
 import {
-  logApplies,
   normaliser,
   RANGE_MODES,
   round3,
+  scaleOf,
   STEADY_RANGE_MODES,
   type RangeMode,
 } from './range'
@@ -103,7 +103,7 @@ const mid = computed(() => ticks.value[1])
 const hi = computed(() => ticks.value[2])
 
 /** The range is drawn in a log scale. */
-const logShown = computed(() => log.value && logApplies(props.range))
+const logShown = computed(() => scaleOf(props.range, log.value) === 'log')
 /** The place of a value on the bar, 0 to 1, in the scale drawn. */
 const place = computed(() => normaliser(props.range, logShown.value))
 

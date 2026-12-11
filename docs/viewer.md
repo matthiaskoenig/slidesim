@@ -491,7 +491,8 @@ store's `result.zarr` without a server.
   before; the values at or below the low end take the first colour, and the note says which rule
   set it (`log from the least value above 0`, `log over 6 decades`). No log range spans more than
   30 decades (a value of 1e-40 does not stretch it), nor is one nearer flat than 1.001 drawn in
-  log. A range with no value above 0 stays linear, and says so. The default iso levels lie at 25,
+  log (its note says `linear: the range is too narrow for log`, in the FEM and the voxel views
+  alike). A range with no value above 0 stays linear, and says so. The default iso levels lie at 25,
   50 and 75 % of the decades. A voxel store's image opens in log where a sample of its values
   spans more than three decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides
   it), and a log range from 0 there starts at the bulk's low end (the sample's 1st percentile

@@ -80,13 +80,15 @@ export function logApplies(range: readonly [number, number]): boolean {
 
 /**
  * What the shaders take of the scale of `range` (log-place.wgsl): hi / lo in a log scale (`log`,
- * where `logApplies`), 0 in a linear one.
+ * where `logApplies` and the ends are not within `LOG_FLAT` of each other), 0 in a linear one.
+ * The one rule of which ranges are drawn in log: the legend, the status and the shaders follow it.
  */
 export function logRatio(range: readonly [number, number], log: boolean): number {
-  return log && logApplies(range) ? range[1] / range[0] : 0
+  const ratio = range[1] / range[0]
+  return log && logApplies(range) && ratio > LOG_FLAT ? ratio : 0
 }
 
-/** The scale `range` is drawn in when `log` is asked for: log where `logApplies`, else linear. */
+/** The scale `range` is drawn in when `log` is asked for: log where `logRatio` is, else linear. */
 export function scaleOf(range: readonly [number, number], log: boolean): 'log' | 'linear' {
   return logRatio(range, log) > 0 ? 'log' : 'linear'
 }
@@ -137,8 +139,9 @@ export function logRange(
 export function normaliser(range: readonly [number, number], log: boolean): (v: number) => number {
   const [lo, hi] = range
   const clamp = (t: number) => Math.min(Math.max(t, 0), 1)
-  if (log && logApplies(range) && hi / lo > LOG_FLAT) {
-    const span = Math.log(hi / lo)
+  const ratio = logRatio(range, log)
+  if (ratio > 0) {
+    const span = Math.log(ratio)
     return (v) => (v > lo ? clamp(Math.log(v / lo) / span) : 0)
   }
   const width = hi - lo
@@ -155,11 +158,13 @@ export function allTimesNote(written: number): string {
  * What a legend says of the log scale `scale` (`logRange`) where log is asked for (`log`; else
  * nothing): `log` where the range is its own, `log from <least>` where `least` set its low end
  * (`the least value above 0`), `log over 6 decades` where the decades did (as many as the range
- * spans), and where no value is above 0, that it is drawn linear.
+ * spans), and where no value is above 0 or the range is nearer flat than `LOG_FLAT`, that it is
+ * drawn linear.
  */
 export function scaleNote(scale: LogScale, log: boolean, least: string): string {
   if (!log) return ''
   if (!logApplies(scale.range)) return 'linear: no value above 0 for log'
+  if (logRatio(scale.range, true) === 0) return 'linear: the range is too narrow for log'
   switch (scale.low) {
     case 'range':
       return 'log'

@@ -13,7 +13,7 @@
 // Nothing when every level is `auto`: a link shows the same picture through its time and the
 // range's mode.
 
-import { logApplies } from './range'
+import { scaleOf } from './range'
 
 /** A level of a panel's iso-surfaces. */
 export type IsoSlot = number | 'auto' | 'off'
@@ -69,7 +69,7 @@ export function autoLevels(
   const [lo, hi] = range
   const share = (k: number) => ISO_FRACTIONS[k] ?? 0.5
   const at =
-    log && logApplies(range)
+    scaleOf(range, log) === 'log'
       ? (k: number) => lo * (hi / lo) ** share(k)
       : (k: number) => lo + share(k) * (hi - lo)
   const raw = slots.flatMap((slot, k) => (slot === 'auto' ? [at(k)] : []))

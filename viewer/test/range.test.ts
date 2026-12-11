@@ -159,6 +159,14 @@ describe('a log colour scale', () => {
     const range: [number, number] = [1, 1.0005]
     expect(normaliser(range, true)(1.00025)).toBe(normaliser(range, false)(1.00025))
     expect(Math.abs(normaliser([1, 1.01], true)(1.005) - 0.5)).toBeGreaterThan(1e-4)
+    // one rule for the legend, the status and the shaders: such a range is drawn linear
+    expect(logRatio(range, true)).toBe(0)
+    expect(scaleOf(range, true)).toBe('linear')
+    expect(scaleNote(logRange(range, undefined), true, 'the least value above 0')).toBe(
+      'linear: the range is too narrow for log',
+    )
+    expect(logRatio([1, 1.01], true)).toBe(1.01)
+    expect(scaleOf([1, 1.01], true)).toBe('log')
   })
 
   test('the_note_names_the_rule_which_set_the_low_end', () => {
