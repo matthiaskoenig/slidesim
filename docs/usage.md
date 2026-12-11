@@ -310,10 +310,10 @@ way the sweep came by the well links, `(well links from their table)` wherever t
 compact table leaves a tenth of the card free or takes no more than with the bins, else `(well
 links from the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower
 step), the Courant number of the step (which the sweep allows at any value) and the balance
-residual:
+residual, here of the shipped trees study (`vessels_10_ged_trees.study.json`) on the CPU:
 
 ```text
-transport of ged: 1200 steps of 2.500e-1 s (diffusion number 2.812e-3, 3 iterations at most, 2.5 mean (jacobi)), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 1.033e-15
+transport of ged: 1200 steps of 2.500e-1 s (diffusion number 4.442e-3, 3 iterations at most, 2.4 mean (jacobi)), sweep depth 2924 with the trees apart, Courant number 1.355e2, balance residual 1.016e-15
 ```
 
 A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree
@@ -432,25 +432,25 @@ compact table where the run with it leaves a tenth of the card free or takes no 
 bins, else found walking the bins of the wells' balls at each use, with the same bits; the
 perfusion's solve chooses by the tenth alone for its own table
 ([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins, the way
-of a card without room for the table. Measured at 46fd1adc (tag `measured/scale-pr2-trees`) on an
-RTX 4090 of hu-gpu (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
-`crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one time,
-the solve and the sweep each way), in bytes per voxel with the graph's, and the least of the card
-free in any phase:
+of a card without room for the table. Measured on an RTX 4090 of hu-gpu on 2026-12-11, the field
+diffusing implicitly by Jacobi (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel`
+in `crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one
+time, the solve and the sweep each way), in bytes per voxel with the graph's, and the least of the
+card free in any phase:
 
 | Case | Well links | Perfusion | Plan build | Sweep | Output | Least free |
 | --- | --- | --- | --- | --- | --- | --- |
-| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.4 | 63.4 | 63.4 | 92 % |
-| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 72.0 | 72.0 | 72.0 | 91 % |
-| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.4 | 61.4 | 61.4 | 49 % |
-| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 82.9 | 82.9 | 82.9 | 32 % |
+| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 61.5 | 61.5 | 61.5 | 92 % |
+| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 70.1 | 70.1 | 70.1 | 91 % |
+| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 60.2 | 60.2 | 60.2 | 49 % |
+| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 81.7 | 81.7 | 81.7 | 32 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
 the output hold the build's peak and add nothing; the graph of a step takes 1.68 of these bytes per
 voxel at 200 um and 0.43 at 100 um (the sweep with the trees apart,
 [Transport](methods/voxel/transport.md#the-trees-and-the-chain)). Set 1000 at 100 um reads the table
-of its 6.7e8 well links (3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.6 GB at the
-sweep, and walks the bins on a card with less room, 12.3 GB, at about 1.12 times the step's time
+of its 6.7e8 well links (3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.3 GB at the
+sweep, and walks the bins on a card with less room, 12.0 GB, at about 1.12 times the step's time
 (100.0 ms against 89.2 at 46fd1adc, the median of 20 steps on an RTX 4090 of hu-gpu). At 64 bytes
 per voxel with a tenth of the card free, an RTX 4090 holds some 3.5e8 voxels. The cells of the
 gadoxetate model and the observation take their own budget of at most 30 bytes per voxel beside

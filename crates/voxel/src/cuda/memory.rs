@@ -50,40 +50,39 @@
 //! point (a tissue cell's storage comes from its word, the tissue fraction): 16 bytes per cell in
 //! single, 40 with the flows ([`sweep_bytes`]). A field that diffuses holds its implicit
 //! diffusion's ([`diffusion_buffers`]): per voxel the conjugate gradient's residual and search
-//! direction in `REAL` and a byte of its samples in the lumen, 9 bytes in single (the iterate
-//! takes the values at the step's start, which the sweep is done with), and where its step takes
-//! the V-cycle the preconditioned residual per voxel and the coarse levels ([`vcycle_buffers`]),
-//! about 7.4 bytes more per voxel in single. With beads the records of the bead links come on top,
-//! 32 bytes per [`BEAD_GROUP`] voxels. In the trees mode the wells' boxes and tasks come on top,
-//! and what the sweep finds the well links with at each use: the voxels' pressures (8 bytes per
-//! voxel), in double their samples in the lumen (a byte), the wells' arrays, and the links' compact
-//! table by slot (8 bytes per slot and 4 per link, [`compact_link_bytes`],
-//! [`FlowCounts::table_links`]) wherever the run with it leaves a tenth of the card free
-//! ([`table_fits`]), else the bins of the balls to walk (their records, 32 bytes per entry of the
-//! bins), the way [`BYTES_PER_VOXEL_MAX`] bounds. Besides: the nodes' storages, in-flows and slots,
-//! the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel per launch
-//! ([`sweep_graph_bytes`]; with the trees apart the trees' wavefronts are launched up to 256 at
-//! once, the tissue's one each). With the implicit diffusion under Jacobi, measured on an RTX 4090
-//! in single precision at 53ade68c (before the trees went apart from the tissue), set 1000 trees at
-//! 100 um held 80.9 bytes per voxel at the sweep's peak with the table and 60.3 walking the bins
-//! (its perfusion's solve 83.3 and 61.8), set 10 trees at 200 um 69.6 and 61.9; with the trees apart
-//! and the explicit diffusion before (12 bytes per cell of its conductances, which the implicit
-//! diffusion's 9 bytes per voxel under Jacobi replace) 82.9 and 61.4, 72.0 and 63.4 at 46fd1adc (tag
-//! `measured/scale-pr2-trees`). The run's output comes on top once, the one pyramid its flows hold
-//! ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a chunk of 256
-//! blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's level 0 as
-//! `float` gathered from the values (or written by the image's kernel) and its levels up to
-//! [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they are
-//! made, no level 0 held whole; the coarser levels are made on the host; every field's image, every
-//! cell state's and the observation's take it in turn. Measured on an RTX 4090 in single precision
-//! with the explicit diffusion before, set 10 trees at 200 um held 63.43 bytes per voxel with the
-//! output from the flows' build through ten steps and an output's levels between them (63.55 with a
-//! volume source) at eaac8e73, 59.79 and 59.91 at b2835982, where level 0 held whole took 63.79 and
-//! 63.91. The build of the flows ([`plan_build_bytes`]) peaks in the order of the cells with the
-//! perfusion's pressures and conductances: 49.3 bytes per voxel estimated for set 10 trees at 200
-//! um, 51.3 for set 10 beads at 100 um and 60.3 for set 1000 trees at 100 um at eaac8e73 (at
-//! b2835982 48.9 measured for set 10, and 61.6 estimated for set 1000, of which the voxels of the
-//! balls' links into their nodes 13.5).
+//! direction in `REAL` and a byte of its samples in the lumen, 9 bytes in single (the iterate takes
+//! the values at the step's start, which the sweep is done with), and where its step takes the
+//! V-cycle the preconditioned residual per voxel and the coarse levels ([`vcycle_buffers`]), about
+//! 7.4 bytes more per voxel in single. With beads the records of the bead links come on top, 32
+//! bytes per [`BEAD_GROUP`] voxels. In the trees mode the wells' boxes and tasks come on top, and
+//! what the sweep finds the well links with at each use: the voxels' pressures (8 bytes per voxel),
+//! in double their samples in the lumen (a byte), the wells' arrays, and the links' compact table
+//! by slot (8 bytes per slot and 4 per link, [`compact_link_bytes`], [`FlowCounts::table_links`])
+//! wherever the run with it leaves a tenth of the card free ([`table_fits`]), else the bins of the
+//! balls to walk (their records, 32 bytes per entry of the bins), the way [`BYTES_PER_VOXEL_MAX`]
+//! bounds. Besides: the nodes' storages, in-flows and slots, the boundary faces, the blocks' sums
+//! and the CUDA graph of a step, a kernel per launch ([`sweep_graph_bytes`]; with the trees apart
+//! the trees' wavefronts are launched up to 256 at once, the tissue's one each). With the trees
+//! apart and the implicit diffusion under Jacobi, measured on an RTX 4090 in single precision on
+//! 2026-12-11, set 1000 trees at 100 um held 81.7 bytes per voxel at the sweep's peak with the
+//! table and 60.2 walking the bins (its perfusion's solve 83.3 and 61.8), set 10 trees at 200 um
+//! 70.1 and 61.5; with the explicit diffusion before (12 bytes per cell of its conductances, which
+//! the implicit diffusion's 9 bytes per voxel under Jacobi replace) 82.9 and 61.4, 72.0 and 63.4 at
+//! 46fd1adc (tag `measured/scale-pr2-trees`). The run's output comes on top once, the one pyramid
+//! its flows hold ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a
+//! chunk of 256 blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's
+//! level 0 as `float` gathered from the values (or written by the image's kernel) and its levels up
+//! to [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they
+//! are made, no level 0 held whole; the coarser levels are made on the host; every field's image,
+//! every cell state's and the observation's take it in turn. Measured on an RTX 4090 in single
+//! precision with the explicit diffusion before, set 10 trees at 200 um held 63.43 bytes per voxel
+//! with the output from the flows' build through ten steps and an output's levels between them
+//! (63.55 with a volume source) at eaac8e73, 59.79 and 59.91 at b2835982, where level 0 held whole
+//! took 63.79 and 63.91. The build of the flows ([`plan_build_bytes`]) peaks in the order of the
+//! cells with the perfusion's pressures and conductances: 49.3 bytes per voxel estimated for set 10
+//! trees at 200 um, 51.3 for set 10 beads at 100 um and 60.3 for set 1000 trees at 100 um at
+//! eaac8e73 (at b2835982 48.9 measured for set 10, and 61.6 estimated for set 1000, of which the
+//! voxels of the balls' links into their nodes 13.5).
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
