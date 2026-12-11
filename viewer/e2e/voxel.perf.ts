@@ -9,9 +9,11 @@
 // the slice bar: the 2D scene, four z slices at mid-height (`view=2d&slice=z:<mid>`), and the 3D
 // scene, four volumes (`view=3d&mode=volume`); each bound holds in each scene it is measured in.
 // The iso-surfaces in their own scene of two panels (`view=3d&mode=iso&vars=ged,cells.ged`). In
-// the 2D scene the pointer rests on a panel, so the probe reads with each new time and slice. The
-// gates read the engine through the shell's test hook `window.voxelEngine` and move the view
-// through the viewer element's attributes, as a page embedding it does.
+// the 2D scene the pointer rests on a panel, so the probe reads with each new time and slice; the
+// 3D scene turns once more with the pointer moving over a panel every frame, so that the probe
+// picks under it (`turning_with_the_pointer_moving_keeps_16_ms`). The gates read the engine
+// through the shell's test hook `window.voxelEngine` and move the view through the viewer
+// element's attributes, as a page embedding it does.
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { expect, test, type Page, type Request } from '@playwright/test'
@@ -186,20 +188,43 @@ function percentile(values: number[], q: number): number {
 
 /**
  * Turns the camera by 2 degrees a frame, for `frames` frames, or (`until loaded`) until no brick
- * is loading (at most `TURN_WARMUP_FRAMES`); the times of the frames drawn meanwhile, from their
- * start to the GPU done.
+ * is loading (at most `TURN_WARMUP_FRAMES`); with `pointer`, the mouse moves over the first
+ * panel's canvas every frame too (a pointer move before each turn, across its middle), so that
+ * the probe picks what lies under it. The times of the frames drawn meanwhile, from their start
+ * to the GPU done.
  */
-async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<number[]> {
+async function turnFrames(
+  page: Page,
+  frames: number | 'until loaded',
+  pointer = false,
+): Promise<number[]> {
   const before = await page.evaluate(() => window.voxelEngine?.stats()?.frameMs.length ?? 0)
   await page.evaluate(
-    async ({ frames, most }) => {
+    async ({ frames, most, pointer }) => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+      const canvas = root.querySelector('.voxel-view canvas')
+      const r = canvas?.getBoundingClientRect()
+      if (pointer && (!canvas || !r)) throw new Error('no canvas')
       for (let k = 0; k < (frames === 'until loaded' ? most : frames); k++) {
+        if (canvas && r && pointer) {
+          const f = (k % 60) / 60
+          canvas.dispatchEvent(
+            new PointerEvent('pointermove', {
+              pointerType: 'mouse',
+              pointerId: 1,
+              isPrimary: true,
+              bubbles: true,
+              clientX: r.left + r.width * (0.3 + 0.4 * f),
+              clientY: r.top + r.height * (0.4 + 0.2 * f),
+            }),
+          )
+        }
         window.voxelEngine?.turn(2)
         await new Promise((done) => requestAnimationFrame(done))
         if (frames === 'until loaded' && k > 0 && window.voxelEngine?.stats()?.loading === 0) break
       }
     },
-    { frames, most: TURN_WARMUP_FRAMES },
+    { frames, most: TURN_WARMUP_FRAMES, pointer },
   )
   // the last frames' GPU work done
   await page.evaluate(() => new Promise((done) => setTimeout(done, 100)))
@@ -520,6 +545,58 @@ for (const [name, store] of [
         `iso: level ${String(built?.level)}, builds ${changes.map((c) => c.toFixed(1)).join(', ')} ms`,
       )
       gate('iso', Math.min(...changes), ISO_CHANGE_MS, 'iso change (best of 3)')
+      expect(errors).toEqual([])
+      await page.close()
+    } finally {
+      await browser.close()
+      await server.close()
+    }
+  })
+}
+
+for (const [name, store] of [
+  ['200 um', STORE_200],
+  ['100 um', STORE_100],
+] as const) {
+  test(`turning_with_the_pointer_moving_keeps_16_ms at ${name}`, async ({ baseURL }) => {
+    // the 3D scene of four volumes turning, as the turning gate has it, with a pointer move over
+    // the first panel every frame: the probe picks under the pointer (one at a time, the latest
+    // position winning), and no frame waits for a pick. The turning without the pointer is
+    // measured in the same page first, for the cost of the picks
+    test.skip(!existsSync(store), `no store at ${store}`)
+    test.setTimeout(600_000)
+    const server: Served = await serve(dirname(store))
+    const { browser, adapter, hardware } = await launchChromium(
+      `${baseURL ?? ''}/e2e/harness/slice.html`,
+    )
+    try {
+      const url = `${server.url}${store.split('/').at(-1) ?? ''}`
+      const scene = scenes(await gridOf(url)).find((s) => s.name === '3D')
+      if (!scene) throw new Error('no 3D scene')
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await open(page, baseURL ?? '', url, scene)
+      await until(page, 'loaded', 120_000)
+      await totalsShown(page)
+      await turnFrames(page, 'until loaded')
+      const still = await turnFrames(page, 90)
+      await until(page, 'loaded', 60_000)
+      const picksBefore = await page.evaluate(() => window.voxelEngine?.stats()?.picks.run ?? 0)
+      await turnFrames(page, 'until loaded', true)
+      const before = await page.evaluate(() => window.voxelEngine?.stats()?.picks.run ?? 0)
+      const moving = await turnFrames(page, 90, true)
+      const stats = await page.evaluate(() => window.voxelEngine?.stats()?.picks)
+      const picked = (stats?.run ?? 0) - before
+      console.log(
+        `turning, 4 panels (${name}; ${adapter ?? 'no adapter'}): ${median(still).toFixed(1)} ms without the pointer, ${median(moving).toFixed(1)} ms with it moving (median of ${String(moving.length)} frames; ${String(picked)} picks in them, ${String(before - picksBefore)} in the warm-up, at most ${String(stats?.most)} at once)`,
+      )
+      // the probe picked under the pointer while the view turned, one at a time
+      expect(picked).toBeGreaterThan(10)
+      expect(stats?.most).toBe(1)
+      if (hardware) {
+        expect.soft(median(moving), 'turning, 4 panels, the pointer moving').toBeLessThan(TURN_MS)
+      }
       expect(errors).toEqual([])
       await page.close()
     } finally {

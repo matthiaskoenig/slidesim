@@ -25,6 +25,7 @@ import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from 
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
+import { PickPass, pickAt, type VoxelPick } from '../gpu/pick-pass'
 import { multiply, orthoForCamera, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
 import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
@@ -184,6 +185,8 @@ export interface EngineStats {
   flow: { level: number; ms: number; key: string; vertices: number } | undefined
   /** The GPU memory of the panels' own passes (iso-surfaces, depth, flow), bytes. */
   panelBytes: number
+  /** The 3D picks (`pick`): those run, and the most in flight at once. */
+  picks: { run: number; most: number }
 }
 
 interface PanelGpu {
@@ -422,6 +425,9 @@ export class VoxelEngine {
   /** The pipelines of the tubes and of the volume over them are made (`#warm`). */
   #tubesWarm = false
   #flow: { level: number; ms: number; key: string; vertices: number } | undefined
+  /** The 3D picks' pass, made at the first; those run, in flight, and the most at once. */
+  #pickPass: PickPass | undefined
+  readonly #picks = { run: 0, inFlight: 0, most: 0 }
 
   private constructor(device: GPUDevice, atlas: Atlas) {
     this.device = device
@@ -544,6 +550,7 @@ export class VoxelEngine {
       iso: this.#iso,
       flow: this.#flow,
       panelBytes: this.#panelBytes(),
+      picks: { run: this.#picks.run, most: this.#picks.most },
     }
   }
 
@@ -989,6 +996,64 @@ export class VoxelEngine {
       (((clip[0] ?? 0) / w + 1) / 2) * canvas.clientWidth,
       ((1 - (clip[1] ?? 0) / w) / 2) * canvas.clientHeight,
     ]
+  }
+
+  /**
+   * What panel `id`'s 3D view `view` shows first at (`x`, `y`), CSS px of its canvas from its top
+   * left (pick-pass.ts): an iso-surface or a vessel's tube as its last frame drew them, else, in a
+   * volume view, where the ray enters the box the view keeps of the grid; none in a slice view,
+   * where the pixel shows nothing to pick, or before the panel is attached. One pass of a single
+   * texel outside the frames, read back: no frame waits for it.
+   */
+  async pick(id: number, view: PanelView, x: number, y: number): Promise<VoxelPick | undefined> {
+    if (view.view === 'slice') return undefined
+    const picks = (this.#pickPass ??= new PickPass(this.device))
+    const counts = this.#picks
+    counts.run++
+    counts.most = Math.max(counts.most, ++counts.inFlight)
+    try {
+      await picks.ready()
+      // the panel and what it draws as of now, after the wait
+      const panel = this.#panels.get(id)
+      const store = this.stores[view.store]
+      if (!panel || !store) return undefined
+      const { width, height, clientWidth, clientHeight } = panel.canvas
+      const viewProj = this.viewProj(view, width, height)
+      if (!viewProj || !(clientWidth > 0 && clientHeight > 0)) return undefined
+      const orbit = this.#orbitOf(store.meta, view, width, height)
+      const t = imageOf(store.meta, view.image)?.kind === 'property' ? 0 : view.time
+      const iso =
+        view.view === 'iso' &&
+        panel.isoShown &&
+        panel.isoTable === this.#tableKey(view.store, view.image, t)
+          ? panel.iso
+          : undefined
+      const tubes =
+        view.vessels?.style === 'tubes' && panel.drawn.tubes > 0 ? panel.tubes : undefined
+      tubes?.prepare({
+        viewProj,
+        orbit,
+        viewport: [width, height],
+        ...(view.clip ? { clip: view.clip } : {}),
+      })
+      return await pickAt(
+        picks,
+        {
+          orbit,
+          grid: gridBox(store.meta),
+          size: [width, height],
+          cssHeight: clientHeight,
+          viewProj,
+          ...(iso ? { iso: { pass: iso, clip: view.clip } } : {}),
+          ...(tubes ? { tubes } : {}),
+          kept: this.#keptBox(view),
+          entry: view.view === 'volume',
+        },
+        [(x * width) / clientWidth, (y * height) / clientHeight],
+      )
+    } finally {
+      counts.inFlight--
+    }
   }
 
   /**
@@ -1986,6 +2051,8 @@ export class VoxelEngine {
   }
 
   destroy(): void {
+    this.#pickPass?.destroy()
+    this.#pickPass = undefined
     this.#scheduler.cancelAll()
     this.#pool.destroy()
     for (const id of [...this.#panels.keys()]) this.detach(id)

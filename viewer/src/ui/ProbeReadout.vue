@@ -34,9 +34,11 @@ const props = defineProps<{
   vessel?: { at: VesselHit | undefined; label: (tree: string) => string } | undefined
   /**
    * The result is a voxel store's grid, not a mesh, and whether the probe's point lies within its
-   * box: there the point is said, whatever the rows read.
+   * box: there the point is said, whatever the rows read. In the volume of the 3D view (`entry`
+   * given) a line below the point says that it is where the ray enters the grid (no
+   * surface under the pointer); the line is there also without it, so that nothing below moves.
    */
-  grid?: { inside: boolean } | undefined
+  grid?: { inside: boolean; entry?: boolean } | undefined
 }>()
 
 /**
@@ -110,6 +112,10 @@ const shown = computed(() =>
       (props.flow?.at !== undefined && props.flow.pin === undefined) ||
       props.vessel?.at !== undefined,
 )
+/** The 3D point of a voxel store where no surface was under the pointer. */
+const surfaceText = computed(() =>
+  props.grid?.entry && shown.value ? 'where the ray enters the grid' : '',
+)
 const where = computed(() => {
   const on = props.grid ? 'grid' : 'mesh'
   if (!props.um) return `Point at the ${on}`
@@ -145,6 +151,7 @@ const where = computed(() => {
       >
     </div>
     <div class="probe-where">{{ where }}</div>
+    <div v-if="grid?.entry !== undefined" class="probe-surface">{{ surfaceText }}</div>
     <template v-if="flow">
       <div class="probe-head probe-flow-head">
         <h3 class="label probe-flow-heading">Perfusion</h3>
@@ -255,5 +262,12 @@ const where = computed(() => {
 .probe-where {
   font-size: var(--_font-size-small);
   font-variant-numeric: tabular-nums;
+}
+
+/* a line of its own also while empty: nothing below moves as the pointer crosses surfaces */
+.probe-surface {
+  min-height: 1.45em;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
 }
 </style>

@@ -8,13 +8,18 @@
   `camera`, as the FEM viewer's slices (the picture's axes of slice/plane.ts, y downwards across
   z); in the 3D view it turns (drag), pans (Shift or the right button) and zooms (wheel) the orbit
   `orbit`. A double click fits the view. In the 2D slice the probe is where the mouse is (`hover`:
-  the picture's point, um, as MeshView tells it, through the camera), and where a touch taps.
+  the picture's point, um, as MeshView tells it, through the camera), and where a touch taps. In
+  the 3D view it is what the engine picks there (`pick`: the surface under the pointer, or where
+  the ray enters the grid, and the time of the view it was picked in): picked on pointer moves,
+  never per frame, one pick at a time, the latest position winning (pick-pass.ts `PickQueue`), and
+  again where the view changes under a resting mouse (it turns, a new time, once drawn whole).
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { orbitBy, panBy, zoomBy } from '../gpu3d/orbit'
 import { View } from '../gpu/view'
 import { planeBounds, type Box3 } from '../slice/plane'
+import { PickQueue, type VoxelPick } from '../../voxel/gpu/pick-pass'
 import type { CameraLink } from './camera'
 import type { OrbitLink } from './orbit-link'
 import type { PanelModel } from './types'
@@ -45,6 +50,8 @@ const emit = defineEmits<{
   drawn: [key: string, range: string, slice: string, scale: 'log' | 'linear']
   /** The probe's point of the slice's picture, um (slice/plane.ts `fromPicture`); none: away. */
   hover: [um: [number, number] | null]
+  /** The probe in the 3D view: what was picked (none: nothing, or away) in the view of `time`. */
+  pick: [picked: VoxelPick | null, time: number]
 }>()
 
 /** The panel's view of the engine. */
@@ -100,6 +107,8 @@ function report(): void {
   if (now === told || !props.voxel.engine.value?.shows(props.id, shown)) return
   told = now
   emit('drawn', props.drawnKey, range, props.slice, scale)
+  // what lies under a resting mouse may have changed with it (the iso-surfaces of a new time)
+  pickAgain()
 }
 
 onMounted(() => {
@@ -118,6 +127,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  picks.clear()
   observer?.disconnect()
   offFrame?.()
   offCamera?.()
@@ -135,11 +145,19 @@ watch(
 )
 // into the 3D view: its default view fits this canvas's aspect
 watch(is3d, (on) => {
-  if (!on) return
+  if (!on) {
+    picks.clear()
+    tapped = undefined
+    return
+  }
   resize()
   // the 3D view's probe is no point of the slice
   emit('hover', null)
+  pickAgain()
 })
+// the 3D view changed under a resting mouse (it turned, another time, mode, clip or levels): what
+// lies there now
+watch(view, pickAgain)
 
 /** The user moved the 2D view here: the others follow. */
 function moved2d(): void {
@@ -164,11 +182,46 @@ let press: { id: number; at: [number, number]; pan: boolean; moved: boolean } | 
 const TAP_SLOP = 4
 /** Where the mouse is over the canvas, CSS px; none: away. */
 let mouse: [number, number] | undefined
+/** Where a touch tapped last in the 3D view, CSS px: its probe is picked again there. */
+let tapped: [number, number] | undefined
 
-/** The probe at `at` (CSS px) of the 2D slice; none in the 3D view (the plan's Task 8). */
+/**
+ * The 3D view's picks: run one at a time, the latest position winning; told with the time of the
+ * view they were picked in, while the view is 3D.
+ */
+const picks = new PickQueue<{ picked: VoxelPick | undefined; time: number } | undefined>(
+  async ([x, y]) => {
+    const e = props.voxel.engine.value
+    if (!e || !is3d()) return undefined
+    const shown = props.voxel.viewOf(props.panel)
+    return { picked: await e.pick(props.id, shown, x, y), time: shown.time }
+  },
+  (result) => {
+    if (result && is3d()) emit('pick', result.picked ?? null, result.time)
+  },
+)
+
+/** The probe at `at` (CSS px): the slice's point, or in the 3D view a pick; none: away. */
 function hover(at: [number, number] | undefined): void {
-  if (is3d()) return
-  emit('hover', at ? view2d.toUm(at) : null)
+  if (!is3d()) {
+    emit('hover', at ? view2d.toUm(at) : null)
+    return
+  }
+  if (at) {
+    picks.ask(at)
+    return
+  }
+  picks.clear()
+  emit('pick', null, view.value.time)
+}
+
+/**
+ * The 3D view's pick again under a resting mouse, or where a touch tapped (not while a drag turns
+ * the view).
+ */
+function pickAgain(): void {
+  const at = mouse ?? tapped
+  if (is3d() && at && !press) picks.ask(at)
 }
 
 function point(event: PointerEvent | WheelEvent): [number, number] {
@@ -213,7 +266,10 @@ function onPointerUp(event: PointerEvent): void {
   press = undefined
   if (event.pointerType !== 'mouse') {
     // a touch has no hover: the probe reads where it tapped
-    if (!moved) hover(at)
+    if (!moved) {
+      if (is3d()) tapped = at
+      hover(at)
+    }
     return
   }
   // a drag let go of beyond the canvas (it held the pointer): the mouse is away
@@ -221,7 +277,10 @@ function onPointerUp(event: PointerEvent): void {
   if (at[0] < 0 || at[1] < 0 || at[0] > w || at[1] > h) {
     mouse = undefined
     hover(undefined)
+    return
   }
+  // the 3D view turned under it: what lies there now
+  if (moved && is3d()) hover(at)
 }
 
 function onPointerCancel(event: PointerEvent): void {
@@ -249,6 +308,8 @@ function onWheel(event: WheelEvent): void {
   const orbit = props.orbit
   const o = orbit?.current
   if (orbit && o) orbit.set(zoomBy(o, factor, props.box), self)
+  mouse = point(event)
+  hover(mouse)
 }
 </script>
 

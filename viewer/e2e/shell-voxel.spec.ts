@@ -686,6 +686,79 @@ test('a_tap_on_a_touch_screen_reads_the_probe_there', async ({ browser }) => {
   }
 })
 
+test('the_probe_in_3d_reads_the_surface_under_the_pointer', async ({ page }) => {
+  // even.zarr's ged is 10 - 0.005 x um at every level and time: its iso-surface at 7 is the plane
+  // x = 600 um. The pointer over that plane: the point picked lies on it, the value read there at
+  // level 0 within 1 % of 7, no vessel. A new time picks again, the point of that time's surface
+  await open(
+    page,
+    '&view=3d&mode=iso&iso=7&clip=off&cam=640,320,40,-60,35,2500&time=60',
+    'field:ged@1',
+    'even.zarr',
+  )
+  await expect.poll(() => page.evaluate(() => window.voxelEngine?.isoShown(0))).toBe(true)
+  const canvas = page.locator(CANVAS).first()
+  const rect = await canvas.boundingBox()
+  if (!rect) throw new Error('no canvas')
+  const at = async (p: Vec3): Promise<[number, number]> => {
+    const xy = await page.evaluate((p) => window.voxelEngine?.screenOf(0, p), p)
+    if (!xy) throw new Error(`${String(p)} is behind the eye`)
+    return [rect.x + xy[0], rect.y + xy[1]]
+  }
+  const probe = page.getByRole('region', { name: 'Probe' })
+  const row = probe.locator('.probe-cursor[data-layer="field:ged"]')
+  const onSurface = async (): Promise<void> => {
+    await expect(row).toHaveAttribute('data-value', /\d/)
+    expect(Math.abs(Number(await row.getAttribute('data-value')) - 7)).toBeLessThanOrEqual(0.07)
+    await expect(row.locator('.probe-level')).toHaveText('level 0')
+    const point = await probePoint(page)
+    expect(Math.abs((point?.[0] ?? NaN) - 600)).toBeLessThanOrEqual(VOXEL_UM)
+    expect(Math.abs((point?.[1] ?? NaN) - 450)).toBeLessThanOrEqual(VOXEL_UM)
+    expect(Math.abs((point?.[2] ?? NaN) - 40)).toBeLessThanOrEqual(VOXEL_UM)
+    await expect(probe.locator('.probe-vessel[data-vessel="tree"]')).not.toHaveAttribute(
+      'data-value',
+    )
+    // the iso mode picks no point where a ray enters the grid: no line for it
+    await expect(probe.locator('.probe-surface')).toHaveCount(0)
+  }
+  await page.mouse.move(...(await at([600, 450, 40])))
+  await onSurface()
+  await expect(probe.locator('.probe-time')).toHaveText('at 60 s')
+  await page.evaluate(() => window.voxelEngine?.setTime(2))
+  await expect(probe.locator('.probe-time')).toHaveText('at 120 s')
+  await onSurface()
+  // the pointer away: no point
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height + 200)
+  await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
+  await expect(row).not.toHaveAttribute('data-value')
+
+  // the volume: a tube under the pointer names its tree and radius (tree A's top, halfway along
+  // it); elsewhere the point is where the ray enters the grid, on its top face, said so
+  await page.getByLabel('3D mode').selectOption('volume')
+  await settled(page, 'field:ged@2')
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.tubes ?? 0), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  await page.mouse.move(...(await at([300, 150, 60])))
+  const tree = probe.locator('.probe-vessel[data-vessel="tree"]')
+  await expect(tree).toHaveAttribute('data-value', 'A')
+  await expect(probe.locator('.probe-vessel[data-vessel="radius"]')).toHaveAttribute(
+    'data-value',
+    '20',
+  )
+  await expect(probe.locator('.probe-surface')).toHaveText('')
+  await page.mouse.move(...(await at([1000, 100, 80])))
+  await expect(probe.locator('.probe-surface')).toHaveText('where the ray enters the grid')
+  await expect(tree).not.toHaveAttribute('data-value')
+  const entry = await probePoint(page)
+  expect(entry?.[2]).toBe(80)
+  expect(Math.abs((entry?.[0] ?? NaN) - 1000)).toBeLessThanOrEqual(VOXEL_UM)
+  expect(Math.abs((entry?.[1] ?? NaN) - 100)).toBeLessThanOrEqual(VOXEL_UM)
+  await expect(row).toHaveAttribute('data-value', /\d/)
+  // the engine never ran more than one pick at once
+  expect(await page.evaluate(() => window.voxelEngine?.stats()?.picks.most)).toBe(1)
+})
+
 test('fit_view_fits_the_grid', async ({ page }) => {
   // the 2D slice: a pan, then Fit view shows the fitted picture again
   await open(page)

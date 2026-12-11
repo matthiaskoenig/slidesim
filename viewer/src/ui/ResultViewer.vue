@@ -15,7 +15,8 @@
   camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
   mode `mode` (a mesh: `cutaway`, `iso`, the iso-surfaces of each panel's variable at its levels,
   `iso`, iso.ts, or `volume`; a voxel store: `volume` or `iso`); the probe and new pins are the
-  points of the surface under the pointer. The time of `time` (s, as the URL holds it: `900`) is
+  points of the surface under the pointer (of a voxel store's volume with none there, where the
+  ray enters its grid). The time of `time` (s, as the URL holds it: `900`) is
   the output time nearest it, shown once it is written; without one a mesh opens at its first
   time, a voxel store where its first image shows the most. Playback is one for both kinds
   (shell-playback.ts), at the session's speed and loop. A result with a perfusion offers its
@@ -122,6 +123,7 @@ import { createVoxelPanel, isSteadyKey, voxelDrawnKey, type VoxelPanel } from '.
 import { parseBudget, useVoxelShell } from './voxel-shell'
 import { scaleOf } from './range'
 import { defaultTime } from '../../voxel/ui/ranges'
+import type { VoxelPick } from '../../voxel/gpu/pick-pass'
 import VoxelView from './VoxelView.vue'
 
 const props = defineProps<{
@@ -413,6 +415,7 @@ function chooseView(next: View): void {
   hover3d.value = undefined
   hoverVessel.value = undefined
   hoverPanel.value = undefined
+  hoverEntry.value = false
   if (meshShell) meshShell.sliceSlots.value = undefined
   notice3d.value = {}
   report('view', next)
@@ -538,6 +541,8 @@ const hover = shallowRef<[number, number]>()
 const hover3d = shallowRef<[number, number, number]>()
 /** The panel the pointer is over: the others mark the probe's point. */
 const hoverPanel = ref<string>()
+/** The probe's 3D point of a voxel store is where the ray enters the grid (no surface there). */
+const hoverEntry = ref(false)
 const hoverPoint = computed<Point | undefined>(() => {
   if (is3d.value) return hover3d.value
   const uw = hover.value
@@ -1069,6 +1074,30 @@ function onHover3d(key: string, picked: Picked | null): void {
   hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
   hoverPanel.value = picked ? key : undefined
   hoverVessel.value = picked?.vessel
+}
+
+/**
+ * The probe in the 3D view of a voxel store: the point picked under the pointer (VoxelView), of
+ * the time shown only: a pick of another time is not shown (the panel picks again at the time
+ * shown).
+ */
+function onVoxelPick(key: string, picked: VoxelPick | null, time: number): void {
+  if (picked && time !== t.value) return
+  hover3d.value = picked?.um
+  hoverPanel.value = picked ? key : undefined
+  hoverVessel.value = picked?.vessel
+  hoverEntry.value = picked?.surface === 'entry'
+}
+// a new time: a voxel store's 3D point was picked on what the time before showed (its
+// iso-surfaces), and is not shown under the new one until picked again there
+if (voxelSource) {
+  watch(t, () => {
+    if (!is3d.value) return
+    hover3d.value = undefined
+    hoverVessel.value = undefined
+    hoverPanel.value = undefined
+    hoverEntry.value = false
+  })
 }
 
 const status = computed<ViewerStatus>(() => {
@@ -1618,6 +1647,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :description="describe(p)"
               @drawn="p.onDrawn"
               @hover="(um) => onHover(p.key, um)"
+              @pick="(picked, time) => onVoxelPick(p.key, picked, time)"
             />
             <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
               panelLabel(p.key)
@@ -1719,9 +1749,20 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
-        :grid="voxelSource ? { inside: !!hoverPoint && onResult(hoverPoint) } : undefined"
+        :grid="
+          voxelSource
+            ? {
+                inside: !!hoverPoint && onResult(hoverPoint),
+                ...(is3d && mode === 'volume' ? { entry: hoverEntry } : {}),
+              }
+            : undefined
+        "
         :flow="flowProbe"
-        :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
+        :vessel="
+          is3d && (meshSource?.vessels || voxelSource?.caps.vessels)
+            ? { at: hoverVessel, label: treeLabel }
+            : undefined
+        "
       />
       <TimeCourse
         v-if="!voxelSource"

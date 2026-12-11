@@ -4,11 +4,21 @@
 // and a vessel's tube (voxel/gpu/vessel-tubes.ts) in it, seen from above in perspective, the volume
 // drawn over it in its multisampled target with its depth, as the viewer's volume view draws them;
 // and a tube halfway down a deep grid (`throughVolume`), the volume at a given extinction over it.
+// The 3D pick (voxel/gpu/pick-pass.ts) on a canvas of the same size: of the iso-surface of a
+// sphere field, of tubes, and of the grid's box in a volume view; and a pointer's sweep of picks
+// through its queue.
 import { acquireDevice } from '../../src/gpu/device'
-import { PITCH_LIMIT, projMatrix, viewMatrix, type Orbit } from '../../src/gpu3d/orbit'
+import { eye, PITCH_LIMIT, projMatrix, viewMatrix, type Orbit } from '../../src/gpu3d/orbit'
 import type { Box3 } from '../../src/slice/plane'
 import { Atlas, PageTable } from '../../voxel/gpu/atlas'
-import { ISO_DEPTH, ISO_SAMPLES } from '../../voxel/gpu/iso-pass'
+import { IsoPass, ISO_DEPTH, ISO_SAMPLES } from '../../voxel/gpu/iso-pass'
+import {
+  PickPass,
+  pickAt,
+  PickQueue,
+  type PickScene,
+  type VoxelPick,
+} from '../../voxel/gpu/pick-pass'
 import { multiply, orthoFromAbove } from '../../voxel/gpu/plane'
 import { VesselTubes } from '../../voxel/gpu/vessel-tubes'
 import { VolumePass } from '../../voxel/gpu/volume-pass'
@@ -46,6 +56,41 @@ export interface VoxelVolumeHarness {
    * grid's depth at 200 um, the tube under 44 of them.
    */
   throughVolume(extinction: number): Promise<number[]>
+  /**
+   * Picks at `pixels` (device px of the 128 x 64 canvas) of the iso-surface at 20 um of the
+   * distance from the centre (32, 32, 32) um of a grid of 64^3 voxels of 1 um, seen in
+   * perspective with the centre in the middle of the picture (an iso view: no entry); the eye.
+   */
+  pickIso(pixels: [number, number][]): Promise<{ picks: (VoxelPick | null)[]; eye: Vec3 }>
+  /**
+   * Picks at the pixels of the points `at` (um) seen from straight above, of the tubes of two
+   * pieces of tree V (radius 4 um, from (10, 32, 32) to (32, 32, 32) and on to (54, 32, 32) um)
+   * and one of tree A (radius 2 um, from (10, 50, 32) to (54, 50, 32) um) in the grid of 64^3.
+   */
+  pickTubes(at: Vec3[]): Promise<(VoxelPick | null)[]>
+  /**
+   * Picks at the pixels of the points `at` (um) of a volume view of the grid of 128 x 64 x 8
+   * voxels of 1 um (kept within `clip`) without surfaces, seen from above and the side in
+   * perspective, and at the picture's corner pixel (1, 1); the eye.
+   */
+  pickEntry(
+    at: Vec3[],
+    clip?: { min: Vec3; max: Vec3 },
+  ): Promise<{ picks: (VoxelPick | null)[]; corner: VoxelPick | null; eye: Vec3 }>
+  /**
+   * A pointer swept over `pickIso`'s sphere through a `PickQueue`: 10 positions asked in one
+   * frame, then 10 more while that frame's pick is in flight. The most picks in flight at once,
+   * the picks run, those told (each with its position), the first frame's last position and the
+   * last one, and a pick at the last position alone.
+   */
+  sweep(): Promise<{
+    most: number
+    runs: number
+    told: { at: [number, number]; pick: VoxelPick | null }[]
+    first: [number, number]
+    last: [number, number]
+    alone: VoxelPick | null
+  }>
 }
 
 declare global {
@@ -194,6 +239,64 @@ async function tubesUnderVolume(
   return [...new Uint8Array(bytes)]
 }
 
+/** The sphere's grid and its iso-surface, built once; the picks' pass. */
+const SPHERE: Vec3 = [64, 64, 64]
+let sphere: { iso: IsoPass; grid: Box3 } | undefined
+let picks: PickPass | undefined
+
+/** The 3D view of `grid` from `orbit` on the canvas of `W` x `H`, as a pick sees it. */
+function sceneOf(orbit: Orbit, grid: Box3): PickScene {
+  return {
+    orbit,
+    grid,
+    kept: grid,
+    entry: false,
+    size: [W, H],
+    cssHeight: H,
+    viewProj: multiply(projMatrix(orbit, W / H, grid), viewMatrix(orbit)),
+  }
+}
+
+/** The sphere's iso-surface at 20 um, built (once). */
+async function sphereIso(gpu: GPUDevice, shownAtlas: Atlas): Promise<{ iso: IsoPass; grid: Box3 }> {
+  if (sphere) return sphere
+  const table = new PageTable(gpu, 'sphere', [{ dims: SPHERE }], [0, 0, 0], 1)
+  const data = new Float32Array(64 ** 3)
+  for (let z = 0; z < 64; z++)
+    for (let y = 0; y < 64; y++)
+      for (let x = 0; x < 64; x++) {
+        data[(z * 64 + y) * 64 + x] = Math.hypot(x + 0.5 - 32, y + 0.5 - 32, z + 0.5 - 32)
+      }
+  shownAtlas.upload(table, 0, [0, 0, 0], data, 0)
+  const iso = new IsoPass(gpu, shownAtlas, 'rgba8unorm')
+  iso.build(table, [20], 0, [[0, 0, 0]])
+  await gpu.queue.onSubmittedWorkDone()
+  sphere = { iso, grid: { min: [0, 0, 0], max: [...SPHERE] } }
+  return sphere
+}
+
+/** The sphere's view: its centre in the middle of the picture, from above and the side. */
+const SPHERE_ORBIT: Orbit = { target: [32, 32, 32], yaw: 0.6, pitch: 0.5, distance: 120 }
+
+/** The picks of the sphere's iso view at `pixels`. */
+async function sphereScene(): Promise<PickScene> {
+  if (!device || !atlas) throw new Error('init first')
+  const { iso, grid } = await sphereIso(device, atlas)
+  picks ??= new PickPass(device)
+  await picks.ready()
+  return { ...sceneOf(SPHERE_ORBIT, grid), iso: { pass: iso } }
+}
+
+/** The pixel (device px from the top left) of the point `p` (um) in `scene`. */
+function pixelOf(scene: PickScene, p: Vec3): [number, number] {
+  const m = scene.viewProj
+  const c = [0, 1, 2, 3].map(
+    (r) => (m[r] ?? 0) * p[0] + (m[4 + r] ?? 0) * p[1] + (m[8 + r] ?? 0) * p[2] + (m[12 + r] ?? 0),
+  )
+  const w = c[3] ?? 1
+  return [(((c[0] ?? 0) / w + 1) / 2) * W, ((1 - (c[1] ?? 0) / w) / 2) * H]
+}
+
 window.voxelVolume = {
   async init(kind) {
     device = await acquireDevice()
@@ -308,5 +411,96 @@ window.voxelVolume = {
       { target: [64, 32, 50], yaw: -Math.PI / 2, pitch: PITCH_LIMIT, distance: 150 },
       extinction,
     )
+  },
+  async pickIso(pixels) {
+    const scene = await sphereScene()
+    const pass = picks
+    if (!pass) throw new Error('init first')
+    const out: (VoxelPick | null)[] = []
+    for (const at of pixels) out.push((await pickAt(pass, scene, at)) ?? null)
+    return { picks: out, eye: eye(scene.orbit) }
+  },
+  async pickTubes(at) {
+    if (!device) throw new Error('init first')
+    const grid: Box3 = { min: [0, 0, 0], max: [...SPHERE] }
+    const tubes = new VesselTubes(device, 'rgba8unorm')
+    tubes.set(
+      {
+        start: Float64Array.of(10, 32, 32, 32, 32, 32, 10, 50, 32),
+        end: Float64Array.of(32, 32, 32, 54, 32, 32, 54, 50, 32),
+        radius: Float64Array.of(4, 4, 2),
+        tree: Uint32Array.of(2, 2, 0),
+        trees: ['A', 'P', 'V'],
+      },
+      grid,
+      undefined,
+    )
+    const orbit: Orbit = {
+      target: [32, 32, 32],
+      yaw: -Math.PI / 2,
+      pitch: PITCH_LIMIT,
+      distance: 90,
+    }
+    const scene: PickScene = { ...sceneOf(orbit, grid), tubes }
+    tubes.prepare({ viewProj: scene.viewProj, orbit, viewport: [W, H] })
+    picks ??= new PickPass(device)
+    await picks.ready()
+    const out: (VoxelPick | null)[] = []
+    for (const p of at) out.push((await pickAt(picks, scene, pixelOf(scene, p))) ?? null)
+    tubes.destroy()
+    return out
+  },
+  async pickEntry(at, clip) {
+    if (!device) throw new Error('init first')
+    const grid: Box3 = { min: [0, 0, 0], max: [...DIMS] }
+    const orbit: Orbit = { target: [64, 32, 4], yaw: 0.4, pitch: 0.6, distance: 320 }
+    const scene: PickScene = { ...sceneOf(orbit, grid), kept: clip ?? grid, entry: true }
+    picks ??= new PickPass(device)
+    const out: (VoxelPick | null)[] = []
+    for (const p of at) out.push((await pickAt(picks, scene, pixelOf(scene, p))) ?? null)
+    const corner = (await pickAt(picks, scene, [1, 1])) ?? null
+    return { picks: out, corner, eye: eye(orbit) }
+  },
+  async sweep() {
+    const scene = await sphereScene()
+    const pass = picks
+    if (!pass) throw new Error('init first')
+    let inFlight = 0
+    let most = 0
+    let runs = 0
+    const told: { at: [number, number]; pick: VoxelPick | null }[] = []
+    const queue = new PickQueue<VoxelPick | undefined>(
+      async (at) => {
+        runs++
+        most = Math.max(most, ++inFlight)
+        try {
+          return await pickAt(pass, scene, at)
+        } finally {
+          inFlight--
+        }
+      },
+      (pick, at) => told.push({ at, pick: pick ?? null }),
+    )
+    const along = (k: number): [number, number] => [54 + k, 28 + k / 2]
+    for (let k = 0; k < 10; k++) queue.ask(along(k))
+    // the frame's pick in flight: 10 more asked meanwhile
+    await new Promise((done) => requestAnimationFrame(done))
+    for (let k = 10; k < 20; k++) queue.ask(along(k))
+    for (let frames = 0; frames < 600 && told.length < 2; frames++) {
+      await new Promise((done) => requestAnimationFrame(done))
+    }
+    // a few frames more: nothing else runs
+    for (let frames = 0; frames < 5; frames++) {
+      await new Promise((done) => requestAnimationFrame(done))
+    }
+    const last = along(19)
+    return {
+      most,
+      runs,
+      told,
+      first: along(9),
+      last,
+      alone: (await pickAt(pass, scene, last)) ?? null,
+    }
   },
 }

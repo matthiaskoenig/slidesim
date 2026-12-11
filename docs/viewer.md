@@ -160,9 +160,9 @@ the time shown, at the finest level the store has written at that time, which it
 always of the time shown: a new time empties the row until its own value arrives, while a move of
 the cursor keeps the last value until the next. The point is said wherever it lies within the
 grid's box, "no value" where the store holds none there (a vessel's lumen), "Off the grid" beside
-the grid. The probe in the 3D view, the pins
-and their time courses, the cutaway, the Lines bar, edges and tags of a voxel store come to that
-shell in turn; until then the voxel page below has them.
+the grid. In the 3D view the probe reads the point the pointer picks ([The 3D view](#the-3d-view),
+Points). The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
+store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
@@ -698,6 +698,16 @@ instead of the part below. A 2D result has no switch.
   faded while the point lies in the part the clip removes, as a point off the slice is on the
   slice. A click on a marker removes its point; on a phone a tap beside it highlights it, and a
   second tap removes it.
+  Of a voxel store the probe reads the point the cursor picks as it moves (or where a touch taps):
+  the nearest iso-surface or vessel tube under it, the tube's tree and radius beside the values;
+  in the volume mode, with no tube there, the point where the ray enters the grid (the box the
+  clip keeps of it), which the probe says ("where the ray enters the grid"); the iso mode picks
+  nothing between its surfaces. The values are those of the point at the finest level written at
+  the time shown, as on the slice. A pick draws that one pixel again, of its depth and of what it
+  shows there, and reads it back: on pointer moves only, never per frame, one at a time (the
+  last position wins), so that a turn does not wait for it; it picks again when the view moves
+  under a resting cursor (a turn, another time). A point picked at another time is not shown
+  under the time shown.
 - **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
   being written, or a run in the browser) shows each new time in the view the user left.
 
