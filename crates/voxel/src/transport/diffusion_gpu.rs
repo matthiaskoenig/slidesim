@@ -3,25 +3,26 @@
 //! ([`super::Diffusion`]) operation for operation, its bits in double and those of its float path
 //! (the emulated sweep's) in single, the same iterations.
 //!
-//! Every pass runs in the order of the voxels, a warp per brick of [`crate::reduce`] or a thread
-//! per voxel, each reading its voxel's and its neighbours' values side by side: the solve's vectors
-//! are a value per voxel of the grid (the iterate, the residual, the search direction and, under
-//! the V-cycle, the preconditioned residual), the iterate in the sweep's buffer of the values at
-//! the step's start, which the sweep is done with and which holds a value per voxel where its field
-//! diffuses ([`crate::cuda::memory::transport_buffers`]); the first pass takes each tissue cell's
-//! value after the sweep from its slot to its voxel, and the solution is applied to the slots a
-//! thread per voxel. Under Jacobi a step's first pass gives the true residual, the search direction
-//! and the four sums of the first iteration at once (the case of the vessel sets, which converge in
-//! one iteration or two). The finest level stores no coefficient: per voxel a byte of its samples
-//! in the lumen gives its faces' conductances and its storage over the step from two tables, and
-//! its held links' conductances come from its bead links; the V-cycle's coarse levels hold theirs,
-//! built on the device from the finest level (in single from the levels as float holds them) when
-//! the step changes. Each iteration's dot products are sums per brick of the grid combined in the
-//! fixed tree ([`crate::reduce`]), read by the host, which runs the conjugate gradient's scalars in
-//! double as the CPU does. The solution is applied on the device: in double each cell's amount less
-//! its fluxes over its storage, in single each flux rounded once to the field's fixed point and
-//! taken from the cell's amount, so the balance stays exact; the held links' amounts are booked
-//! into their faces' totals.
+//! The solve's passes run in the order of the voxels, a warp per brick of [`crate::reduce`] or a
+//! thread per voxel, each reading its voxel's and its neighbours' values side by side: the solve's
+//! vectors are a value per voxel of the grid (the iterate, the residual, the search direction and,
+//! under the V-cycle, the preconditioned residual), the iterate in the sweep's buffer of the values
+//! at the step's start, which the sweep is done with and which holds a value per voxel where its
+//! field diffuses ([`crate::cuda::memory::transport_buffers`]). The passes between the slots and
+//! the voxels run in the order of the slots where they read or write the slots' values: the first
+//! takes each tissue cell's value after the sweep from its slot to its voxel; the solution's fluxes
+//! are summed per voxel, then applied a thread per slot. Under Jacobi a step's first pass gives the
+//! true residual, the search direction and the four sums of the first iteration at once (the case
+//! of the vessel sets, which converge in one iteration or two). The finest level stores no
+//! coefficient: per voxel a byte of its samples in the lumen gives its faces' conductances and its
+//! storage over the step from two tables, and its held links' conductances come from its bead
+//! links; the V-cycle's coarse levels hold theirs, built on the device from the finest level (in
+//! single from the levels as float holds them) when the step changes. Each iteration's dot products
+//! are sums per brick of the grid combined in the fixed tree ([`crate::reduce`]), read by the host,
+//! which runs the conjugate gradient's scalars in double as the CPU does. The solution is applied
+//! on the device: in double each cell's amount less its fluxes over its storage, in single each
+//! flux rounded once to the field's fixed point and taken from the cell's amount, so the balance
+//! stays exact; the held links' amounts are booked into their faces' totals.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -66,8 +67,9 @@ const THREADS: u32 = 256;
 /// The bricks of a block of the kernels with a warp per brick.
 const BRICKS_PER_BLOCK: usize = THREADS as usize / LANES;
 
-/// The blocks of `dif_apply` on a grid of `bricks` bricks, a warp per brick: the cells floored and
-/// the amounts the floor added it leaves per block ([`crate::cuda::memory::diffusion_buffers`]).
+/// The blocks of `dif_fluxes` and `dif_apply` on a grid of `bricks` bricks, a warp per brick: the
+/// cells floored and the amounts the floor added `dif_apply` leaves per block
+/// ([`crate::cuda::memory::diffusion_buffers`]).
 pub(crate) fn apply_blocks(bricks: usize) -> usize {
     bricks.div_ceil(BRICKS_PER_BLOCK).max(1)
 }
@@ -134,6 +136,7 @@ struct Kernels {
     samples: CudaFunction,
     tree: CudaFunction,
     gather: CudaFunction,
+    fluxes: CudaFunction,
     start: CudaFunction,
     true_residual: CudaFunction,
     seed: CudaFunction,
@@ -165,6 +168,7 @@ impl Kernels {
             samples: module.function("dif_samples")?,
             tree: module.function("dif_tree")?,
             gather: module.function("dif_gather")?,
+            fluxes: module.function("dif_fluxes")?,
             start: module.function("dif_start")?,
             true_residual: module.function("dif_true")?,
             seed: module.function("dif_seed")?,
@@ -237,10 +241,9 @@ pub(crate) struct DeviceDiffusion<R: Real> {
     face: Buffer<R>,
     /// Per samples a tissue cell's storage over the step, `S / h`.
     volume: Buffer<R>,
-    /// Per voxel the residual.
-    r: Buffer<R>,
-    /// Per voxel the search direction.
-    p: Buffer<R>,
+    /// Per voxel the residual, then per voxel the search direction: one buffer, which the apply's
+    /// first pass takes as its scratch of 8 bytes a voxel (`dif_fluxes`).
+    rp: Buffer<R>,
     /// Per sum and brick the bricks' sums of a pass.
     partial: Buffer<f64>,
     /// The sums of a pass.
@@ -333,8 +336,7 @@ impl<R: Real> DeviceDiffusion<R> {
             samples: Buffer::zeros(device, voxels)?,
             face: Buffer::from_host(device, &face_table::<R>(&coefficients))?,
             volume: Buffer::zeros(device, SAMPLES)?,
-            r: Buffer::zeros(device, voxels)?,
-            p: Buffer::zeros(device, voxels)?,
+            rp: Buffer::zeros(device, 2 * voxels)?,
             partial: Buffer::zeros(device, 4 * bricks)?,
             out: Buffer::zeros(device, 4)?,
             held_in: Buffer::zeros(device, held)?,
@@ -386,8 +388,9 @@ impl<R: Real> DeviceDiffusion<R> {
             samples: address(&self.samples, stream),
             face: address(&self.face, stream),
             volume: address(&self.volume, stream),
-            r: address(&self.r, stream),
-            p: address(&self.p, stream),
+            r: address(&self.rp, stream),
+            p: address(&self.rp, stream)
+                + (self.dims.iter().product::<usize>() * size_of::<R>()) as u64,
             z: self.cycle.as_ref().map_or(0, |c| address(&c.z, stream)),
             partial: address(&self.partial, stream),
         }
@@ -564,9 +567,9 @@ impl<R: Real> DeviceDiffusion<R> {
         self.sums(|cfg| launch!(stream, self.k.start, cfg, arrays, &d))
     }
 
-    /// The true residual `r = b - A x` of the iterate (`first`: the first iterate), and `[b . b, r
-    /// . r, r . z]`: with `seed` (under Jacobi) `z = r / diag` the search direction `p`, else `r .
-    /// z` 0.
+    /// The true residual `r = b - A x` of the iterate (`first`: the first iterate), and
+    /// `[b . b, r . r, r . z]`: with `seed` (under Jacobi) `z = r / diag` the search direction `p`,
+    /// else `r . z` 0.
     fn true_residual(
         &self,
         arrays: &ArraysArg,
@@ -604,7 +607,7 @@ impl<R: Real> DeviceDiffusion<R> {
             a: *arrays,
             d: self.arg(),
         };
-        self.cycle(&fine, address(&self.r, stream), z, 0)
+        self.cycle(&fine, address(&self.rp, stream), z, 0)
     }
 
     /// The V-cycle of level `l` (0 the finest, of `fine`; then the coarse levels) on its
@@ -786,11 +789,10 @@ impl<R: Real> DeviceDiffusion<R> {
     /// [`VoxelError::Memory`] and [`VoxelError::Cuda`] as [`DeviceDiffusion::set_step`].
     pub(crate) fn step(&mut self, arrays: &ArraysArg, h: f64) -> Result<(), VoxelError> {
         self.set_step(arrays, h)?;
-        // The first iterate: the values after the sweep, each at its voxel.
-        let d = self.arg();
+        // The first iterate: the values after the sweep, each at its voxel (a thread per slot).
         let stream = self.device.stream();
-        let cfg = linear(LANES * self.bricks, THREADS);
-        launch!(stream, self.k.gather, cfg, arrays, &d)?;
+        let cfg = linear((arrays.cells as usize).max(1), THREADS);
+        launch!(stream, self.k.gather, cfg, arrays)?;
         let iterations = self.solve(arrays)?;
         self.apply(arrays)?;
         self.steps += 1;
@@ -925,6 +927,7 @@ impl<R: Real> DeviceDiffusion<R> {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
+        launch!(stream, self.k.fluxes, cfg, arrays, &d)?;
         launch!(stream, self.k.apply, cfg, arrays, &d, &floored, &added)?;
         let total = address(&self.floored_total, stream);
         let cfg = LaunchConfig {

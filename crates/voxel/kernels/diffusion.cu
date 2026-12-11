@@ -7,22 +7,24 @@
 // buffer and the fixed point), multigrid.cu (the V-cycle's templates and coarse levels) and
 // reduce.cuh.
 //
-// Every pass runs in the order of the voxels (`brick_sums` and `each_brick_cell`, a warp per brick
-// of reduce.cuh, the voxels of a lane in ascending order; `dif_direction` a thread per voxel), each
-// thread reading its voxel's and its neighbours' values side by side. The vectors of the solve are
-// a value per voxel of the grid in REAL, read only at the tissue cells: the iterate `x`, the
-// residual `r`, the search direction `p` and, under the V-cycle, the preconditioned residual `z`
-// (under Jacobi `z = r / diag`, recomputed where it is read). The iterate lives in the buffer of
-// the values at the step's start, which the sweep is done with (`Arrays::step`'s first address, a
-// value per voxel where its field diffuses; its second holds the values after the sweep per slot,
-// `u'`): `dif_gather` takes each tissue cell's `u'` to its voxel, the first iterate. The right-hand
-// side and the operator's product `A p` are recomputed where they are read. The finest level stores
-// no coefficient: each voxel's samples in the lumen (`Dif::samples`, with a bit for a cell with
-// held links) give its faces' conductances from a table per pair of samples (`open hmean(t, t')` in
-// double rounded to REAL once, the CPU's), its storage over the step from a table per samples, and
-// its held links' conductances come from its bead links (`Arrays::bound_diffusive`); its diagonal
-// is their sum in REAL, the faces in the order -x, +x, -y, +y, -z, +z, then the held links in the
-// order of its row, then its storage over the step (the CPU's `diagonal_of`).
+// Every pass of the solve runs in the order of the voxels (`brick_sums` and `each_brick_cell`, a
+// warp per brick of reduce.cuh, the voxels of a lane in ascending order; `dif_direction` a thread
+// per voxel), each thread reading its voxel's and its neighbours' values side by side; the passes
+// which read or write the slots' values (`dif_gather`, `dif_apply`) run in the order of the slots.
+// The vectors of the solve are a value per voxel of the grid in REAL, read only at the tissue
+// cells: the iterate `x`, the residual `r`, the search direction `p` and, under the V-cycle, the
+// preconditioned residual `z` (under Jacobi `z = r / diag`, recomputed where it is read). The
+// iterate lives in the buffer of the values at the step's start, which the sweep is done with
+// (`Arrays::step`'s first address, a value per voxel where its field diffuses; its second holds the
+// values after the sweep per slot, `u'`): `dif_gather` takes each tissue cell's `u'` to its voxel,
+// the first iterate. The right-hand side and the operator's product `A p` are recomputed where they
+// are read. The finest level stores no coefficient: each voxel's samples in the lumen
+// (`Dif::samples`, with a bit for a cell with held links) give its faces' conductances from a table
+// per pair of samples (`open hmean(t, t')` in double rounded to REAL once, the CPU's), its storage
+// over the step from a table per samples, and its held links' conductances come from its bead links
+// (`Arrays::bound_diffusive`); its diagonal is their sum in REAL, the faces in the order -x, +x,
+// -y, +y, -z, +z, then the held links in the order of its row, then its storage over the step (the
+// CPU's `diagonal_of`).
 //
 // Under Jacobi the first pass of a step (`dif_start`) gives the true residual, the search direction
 // and the four sums of the first iteration, `b . b`, `r . r`, `r . z` and `p . A p`, the last with
@@ -312,12 +314,14 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     samples[v] = (unsigned char)(m | ((w & SLOT_BEADS) ? HELD : 0u));
 }
 
-// The first iterate: each tissue cell's value after the sweep `u'` (per slot) to its voxel's `x`.
-extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
-    dif_gather(const Arrays a, const Dif d) {
-    REAL* x = dif_x(a);
-    const REAL* u = dif_u(a);
-    each_brick_cell(d, [&](u64 at, u64, u64, u64, unsigned char) { x[at] = u[a.voxel_slot[at]]; });
+// The first iterate: each tissue cell's value after the sweep `u'` from its slot to its voxel's
+// `x`, a thread per slot (the slots read side by side, the voxels written where they lie).
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) dif_gather(const Arrays a) {
+    const u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (s >= a.cells) return;
+    const u32 v = a.voxel[s];
+    if (v == NONE) return;
+    dif_x(a)[v] = dif_u(a)[s];
 }
 
 // The first pass of a step under Jacobi, from the first iterate `x = u'`: each tissue cell's true
@@ -542,31 +546,32 @@ __device__ __forceinline__ int row_neighbour(int e) {
     return e < 3 ? 4 - 2 * e : 2 * e - 5;
 }
 
-// The solution `x` applied to each tissue cell, in the order of the voxels (`each_brick_cell`, a
-// warp per brick, a block's bricks after the bricks of the blocks before it): its faces' fluxes
-// from the iterate beside it, then its held links', in the order of its row, written to its slot
-// alone. In double its amount `S u'` less each flux `h (D (x_c - x_nb))`, its value that amount
-// over its storage; in single its amount in fixed point less each flux in units, `rint(k D (x_c -
-// x_nb))` in float, its value `u'` moved by those units over its storage in float (the sweep's
-// remainder of the amount over the value kept, `new_value_fixed`). A value below 0 is set to 0 (in
-// single the amount kept); per block the cells floored into `count[b]` and in double the amount the
-// floor added into `added[b]`, summed in a fixed tree (no amount in single, which computes in no
-// double).
+// The solution `x` applied to each tissue cell, in two passes, each reading side by side what it
+// reads most. The first (`dif_fluxes`) in the order of the voxels (`each_brick_cell`, a warp per
+// brick): each cell's faces' fluxes from the iterate beside it, then its held links', in the order
+// of its row, into a scratch of 8 bytes a voxel (the residual's and the search direction's buffer,
+// done with): in double its value, its amount `S u'` less each flux `h (D (x_c - x_nb))` over its
+// storage; in single the units it moves, each flux `rint(k D (x_c - x_nb))` in float less. The
+// second (`dif_apply`) in the order of the slots, each slot's scratch read at its voxel: in double
+// the value, in single the amount in fixed point less those units and the value `u'` moved by them
+// over its storage in float (the sweep's remainder of the amount over the value kept,
+// `new_value_fixed`). A value below 0 is set to 0 (in single the amount kept).
+
+// The scratch of `dif_fluxes`, 8 bytes a voxel, over the residual's and the search direction's
+// buffer (one buffer of `2 voxels` REAL).
+__device__ __forceinline__ long long* dif_moved(const Dif& d) { return (long long*)d.r; }
+__device__ __forceinline__ double* dif_value(const Dif& d) { return (double*)d.r; }
+
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
-    dif_apply(const Arrays a, const Dif d, u64* count, double* added) {
-    __shared__ u64 count_of[SWEEP_THREADS];
-    __shared__ REAL amount_of[SWEEP_THREADS];
+    dif_fluxes(const Arrays a, const Dif d) {
     const REAL* x = dif_x(a);
-    REAL* u = dif_u(a);
-    u64 floored = 0;
-    REAL floor_added = 0;
+    const REAL* u = dif_u(a);
     Fixed fx;
     if constexpr (SINGLE) fx = fixed_of(a);
     each_brick_cell(d, [&](u64 v, u64 i, u64 j, u64 k, unsigned char sc) {
         unsigned char nb[6];
         row_samples(d, i, j, k, v, nb);
         const u32 s = a.voxel_slot[v];
-        const float t = samples_tissue(sc);
         const REAL xc = x[v];
         u32 first = 0;
         const u32 beads = (sc & HELD) ? bead_mask(a, (u32)v, first) : 0u;
@@ -586,18 +591,10 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
                 const float c = a.bound_diffusive[f];
                 if (c > 0.0f) moved -= units(fx, c * (xc - inflow_end_f(a, a.bound_of[f])), fx.k);
             }
-            const long long amount = a.amount[s] + moved;
-            check_range(fx, amount);
-            a.amount[s] = amount;
-            float value = u[s] + ((float)moved * fx.inv_two_e) / (fx.sv * t);
-            if (value < 0.0f) {
-                ++floored;
-                value = 0.0f;
-            }
-            u[s] = value;
+            dif_moved(d)[v] = moved;
         } else {
             const double h = step_h(a);
-            const double storage = tissue_storage(a, t);
+            const double storage = tissue_storage(a, samples_tissue(sc));
             double amount = storage * (double)u[s];
 #pragma unroll
             for (int e = 0; e < 6; ++e) {
@@ -613,15 +610,52 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
                 const double c = a.bound_diffusive[f];
                 if (c > 0.0) amount -= h * (c * ((double)xc - inflow_end(a, a.bound_of[f])));
             }
-            double value = amount / storage;
+            dif_value(d)[v] = amount / storage;
+        }
+    });
+    if constexpr (SINGLE) flag_range(a, fx);
+}
+
+// The second pass, a thread over the slots its index apart by the threads of all (a fixed grid of
+// EXTREMUM_BLOCKS blocks); per block the cells floored into `count[b]` and in double the amount the
+// floor added into `added[b]`, summed in a fixed tree (no amount in single, which computes in no
+// double).
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    dif_apply(const Arrays a, const Dif d, u64* count, double* added) {
+    __shared__ u64 count_of[SWEEP_THREADS];
+    __shared__ REAL amount_of[SWEEP_THREADS];
+    REAL* u = dif_u(a);
+    u64 floored = 0;
+    REAL floor_added = 0;
+    Fixed fx;
+    if constexpr (SINGLE) fx = fixed_of(a);
+    for (u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x; s < a.cells;
+         s += (u64)gridDim.x * SWEEP_THREADS) {
+        const u32 w = a.word[s];
+        if (w & NODE) continue;
+        const u32 v = a.voxel[s];
+        const float t = slot_tissue(w);
+        if constexpr (SINGLE) {
+            const long long moved = dif_moved(d)[v];
+            const long long amount = a.amount[s] + moved;
+            check_range(fx, amount);
+            a.amount[s] = amount;
+            float value = u[s] + ((float)moved * fx.inv_two_e) / (fx.sv * t);
+            if (value < 0.0f) {
+                ++floored;
+                value = 0.0f;
+            }
+            u[s] = value;
+        } else {
+            double value = dif_value(d)[v];
             if (value < 0.0) {
                 ++floored;
-                floor_added += -value * storage;
+                floor_added += -value * tissue_storage(a, t);
                 value = 0.0;
             }
             u[s] = (REAL)value;
         }
-    });
+    }
     if constexpr (SINGLE) flag_range(a, fx);
     count_of[threadIdx.x] = floored;
     amount_of[threadIdx.x] = floor_added;

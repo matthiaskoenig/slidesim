@@ -287,7 +287,8 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ArraysArg {
-    cells: u64,
+    /// The cells, the slots.
+    pub(crate) cells: u64,
     boundaries: u64,
     /// The boundary faces.
     pub(crate) bound_n: u64,

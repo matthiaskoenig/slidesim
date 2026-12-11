@@ -1112,6 +1112,7 @@ fn the_single_step_kernels_have_no_double_instruction() {
     let diffusion = [
         "dif_samples",
         "dif_gather",
+        "dif_fluxes",
         "dif_direction",
         "dif_apply",
         "dif_book",

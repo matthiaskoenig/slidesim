@@ -626,13 +626,14 @@ pub enum Diffusing {
 /// The bytes of each buffer of the implicit diffusion of a field (`diffusing`) on the device beside
 /// its sweep, on the flows of a plan of `sizes` in `precision`, in the order it allocates them
 /// (each at least one value): none where it does not diffuse. Per voxel its samples in the lumen, a
-/// byte, and the conjugate gradient's residual and search direction in `REAL` (its iterate lives
-/// in the sweep's values at a step's start, [`transport_values`]); the tables of a face's
+/// byte, and the conjugate gradient's residual and search direction in `REAL`, one buffer which
+/// the solution's application takes as 8 bytes per voxel, its iterate in the sweep's values at a
+/// step's start ([`transport_values`]); the tables of a face's
 /// conductance per pair of samples and of a cell's storage over the step per samples; the bricks'
 /// sums of a pass (four per brick) and the pass's four sums; per boundary face in double the
 /// amounts that entered and left through it as a held link, compensated sums (a value each in
 /// single, whose amounts join the sweep's); the floor's cells per block of the solution's
-/// application (a warp per brick), in double its amounts per block (a value in single), and its
+/// application, in double its amounts per block (a value in single), and its
 /// tally. Where its step takes the V-cycle the V-cycle's ([`vcycle_buffers`]) after them.
 pub fn diffusion_buffers(
     sizes: &PlanSizes,
@@ -656,8 +657,7 @@ pub fn diffusion_buffers(
         bytes(sizes.voxels, 1),
         bytes(samples * samples, real),
         bytes(samples, real),
-        bytes(sizes.voxels, real),
-        bytes(sizes.voxels, real),
+        bytes(sizes.voxels.saturating_mul(2), real),
         bytes(bricks.saturating_mul(4), 8),
         bytes(4, 8),
         bytes(held, 8),
