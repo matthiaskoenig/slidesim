@@ -83,6 +83,9 @@ struct TreeFrontsArg {
     start: [u32; TREE_FRONTS + 1],
 }
 
+// The kernels' `TreeFronts` holds `TREE_FRONTS + 1` slots of 4 bytes.
+const _: () = assert!(std::mem::size_of::<TreeFrontsArg>() == (TREE_FRONTS + 1) * 4);
+
 // SAFETY: plain old data of the kernels' `TreeFronts`, an array of the same length.
 unsafe impl DeviceRepr for TreeFrontsArg {}
 
@@ -92,8 +95,8 @@ macro_rules! launch {
         let mut builder = $stream.launch_builder(&$f);
         $(builder.arg($arg);)+
         // SAFETY: the arguments match the kernel's parameters in number, type and order (the
-        // structs [`ArraysArg`] and [`PartsArg`] those of the kernels, field for field, their
-        // sizes asserted on both sides), and its buffers hold every value it reads and writes:
+        // structs [`ArraysArg`], [`PartsArg`] and [`TreeFrontsArg`] those of the kernels, field
+        // for field, their sizes asserted on both sides), and its buffers hold every value it reads and writes:
         // the counts passed are within the buffers allocated from the same flows, and the
         // pointers are of the sweep's buffers and its flows', alive while it is.
         unsafe { builder.launch($cfg) }

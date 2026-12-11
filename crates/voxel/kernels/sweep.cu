@@ -1357,6 +1357,7 @@ constexpr u32 TREE_THREADS = 256;
 struct TreeFronts {
     u32 start[TREE_FRONTS + 1];
 };
+static_assert(sizeof(TreeFronts) == (TREE_FRONTS + 1) * 4, "the Rust TreeFrontsArg");
 
 // The wavefronts `0..count` of `fronts` of a phase of the trees with the trees apart (the inflow
 // trees' before the tissue's wavefronts, the draining trees' after them), one after the other in

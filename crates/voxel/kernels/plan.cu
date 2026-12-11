@@ -473,11 +473,11 @@ __device__ __forceinline__ void depths_body(const Plan& a, const u32* sorted, u6
         while (balls) {
             const int owner = __ffs(balls) - 1;
             balls &= balls - 1;
-            const u64 n = __shfl_sync(FULL, id, owner) - a.voxels;
+            const u64 node = __shfl_sync(FULL, id, owner) - a.voxels;
             const double bpc = __shfl_sync(FULL, pc, owner);
             bool up = false;
-            for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
-                const u32 w = a.node_wells[i];
+            for (u32 k = a.node_well_start[node]; k < a.node_well_start[node + 1]; ++k) {
+                const u32 w = a.node_wells[k];
                 const Ball b = a.wells.balls[w];
                 for (u64 at = lane; at < rows_of(b); at += 32) {
                     for_each_upwind_link(a, w, b, at, [&](u64, double pu) { up |= !(pu > bpc); });
