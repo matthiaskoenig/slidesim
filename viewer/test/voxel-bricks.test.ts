@@ -8,6 +8,7 @@ import {
   isoLevel,
   levelFor,
   wantedForIso,
+  wantedForSample,
   wantedForSlice,
   wantedForVolume,
 } from '../voxel/bricks/want'
@@ -130,6 +131,39 @@ describe('iso bricks', () => {
       [0, 1, 0],
       [1, 1, 0],
     ])
+  })
+})
+
+describe('sample bricks', () => {
+  /** `meta()` with a property `p` of two levels, its coarsest one brick of 64^3 voxels. */
+  function withProperty(): VoxelMeta {
+    const m = meta()
+    const levels = [0, 1].map((level) => ({
+      level,
+      shape: [64 * (2 - level), 64 * (2 - level), 64 * (2 - level)],
+      scaleUm: 2 ** level,
+      ranges: [[0, 1] as [number, number]],
+    }))
+    return { ...m, properties: [{ name: 'p', kind: 'property', levels }] }
+  }
+
+  test('a_sample_still_to_come_wants_the_coarsest_level_whole_at_its_time', () => {
+    // the field's coarsest level, 32 x 24 x 16 voxels: one brick, at the sample's time
+    expect(wantedForSample(meta(), 'c', 2)).toEqual([
+      { store: 0, image: 'c', level: 3, time: 2, x: 0, y: 0, z: 0 },
+    ])
+    // not written at that time: nothing
+    expect(wantedForSample(meta((level, t) => !(level === 3 && t === 2)), 'c', 2)).toEqual([])
+    // a property's bricks are of time 0, whatever the sample's time
+    expect(wantedForSample(withProperty(), 'p', 2)).toEqual([
+      { store: 0, image: 'p', level: 1, time: 0, x: 0, y: 0, z: 0 },
+    ])
+  })
+
+  test('no_sample_to_come_wants_nothing_of_a_field_or_a_property', () => {
+    expect(wantedForSample(meta(), 'c', undefined)).toEqual([])
+    expect(wantedForSample(withProperty(), 'p', undefined)).toEqual([])
+    expect(wantedForSample(meta(), 'none', 0)).toEqual([])
   })
 })
 

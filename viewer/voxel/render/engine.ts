@@ -20,7 +20,14 @@ import type { StoreLocation, Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
-import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } from '../bricks/want'
+import {
+  isoLevel,
+  levelFor,
+  wantedForIso,
+  wantedForSample,
+  wantedForSlice,
+  wantedForVolume,
+} from '../bricks/want'
 import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
@@ -33,7 +40,7 @@ import { VesselTubes } from '../gpu/vessel-tubes'
 import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
-import { flatAxis, heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
+import { flatAxis, imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import type { VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
@@ -794,26 +801,14 @@ export class VoxelEngine {
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
     // a view whose image's sample is still to come (`sample`): the image's coarsest level whole
-    // at the sample's time, first, a few bricks (where written at that time), its sample
-    // (`onCoarseBrick`) with the first picture, whatever level and time the view draws
-    const coarsest = img && img.levels.length - 1
-    const at = img?.kind === 'property' ? 0 : view.sample
-    if (
-      at !== undefined &&
-      img &&
-      coarsest !== undefined &&
-      coarsest >= 0 &&
-      heldAt(img, coarsest, at)
-    ) {
-      const level = img.levels[coarsest]
-      const [bx, by, bz] = level ? levelBricks(level) : [0, 0, 0]
-      const whole: BrickKey[] = []
-      for (let z = 0; z < bz; z++)
-        for (let y = 0; y < by; y++)
-          for (let x = 0; x < bx; x++)
-            whole.push({ store: view.store, image: view.image, level: coarsest, time: at, x, y, z })
+    // at the sample's time, first (`onCoarseBrick`), whatever level and time the view draws
+    const sample = wantedForSample(meta, view.image, view.sample)
+    if (sample.length > 0) {
       const ids = new Set(keys.map(brickId))
-      keys = [...whole.filter((k) => !ids.has(brickId(k))), ...keys]
+      keys = [
+        ...sample.map((k) => ({ ...k, store: view.store })).filter((k) => !ids.has(brickId(k))),
+        ...keys,
+      ]
     }
     if (view.coarser) ({ keys, finest } = coarsened(keys, finest, view.image, view.coarser))
     if (view.flow && (view.flow.lines || view.flow.arrows)) {
