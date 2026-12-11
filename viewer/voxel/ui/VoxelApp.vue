@@ -15,8 +15,11 @@ import {
   type PanelView,
 } from '../render/engine'
 import { imageOf, levelBricks, type VoxelMeta } from '../store/meta'
+import { openVoxelStore } from '../store/open'
+import type { Camera } from '../../src/gpu/view'
+import { pictureSign, toPicture } from '../../src/slice/plane'
 import type { BrickKey } from '../bricks/key'
-import type { VoxelTotals } from '../store/open'
+import type { Totals } from '../../src/source/types'
 import { planeAxes } from '../gpu/plane'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
 import {
@@ -66,7 +69,7 @@ const probes = ref<string[]>([])
 const notes = ref<string[]>([])
 /** The vessel pieces of each store, by its index (not known yet: undefined). */
 const vesselPieces = ref<(number | undefined)[]>([])
-const totals = shallowRef<VoxelTotals>()
+const totals = shallowRef<Totals>()
 const series = ref('')
 const playing = ref(false)
 /** Playback's speed (output times per second) and loop, kept in the view state. */
@@ -211,7 +214,7 @@ function viewOf(panel: PanelState): PanelView {
     slicePos: state.slice[panel.axis],
     // the camera of a 3D view only: a slice is not drawn again while the camera turns
     ...(state.orbit && panel.view !== 'slice' ? { orbit: state.orbit } : {}),
-    ...(zoom && panel.view === 'slice' ? { zoom } : {}),
+    ...(zoom && panel.view === 'slice' ? { camera: cameraOf(panel.axis, zoom) } : {}),
     range: r.range,
     log: r.log,
     colormap: panel.colormap,
@@ -291,6 +294,22 @@ function linesOf(panel: PanelState, image: string): Pick<PanelView, 'lines'> {
   return { lines: { image, levels: levelsIn(range, LINE_LEVELS) } }
 }
 
+/**
+ * The engine's camera of a slice view along `axis` of `zoom` (the plane's point at the centre,
+ * um per device px): the FEM viewer's, of the picture's point (y downwards across z) and CSS px
+ * per um.
+ */
+function cameraOf(axis: 0 | 1 | 2, zoom: Zoom): Camera {
+  const dpr = window.devicePixelRatio || 1
+  return { centre: toPicture(zoom.centre, axis), scale: 1 / (zoom.umPerPixel * dpr), fitted: false }
+}
+
+/** The slice view of `axis` fitted to a canvas of `width` x `height` device px. */
+function fitZoom(m: VoxelMeta, axis: 0 | 1 | 2, width: number, height: number): Zoom | undefined {
+  const z = engine.value?.sliceZoom(m, axis, undefined, width, height)
+  return z && { centre: z.centre, umPerPixel: z.umPerPixel }
+}
+
 /** The slice view's zoom along `axis`, its own per axis. */
 function zoomOf(axis: 0 | 1 | 2): Zoom | undefined {
   return state.zooms?.[String(axis) as '0' | '1' | '2']
@@ -336,7 +355,7 @@ async function openStores(
   const moved = new Map<number, number>()
   for (const [k, source] of sources.entries()) {
     try {
-      const index = await e.addStore(source)
+      const index = e.addStore(await openVoxelStore(source), source)
       openedAt.set(index, performance.now())
       const meta = e.stores[index]?.meta
       if (!meta) continue
@@ -439,11 +458,12 @@ function onDrag(i: number, dx: number, dy: number, view: PanelViewMode): void {
   if (view !== 'slice') {
     state.orbit = orbitBy(state.orbit ?? defaultOrbit(gridBox(m), 1), dx, dy)
   } else {
-    const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
+    const z = zoomOf(panel.axis) ?? fitZoom(m, panel.axis, ...panelSize(i))
     if (!z) return
     const s = z.umPerPixel * (window.devicePixelRatio || 1)
+    // the picture's y runs down across z, up across x and y (pictureSign)
     setZoom(panel.axis, {
-      centre: [z.centre[0] - dx * s, z.centre[1] + dy * s],
+      centre: [z.centre[0] - dx * s, z.centre[1] - pictureSign(panel.axis) * dy * s],
       umPerPixel: z.umPerPixel,
     })
   }
@@ -456,7 +476,7 @@ function onWheel(i: number, factor: number, view: PanelViewMode): void {
   if (view !== 'slice') {
     state.orbit = zoomBy(state.orbit ?? defaultOrbit(gridBox(m), 1), factor, gridBox(m))
   } else {
-    const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
+    const z = zoomOf(panel.axis) ?? fitZoom(m, panel.axis, ...panelSize(i))
     if (z) setZoom(panel.axis, { centre: z.centre, umPerPixel: z.umPerPixel * factor })
   }
 }
@@ -478,12 +498,13 @@ async function onPointer(
     return
   }
   const scale = window.devicePixelRatio || 1
-  const z = zoomOf(panel.axis) ?? e.fitZoom(m, panel.axis, width * scale, height * scale)
+  const z = zoomOf(panel.axis) ?? fitZoom(m, panel.axis, width * scale, height * scale)
+  if (!z) return
   const [u, v] = planeAxes(panel.axis)
   const p: Vec3 = [0, 0, 0]
   p[panel.axis] = state.slice[panel.axis]
   p[u] = z.centre[0] + (x - width / 2) * scale * z.umPerPixel
-  p[v] = z.centre[1] - (y - height / 2) * scale * z.umPerPixel
+  p[v] = z.centre[1] + pictureSign(panel.axis) * (y - height / 2) * scale * z.umPerPixel
   probing = true
   try {
     const got = await e.probe(viewOf(panel), p)

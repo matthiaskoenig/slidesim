@@ -289,7 +289,7 @@ test('site_page_opens_a_store_of_its_form_as_a_reload_shows_it', async ({ page }
   await expect(viewer).toHaveAttribute('data-state', 'error')
   const other = `${server.url}slidesim/stores/other/result.zarr`
   await page.getByLabel('Result URL').fill(other)
-  await page.getByRole('button', { name: 'Open' }).click()
+  await page.getByRole('button', { name: 'Open', exact: true }).click()
   // it opens without the view of the example, as `?result=` does: a reload shows the same
   const view = async () => {
     await expect(viewer).toHaveAttribute('data-state', 'ready')

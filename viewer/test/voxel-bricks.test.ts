@@ -32,6 +32,7 @@ function meta(written: (level: number, t: number) => boolean = () => true): Voxe
     fields: [{ name: 'c', kind: 'field', levels }],
     properties: [],
     mriLevel: null,
+    vessels: false,
   }
 }
 

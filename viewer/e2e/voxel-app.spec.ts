@@ -536,6 +536,10 @@ test('the_tube_and_volume_pipelines_compile_ahead_and_only_those_drawn', async (
       return ahead.call(this, d)
     }
   })
+  // a small page: the test is of the pipelines, and SwiftShader takes seconds a frame for two
+  // volumes of 1280 x 720 on a busy machine (2.4 to 9.2 s a frame measured), past the wait for
+  // the tubes
+  await page.setViewportSize({ width: 480, height: 320 })
   const view = tubesView('volume') as { panels: object[] }
   await open(page, ['tubes.zarr'], { ...view, panels: [view.panels[0], view.panels[0]] })
   await tubesDrawn(page, 2)
@@ -1039,7 +1043,14 @@ test('the_time_bar_reads_as_it_shows', async ({ page }) => {
 })
 
 test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) => {
-  await open(page, ['long.zarr'])
+  // a slice: the test is of the tables, which go 120 frames after they are last wanted; a volume's
+  // frames on SwiftShader take seconds on a busy machine, which made those frames minutes
+  await open(page, ['long.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+  })
   await settled(page)
   for (let t = 1; t < 12; t++) {
     await page.evaluate((t) => window.voxelViewer?.setTime(t), t)

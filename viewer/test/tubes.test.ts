@@ -163,9 +163,12 @@ describe('the tubes of the vessel trees', () => {
       segments.push([[x, y, 0], [x, y, 1], 0.4, k % 4])
     }
     const v = vessels(segments)
-    const started = performance.now()
+    // the work's own CPU time (this worker is a process of its own), not the wall clock, which a
+    // machine shared with simulations stretches: under four busy loops a CPU it passed 200 ms
+    const started = process.cpuUsage()
     const set = tubeSet(v, BOX)
-    expect(performance.now() - started).toBeLessThan(200)
+    const used = process.cpuUsage(started)
+    expect((used.user + used.system) / 1000).toBeLessThan(200)
     expect(set.count).toBe(n)
   })
 })

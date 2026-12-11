@@ -1,6 +1,13 @@
 // Playback: one written output time after the other; at the last, the first again when looping,
-// else the end. A run still going on loops over the times written (or computed) so far. And the
-// time of `?time=` (s): snapped to the nearest output time.
+// else the end. A run still going on loops over the times written (or computed) so far. Its speeds
+// (output times per second), the session's choice. And the time of `?time=` (s): snapped to the
+// nearest output time.
+
+/** Playback's speeds, output times per second. */
+export const SPEEDS: readonly number[] = [0.5, 1, 2, 5, 10]
+
+/** Playback's speed until the user chooses another. */
+export const DEFAULT_SPEED = 2
 
 /** The time index after `t` among `written` times; undefined: playback stops. */
 export function nextTime(t: number, written: number, loop: boolean): number | undefined {

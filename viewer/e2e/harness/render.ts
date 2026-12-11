@@ -5,7 +5,7 @@ import { cellIndexOfTriangles, perTriangle } from '../../src/gpu/geometry'
 import { createRenderer, type Renderer, type SlideState } from '../../src/gpu/renderer'
 import type { SlideDisplay } from '../../src/gpu/slide-pass'
 import { openSlide, type SlideLevel, type SlideSource } from '../../src/source/slide'
-import type { ResultMeta, ResultSource } from '../../src/source/types'
+import type { ResultMeta, MeshSource } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
 
 export type Range = [number, number] | 'auto'
@@ -101,12 +101,12 @@ window.matchMedia = (query: string) => {
 const canvas = document.querySelector('canvas')
 if (!canvas) throw new Error('the harness has no canvas')
 let renderer: Renderer | undefined
-let source: ResultSource | undefined
+let source: MeshSource | undefined
 /** The slide opened last (as drawn: only its levels asked for). */
 let slideSource: SlideSource | undefined
 const waiting: (() => void)[] = []
 
-function ready(): { renderer: Renderer; source: ResultSource } {
+function ready(): { renderer: Renderer; source: MeshSource } {
   if (!renderer || !source) throw new Error('open a store first')
   return { renderer, source }
 }

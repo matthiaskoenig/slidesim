@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { ResultSource } from '../src/source/types'
+import type { MeshSource } from '../src/source/types'
 import { rangeOfAllTimes, resolveRange, round3, unionOf } from '../src/ui/range'
 
 describe('range modes', () => {
@@ -40,13 +40,13 @@ describe('range modes', () => {
 describe('range of all times from the stored extents', () => {
   const S = { kind: 'field', id: 'S' } as const
   /** A source whose frames cannot be read; its extents are `table`, a row per time. */
-  function source(table: number[]): ResultSource {
+  function source(table: number[]): MeshSource {
     const fail = () => Promise.reject(new Error('a frame was loaded'))
     return {
       field: fail,
       cells: fail,
       extents: () => Promise.resolve(Float64Array.from(table)),
-    } as unknown as ResultSource
+    } as unknown as MeshSource
   }
 
   test('range_of_all_times_reads_extents_only', async () => {

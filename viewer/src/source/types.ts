@@ -1,5 +1,11 @@
-// The sources of the viewer: what it draws, read from a result/2 store (zarr.ts) or collected
-// from a live run, under the names of result/2 (docs/contracts.md).
+// The sources of the viewer: what it draws, read from a result/2 store (zarr.ts), collected from
+// a live run under the names of result/2 (live.ts), or read from a result/3 store of the voxel
+// engine (voxel.ts); docs/contracts.md.
+import type { AsyncReadable } from 'zarrita'
+import type { Provenance, VoxelMeta } from '../../voxel/store/meta'
+import type { VoxelStore } from '../../voxel/store/open'
+import type { Box3 } from '../slice/plane'
+import type { LayerOption } from '../ui/types'
 
 /** A stored field: `fields/<id>`. */
 export interface ResultField {
@@ -186,19 +192,88 @@ export interface LayerId {
   id: string
 }
 
+/** Where a store is: its URL, a local folder, or a store the page holds (a run in the browser). */
+export type StoreLocation = string | FileSystemDirectoryHandle | AsyncReadable
+
+/** What a source can show, by which the interface shows or hides its controls. */
+export interface SourceCaps {
+  /** The lines of the mesh's edges, or of the voxel grid at the level drawn. */
+  edges: boolean
+  /** Tags to outline and filter by: the mesh's tags, or the voxel store's tag image. */
+  tags: boolean
+  /** The steady perfusion: its pressure lines and flow arrows. */
+  flow: boolean
+  /** The vessel trees. */
+  vessels: boolean
+  /** A slide under the result. */
+  slide: boolean
+  /** Levels of detail (a voxel store's pyramid). */
+  levels: boolean
+}
+
+/** The totals of a run over their own times (a voxel store's include the curve times). */
+export interface Totals {
+  /** The times of the values, s. */
+  time: Float64Array
+  /** Each of `[time.length]` values, NaN for the times not reached. */
+  series: Total[]
+}
+
+/** The record of a run: the run information of result/2, or the provenance of result/3. */
+export type RunRecord =
+  | { kind: 'fem'; info: RunInfo }
+  | {
+      kind: 'voxel'
+      provenance: Partial<Provenance>
+      /**
+       * Where the stored input at `path` (`inputs/<name>`) is fetched from; undefined without a
+       * URL.
+       */
+      inputUrl(path: string): string | undefined
+      /** The bytes of the stored input at `path`; rejects naming it where the store has none. */
+      input(path: string): Promise<Blob>
+    }
+
 /**
- * What the viewer draws: the mesh, the output times and, per written time, the fields and the
- * cell values. `written()` grows while a run goes on; `refresh()` looks for new times and emits
- * `change` when there are. A live source (live.ts) grows by itself and has nothing to refresh.
+ * What every source has: its frame in um, its output times, its variables and what it can show.
+ * `written()` grows while a run goes on; `refresh()` looks for new times and emits `change` when
+ * there are.
  */
-export interface ResultSource {
+export interface SourceBase {
+  /** Where it is: its URL, the name of its folder, or a label of a store without either. */
+  readonly href: string
+  /** The study's name in words (`fileTitle` of its file). */
+  readonly title: string
+  readonly dimension: 2 | 3
+  /** The box of the result, um; z from 0 to 0 in 2D. */
+  readonly box: Box3
+  /** All output times in s, also those not written yet. */
+  readonly times: Float64Array
+  readonly caps: SourceCaps
+  /** The variables, in the order the interface lists them. */
+  layers(): LayerOption[]
+  /** The number of output times written: the times `0 .. written() - 1` are readable. */
+  written(): number
+  /** Calls `fn` whenever what the source holds grows or changes; returns its removal. */
+  on(event: 'change', fn: () => void): () => void
+  /** Reads the store again; emits `change` when it changed. */
+  refresh(): Promise<void>
+  /** The totals of the run, if it has them. */
+  totals?(signal?: AbortSignal): Promise<Totals>
+  /** The record of the run, `null` where it has none (yet). */
+  record(signal?: AbortSignal): Promise<RunRecord | null>
+}
+
+/**
+ * A result on a mesh: the mesh, and per written time the fields and the cell values. A live
+ * source (live.ts) grows by itself and has nothing to refresh.
+ */
+export interface MeshSource extends SourceBase {
   /** `store`: a result/2 store, whose new times a refresh finds; `live`: a run in the browser. */
   readonly kind: 'store' | 'live'
   /** The root attributes, as of the last refresh. */
   readonly meta: ResultMeta
   readonly mesh: Mesh
-  /** All output times in s (the `time` array), also those not written yet. */
-  readonly times: Float64Array
   /** `[C]` the coarse element ids which hold cells (`cells/element`), ascending. */
   readonly cellElement: BigUint64Array
   /** The steady perfusion, if the run has one. */
@@ -207,12 +282,6 @@ export interface ResultSource {
   readonly vessels?: Vessels
   /** The fixed properties per cell or vertex, in the order of the run, if it has them. */
   readonly properties?: readonly Property[]
-  /** The totals of the run over the output times so far, in a fixed order, if it has them. */
-  totals?(signal?: AbortSignal): Promise<Total[]>
-  /** The information of the run, `null` while a live run has not finished. */
-  run?(signal?: AbortSignal): Promise<RunInfo | null>
-  /** The number of output times written: the times `0 .. written() - 1` are readable. */
-  written(): number
   /** `[V]` the P1 nodal values of field `id` at time index `t`; rejects `t >= written()`. */
   field(id: string, t: number, signal?: AbortSignal): Promise<Float64Array>
   /** `[C]` the cell value `name` per element of `cellElement` at time index `t`. */
@@ -223,8 +292,31 @@ export interface ResultSource {
    * One request per call for a store, read past any HTTP cache.
    */
   extents(layer: LayerId, signal?: AbortSignal): Promise<Float64Array>
-  /** Calls `fn` whenever `meta` and `written()` change; returns its removal. */
-  on(event: 'change', fn: () => void): () => void
-  /** Reads the root attributes again; emits `change` when they changed. */
-  refresh(): Promise<void>
 }
+
+/** A result/3 store of the voxel engine: images over a voxel grid, each a pyramid of levels. */
+export interface VoxelSource extends SourceBase {
+  readonly kind: 'voxel'
+  readonly location: StoreLocation
+  /** The store's metadata, as of the last refresh. */
+  readonly meta: VoxelMeta
+  /** The opened store, whose bricks the engine reads; a refresh updates its metadata. */
+  readonly store: VoxelStore
+  /** The image of the variable `key` (`cells:ged` is `cells.ged`); throws for one it has not. */
+  imageOf(key: string): string
+  /**
+   * Whether the store is written whole, so that no refresh can find more: the record of its run
+   * has ended (a store without the record: every output time is written).
+   */
+  complete(): boolean
+  /**
+   * The range of the variable `key` at time index `t`, or over all times written: from the
+   * finest level written at every written time at which the image is written (a property: its
+   * finest level); undefined where there is none, as at a time the image is not written at.
+   */
+  extent(key: string, t: number | 'all'): [number, number] | undefined
+  vessels(): Promise<Vessels | undefined>
+}
+
+/** What the viewer draws: a result on a mesh or a voxel store. */
+export type ResultSource = MeshSource | VoxelSource

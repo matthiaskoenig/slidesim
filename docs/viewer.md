@@ -137,6 +137,17 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 
 ## The voxel viewer
 
+The viewer's pages open a `result/3` store by `?result=` (or **Open folder**) in the same shell
+as a result on a mesh: the store's images as its variables (the fields, the cells', the imaging,
+the perfusion's and the other properties, as the chips group them), its output times, a slice or
+the 3D view of the volume or the iso-surfaces, the colour ranges the store records and the
+playback below, on the voxel engine's atlas of `?budget=` MiB. A store a run still writes grows as
+it is refreshed, until the record of the run says it ended; an image the study writes at some
+output times only does not hold the others back. A panel the atlas holds only in part, drawn
+coarser, says so among the notes over the panels. The probe, the pins and their time courses, the
+cutaway, the Lines bar, edges and tags of a voxel store come to that shell in turn; until then
+the voxel page below has them.
+
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
 ([Result store](methods/voxel/store.md)): the fields over time and the fixed properties of a grid
@@ -249,29 +260,55 @@ wanted, a panel's flow and pressure lines come before its own image's bricks of 
 before another panel's), so its image's finest bricks give way first, and the panel says when
 the flow or the lines are held only in part. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
-camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
-frame after it (or, where no brick shows, once nothing more is loading), their pipelines
+camera moves, the volume draws two levels coarser, over the tubes resolved into the canvas, a ray a
+pixel: a pixel's ray ends at the nearest of its samples, so a tube's outline may show a halo one
+pixel wide while the view moves (at rest a ray over each sample of a tube's outline, so that an
+outline has no halo, as the picture the view comes to rest at shows); at rest
+a volume draws again for what arrived only once the GPU has done the frames before, so a view that
+starts to move never waits behind a queue of refinements. The vessels' tubes join the first
+picture a frame after it (or, where no brick shows, once nothing more is loading), their pipelines
 compiled while the stores open. A new time colours them anew without making them again: the
 pieces' colours through a table of the colormap, written to the GPU alone (118 000 tubes of set
-10 000 at 200 um, 576 000 pieces). The view state is kept in the URL (`?v=`).
+10 000 at 200 um, 576 000 pieces). The view state is kept in the URL.
 
-Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
-set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
-machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
-new times: the bricks are fetched and decoded on the CPU, which other processes share. The table
-gives the median of three runs of the gates (2026-12-10, the machine at a load of 10 to 12) on the
-[reference runs](#the-reference-runs) of set 10: `bile-200um` at 200 um and `bile-100um` at 100 um:
+Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project) open the one viewer's page
+on the hepatobiliary runs of set 10 at 200 um, 25 million voxels, and at 100 um, 200 million
+voxels, on this machine's integrated Intel GPU (gen-12lp, Alder Lake), with four panels (the agent
+in blood, cells and bile, and the MRI: `vars=ged,cells.ged,ged_bile,mri`) in two scenes, as every
+panel follows the slice bar: the 2D scene, four z slices at mid-height (`view=2d&slice=z:<mid>`:
+the first picture, a new time, a slice move, playback at 2/s and 10/s), and the 3D scene, four
+volumes clipped by the plane at mid-height (`view=3d&mode=volume`: the first picture, turning, and
+turning again with the clip off, a new time, playback at 2/s); the iso-surfaces in a scene of two iso panels
+(`view=3d&mode=iso&vars=ged,cells.ged`). Each bound holds in each scene it is measured in. The
+first picture counts from the store's opening (the page's `slidesim:open` mark) to the first frame
+with a brick drawn done on the GPU (`voxel:first-picture`). A new time is gated on the best of
+three new times: the bricks are fetched and decoded on the CPU, which other processes share; the
+gate logs each panel's bricks the atlas left out at each time measured (at the times `bile-200um`
+writes at level 0, 120 and 60, the four panels want more than 256 MiB holds and two of them are
+drawn in part, so the best of three is the time with none left out). The
+gates move the view through the viewer element's attributes and read the engine through the
+shell's test hook `window.voxelEngine`. The table gives the median of three runs of the gates
+(2026-12-11, each run started at a load below 16, its GPU shared with the desktop) on
+the [reference runs](#the-reference-runs) of set 10: `bile-200um` at 200 um and `bile-100um` at
+100 um:
 
-| Gate                           | Budget | 200 um  | 100 um  |
-| ------------------------------ | ------ | ------- | ------- |
-| First picture                  | 1 s    | 0.45 s  | 0.50 s  |
-| Frame while turning            | 16 ms  | 12 ms   | 13 ms   |
-| New time, coarse               | 100 ms | 47 ms   | 49 ms   |
-| New time, every brick wanted   | 1 s    | 0.23 s  | 0.65 s  |
-| Slice move, first frame        | 50 ms  | 11 ms   | 11 ms   |
-| Slice move, every brick wanted | 0.5 s  | 27 ms   | 28 ms   |
-| Iso values changed (best of 3) | 200 ms | 26 ms   | 80 ms   |
-| Playback at 2/s, worst step    | 50 ms  | 5.8 ms  | 0.3 ms  |
+| Gate                                | Budget | 200 um, 2D | 200 um, 3D | 100 um, 2D | 100 um, 3D |
+| ----------------------------------- | ------ | ---------- | ---------- | ---------- | ---------- |
+| First picture                       | 1 s    | 0.37 s     | 0.43 s     | 0.36 s     | 0.39 s     |
+| Frame while turning, four volumes   | 16 ms  |            | 10.0 ms    |            | 9.7 ms     |
+| The same, the clip off              | 16 ms  |            | 10.4 ms    |            | 10.2 ms    |
+| Turning's warm-up, 90th percentile  | 60 ms  |            | 15 ms      |            | 10 ms      |
+| New time, coarse                    | 100 ms | 32 ms      | 33 ms      | 30 ms      | 34 ms      |
+| New time, every brick wanted        | 1 s    | 0.17 s     | 0.18 s     | 0.34 s     | 0.30 s     |
+| Slice move, first frame             | 50 ms  | 13 ms      |            | 13 ms      |            |
+| Slice move, every brick wanted      | 0.5 s  | 29 ms      |            | 28 ms      |            |
+| Playback at 2/s, worst step         | 50 ms  | 0.2 ms     | 0.3 ms     | 0.3 ms     | 0.3 ms     |
+| Playback at 10/s, longest frame     | 50 ms  | 26 ms      |            | 26 ms      |            |
+
+The iso values changed (best of 3, 200 ms) take 80 ms at 200 um and 79 ms at 100 um, two iso
+panels clipped at mid-height: the clip leaves few enough bricks for the finest level at 200 um.
+The gate logs the range requests of each new time (a brick each, and a shard's index the first
+time it is read): the 2D scene's new time 120 s reads some 350 of either run.
 
 The decoding workers take the store's metadata from the page (without the run's record and the
 images' descriptions) instead of each reading it again
@@ -285,20 +322,26 @@ other panels draw for what arrives, not with it).
 Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
 the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
 difference above, and no step drawn before every brick of its time has arrived at the playback's
-level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
-slowing (the brick rate 130 to 220 a second). At 10/s the frame of a step comes about 23 ms after
-the one before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame
+level, in both scenes. Both runs play at 2/s at the level at rest or one to two levels coarser
+(four volumes at 100 um two), and keep 10/s in the 2D scene at two levels coarser (the brick rate
+130 to 400 a second). Where the four slices of a time written at the finest level fill the atlas
+at rest (`bile-200um` at 600 s), playback draws the time shown at its own level from the start,
+so the next time loads whole before the first step. At 10/s the frame of a step comes about 21 ms
+after the one before it on this GPU, the others at 16.7 ms: the gate allows one frame
 over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames
 between steps in the 3 s watched (0 to 1 measured; 0 to 3 before the bricks' buffers went back
 to the workers, when a major collection of the page's heap came every few frames).
 
 Two gates of this machine's GPU only (not CI, whose GPU is SwiftShader): playback at 2/s of set
-10 000 at 200 um (`bile-set10000-200um`, 118 000 tubes of 576 000 pieces), its longest frame
-within 80 ms (about 45 ms: the tubes and the volume drawn again; 80 to 330 ms before the pieces'
-colours were written alone); and two idle iso panels of default values at the display's rate
-(their frames' 90th percentile within 20 ms).
+10 000 at 200 um (`bile-set10000-200um`, 118 000 tubes of 576 000 pieces, one volume panel:
+`vars=ged&view=3d&mode=volume`), its longest frame within 80 ms (23 to 26 ms, 25 ms at the median
+of the three runs, the old voxel page 35 to 55 ms: the tubes and the volume drawn again; 80 to 330
+ms before the pieces' colours were written alone). The colours of each time ahead are worked out
+once its lumen values have arrived and the page is idle, so a step's frame only writes them (they
+took 6 to 12 ms of it, and 100 ms and more on a loaded CPU); and two idle iso panels of default values (`view=3d&mode=iso`) at the
+display's rate (their frames' 90th percentile within 20 ms: 16.8 ms).
 
-Flow lines from 256 seeds of 256 steps take 19 ms on the same GPU (the harness's channel, best of
+Flow lines from 256 seeds of 256 steps take 23 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s).
 
 ### The reference runs
@@ -385,9 +428,15 @@ store's `result.zarr` without a server.
 - **Pan and zoom**: drag, wheel or pinch, from the whole scene down to single triangles; a double
   click fits the scene again. In any panel: the others follow.
 - **Time**: the slider (its keys too: arrows, Home, End), play and pause, the loop (on at first:
-  after the last written time, the first again; off, playback stops at the last), the speed in
-  output times per second, and the time shown with its unit. Moving the time, or pausing, puts it
-  into the URL (`?time=`), so that the view can be linked.
+  after the last written time, the first again; off, playback stops at the last, and **Play**
+  there shows the first at once), the speed of 0.5, 1, 2, 5 or 10 output times per second (2 at
+  first; the loop and the speed stay for the next store), and the time shown with its unit.
+  Playback steps on its beat once the panels are ready: a voxel store's once the next time's
+  bricks have arrived, a mesh's once the frame of the time shown is drawn. Where the store (or a
+  live run) cannot keep the speed, it slows to what it delivers and says so in a note over the
+  panels' corner; it holds while the slider is dragged and while the page is hidden. Moving the time, or pausing, puts it into
+  the URL (`?time=`), so that the view can be linked. A voxel store opens, where the URL names no
+  time, at the time its first variable shows the most.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point). A result with a perfusion adds the perfusion there, under
   **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's
@@ -741,7 +790,14 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   relative to the page, which opens without the view of the example (its variables and its time),
   at its first time on its first variable unless the other parameters say otherwise. A store of
   another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
-  slide, locally](#a-real-slide-locally)).
+  slide, locally](#a-real-slide-locally)). The viewer tells the kind of store by its root
+  `zarr.json`: a `result/2` store and a `result/3` store of the voxel engine open here (the latter
+  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it.
+  Without a store, the viewer's form opens one by its URL or, in Chrome and Edge, from a local
+  folder (**Open folder**).
+- `?budget=512`: the GPU's atlas of a voxel store's bricks, in MiB (256 without it); a value
+  which is no number above 0 is said in a note and the default used. Another budget makes the
+  atlas again at the view shown. A result on a mesh ignores it.
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which
@@ -764,7 +820,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
   view updates it.
 - `?mode=cutaway`, `?mode=iso` or `?mode=volume`: the mode of the 3D view; a mode it does not know
-  is shown as the cutaway, with a note.
+  is shown as the cutaway, with a note. A voxel store offers the iso-surfaces and the volume, and
+  shows the volume, with a note, for the cutaway and for a mode it does not know.
 - `?iso=1.5,2.7,off;101,off,102.1`: the levels of the iso-surfaces, the panels' in their order
   (`;` between them), three each (`,` between them): a value in the variable's units, `off`, or
   nothing for the default, of the colour range; nothing at all while every level is the default.
@@ -829,9 +886,10 @@ chunks load beside it). A page embeds it as the viewer's page does:
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
-page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
-takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
+page, `budget`, the atlas of a voxel store in MiB (as `?budget=` takes it), `vars`, the
+variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=` takes them),
+`slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as `?time=`
+takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
 `arrows` and `aop`, the perfusion drawn (as the parameters of the same names take them), and
 `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode, with
 `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a store

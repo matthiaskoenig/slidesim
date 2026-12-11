@@ -1,9 +1,10 @@
 // What a viewer keeps for its session, while one store after another opens or one live run
-// after another starts: looping, the edges, the colormap and range mode of each variable, and the
-// pinned points with their numbers. The
-// element's root provides it (App.vue); a viewer without one keeps its own.
+// after another starts: looping and the speed of playback, the edges, the colormap and range mode
+// of each variable, and the pinned points with their numbers. The element's root provides it
+// (App.vue); a viewer without one keeps its own.
 import { inject, reactive, type InjectionKey } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
+import { DEFAULT_SPEED } from './playback'
 import type { Pin } from './pins'
 import type { RangeMode } from './range'
 
@@ -18,6 +19,8 @@ export interface Scale {
 
 export interface Session {
   loop: boolean
+  /** Playback's speed, output times per second (one of `SPEEDS`). */
+  speed: number
   edges: boolean
   /** By variable key (`field:S`). */
   scales: Record<string, Scale>
@@ -27,9 +30,9 @@ export interface Session {
 
 export const SESSION: InjectionKey<Session> = Symbol('slidesim viewer session')
 
-/** A session as it starts: looping, edges on, no variable's scale chosen yet. */
+/** A session as it starts: looping at 2 a second, edges on, no variable's scale chosen yet. */
 export function createSession(): Session {
-  return reactive({ loop: true, edges: true, scales: {} })
+  return reactive({ loop: true, speed: DEFAULT_SPEED, edges: true, scales: {} })
 }
 
 /** The session provided above, else a new one. */

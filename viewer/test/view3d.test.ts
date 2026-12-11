@@ -1,7 +1,15 @@
 // The view of a 3D result in the page's URL (src/ui/view3d.ts): what each parameter takes, the
 // default for anything else and the note which says so; the scene a panel reports.
 import { describe, expect, it } from 'vitest'
-import { camNote, parseClip, parseMode, parseSide, parseView, scene3d } from '../src/ui/view3d'
+import {
+  camNote,
+  parseClip,
+  parseMode,
+  parseSide,
+  parseView,
+  scene3d,
+  VOXEL_MODES,
+} from '../src/ui/view3d'
 
 describe('the 3D view in the URL', () => {
   it('takes the values it knows, silently', () => {
@@ -23,6 +31,19 @@ describe('the 3D view in the URL', () => {
       expect(parseClip(none)).toEqual({ value: true, note: '' })
       expect(parseSide(none)).toEqual({ value: 'below', note: '' })
     }
+  })
+
+  it('a_mode_a_voxel_store_does_not_offer_shows_its_volume_said', () => {
+    expect(parseMode('volume', VOXEL_MODES)).toEqual({ value: 'volume', note: '' })
+    expect(parseMode(undefined, VOXEL_MODES)).toEqual({ value: 'volume', note: '' })
+    expect(parseMode('cutaway', VOXEL_MODES)).toEqual({
+      value: 'volume',
+      note: 'The cutaway is not offered for a voxel store yet: the volume is shown.',
+    })
+    expect(parseMode('cloud', VOXEL_MODES)).toEqual({
+      value: 'volume',
+      note: 'The 3D mode cloud is not known: the volume is shown.',
+    })
   })
 
   it('another value is the default, said', () => {

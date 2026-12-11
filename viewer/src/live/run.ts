@@ -69,13 +69,13 @@ export interface LiveState {
    * fields: the amount of each field, what it received from the cells, the cells and the portal
    * inflow. `null` before the first output time (the panel shows `PENDING_TOTALS` then).
    */
-  totals: Total[] | null
+  totals: TotalTerm[] | null
   /** The text where the result would be, without one of this run to show. */
   note: string
 }
 
 /** One of the totals: what it is and its value with units, formatted. */
-export interface Total {
+export interface TotalTerm {
   term: string
   value: string
 }
@@ -147,8 +147,8 @@ const NOT_ISOLATED = 'page not cross-origin isolated'
  * taken up), the cells and the inflow through the portal veins (µm²/s through their walls in the
  * plane, µm³/s in 3D), those of the cells and the inflow only where the run has them.
  */
-export function totals(fieldIds: string[], summary: LiveSummary, dimension: 2 | 3): Total[] {
-  const out: Total[] = []
+export function totals(fieldIds: string[], summary: LiveSummary, dimension: 2 | 3): TotalTerm[] {
+  const out: TotalTerm[] = []
   const amount = (v: number | undefined) => formatAmount(v ?? NaN, dimension === 2 ? '/µm' : '')
   for (const id of fieldIds) {
     out.push({ term: `Amount of ${id}`, value: amount(summary.fields[id]?.total_mass.at(-1)) })
@@ -171,7 +171,7 @@ const POWER = { 2: '²', 3: '³' } as const
  * The totals of a run of the demo's study before its first output time: their terms, without
  * values. The panel shows them from the start, so that it does not grow at the first frame.
  */
-export const PENDING_TOTALS: Total[] = totals(
+export const PENDING_TOTALS: TotalTerm[] = totals(
   FIELD_IDS,
   {
     phases: {},

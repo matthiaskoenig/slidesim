@@ -1,5 +1,7 @@
-// The geometry of an axis-aligned plane of the voxel grid: its in-plane axes, its corners, and the
-// orthographic view that shows the whole plane face on (the 2D slice view, and the tests).
+// The geometry of an axis-aligned plane of the voxel grid: its in-plane axes, its corners, the
+// orthographic view that shows the whole plane face on (the tests), and that of the 2D slice view,
+// the picture of the FEM viewer's slices under its camera.
+import { pictureSign } from '../../src/slice/plane'
 
 export type Vec3 = [number, number, number]
 
@@ -50,24 +52,28 @@ export function orthoFromAbove(minUm: Vec3, dims: Vec3, voxelUm: number): Float3
 }
 
 /**
- * The view-projection of a 2D slice view: the plane normal to `axis` around `centre` (its u and v,
- * um) at `umPerPixel`, on a target of `width` x `height` px, depth 0.5.
+ * The view-projection of a 2D slice view as the FEM viewer draws its slices (src/slice/plane.ts
+ * `toPicture`): the plane normal to `axis` with the picture's point `centre` (um) at the target's
+ * centre, `pxPerUm` target px per um, on a target of `width` x `height` px, depth 0.5. The
+ * picture's second axis runs downwards: y on a slice across z, minus z (z upwards) across x or y.
  */
-export function orthoForView(
+export function orthoForCamera(
   axis: 0 | 1 | 2,
-  centre: [number, number],
-  umPerPixel: number,
+  centre: readonly [number, number],
+  pxPerUm: number,
   width: number,
   height: number,
 ): Float32Array {
   const [u, v] = planeAxes(axis)
-  const su = 2 / (width * umPerPixel)
-  const sv = 2 / (height * umPerPixel)
+  const su = (2 * pxPerUm) / width
+  const sv = (2 * pxPerUm) / height
+  // the picture's y is sign * v (pictureSign): clip.y = -sv (sign p_v - centre_y)
+  const sign = pictureSign(axis)
   const m = new Float32Array(16)
   m[u * 4 + 0] = su
-  m[v * 4 + 1] = sv
+  m[v * 4 + 1] = -sign * sv
   m[12] = -su * centre[0]
-  m[13] = -sv * centre[1]
+  m[13] = sv * centre[1]
   m[14] = 0.5
   m[15] = 1
   return m

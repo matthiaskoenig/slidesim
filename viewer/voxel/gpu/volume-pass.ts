@@ -3,7 +3,9 @@
 // blends over what lies behind (the tubes, the background). With the depth of what is drawn before
 // it (the vessels' tubes, `VolumeFrame.depth`) it is drawn into their multisampled target, its rays
 // ending at what each sample shows: twice, the samples of the nearest first, then the others (an
-// outline's), each over its own samples, so that an outline has no halo.
+// outline's), each over its own samples, so that an outline has no halo. A moving view's frame
+// draws it once into the canvas over the tubes resolved into it (`VolumeFrame.resolved`), each
+// pixel's ray ending at its nearest solid: a ray a pixel, as without tubes.
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
 import {
   bindGroupLayout,
@@ -43,6 +45,12 @@ export interface VolumeFrame {
    * target of one sample).
    */
   depth?: GPUTexture
+  /**
+   * With `depth`: the volume is drawn into a target of one sample (the canvas) over the solids
+   * resolved into it, each pixel's ray ending at its nearest solid (a moving view's frame: one
+   * ray a pixel, not one over each of an outline's samples).
+   */
+  resolved?: boolean
 }
 
 const UNIFORM_BYTES = 64 + 16 * 4 + 16 + 16
@@ -149,7 +157,7 @@ export class VolumePass {
     f[35] = frame.viewport[1]
     u[36] = frame.mode === 'mip' ? 1 : 0
     u[37] = this.#value ? 1 : 0
-    u[38] = frame.depth ? 1 : 0
+    u[38] = frame.depth ? (frame.resolved ? 2 : 1) : 0
     this.#device.queue.writeBuffer(this.#uniform, 0, data)
     const group0 = this.#device.createBindGroup({
       label: 'voxel volume',
@@ -167,7 +175,7 @@ export class VolumePass {
     }
     pass.setBindGroup(0, group0)
     pass.setBindGroup(1, group1)
-    if (!frame.depth) {
+    if (!frame.depth || frame.resolved) {
       pass.setPipeline(this.#pipeline)
       pass.draw(3)
       return

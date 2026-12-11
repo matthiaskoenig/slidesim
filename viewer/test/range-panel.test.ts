@@ -1,6 +1,6 @@
 import { nextTick, ref } from 'vue'
 import { describe, expect, test } from 'vitest'
-import type { LayerId, ResultSource } from '../src/source/types'
+import type { LayerId, MeshSource } from '../src/source/types'
 import { FrameLoader } from '../src/ui/frames'
 import type { Hit } from '../src/ui/locate'
 import { createPanel, type PanelContext } from '../src/ui/panel'
@@ -13,7 +13,7 @@ interface Read {
 }
 
 /** A source of 4 times whose reads of extents wait until the test answers them. */
-function fakeSource(): { source: ResultSource; reads: Read[] } {
+function fakeSource(): { source: MeshSource; reads: Read[] } {
   const reads: Read[] = []
   const source = {
     times: Float64Array.from({ length: 4 }, (_, k) => 60 * k),
@@ -23,7 +23,7 @@ function fakeSource(): { source: ResultSource; reads: Read[] } {
       new Promise<Float64Array>((resolve, reject) => {
         reads.push({ layer, signal, resolve, reject })
       }),
-  } as unknown as ResultSource
+  } as unknown as MeshSource
   return { source, reads }
 }
 

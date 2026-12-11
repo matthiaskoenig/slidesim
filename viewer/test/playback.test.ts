@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest'
-import { formatTimeParam, nextTime, parseTime, snapTime } from '../src/ui/playback'
+import {
+  DEFAULT_SPEED,
+  formatTimeParam,
+  nextTime,
+  parseTime,
+  snapTime,
+  SPEEDS,
+} from '../src/ui/playback'
+import { createSession } from '../src/ui/session'
 
 describe('the playback step', () => {
   test('steps_to_the_next_written_time', () => {
@@ -23,6 +31,17 @@ describe('the playback step', () => {
   test('nothing_to_play_with_fewer_than_two_times', () => {
     expect(nextTime(0, 1, true)).toBeUndefined()
     expect(nextTime(0, 0, true)).toBeUndefined()
+  })
+})
+
+describe('the speed', () => {
+  test('the_speeds_are_half_to_ten_times_a_second', () => {
+    expect(SPEEDS).toEqual([0.5, 1, 2, 5, 10])
+    expect(DEFAULT_SPEED).toBe(2)
+    // the session's, for every store it opens: 2 a second, looping
+    const session = createSession()
+    expect(session.speed).toBe(2)
+    expect(session.loop).toBe(true)
   })
 })
 

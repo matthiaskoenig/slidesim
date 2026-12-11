@@ -3,14 +3,15 @@
   or z) and its position along it, by a slider over the mesh's extent on that axis and a field for
   the exact value, um to 0.1 um. Each axis keeps the position it was left at while the bar lives;
   an axis not chosen yet opens at its middle. In the 3D view the slice is the plane of the clip:
-  the bar adds the mode of the view (once there are two), the clip on or off, and the side of the
-  plane it keeps (the flip); with the clip off the plane's controls rest.
+  the bar adds the mode of the view among those the result has (`modes`; its menu once there are
+  two), the clip on or off, and the side of the plane it keeps (the flip); with the clip off the
+  plane's controls rest.
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Mode3d } from '../gpu3d/renderer3d'
 import { formatPosition } from './format'
-import type { Side, View } from './view3d'
+import { MODES_3D, type Side, type View } from './view3d'
 import {
   AXIS_NAMES,
   clampSlice,
@@ -20,10 +21,15 @@ import {
   type SlicePlane,
 } from '../slice/plane'
 
-const props = defineProps<{
-  /** The mesh's box, um. */
-  box: Box3
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** The result's box, um. */
+    box: Box3
+    /** The modes of the 3D view the result has: a voxel store has no cutaway yet. */
+    modes?: readonly Mode3d[]
+  }>(),
+  { modes: () => MODES_3D },
+)
 
 const plane = defineModel<SlicePlane>('plane', { required: true })
 /** The 2D slice or the 3D view. */
@@ -39,11 +45,13 @@ const side = defineModel<Side>('side', { default: 'below' })
  * The modes of the 3D view, by name. Their menu shows once there is a choice: a menu of one
  * option offers nothing.
  */
-const MODES: { value: Mode3d; label: string }[] = [
-  { value: 'cutaway', label: 'Cutaway' },
-  { value: 'iso', label: 'Iso-surfaces' },
-  { value: 'volume', label: 'Volume' },
-]
+const MODES = computed(() =>
+  [
+    { value: 'cutaway' as const, label: 'Cutaway' },
+    { value: 'iso' as const, label: 'Iso-surfaces' },
+    { value: 'volume' as const, label: 'Volume' },
+  ].filter((m) => props.modes.includes(m.value)),
+)
 /** The plane's controls rest: the 3D view without its clip. */
 const resting = computed(() => view.value === '3d' && !clip.value)
 const keeps = computed(

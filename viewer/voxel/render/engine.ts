@@ -13,8 +13,10 @@ import {
   type Orbit,
   type Vec3,
 } from '../../src/gpu3d/orbit'
-import type { Box3 } from '../../src/slice/plane'
-import type { Vessels } from '../../src/source/types'
+import { View, type Camera } from '../../src/gpu/view'
+import { fromPicture, planeBounds, toPicture, type Box3 } from '../../src/slice/plane'
+import { isFolder } from '../../src/source/location'
+import type { StoreLocation, Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
@@ -23,7 +25,7 @@ import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from 
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
-import { multiply, orthoForView, planeAxes } from '../gpu/plane'
+import { multiply, orthoForCamera, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
 import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
 import { VesselTubes } from '../gpu/vessel-tubes'
@@ -31,7 +33,7 @@ import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
 import { heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
-import { openVoxelStore, type VoxelStore } from '../store/open'
+import type { VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
 export interface PanelView {
@@ -43,7 +45,12 @@ export interface PanelView {
   /** The slice's position along its normal, um. */
   slicePos: number
   orbit?: Orbit
-  zoom?: { centre: [number, number]; umPerPixel: number }
+  /**
+   * The camera of a slice view, as the FEM viewer's (src/gpu/view.ts: the picture's point at the
+   * canvas's centre, CSS px per um); none: the plane fitted to the canvas, as the FEM viewer fits
+   * it. The picture is the FEM viewer's: y downwards on a slice across z, z upwards across x or y.
+   */
+  camera?: Camera
   range: [number, number]
   log: boolean
   colormap: ColormapName
@@ -98,6 +105,14 @@ function read<T>(promise: Promise<T>): Read<T> {
   return r
 }
 
+/** A slice view under its camera: the plane's point at its centre (u, v, um), um per device px. */
+interface SliceZoom {
+  centre: [number, number]
+  umPerPixel: number
+  /** The picture's point at the centre (src/slice/plane.ts `toPicture`), um. */
+  picture: [number, number]
+}
+
 /** The bricks a frame wants, in the order they load (`VoxelEngine.#order`). */
 interface Wants {
   /** As many as the atlas holds, their ids and their tables' keys. */
@@ -146,6 +161,13 @@ export interface EngineStats {
   vessels: number
   /** The tubes they were drawn as (a tube per run of pieces along a straight vessel). */
   tubes: number
+  /**
+   * The panels whose last frame drew the volume over its tubes resolved into the canvas, a ray a
+   * pixel (a moving view's frame).
+   */
+  resolved: number
+  /** The tubes' colours set ready made (worked out ahead for playback's times ahead, or kept). */
+  coloursReady: number
   failed: number
   /** Why the last brick failed. */
   lastFailure: string
@@ -177,8 +199,10 @@ interface PanelGpu {
   /** Something of this panel alone changed (its vessels): it draws again. */
   stale: boolean
   /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
-  drawn: { pieces: number; tubes: number }
+  drawn: { pieces: number; tubes: number; resolved: boolean }
   last: string
+  /** The view the panel last drew at rest (its JSON), '' where it drew it moving. */
+  shown: string
   /** The finest level the panel draws now (its note). */
   level: number
   /** The camera of the last frame: a change starts a move. */
@@ -205,6 +229,11 @@ interface PanelGpu {
   /** What of the flow and the lines the atlas holds only in part (`#order`), or ''. */
   overlayNote: string
   /**
+   * The bricks of the panel's own image the atlas left out (`#order`'s cut, not on the GPU) when
+   * it last drew at rest: coarser levels stand in for them.
+   */
+  restCut: number
+  /**
    * The multisampled colour and depth of the iso view, and of the volume view's tubes, the
    * canvas's size (`ISO_SAMPLES` samples, resolved into the canvas).
    */
@@ -229,6 +258,12 @@ const ISO_BRICKS = 160
 
 /** The lumen values of the vessels kept (store, field and time each): playback's times ahead too. */
 const VESSEL_VALUES_KEPT = 40
+
+/**
+ * The tubes' colours kept (a panel's vessels at a time): those of playback's times ahead, a second
+ * of them at 10/s and a little (2.3 MB each for the 576 000 pieces of set 10 000).
+ */
+const TUBE_COLOURS_KEPT = 12
 /** The frames a page table not wanted is kept (about 2 s at 60 frames a second). */
 const TABLE_FRAMES_KEPT = 120
 
@@ -295,7 +330,6 @@ export class VoxelEngine {
   readonly device: GPUDevice
   readonly atlas: Atlas
   readonly stores: VoxelStore[] = []
-  readonly #sources: (string | FileSystemDirectoryHandle)[] = []
   readonly #pool: DecodePool
   readonly #scheduler: BrickScheduler
   readonly #tables = new Map<string, PageTable>()
@@ -308,8 +342,24 @@ export class VoxelEngine {
   readonly #vessels = new Map<number, Read<Vessels | undefined>>()
   /** The lumen values of the vessels per store, field and time: the last few, as promises. */
   readonly #vesselValues = new Kept<Read<Float32Array | undefined>>(VESSEL_VALUES_KEPT)
+  /**
+   * The tubes' colours of the pieces per panel's vessels key (`#vesselsKey`), in the tubes' bands'
+   * order: those of the times ahead worked out when the page is idle, so that a step only writes
+   * them (576 000 pieces of set 10 000 took 6 to 12 ms of the step's frame, more on a loaded CPU).
+   */
+  readonly #tubeColours = new Kept<Uint32Array>(TUBE_COLOURS_KEPT)
+  /** The vessels keys whose colours are being worked out ahead. */
+  readonly #colouring = new Set<string>()
+  #coloursReady = 0
   readonly #format: GPUTextureFormat
   #frames = 0
+  /**
+   * The frames that drew whose work the GPU has not done yet: counted up at each frame's submit,
+   * down when its `onSubmittedWorkDone` settles, resolved or rejected (on a lost device it
+   * resolves). A volume's refinement waits while it is above 0 (`planPanel`'s `busy`): were a
+   * frame's promise never to settle, every refinement at rest would wait for good.
+   */
+  #inFlight = 0
   readonly #frameMs: number[] = []
   /** How long the last bricks took from their request to their arrival, ms. */
   readonly #brickMs: number[] = []
@@ -423,13 +473,22 @@ export class VoxelEngine {
     )
   }
 
-  async addStore(source: string | FileSystemDirectoryHandle): Promise<number> {
-    const store = await openVoxelStore(source)
+  /**
+   * Adds `store`, opened from `location` (a source's: the engine reads its bricks through the
+   * decoding workers, which open the same location with the store's metadata); its index.
+   */
+  addStore(store: VoxelStore, location: StoreLocation): number {
+    // a URL as the store resolved it: a relative one would resolve against the workers' module
+    const at = typeof location === 'string' ? store.meta.href : location
+    if (typeof at !== 'string' && !isFolder(at)) {
+      throw new Error(
+        `the store at ${store.meta.href} is held in the page: ` +
+          'the engine reads its bricks from a URL or a folder',
+      )
+    }
     const index = this.stores.length
     this.stores.push(store)
-    this.#sources.push(source)
-    // a URL as the store resolved it: a relative one would resolve against the workers' module
-    this.#pool.register(index, typeof source === 'string' ? store.meta.href : source, store.meta)
+    this.#pool.register(index, at, store.meta)
     this.#dirty = true
     return index
   }
@@ -437,9 +496,11 @@ export class VoxelEngine {
   stats(): EngineStats {
     let vessels = 0
     let tubes = 0
+    let resolved = 0
     for (const p of this.#panels.values()) {
       vessels = Math.max(vessels, p.drawn.pieces)
       tubes = Math.max(tubes, p.drawn.tubes)
+      if (p.drawn.resolved) resolved++
     }
     return {
       frameMs: [...this.#frameMs],
@@ -452,6 +513,8 @@ export class VoxelEngine {
       frames: this.#frames,
       vessels,
       tubes,
+      resolved,
+      coloursReady: this.#coloursReady,
       failed: this.#failed,
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
@@ -469,13 +532,18 @@ export class VoxelEngine {
     const table = this.#tables.get(this.#tableKey(store, image, t))
     if (!table) return 0
     let n = 0
-    for (const [level, l] of table.levels.entries())
+    // the coarsest level first: where `most` is few (whether any is there), its few bricks answer
+    // without a look at each of the finest level's thousands (every frame of every panel asks)
+    for (let level = table.levels.length - 1; level >= 0; level--) {
+      const l = table.levels[level]
+      if (!l) continue
       for (let z = 0; z < l.bricks[2]; z++)
         for (let y = 0; y < l.bricks[1]; y++)
           for (let x = 0; x < l.bricks[0]; x++) {
             if (this.atlas.has(table, level, [x, y, z])) n++
             if (n >= most) return n
           }
+    }
     return n
   }
 
@@ -523,8 +591,9 @@ export class VoxelEngine {
       drewBricks: false,
       refine: false,
       linesWithin: 0,
-      drawn: { pieces: 0, tubes: 0 },
+      drawn: { pieces: 0, tubes: 0, resolved: false },
       last: '',
+      shown: '',
       level: 0,
       cameraKey: '',
       movingUntil: 0,
@@ -532,6 +601,7 @@ export class VoxelEngine {
       isoShown: false,
       isoNote: '',
       overlayNote: '',
+      restCut: 0,
       flowKey: '',
       arrowsKey: '',
     })
@@ -622,7 +692,7 @@ export class VoxelEngine {
     // the bricks of other images the view draws (its lines'), after its own
     const extra: BrickKey[] = []
     if (view.view === 'slice') {
-      const zoom = view.zoom ?? this.fitZoom(meta, view.axis, width, height)
+      const zoom = this.sliceZoom(meta, view.axis, view.camera, width, height)
       const [w, h] = [width * zoom.umPerPixel, height * zoom.umPerPixel]
       keys = wantedForSlice(
         {
@@ -803,7 +873,7 @@ export class VoxelEngine {
     }
     if (flow.arrows && view.view === 'slice') {
       p.arrows ??= new Arrows(this.device, this.atlas, this.#format)
-      const zoom = view.zoom ?? this.fitZoom(meta, view.axis, p.canvas.width, p.canvas.height)
+      const zoom = this.sliceZoom(meta, view.axis, view.camera, p.canvas.width, p.canvas.height)
       const spacing = ARROW_PX * zoom.umPerPixel
       const counts: [number, number] = [
         Math.min(128, Math.ceil(p.canvas.width / ARROW_PX)),
@@ -836,30 +906,33 @@ export class VoxelEngine {
     }
   }
 
-  /** The zoom of a slice view that shows the whole plane. */
-  fitZoom(
+  /**
+   * The slice view of the plane normal to `axis` under `camera` (none: fitted) on a canvas of
+   * `width` x `height` device px, placed as the FEM viewer's `View` places it (the same fit, its
+   * margin, centre and scale): the plane's and the picture's point at the centre, um per device px.
+   */
+  sliceZoom(
     meta: VoxelMeta,
     axis: 0 | 1 | 2,
+    camera: Camera | undefined,
     width: number,
     height: number,
-  ): { centre: [number, number]; umPerPixel: number } {
-    const box = gridBox(meta)
-    const [u, v] = planeAxes(axis)
-    const at = (c: Vec3, a: number): number => c[a] ?? 0
-    const eu = at(box.max, u) - at(box.min, u)
-    const ev = at(box.max, v) - at(box.min, v)
-    return {
-      centre: [(at(box.min, u) + at(box.max, u)) / 2, (at(box.min, v) + at(box.max, v)) / 2],
-      umPerPixel: Math.max(eu / Math.max(1, width), ev / Math.max(1, height)),
-    }
+  ): SliceZoom {
+    const dpr = globalThis.devicePixelRatio || 1
+    const view = new View()
+    view.setBounds(planeBounds(gridBox(meta), axis))
+    view.setSize({ width: width / dpr, height: height / dpr, dpr })
+    if (camera) view.setCamera(camera)
+    const picture = view.getCentre()
+    return { centre: fromPicture(picture, axis), umPerPixel: 1 / (view.scale * dpr), picture }
   }
 
   viewProj(view: PanelView, width: number, height: number): Float32Array | undefined {
     const store = this.stores[view.store]
     if (!store) return undefined
     if (view.view === 'slice') {
-      const zoom = view.zoom ?? this.fitZoom(store.meta, view.axis, width, height)
-      return orthoForView(view.axis, zoom.centre, zoom.umPerPixel, width, height)
+      const zoom = this.sliceZoom(store.meta, view.axis, view.camera, width, height)
+      return orthoForCamera(view.axis, zoom.picture, 1 / zoom.umPerPixel, width, height)
     }
     const box = gridBox(store.meta)
     const aspect = width / Math.max(1, height)
@@ -929,6 +1002,15 @@ export class VoxelEngine {
       for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
         if (this.#awaited(k, brickId(k)) === 'cut') n++
       }
+    }
+    return n
+  }
+
+  /** The bricks of `view`'s own image (not its lines' or flow's) the atlas left out of panel `p`. */
+  #ownCut(p: PanelGpu, view: PanelView): number {
+    let n = 0
+    for (const k of this.#wanted(view, p.canvas.width, p.canvas.height).keys) {
+      if (k.image === view.image && this.#awaited(k, brickId(k)) === 'cut') n++
     }
     return n
   }
@@ -1171,8 +1253,12 @@ export class VoxelEngine {
         const p = this.#panels.get(id)
         if (!p) continue
         keyParts.push(this.#wanted(view, p.canvas.width, p.canvas.height).key)
-        // the vessels' lumen values of the times ahead too, read meanwhile
-        if (view.vessels?.colour === 'lumen' && view.view !== 'slice') this.#lumenOf(view)
+        // the vessels' lumen values of the times ahead too, read meanwhile, and their tubes'
+        // colours worked out once the page is idle
+        if (view.vessels?.colour === 'lumen' && view.view !== 'slice') {
+          this.#lumenOf(view)
+          this.#colourAhead(p, view)
+        }
       }
     }
     // the bricks wanted and their order are made again only where a view changed (a step, the
@@ -1256,7 +1342,7 @@ export class VoxelEngine {
       const finest = levels.get(id) ?? 0
       // an iso view draws the level its surfaces were built at
       p.level = view.view === 'iso' ? (p.isoLevel ?? finest) : finest
-      const camera = JSON.stringify([view.orbit, view.zoom, view.slicePos, view.axis, view.view])
+      const camera = JSON.stringify([view.orbit, view.camera, view.slicePos, view.axis, view.view])
       const now = performance.now()
       if (camera !== p.cameraKey) {
         if (p.cameraKey !== '') p.movingUntil = now + MOVING_MS
@@ -1272,13 +1358,16 @@ export class VoxelEngine {
         dirty: this.#dirty,
         arriving,
         now,
+        busy: this.#inFlight > 0,
       })
       if (plan !== 'draw') continue
       p.stale = false
       p.last = key
+      p.shown = moving ? '' : JSON.stringify(view)
       p.drawnLog = view.log
       p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
+      if (!moving && !playing) p.restCut = this.#ownCut(p, view)
       drew = true
     }
     this.#dirty = anyMoving
@@ -1286,13 +1375,17 @@ export class VoxelEngine {
     if (drew) {
       const resident = this.atlas.used > 0
       this.#firstDrawn ??= this.#frames
+      this.#inFlight++
       this.device.queue.onSubmittedWorkDone().then(
         () => {
+          this.#inFlight--
           const now = performance.now()
           this.#frameMs.push(now - frameStart)
           if (this.#frameMs.length > 600) this.#frameMs.shift()
           if (resident && this.#firstPicture === undefined) {
             this.#firstPicture = now - this.#made
+            // for the page's gate, which counts from the store's opening (and a trace)
+            performance.mark('voxel:first-picture')
           }
           // the tubes, left out of the first picture; and where none comes (every brick of the
           // time shown absent, a store of vessels only) once nothing more is loading
@@ -1301,6 +1394,7 @@ export class VoxelEngine {
           }
         },
         (error: unknown) => {
+          this.#inFlight--
           this.#lastFailure = `a frame: ${String(error)}`
         },
       )
@@ -1313,7 +1407,7 @@ export class VoxelEngine {
    */
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean, playing: boolean): void {
     this.#release(p, view)
-    p.drawn = { pieces: 0, tubes: 0 }
+    p.drawn = { pieces: 0, tubes: 0, resolved: false }
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     if (view.view === 'iso') {
@@ -1342,13 +1436,16 @@ export class VoxelEngine {
       view.view === 'volume' && table && viewProj ? this.#tubesFor(p, view, viewProj) : undefined
     // a slice, or a volume without tubes, draws nothing multisampled
     if (!tubes) this.#dropTargets(p)
+    // moving, the tubes are resolved into the canvas and the volume drawn over them there, a ray a
+    // pixel (as without tubes); at rest into their multisampled target, a ray over each sample
+    const resolved = moving && tubes !== undefined
     if (tubes && table && viewProj) {
-      const first = this.#beginMultisampled(encoder, p, undefined, true)
+      const first = this.#beginMultisampled(encoder, p, resolved ? canvas : undefined, true)
       tubes.encode(first)
       first.end()
-      p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      p.drawn = { pieces: tubes.pieces, tubes: tubes.count, resolved }
       const targets = p.targets
-      if (targets) {
+      if (targets && !resolved) {
         const over = encoder.beginRenderPass({
           label: 'voxel volume over the tubes',
           colorAttachments: [
@@ -1406,6 +1503,12 @@ export class VoxelEngine {
             p.drawn.pieces = p.linesWithin
           }
           p.volume.draw(pass, volumeFrame(table, viewProj))
+        } else if (resolved && p.targets) {
+          p.volume.draw(pass, {
+            ...volumeFrame(table, viewProj),
+            depth: p.targets.depth,
+            resolved: true,
+          })
         }
         this.#drawFlow(p, view, pass, viewProj, false)
       }
@@ -1514,6 +1617,17 @@ export class VoxelEngine {
     return bytes
   }
 
+  /**
+   * Whether panel `id`'s canvas shows `view` whole: its last frame drew that view at rest, nothing
+   * of it held back, and every brick it wants has arrived (`ready`). What a panel reports once its
+   * picture is on the screen (the shell's `drawn`).
+   */
+  shows(id: number, view: PanelView): boolean {
+    const p = this.#panels.get(id)
+    if (!p || view.held || p.refine || p.shown !== JSON.stringify(view)) return false
+    return this.ready(new Map([[id, view]]))
+  }
+
   /** The scale panel `id` last drew in: log, linear (false), or undefined before it drew. */
   drawnLog(id: number): boolean | undefined {
     return this.#panels.get(id)?.drawnLog
@@ -1525,9 +1639,22 @@ export class VoxelEngine {
   }
 
   /** What panel `id`'s layers have to say (a cut iso-surface, a flow or lines held in part). */
-  noteOf(id: number): string {
+  notesOf(id: number): string[] {
     const p = this.#panels.get(id)
-    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '').join('; ')
+    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '')
+  }
+
+  /** `notesOf`, in one clause. */
+  noteOf(id: number): string {
+    return this.notesOf(id).join('; ')
+  }
+
+  /**
+   * The bricks of panel `id`'s own image the atlas left out when the panel last drew at rest
+   * (coarser levels drawn in their place): counted as it draws, not asked each frame.
+   */
+  restCut(id: number): number {
+    return this.#panels.get(id)?.restCut ?? 0
   }
 
   /**
@@ -1604,7 +1731,7 @@ export class VoxelEngine {
       const tubes = this.#tubesFor(p, view, viewProj)
       if (tubes) {
         tubes.encode(pass)
-        p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+        p.drawn = { pieces: tubes.pieces, tubes: tubes.count, resolved: false }
       }
       if (this.#linesFor(p, view)) {
         p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
@@ -1669,11 +1796,7 @@ export class VoxelEngine {
     const store = this.stores[view.store]
     if (!drawn || !store) return
     const lumen = drawn.colour === 'lumen'
-    const key = JSON.stringify([
-      view.store,
-      drawn,
-      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
-    ])
+    const key = this.#vesselsKey(view)
     if (p.vesselsKey === key || p.vesselsPending === key) return
     let vessels = this.#vessels.get(view.store)
     if (!vessels) {
@@ -1688,9 +1811,20 @@ export class VoxelEngine {
       const colours = (order?: Uint32Array) =>
         v && pieceColours(v, lumenValues, view.range, view.log, view.colormap, order)
       if (drawn.style === 'tubes') {
-        p.tubes ??= new VesselTubes(this.device, this.#format)
-        // in the tubes' bands' order: no second pass over the pieces
-        p.tubes.set(v, grid, v && colours(p.tubes.order(v)))
+        const tubes = (p.tubes ??= new VesselTubes(this.device, this.#format))
+        // in the tubes' bands' order: no second pass over the pieces; worked out ahead where
+        // playback's times ahead had them
+        const coloured = (v: Vessels) => {
+          const kept = this.#tubeColours.get(key, this.#frames)
+          if (kept) {
+            this.#coloursReady++
+            return kept
+          }
+          const fresh = colours(tubes.order(v))
+          if (fresh) this.#tubeColours.set(key, fresh, this.#frames)
+          return fresh
+        }
+        tubes.set(v, grid, v && coloured(v))
       } else {
         p.vessels.set(v, colours())
         p.linesWithin = v ? piecesWithin(v, grid) : 0
@@ -1718,6 +1852,56 @@ export class VoxelEngine {
         if (lumen) this.#vesselValues.delete(valuesKey)
         this.#lastFailure = `the vessels: ${String(error instanceof Error ? error.message : error)}`
       },
+    )
+  }
+
+  /** What panel's vessels drawn with `view` are of: the store, the style, the colours' inputs. */
+  #vesselsKey(view: PanelView): string {
+    const drawn = view.vessels
+    // the panel's own inputs joined, the vessels' choices by their JSON (a small object)
+    const parts = [String(view.store), JSON.stringify(drawn ?? null)]
+    if (drawn?.colour === 'lumen') {
+      const [lo, hi] = view.range
+      parts.push(view.image, String(view.time), `${String(lo)},${String(hi)}`, String(view.log))
+      parts.push(view.colormap)
+    }
+    return parts.join('\n')
+  }
+
+  /**
+   * The tubes' colours of panel `p`'s vessels drawn with `view` (a time ahead), worked out once
+   * their vessels and lumen values have arrived and the page is idle (a frame keeps its time).
+   */
+  #colourAhead(p: PanelGpu, view: PanelView): void {
+    const tubes = p.tubes
+    // what needs no key first: it is asked of every time ahead every frame
+    const vessels = this.#vessels.get(view.store)
+    if (view.vessels?.style !== 'tubes' || !tubes || !vessels) return
+    const key = this.#vesselsKey(view)
+    if (this.#colouring.has(key) || this.#tubeColours.has(key)) return
+    this.#colouring.add(key)
+    const values = this.#lumenOf(view)
+    const idle = (fn: () => void) => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 })
+      else setTimeout(fn, 0)
+    }
+    Promise.all([vessels.promise, values.promise]).then(
+      ([v, lumenValues]) => {
+        idle(() => {
+          this.#colouring.delete(key)
+          if (!v || this.#tubeColours.has(key)) return
+          const colours = pieceColours(
+            v,
+            lumenValues,
+            view.range,
+            view.log,
+            view.colormap,
+            tubes.order(v),
+          )
+          this.#tubeColours.set(key, colours, this.#frames)
+        })
+      },
+      () => this.#colouring.delete(key),
     )
   }
 
@@ -1749,7 +1933,7 @@ export class VoxelEngine {
     const pass = new SlicePass(this.device, this.atlas, 'rg32float', 'value')
     const axis = view.axis
     const [u, v] = planeAxes(axis)
-    const viewProj = orthoForView(axis, [p[u] ?? 0, p[v] ?? 0], 1, 1, 1)
+    const viewProj = orthoForCamera(axis, toPicture([p[u] ?? 0, p[v] ?? 0], axis), 1, 1, 1)
     const texture = this.device.createTexture({
       size: [1, 1],
       format: 'rg32float',

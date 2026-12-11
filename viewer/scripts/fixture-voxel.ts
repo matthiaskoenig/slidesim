@@ -79,6 +79,38 @@ export function levelDims(dims: Vec3, level: number): Vec3 {
   return [Math.ceil(dims[0] / f), Math.ceil(dims[1] / f), Math.ceil(dims[2] / f)]
 }
 
+export interface FlatOptions {
+  /** The voxels along x and y (default 16 x 16). */
+  dims?: [number, number]
+  /** The corner of the grid, um (default the origin). */
+  minUm?: Vec3
+  /** The edge of a voxel, um (default 10). */
+  voxelUm?: number
+  /** The output times, s (default 0, 60 and 120). */
+  times?: number[]
+  /** The levels of each image (default 2): a flat grid's stay one voxel thick. */
+  levels?: number
+}
+
+/** The value of `flatFixture`'s field `ged` at voxel (`x`, `y`) of `level` at time index `t`. */
+export const flatValue = (level: number, t: number, x: number, y: number): number =>
+  1 + level * 1000 + t * 100 + x + 3 * y
+
+/**
+ * A flat store (one voxel along z), as the voxel engine writes a 2D lobule: the field `ged` of
+ * `flatValue` and the property `zonation` (x over the grid's width), each over `levels` levels.
+ */
+export function flatFixture(options: FlatOptions = {}): VoxelFixture {
+  const [nx, ny] = options.dims ?? [16, 16]
+  const levels = options.levels ?? 2
+  return {
+    grid: { minUm: options.minUm ?? [0, 0, 0], voxelUm: options.voxelUm ?? 10, dims: [nx, ny, 1] },
+    times: options.times ?? [0, 60, 120],
+    fields: [{ name: 'ged', levels, value: (l, t, x, y) => flatValue(l, t, x, y), units: 'mM' }],
+    properties: [{ name: 'zonation', levels, value: (l, x) => (x * 2 ** l) / nx }],
+  }
+}
+
 const ZSTD = [
   { name: 'bytes', configuration: { endian: 'little' } },
   { name: 'zstd', configuration: { level: 3, checksum: false } },

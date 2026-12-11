@@ -2,7 +2,7 @@
 // served over HTTP by scripts/serve.ts as the viewer reads it, and the same directory through a
 // File System Access handle (the local folder of the viewer), faked here over node:fs.
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -15,6 +15,7 @@ import {
   type VoxelFixture,
 } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
+import { fakeDirectory } from './fake-directory'
 import { openZarrResult } from '../src/source/zarr'
 import { type ImageInfo, type Provenance, provenanceOf } from '../voxel/store/meta'
 import { inputUrlOf, openVoxelStore } from '../voxel/store/open'
@@ -401,9 +402,12 @@ describe('voxel store', () => {
     }
   })
 
-  test('today_s_viewer_refuses_result_3_with_a_link', async () => {
-    // the viewer of result/2 names the voxel viewer's page for the store
-    await expect(openZarrResult(url)).rejects.toThrow(/voxel viewer \(voxel\.html\?store=/)
+  test('the_source_of_result_2_refuses_result_3_naming_it', async () => {
+    // openResult opens a result/3 store as a voxel source: the mesh source names what it found,
+    // and no other page
+    const refused = openZarrResult(url)
+    await expect(refused).rejects.toThrow(/a result\/3 store of the voxel engine, not result\/2/)
+    await expect(refused).rejects.not.toThrow(/voxel\.html/)
   })
 
   const REAL = '/datam2/workspaces/slidesim-reference/bile-200um/result.zarr'
@@ -417,38 +421,3 @@ describe('voxel store', () => {
     expect(data.some((v) => Number.isFinite(v) && v > 0)).toBe(true)
   })
 })
-
-/**
- * A File System Access directory handle over a directory of node:fs: the methods the viewer's
- * folder store calls (`getDirectoryHandle`, `getFileHandle`, `getFile`), a missing entry a
- * `NotFoundError` as in the browser.
- */
-function fakeDirectory(path: string): FileSystemDirectoryHandle {
-  const notFound = (name: string): Error => {
-    const error = new Error(`${name} not found`)
-    error.name = 'NotFoundError'
-    return error
-  }
-  const handle = {
-    kind: 'directory',
-    name: path.split('/').pop() ?? '',
-    async getDirectoryHandle(name: string) {
-      const child = join(path, name)
-      if (!existsSync(child) || !(await stat(child)).isDirectory()) throw notFound(name)
-      return fakeDirectory(child)
-    },
-    async getFileHandle(name: string) {
-      const child = join(path, name)
-      if (!existsSync(child) || !(await stat(child)).isFile()) throw notFound(name)
-      return {
-        kind: 'file',
-        name,
-        getFile: async () => new File([await readFile(child)], name),
-      }
-    },
-    async *entries() {
-      for (const name of await readdir(path)) yield [name, null]
-    },
-  }
-  return handle as unknown as FileSystemDirectoryHandle
-}

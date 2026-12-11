@@ -328,6 +328,18 @@ test.describe('the shell on a synthetic store', () => {
     await expect(timeSlider(page)).toHaveValue('4')
   })
 
+  test('a_store_too_slow_for_the_speed_says_so_over_the_panels', async ({ page }) => {
+    await open(page)
+    // the frames of the later times 1 s on their way: 10 a second cannot be kept
+    delay = (path) => (/\/result\.zarr\/fields\/S\/c\/[1-9]/.test(path) ? 1_000 : 0)
+    await page.getByLabel('Speed').selectOption('10')
+    await page.getByRole('button', { name: 'Play' }).click()
+    const note = page.locator('.play-note[role="status"]')
+    await expect(note).toContainText('The store cannot keep 10/s', { timeout: 10_000 })
+    await page.getByRole('button', { name: 'Pause' }).click()
+    await expect(note).toHaveText('')
+  })
+
   test('range_modes', async ({ page }) => {
     const viewer = await open(page)
     const legend = page.locator('.legend')
@@ -650,29 +662,63 @@ test.describe('the shell on a synthetic store', () => {
     const viewer = page.locator('.viewer')
     await expect(viewer).toHaveAttribute('data-state', 'error')
     const alert = page.getByRole('alert')
-    await expect(alert).toContainText(`No result/2 store at ${later}`)
+    await expect(alert).toContainText(`No store at ${later}`)
     await expect(page.getByLabel('Result URL')).toHaveValue(later)
     // the same URL again, still missing: opened again, the same message
     let asked = 0
     page.on('request', (request) => {
       if (request.url() === `${later}/zarr.json`) asked++
     })
-    await page.getByRole('button', { name: 'Open' }).click()
+    await page.getByRole('button', { name: 'Open', exact: true }).click()
     await expect.poll(() => asked).toBe(1)
     await expect(viewer).toHaveAttribute('data-state', 'error')
     // the store appears: the same URL opens it
     await cp(join(dir, 'grid'), laterDir, { recursive: true })
-    await page.getByRole('button', { name: 'Open' }).click()
+    await page.getByRole('button', { name: 'Open', exact: true }).click()
     await expect(viewer).toHaveAttribute('data-state', 'ready')
     await firstFrames(page, ['field:S'])
     // another store opens from the form, and goes into the page's URL
     await page.goto(`/?result=${encodeURIComponent(`${server.url}none/result.zarr`)}`)
     await expect(viewer).toHaveAttribute('data-state', 'error')
     await page.getByLabel('Result URL').fill(gridUrl)
-    await page.getByRole('button', { name: 'Open' }).click()
+    await page.getByRole('button', { name: 'Open', exact: true }).click()
     await expect(viewer).toHaveAttribute('data-state', 'ready')
     await firstFrames(page, ['field:S'])
     expect(new URL(page.url()).searchParams.get('result')).toBe(gridUrl)
+  })
+
+  test('a_store_opens_from_a_local_folder', async ({ page }) => {
+    // the browser's folder picker answers with the grid's store: a directory handle over the test
+    // server, as File System Access gives one over the disk
+    await page.addInitScript((base: string) => {
+      const directory = (url: string, name: string): unknown => ({
+        kind: 'directory',
+        name,
+        getDirectoryHandle: (child: string) => Promise.resolve(directory(`${url}${child}/`, child)),
+        async getFileHandle(child: string) {
+          const response = await fetch(`${url}${child}`)
+          if (!response.ok) throw new DOMException(`${child} not found`, 'NotFoundError')
+          const bytes = await response.arrayBuffer()
+          return {
+            kind: 'file',
+            name: child,
+            getFile: () => Promise.resolve(new File([bytes], child)),
+          }
+        },
+      })
+      Object.assign(window, {
+        showDirectoryPicker: () => Promise.resolve(directory(base, 'result.zarr')),
+      })
+    }, `${gridUrl}/`)
+    expectedErrors = [/404/]
+    await page.goto(`/?result=${encodeURIComponent(`${server.url}none/result.zarr`)}`)
+    const viewer = page.locator('.viewer')
+    await expect(viewer).toHaveAttribute('data-state', 'error')
+    await page.getByRole('button', { name: 'Open folder' }).click()
+    await expect(viewer).toHaveAttribute('data-state', 'ready')
+    await firstFrames(page, ['field:S'])
+    // a folder has no URL: the page's stays as it was
+    expect(new URL(page.url()).searchParams.get('result')).toBe(`${server.url}none/result.zarr`)
   })
 
   test('an_unreachable_store_names_cors', async ({ page }) => {
@@ -681,7 +727,7 @@ test.describe('the shell on a synthetic store', () => {
     await page.goto(`/?result=${encodeURIComponent('http://127.0.0.1:9/x/result.zarr')}`)
     await expect(page.locator('.viewer')).toHaveAttribute('data-state', 'error')
     await expect(page.getByRole('alert')).toHaveText(
-      'Cannot read the result/2 store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
+      'Cannot read the store at http://127.0.0.1:9/x/result.zarr: the URL is ' +
         'unreachable, or its server does not let this page read it (CORS).',
     )
   })

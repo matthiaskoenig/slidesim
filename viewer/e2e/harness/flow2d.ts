@@ -5,7 +5,7 @@ import { flowGeometry } from '../../src/gpu/flow2d'
 import { createRenderer, type FlowKey, type Renderer } from '../../src/gpu/renderer'
 import { locateTet } from '../../src/slice/locate3d'
 import type { SlicePlane } from '../../src/slice/plane'
-import type { ResultSource } from '../../src/source/types'
+import type { MeshSource } from '../../src/source/types'
 import { openZarrResult } from '../../src/source/zarr'
 
 /** What the tests call. */
@@ -64,9 +64,9 @@ declare global {
 const canvas = document.querySelector('canvas')
 if (!canvas) throw new Error('the harness has no canvas')
 let renderer: Renderer | undefined
-let source: ResultSource | undefined
+let source: MeshSource | undefined
 
-function ready(): { renderer: Renderer; source: ResultSource } {
+function ready(): { renderer: Renderer; source: MeshSource } {
   if (!renderer || !source) throw new Error('open a store first')
   return { renderer, source }
 }

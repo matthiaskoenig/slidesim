@@ -1,12 +1,14 @@
 // The page of the slices' end-to-end test (e2e/voxel-slice.spec.ts): an atlas with one page table
 // on a grid of 128 x 64 x 8 voxels of 1 um (two levels), bricks filled from a field of the position,
-// and a slice pass (voxel/gpu/slice-pass.ts) drawing a plane face on into an offscreen target,
+// and a slice pass (voxel/gpu/slice-pass.ts) drawing a plane face on into an offscreen target, as
+// the viewer draws it (the FEM viewer's picture: y downwards across z, z upwards across x and y),
 // read back.
 import { acquireDevice } from '../../src/gpu/device'
 import type { ColormapName } from '../../src/gpu/colormap'
 import { Atlas, PageTable } from '../../voxel/gpu/atlas'
 import { SlicePass } from '../../voxel/gpu/slice-pass'
-import { orthoForPlane } from '../../voxel/gpu/plane'
+import { orthoForCamera, planeAxes } from '../../voxel/gpu/plane'
+import { toPicture } from '../../src/slice/plane'
 
 type Vec3 = [number, number, number]
 const DIMS: Vec3 = [128, 64, 8]
@@ -14,7 +16,10 @@ const DIMS: Vec3 = [128, 64, 8]
 export interface SliceHarness {
   init(field: 'linear' | 'decades'): Promise<void>
   upload(level: number, brick: Vec3, absent?: boolean): boolean
-  /** The plane drawn in value mode: per pixel (row 0 at the plane's low v) its value and level. */
+  /**
+   * The plane drawn in value mode: per pixel its value and level, row 0 at the picture's bottom
+   * (the plane's high y across z, its low z across x and y).
+   */
   values(view: {
     axis: 0 | 1 | 2
     positionUm: number
@@ -22,7 +27,7 @@ export interface SliceHarness {
     height: number
     finest: number
   }): Promise<{ values: number[]; levels: number[] }>
-  /** The plane drawn in colour mode: RGBA bytes per pixel (row 0 at the plane's low v). */
+  /** The plane drawn in colour mode: RGBA bytes per pixel (row 0 at the picture's bottom). */
   colours(view: {
     axis: 0 | 1 | 2
     positionUm: number
@@ -58,7 +63,17 @@ const fields = {
   decades: (p: Vec3) => 10 ** Math.floor(p[0] / 32),
 }
 
-/** Draws into an offscreen texture of `format`, reads its rows back bottom (low v) first. */
+/**
+ * The view-projection of the plane normal to `axis` filling a target of `width` px across its u:
+ * the whole plane, its picture as the viewer's.
+ */
+function wholePlane(axis: 0 | 1 | 2, width: number, height: number): Float32Array {
+  const [u, v] = planeAxes(axis)
+  const centre = toPicture([(DIMS[u] ?? 0) / 2, (DIMS[v] ?? 0) / 2], axis)
+  return orthoForCamera(axis, centre, width / (DIMS[u] ?? 1), width, height)
+}
+
+/** Draws into an offscreen texture of `format`, reads its rows back, the picture's bottom first. */
 async function draw(
   format: GPUTextureFormat,
   width: number,
@@ -94,7 +109,7 @@ async function draw(
   device.queue.submit([encoder.finish()])
   await read.mapAsync(GPUMapMode.READ)
   const rows = new Uint8Array(read.getMappedRange())
-  // the texture's row 0 is the top of the picture: the plane's high v; flipped to low v first
+  // the texture's row 0 is the top of the picture: flipped, its bottom first
   const out = new Uint8Array(width * height * bytesPerPixel)
   for (let r = 0; r < height; r++) {
     out.set(
@@ -139,7 +154,7 @@ window.slice = {
     if (!device || !atlas || !table) throw new Error('init first')
     const shown = table
     const pass = new SlicePass(device, atlas, 'rg32float', 'value')
-    const viewProj = orthoForPlane(view.axis, [0, 0, 0], DIMS, 1)
+    const viewProj = wholePlane(view.axis, view.width, view.height)
     const bytes = await draw('rg32float', view.width, view.height, 8, (p) => {
       pass.draw(p, {
         table: shown,
@@ -165,7 +180,7 @@ window.slice = {
     if (!device || !atlas || !table) throw new Error('init first')
     const shown = table
     const pass = new SlicePass(device, atlas, 'rgba8unorm', 'colour')
-    const viewProj = orthoForPlane(view.axis, [0, 0, 0], DIMS, 1)
+    const viewProj = wholePlane(view.axis, view.width, view.height)
     const bytes = await draw('rgba8unorm', view.width, view.height, 4, (p) => {
       pass.draw(p, {
         table: shown,
@@ -184,7 +199,7 @@ window.slice = {
     if (!device || !atlas || !table) throw new Error('init first')
     const shown = table
     const pass = new SlicePass(device, atlas, 'rgba8unorm', 'colour')
-    const viewProj = orthoForPlane(view.axis, [0, 0, 0], DIMS, 1)
+    const viewProj = wholePlane(view.axis, view.width, view.height)
     const bytes = await draw('rgba8unorm', view.width, view.height, 4, (p) => {
       pass.drawLines(p, {
         table: shown,

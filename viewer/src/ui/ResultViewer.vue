@@ -1,51 +1,36 @@
 <!--
   The viewer of one source: its state and the layout of the toolbar, the view panels, the time
   bar, and beside them the legends, the probe and the time course. Each selected variable has a
-  panel of its own (panel.ts: its colormap, range, frame and time course); the panels share the
-  camera, the time, the probe and the pinned points, the slide under the mesh and the lines over
-  it. Frames load through one loader (at most 4 requests in flight), which every panel uses; each
-  canvas always ends on the time the slider shows. The slide of `slide` (a URL) is shown when the
-  result lies in its frame, with its pixel size. A 3D result is shown on a slice (`slice`, as the
-  URL holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe
-  and new pins are points of it, and the pinned points are 3D points (`x,y,z`). Or in the 3D view
-  (`view`: `3d`), the slice bar's switch away: every panel shows the mesh in 3D under one orbit
+  panel of its own (a PanelModel: its colormap, range, what its canvas shows and its time course);
+  the panels share the camera, the time, the probe and the pinned points, the slide under the mesh
+  and the lines over it. What draws a panel is the source's: a result on a mesh (a result/2 store
+  or a live run) through the mesh renderers (MeshView, MeshView3d; mesh-shell.ts: frames through
+  one loader, at most 4 requests in flight, which every panel uses; each canvas always ends on the
+  time the slider shows; the slide of `slide`, a URL, shown when the result lies in its frame), a
+  result/3 store of the voxel engine through the one voxel engine of the page (VoxelView;
+  voxel-shell.ts: its atlas of `budget` MiB). A 3D result is shown on a slice (`slice`, as the URL
+  holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe and
+  new pins are points of it, and the pinned points are 3D points (`x,y,z`). Or in the 3D view
+  (`view`: `3d`), the slice bar's switch away: every panel shows the result in 3D under one orbit
   camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
-  mode `mode` (`cutaway`, or `iso`: the iso-surfaces of each panel's variable at its levels,
-  `iso`, iso.ts); the probe and new pins are the points of the surface under the pointer. The
-  time of `time` (s, as the URL holds it: `900`) is the output time nearest it, shown once it is
-  written. A result with a perfusion offers its steady pressure as a variable (the same at every
-  time: the time bar does not change it), and the probe shows the perfusion at its point; a
-  result with fixed properties offers each as a variable the same way (properties.ts). A result
-  with vessel trees shows them in the 3D view as tubes (the trees shown, `trees`, and their
-  opacity, `vop`: vessels.ts), and the probe the tree and radius of the tube under the pointer.
+  mode `mode` (a mesh: `cutaway`, `iso`, the iso-surfaces of each panel's variable at its levels,
+  `iso`, iso.ts, or `volume`; a voxel store: `volume` or `iso`); the probe and new pins are the
+  points of the surface under the pointer. The time of `time` (s, as the URL holds it: `900`) is
+  the output time nearest it, shown once it is written; without one a mesh opens at its first
+  time, a voxel store where its first image shows the most. Playback is one for both kinds
+  (shell-playback.ts), at the session's speed and loop. A result with a perfusion offers its
+  steady pressure as a variable (the same at every time: the time bar does not change it), and the
+  probe shows the perfusion at its point; a result with fixed properties offers each as a variable
+  the same way (properties.ts). A result with vessel trees shows them in the 3D view as tubes (the
+  trees shown, `trees`, and their opacity, `vop`: vessels.ts), and the probe the tree and radius
+  of the tube under the pointer.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import { cellIndexOfTriangles, hasTag } from '../gpu/geometry'
-import { SLIDE_CACHE_BYTES, type FlowKey, type SlideState } from '../gpu/renderer'
-import {
-  openSlide,
-  registeredNote,
-  shareTiles,
-  shownSlideName,
-  slideMismatch,
-  type SlideSource,
-} from '../source/slide'
-import { PRESSURE_UNITS, type ResultSource } from '../source/types'
-import {
-  box3,
-  formatSlice,
-  onPlane,
-  sliceFromUrl,
-  AXIS_NAMES,
-  type SlicePlane,
-} from '../slice/plane'
-import type { Surface } from '../gpu3d/boundary'
+import type { ResultSource } from '../source/types'
+import { formatSlice, onPlane, sliceFromUrl, AXIS_NAMES, type SlicePlane } from '../slice/plane'
 import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
-import { findSurface } from '../gpu3d/shared-surface'
 import type { Mode3d } from '../gpu3d/renderer3d'
-import { tetLocator } from '../slice/locate3d'
-import { cutsTet, planeRule } from '../slice/slice'
 import { CameraLink } from './camera'
 import ColorLegend from './ColorLegend.vue'
 import {
@@ -58,7 +43,7 @@ import {
   uniformSpan,
   type IsoSlot,
 } from './iso'
-import { groupNotices, told } from './notices'
+import { errorSentence, groupNotices, told } from './notices'
 import {
   displayUnits,
   distinctDigits,
@@ -73,18 +58,17 @@ import {
 import { flowAt } from './flow'
 import FlowLegend from './FlowLegend.vue'
 import { useFlowView, type FlowParam } from './flow-view'
-import type { ArrowsShown } from '../gpu3d/arrow-layer'
-import { flowLegends, type ArrowsOfPanel } from './flow-arrows'
-import { FrameLoader, isAbort, isSteady } from './frames'
+import { flowLegends } from './flow-arrows'
+import { isAbort } from './frames'
 import { panelGrid } from './layout'
-import { Locator, type Hit } from './locate'
-import { placementOf, propertyOptions } from './properties'
+import { meshPlayback, useMeshShell } from './mesh-shell'
+import { placementOf } from './properties'
 import RunAbout from './RunAbout.vue'
 import TotalsPlot from './TotalsPlot.vue'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
-import { createPanel, frameKey, layerOf, type Panel, type PinnedHit } from './panel'
+import type { Panel } from './panel'
 import {
   addPin,
   formatPins,
@@ -98,36 +82,50 @@ import {
   type Pin,
   type Point,
 } from './pins'
-import { formatTimeParam, nextTime, parseTime, snapTime } from './playback'
+import { formatTimeParam, parseTime, snapTime } from './playback'
 import ProbeReadout from './ProbeReadout.vue'
-import { pressureLinesOf } from './pressure-lines'
 import { useSession } from './session'
+import { animationFrames, usePlayback } from './shell-playback'
 import SliceBar from './SliceBar.vue'
 import { throttle } from './throttle'
 import TimeBar from './TimeBar.vue'
 import TimeCourse from './TimeCourse.vue'
 import ToolBar from './ToolBar.vue'
-import { tagColour, tagNamesOf } from '../gpu/style'
-import type { CourseSeries, LayerOption, ProbeRow, ViewerStatus } from './types'
+import type {
+  CourseSeries,
+  LayerOption,
+  PanelModel,
+  ProbeRow,
+  ShellState,
+  ViewerStatus,
+} from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
 import { vesselView } from './vessels'
 import { treeColour, treeLabel, type VesselHit } from '../gpu3d/tubes'
 import {
+  MODES_3D,
+  VOXEL_MODES,
   parseClip,
   parseMode,
   parseSide,
   parseView,
+  boxCentre,
   camNote,
   keptBox,
-  keptPoints,
   scene3d,
   type Picked,
   type Side,
   type View,
 } from './view3d'
+import { createVoxelPanel, isSteadyKey, voxelDrawnKey, type VoxelPanel } from './voxel-panel'
+import { parseBudget, useVoxelShell } from './voxel-shell'
+import { defaultTime } from '../../voxel/ui/ranges'
+import VoxelView from './VoxelView.vue'
 
 const props = defineProps<{
   source: ResultSource
+  /** The GPU atlas's budget of a voxel store's panels, MiB (`512`); else 256. */
+  budget?: string | undefined
   /** The URL of the slide pyramid (OME-Zarr) to draw under the mesh. */
   slide?: string | undefined
   /** The variables to show, as the URL holds them (`S,protein`); else the first. */
@@ -140,7 +138,7 @@ const props = defineProps<{
   time?: string | undefined
   /** The view of a 3D result: `3d`, else the 2D slice. */
   view?: string | undefined
-  /** The mode of the 3D view: `cutaway` or `iso`. */
+  /** The mode of the 3D view: `cutaway`, `iso` or `volume` (a voxel store: `volume` or `iso`). */
   mode?: string | undefined
   /** The orbit camera of the 3D view (orbit.ts `formatOrbit`); else the default view. */
   cam?: string | undefined
@@ -194,16 +192,19 @@ const emit = defineEmits<{
 }>()
 
 const source = props.source
-const mesh = source.mesh
-const meta = shallowRef(source.meta)
+/** The source of a result on a mesh, or of a voxel store: the other is none. */
+const meshSource = source.kind === 'voxel' ? undefined : source
+const voxelSource = source.kind === 'voxel' ? source : undefined
+/** The root attributes of a result on a mesh, as of the last refresh. */
+const meshMeta = shallowRef(meshSource?.meta)
 const written = ref(source.written())
 const unit = timeUnit(source.times)
-const loader = new FrameLoader(source)
-const dimension = mesh.dimension
-const cellIndex = cellIndexOfTriangles(mesh.element, source.cellElement)
+const dimension = source.dimension
+/** The modes of the 3D view the source offers, the default first. */
+const modes: readonly Mode3d[] = voxelSource ? VOXEL_MODES : MODES_3D
 
-// the slice of a 3D result: from the URL, clamped to the mesh; moved by the slice bar
-const box = dimension === 3 ? box3(mesh.vertices) : undefined
+// the slice of a 3D result: from the URL, clamped to its box; moved by the slice bar
+const box = dimension === 3 ? source.box : undefined
 const plane = shallowRef<SlicePlane | undefined>(box ? sliceFromUrl(props.slice, box) : undefined)
 /** The slice as the URL holds it; empty in 2D. */
 const sliceText = computed(() => (plane.value ? formatSlice(plane.value) : ''))
@@ -225,20 +226,12 @@ function moveSlice(next: SlicePlane): void {
 if (box && props.slice !== undefined && sliceText.value !== props.slice) {
   emit('slice', sliceText.value)
 }
-/** The slice's axis: what the cells of the pinned points depend on (not its position). */
-const sliceAxis = computed(() => plane.value?.axis ?? 2)
-/** The tetrahedra the slice shown cuts, once settled: none says so over the canvas. */
-const sliceSlots = ref<number>()
-// another plane: unknown until its slice settles, so that no note of the last one stays
-watch(plane, () => {
-  sliceSlots.value = undefined
-})
 
 // the 3D view of a 3D result: the view, its mode, the clip and its side, the camera
 type Param3d =
   'view' | 'mode' | 'cam' | 'clip' | 'side' | 'iso' | 'trees' | 'vop' | 'wtrees' | FlowParam
 const view = ref<View>(parseView(props.view).value)
-const mode = ref<Mode3d>(parseMode(props.mode).value)
+const mode = ref<Mode3d>(parseMode(props.mode, modes).value)
 const clip = ref(parseClip(props.clip).value)
 const side = ref<Side>(parseSide(props.side).value)
 /**
@@ -253,34 +246,17 @@ function noteOf(name: Param3d, note: string): void {
   ) as Partial<Record<Param3d, string>>
   urlNotes.value = note ? { ...others, [name]: note } : others
 }
-/** The kept part of the mesh, which the default view of the 3D view fits. */
+/** The kept part of the result's box. */
 const kept = () =>
   box && plane.value ? keptBox(box, plane.value, clip.value, side.value) : undefined
-/** The boundary surface of the mesh (shared with the renderers), once found for the 3D view. */
-let surface: Surface | undefined
-/** The points of the kept part which its default view fits, of the clip they were found for. */
-let keptAt: { key: string; points: Float64Array } | undefined
 /**
- * The default view of the kept part at `aspect`: about the centre of its box, fitted to its
- * geometry (`keptPoints` of the boundary surface, found again only when the clip changed since);
- * to its box until the surface is found, which fits it again (before its first frame, which
- * waits for the surface too).
+ * The default view of the 3D view at `aspect`: of a mesh, fitted to the geometry of its kept
+ * part (mesh-shell.ts); of a voxel store, to the kept part of its grid's box.
  */
 function defaultView(aspect: number): Orbit {
-  const at = plane.value
-  const b = kept() ?? box ?? { min: [0, 0, 0], max: [0, 0, 0] }
-  const centre: Orbit['target'] = [
-    (b.min[0] + b.max[0]) / 2,
-    (b.min[1] + b.max[1]) / 2,
-    (b.min[2] + b.max[2]) / 2,
-  ]
-  if (!at || !surface) return fitOrbit(centre, corners(b).flat(), aspect)
-  const key = `${formatSlice(at)}:${String(clip.value)}:${side.value}`
-  if (keptAt?.key !== key) {
-    const { segments } = surface.edges
-    keptAt = { key, points: keptPoints(mesh.vertices, segments, at, clip.value, side.value) }
-  }
-  return fitOrbit(centre, keptAt.points, aspect)
+  const b = kept() ?? source.box
+  if (meshShell) return meshShell.defaultView(b, aspect)
+  return fitOrbit(boxCentre(b), corners(b).flat(), aspect)
 }
 const orbit = box ? new OrbitLink(defaultView, parseOrbit(props.cam, box)) : undefined
 /** What the renderers of the 3D view tell about their picture (Renderer3d.notices), by panel. */
@@ -290,44 +266,14 @@ const is3d = computed(() => view.value === '3d' && !!plane.value)
 // the perfusion over the view: its pressure lines and flow arrows (of a result with a perfusion;
 // one without ignores them), the legend's key of them
 const { plines, arrows, aop } = useFlowView(
-  () => (source.flow ? props : {}),
+  () => (meshSource?.flow ? props : {}),
   (name, text) => {
     report(name, text)
   },
   noteOf,
 )
 /** The controls of the perfusion: of a result with one, in the 2D and the 3D view alike. */
-const flowShown = source.flow !== undefined
-/** The pressure lines of the result's pressure (none without a perfusion). */
-const pressureLinesOfSource = pressureLinesOf(source.flow)
-/** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
-const pressureLinesDrawn = computed(() =>
-  is3d.value && plines.value ? pressureLinesOfSource : undefined,
-)
-/** Ends the wait for the surface when the 3D view is left before it is found. */
-let surfaceWanted: AbortController | undefined
-watch(
-  is3d,
-  (on) => {
-    surfaceWanted?.abort()
-    surfaceWanted = undefined
-    if (!on || surface) return
-    const wanted = new AbortController()
-    surfaceWanted = wanted
-    findSurface(mesh, wanted.signal).then(
-      (found) => {
-        surface = found
-        keptAt = undefined
-        orbit?.refit()
-      },
-      () => {
-        // left (aborted), or failed: the renderers say why, the view fits the box meanwhile
-      },
-    )
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => surfaceWanted?.abort())
+const flowShown = meshSource?.flow !== undefined
 /** Reports a choice of the 3D view as the address holds it. */
 function report(name: Param3d, text: string): void {
   if (name === 'view') emit('view', text)
@@ -344,7 +290,7 @@ function report(name: Param3d, text: string): void {
   else emit('side', text)
 }
 // the vessel trees of the 3D view: those shown and their opacity, in the address
-const vesselTrees = source.vessels?.trees ?? []
+const vesselTrees = meshSource?.vessels?.trees ?? []
 const vessels = vesselView(
   vesselTrees,
   () => ({ trees: props.trees, vop: props.vop, wtrees: props.wtrees }),
@@ -363,7 +309,7 @@ if (box) {
   // it, and a note
   const parsed = [
     ['view', props.view, parseView(props.view)],
-    ['mode', props.mode, parseMode(props.mode)],
+    ['mode', props.mode, parseMode(props.mode, modes)],
     ['clip', props.clip, parseClip(props.clip)],
     ['side', props.side, parseSide(props.side)],
   ] as const
@@ -392,7 +338,7 @@ watch(
   () => props.mode,
   (text) => {
     if (text === mode.value) return
-    const { value, note } = parseMode(text)
+    const { value, note } = parseMode(text, modes)
     mode.value = value
     if (box) noteOf('mode', note)
   },
@@ -465,7 +411,7 @@ function chooseView(next: View): void {
   hover3d.value = undefined
   hoverVessel.value = undefined
   hoverPanel.value = undefined
-  sliceSlots.value = undefined
+  if (meshShell) meshShell.sliceSlots.value = undefined
   notice3d.value = {}
   report('view', next)
 }
@@ -487,7 +433,7 @@ function chooseSide(next: Side): void {
   noteOf('side', '')
   report('side', next)
 }
-/** The fit of the tool bar: every panel's whole mesh, the default view in 3D. */
+/** The fit of the tool bar: every panel's whole result, the default view in 3D. */
 function fitView(): void {
   if (is3d.value) orbit?.reset()
   else camera.fit()
@@ -500,45 +446,9 @@ const sceneText = computed(() =>
   is3d.value && plane.value ? scene3d(plane.value, clip.value, side.value) : sliceText.value,
 )
 
-// the cell at a point: the triangle under it, or the tetrahedron at a 3D point
-const locator = dimension === 2 ? new Locator(mesh) : undefined
-/**
- * The cell at `um`: in 3D the tetrahedron the slice through the point along the slice's axis
- * draws, where the point lies on a face between two.
- */
-function locate(um: readonly number[]): Hit | undefined {
-  if (um.length !== dimension) return undefined
-  if (locator) return locator.find(um[0] ?? NaN, um[1] ?? NaN)
-  const axis = sliceAxis.value
-  const p = [um[0] ?? NaN, um[1] ?? NaN, um[2] ?? NaN] as [number, number, number]
-  const rule = planeRule(box?.min[axis] ?? 0, box?.max[axis] ?? 0, p[axis])
-  const hit = tetLocator(mesh).find(p, (tet) =>
-    cutsTet(mesh.vertices, mesh.cells, tet, axis, p[axis], rule),
-  )
-  if (!hit) return undefined
-  const corners = [0, 1, 2, 3].map((k) => mesh.cells[4 * hit.tet + k] ?? 0)
-  return { cell: hit.tet, corners, weights: hit.weights }
-}
-
-// the variables: fields, cell values, the steady pressure of a perfusion, the fixed properties
-const layers = computed<LayerOption[]>(() => [
-  ...meta.value.fields.map((f) => ({
-    key: `field:${f.id}`,
-    kind: 'field' as const,
-    id: f.id,
-    units: f.units,
-  })),
-  ...meta.value.cell_values.map((name) => ({
-    key: `cells:${name}`,
-    kind: 'cells' as const,
-    id: name,
-    units: '',
-  })),
-  ...(source.flow
-    ? [{ key: 'flow:pressure', kind: 'flow' as const, id: 'pressure', units: PRESSURE_UNITS }]
-    : []),
-  ...propertyOptions(source.properties),
-])
+// the variables: fields, cell values, the steady pressure of a perfusion, the fixed properties;
+// a voxel store's images
+const layers = computed<LayerOption[]>(() => source.layers())
 /** The keys of the variables shown, a panel each, in their order. */
 const selected = ref<string[]>(selectionOf(props.vars, layers.value))
 watch(
@@ -590,16 +500,6 @@ function moveTime(next: number): void {
 }
 const opacity = ref(1)
 const edges = toRef(session, 'edges')
-// in the store's order; a 3D result's slice outlines the tags of the facets (the walls)
-const tagNames = meta.value.tags
-  .map((tag) => tag.name)
-  .filter((name) =>
-    dimension === 3 ? mesh.facets.some((tag) => tag.name === name) : hasTag(mesh, name),
-  )
-/** The tags drawn, in that order, whatever order they were switched on in. */
-const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(name)))
-// the outlines of the walls (the tags of the edges) are on at first, the areas off
-const tags = ref(mesh.facets.map((tag) => tag.name))
 const playing = ref(false)
 // playing ends the wait for a time asked for; pausing reports the time playback stopped at
 watch(playing, (on) => {
@@ -607,6 +507,12 @@ watch(playing, (on) => {
   else emit('time', timeText())
 })
 askTime(props.time)
+// a voxel store whose URL names no time: where its first image shows the most (a dose's agent is
+// nowhere at the first time); a mesh's first time
+if (voxelSource && parseTime(props.time) === undefined && selected.value[0] !== undefined) {
+  const image = voxelSource.imageOf(selected.value[0])
+  t.value = Math.min(defaultTime(voxelSource.meta, image), Math.max(written.value - 1, 0))
+}
 watch(
   () => props.time,
   (text) => {
@@ -614,12 +520,14 @@ watch(
   },
 )
 const loop = toRef(session, 'loop')
-const speed = ref(2)
+const speed = toRef(session, 'speed')
 const camera = new CameraLink()
 /** A load of the store's values failed (cleared by the next which succeeds). */
 const frameError = ref('')
 /** Looking for new times failed (cleared by the next refresh which succeeds). */
 const refreshError = ref('')
+/** What every panel shares, whatever draws it. */
+const shared: ShellState = { t, plane, view, mode, clip, side, camera, orbit, playing }
 
 // the probe and the pinned points: one for all panels. The probe is a point of the canvas (of
 // the slice's plane in 3D), its 3D point that on the plane.
@@ -634,20 +542,70 @@ const hoverPoint = computed<Point | undefined>(() => {
   if (!uw) return undefined
   return plane.value ? onPlane(uw, plane.value) : uw
 })
-const hoverHit = computed(() => (hoverPoint.value ? locate(hoverPoint.value) : undefined))
-/** The pinned points, by number: only points of the mesh. */
+/** The pinned points, by number: only points of the result. */
 const points = shallowRef<Pin[]>([])
 /** Why a point was not pinned (off the mesh, the most pinned), until the points change. */
 const pinNote = ref('')
 /** The point whose marker, lines and entry are highlighted (hovered or focused). */
 const highlight = ref<number>()
-const pinHits = computed<PinnedHit[]>(() =>
-  points.value.flatMap((p) => {
-    const hit = locate(p.um)
-    return hit ? [{ key: pinKey(p), hit }] : []
-  }),
-)
-const onMesh = (um: readonly number[]) => locate(um) !== undefined
+
+// the panels, one per selected variable: made when it is selected, freed when it is not
+const panels = shallowRef<PanelModel[]>([])
+/** The panels of a result on a mesh, and of a voxel store: the other is none. */
+const meshPanels = computed(() => (meshShell ? (panels.value as Panel[]) : []))
+const voxelPanels = computed(() => (voxelShell ? (panels.value as VoxelPanel[]) : []))
+
+// the parts of the source's kind: the mesh renderers', or the voxel engine's
+const meshShell = meshSource
+  ? useMeshShell(meshSource, shared, {
+      slide: () => props.slide,
+      written,
+      meta: () => meshMeta.value ?? meshSource.meta,
+      scene: sceneText,
+      hoverPoint,
+      points,
+      scales: session.scales,
+      fail: failFrame,
+      loaded: () => {
+        frameError.value = ''
+      },
+      panelKeys: () => panels.value.map((p) => p.key),
+      opacity,
+      is3d,
+    })
+  : undefined
+/** The atlas's budget of a voxel store, MiB, and what to say of a `budget` which is none. */
+const budget = parseBudget(props.budget)
+const voxelShell = voxelSource
+  ? useVoxelShell(voxelSource, shared, {
+      budget: budget.value,
+      panels: () => panels.value,
+      iso: (p) => isoOf(p),
+      played: () => ({
+        speed: speed.value,
+        loop: loop.value,
+        note: playback.note.value,
+        steps: playback.steps(),
+      }),
+    })
+  : undefined
+const voxelContext = voxelSource &&
+  voxelShell && {
+    source: voxelSource,
+    t,
+    scales: session.scales,
+    sample: (key: string) => voxelShell.sample(key),
+    slice: sceneText,
+    ready: (p: PanelModel, time: number) => voxelShell.ready(p, time),
+  }
+
+/** A point is the result's: of the mesh, or within the voxel grid's box. */
+function onResult(um: readonly number[]): boolean {
+  if (meshShell) return meshShell.onMesh(um)
+  if (um.length !== dimension) return false
+  const b = source.box
+  return um.every((v, a) => v >= (b.min[a] ?? 0) && v <= (b.max[a] ?? 0))
+}
 /**
  * The points of `text` (the URL's or the host's): those the session holds when it holds these,
  * with their numbers (another store, another run), else numbered anew in their order; those on
@@ -657,7 +615,7 @@ function pinsOf(text: string | undefined): Pin[] {
   const kept = session.pins
   if (kept && formatPins(kept) === (text ?? '')) {
     const mine = kept.filter((p) => p.um.length === dimension)
-    const on = mine.filter((p) => onMesh(p.um))
+    const on = mine.filter((p) => onResult(p.um))
     const off = mine.length - on.length
     const notes = [
       otherDimension(
@@ -670,7 +628,7 @@ function pinsOf(text: string | undefined): Pin[] {
     pinNote.value = notes.filter(Boolean).join(' ')
     return on
   }
-  const { pins, note } = pinsFromUrl(text, dimension, onMesh)
+  const { pins, note } = pinsFromUrl(text, dimension, onResult)
   pinNote.value = note
   return pins
 }
@@ -720,7 +678,7 @@ function say(text: string): void {
  */
 function pinAt(uw: [number, number]): void {
   const um: Point = plane.value ? onPlane(uw, plane.value) : uw
-  if (!onMesh(um)) {
+  if (!onResult(um)) {
     say(OFF_MESH)
     return
   }
@@ -734,7 +692,7 @@ function pinAt(uw: [number, number]): void {
  * the mesh), unless there is none or the most are pinned.
  */
 function pinAt3d(picked: Picked | undefined): void {
-  const um = picked && pointOnMesh(picked.um, picked.ray, onMesh, picked.reach)
+  const um = picked && pointOnMesh(picked.um, picked.ray, onResult, picked.reach)
   if (!um) {
     say(OFF_MESH)
     return
@@ -749,41 +707,29 @@ function unpin(n?: number): void {
   commit(n === undefined ? [] : removePin(points.value, n))
 }
 
-/** The loading of the slide's tiles, by panel. */
-const slideStates = ref<Record<string, SlideState>>({})
-// the panels, one per selected variable: made when it is selected, freed when it is not
-const panels = shallowRef<Panel[]>([])
-const context = {
-  source,
-  loader,
-  cellIndex,
-  written,
-  t,
-  slice: sceneText,
-  hoverHit,
-  pins: pinHits,
-  fail: failFrame,
-  loaded: () => {
-    frameError.value = ''
-  },
-  scales: session.scales,
+/** Whether the variable of `key` has a panel: a layer of the mesh, or an image of the store. */
+function hasPanel(key: string): boolean {
+  return layers.value.some((l) => l.key === key)
+}
+/** The panel of the variable of `key`, drawn by the source's kind. */
+function makePanel(key: string): PanelModel | undefined {
+  if (meshShell) return meshShell.makePanel(key)
+  return voxelContext && hasPanel(key) ? createVoxelPanel(key, voxelContext) : undefined
 }
 watch(
   selected,
   (keys) => {
     const before = new Map(panels.value.map((p) => [p.key, p]))
-    const next: Panel[] = []
+    const next: PanelModel[] = []
     for (const key of keys) {
-      const layer = layerOf(key)
-      if (!layer) continue
-      next.push(before.get(key) ?? createPanel(key, layer, context))
+      const panel = before.get(key) ?? makePanel(key)
+      if (!panel) continue
+      next.push(panel)
       before.delete(key)
     }
     for (const gone of before.values()) gone.dispose()
     // the slide states of the panels which went go with them
-    slideStates.value = Object.fromEntries(
-      Object.entries(slideStates.value).filter(([key]) => keys.includes(key)),
-    )
+    meshShell?.keepSlides(keys)
     panels.value = next
   },
   { immediate: true },
@@ -801,11 +747,13 @@ const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
 let isoEntered: Record<string, readonly boolean[]> = {}
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
 /** Panel `p`'s levels, the `auto` ones in its colour range now (none in a range of no width). */
-const isoSlotsOf = (p: Panel): IsoSlot[] => autoLevels(slotsOf(p.key), p.range)
+const isoSlotsOf = (p: PanelModel): IsoSlot[] => autoLevels(slotsOf(p.key), p.range)
 /** The levels drawn of panel `p`. */
-const isoOf = (p: Panel) => isoLevels(isoSlotsOf(p))
+function isoOf(p: PanelModel): number[] {
+  return isoLevels(isoSlotsOf(p))
+}
 /** The keys of the panels, in their order. */
-const panelKeys = () => selected.value.filter((key) => layerOf(key))
+const panelKeys = () => selected.value.filter(hasPanel)
 /** The levels as the URL holds them. */
 const isoText = () => formatIso(panelKeys().map(slotsOf))
 /** The levels as the address holds them: the host's, or the last reported. */
@@ -885,9 +833,9 @@ watch(selected, () => {
   isoEntered = kept(isoEntered)
 })
 /**
- * Why panel `p` draws no iso-surface, when its levels draw none of the values it has at the time
- * shown: `No iso-surface of S at 16 min: its values lie between 0.200 mM and 0.400 mM.` (or `are
- * uniform there (0.500 mM)`; `averaged to the vertices` for cell values); else ''.
+ * Why mesh panel `p` draws no iso-surface, when its levels draw none of the values it has at the
+ * time shown: `No iso-surface of S at 16 min: its values lie between 0.200 mM and 0.400 mM.` (or
+ * `are uniform there (0.500 mM)`; `averaged to the vertices` for cell values); else ''.
  */
 function noIsoNote(p: Panel): string {
   const frame = p.frame
@@ -909,10 +857,10 @@ function noIsoNote(p: Panel): string {
   return `No iso-surface of ${labelOf(p.key)} at ${at}: ${which} ${where}.`
 }
 /**
- * Why panel `p` has no default levels, when its colour range has no width: `S is uniform at all
- * times (0.500 mM): it has no default iso levels.` (`at the 2 times written so far` while a store
- * is written or a run computed, `at 0 s` for the range of the time shown, `The colour range of S
- * has no width` for one entered); else ''.
+ * Why mesh panel `p` has no default levels, when its colour range has no width: `S is uniform at
+ * all times (0.500 mM): it has no default iso levels.` (`at the 2 times written so far` while a
+ * store is written or a run computed, `at 0 s` for the range of the time shown, `The colour range
+ * of S has no width` for one entered); else ''.
  */
 function uniformNote(p: Panel): string {
   const [lo, hi] = p.range
@@ -930,7 +878,7 @@ function uniformNote(p: Panel): string {
       'this time, are drawn at the times where it varies.'
     )
   }
-  if (meta.value.complete) {
+  if (complete.value) {
     return `${name} is uniform at all times (${value}): it has no default iso levels.`
   }
   const n = written.value
@@ -953,9 +901,9 @@ watch(selected, () => {
   )
 })
 /**
- * Why panel `p` draws no cloud in the volume mode, when the values it has at the time shown lie
- * at or below the low end of its colour range (where the cloud is clear): `No cloud of S at 16
- * min: its values lie at or below 0.20 mM, the low end of the colour range.` (`averaged to the
+ * Why mesh panel `p` draws no cloud in the volume mode, when the values it has at the time shown
+ * lie at or below the low end of its colour range (where the cloud is clear): `No cloud of S at
+ * 16 min: its values lie at or below 0.20 mM, the low end of the colour range.` (`averaged to the
  * vertices` for cell values); else ''.
  */
 function noCloudNote(p: Panel): string {
@@ -983,6 +931,11 @@ const labelOf = (key: string) => {
   return option?.label ?? option?.id ?? ''
 }
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
+/** The label over a panel of several: its variable and units (`S (mM)`). */
+const panelLabel = (key: string) => {
+  const units = unitsOf(key)
+  return units ? `${labelOf(key)} (${displayUnits(units)})` : labelOf(key)
+}
 
 // the layout of the panels: by their number, and the width of their room
 const stage = ref<HTMLDivElement>()
@@ -999,11 +952,7 @@ const grid = computed(() => panelGrid(panels.value.length, stageWidth.value))
 /** The cells of the grid which no panel takes. */
 const spare = computed(() => grid.value.cols * grid.value.rows - panels.value.length)
 
-// the slide under the mesh
-const slideSource = shallowRef<SlideSource>()
-const slideOpening = ref(false)
-/** The slide is not shown: it could not be opened, or it is not the result's. */
-const slideError = ref('')
+// the slide under the mesh: shown or not, its brightness, contrast and opacity
 const slideOn = ref(true)
 const brightness = ref(0)
 const contrast = ref(1)
@@ -1013,92 +962,35 @@ const slideDisplay = computed(() => ({
   contrast: contrast.value,
   opacity: slideOpacity.value,
 }))
-/** The panels share the bytes of the tiles on the GPU: each shows its part of the room. */
-const slideCache = computed(() => SLIDE_CACHE_BYTES / Math.max(panels.value.length, 1))
-/** The mesh's opacity once a slide is under it: the slide shows through. */
-const OPACITY_OVER_SLIDE = 0.6
-let slideRequest = 0
-watch(
-  () => props.slide,
-  async (url) => {
-    const mine = ++slideRequest
-    slideSource.value = undefined
-    slideError.value = ''
-    if (!url) return
-    slideOpening.value = true
-    try {
-      const opened = await openSlide(url)
-      if (mine !== slideRequest) return
-      const mismatch = slideMismatch(meta.value, opened)
-      if (mismatch) {
-        slideError.value = message(mismatch)
-        return
-      }
-      // a tile all panels show loads once
-      slideSource.value = shareTiles(opened)
-      opacity.value = Math.min(opacity.value, OPACITY_OVER_SLIDE)
-    } catch (e) {
-      if (mine === slideRequest) slideError.value = message(e)
-    } finally {
-      if (mine === slideRequest) slideOpening.value = false
-    }
-  },
-  { immediate: true },
-)
-const slideStateList = computed(() =>
-  panels.value.flatMap((p) => {
-    const state = slideStates.value[p.key]
-    return state ? [state] : []
-  }),
-)
 
-/** Every panel shows the frame of the time shown. */
-const allDrawn = computed(() => panels.value.every((p) => p.drawn === frameKey(p.layer, t.value)))
-
-// playback: one output time after the other, each once every panel shows it; after the last, the
-// first again while looping
-let timer: ReturnType<typeof setTimeout> | undefined
-let lastStep = 0
-watch(playing, (on) => {
-  for (const p of panels.value) p.stopAhead()
-  if (!on) return
-  if (t.value >= written.value - 1) t.value = 0
-  lastStep = performance.now()
+// playback: one output time after the other at the session's speed, each once every panel can
+// show it; after the last, the first again while looping (shell-playback.ts). The voxel engine
+// steps it before each of its frames, by its plan; a mesh's panels on the animation frames.
+const playback = usePlayback({
+  t,
+  written,
+  playing,
+  loop,
+  speed,
+  ready: (next) => panels.value.every((p) => p.ready(next)),
+  driver: voxelShell?.driver ?? meshPlayback(() => panels.value),
+  frames: (fn) => voxelShell?.beforeFrame(fn) ?? animationFrames(fn),
+  what: source.kind === 'live' ? 'run' : 'store',
 })
-watch([playing, allDrawn, speed, t, written, loop], step)
 
-function step(): void {
-  clearTimeout(timer)
-  timer = undefined
-  if (!playing.value) return
-  const next = nextTime(t.value, written.value, loop.value)
-  if (next === undefined) {
-    playing.value = false
-    return
-  }
-  if (!allDrawn.value) return
-  // the next frames ahead, so that they are there in time
-  const after = nextTime(next, written.value, loop.value)
-  for (const p of panels.value) p.prefetch(after === undefined ? [next] : [next, after])
-  const wait = Math.max(0, lastStep + 1000 / speed.value - performance.now())
-  timer = setTimeout(() => {
-    lastStep = performance.now()
-    const to = nextTime(t.value, written.value, loop.value)
-    if (to === undefined) playing.value = false
-    else t.value = to
-  }, wait)
-}
-
+/** A voxel store is written whole (its run's record ended), as of the last refresh. */
+const voxelComplete = ref(voxelSource?.complete() ?? false)
+/** The run ended: every output time is written, and no refresh finds more. */
+const complete = computed(() => (meshMeta.value ? meshMeta.value.complete : voxelComplete.value))
 // a store which is still written: refresh on request, and every few seconds until complete
 const REFRESH_MS = 5000
 let refreshing: Promise<void> | undefined
 let polling: ReturnType<typeof setTimeout> | undefined
 let alive = true
-const busyLoads = ref(0)
-const offBusy = loader.onBusy(() => (busyLoads.value = loader.busy))
 const offChange = source.on('change', () => {
   const was = written.value
-  meta.value = source.meta
+  if (meshSource) meshMeta.value = meshSource.meta
+  if (voxelSource) voxelComplete.value = voxelSource.complete()
   written.value = source.written()
   // the time asked for once it is written; else, at the last written time, the view follows
   // the new ones
@@ -1117,7 +1009,7 @@ function refresh(): Promise<void> {
         refreshError.value = ''
       },
       (e: unknown) => {
-        refreshError.value = message(e)
+        refreshError.value = errorSentence(e)
       },
     )
     .finally(() => {
@@ -1128,7 +1020,7 @@ function refresh(): Promise<void> {
 
 function poll(): void {
   // a live source grows by itself
-  if (!alive || meta.value.complete || source.kind === 'live') return
+  if (!alive || complete.value || source.kind === 'live') return
   polling = setTimeout(() => {
     void refresh().then(poll)
   }, REFRESH_MS)
@@ -1137,11 +1029,9 @@ poll()
 
 onBeforeUnmount(() => {
   alive = false
-  clearTimeout(timer)
   clearTimeout(polling)
   stageObserver?.disconnect()
   for (const p of panels.value) p.dispose()
-  offBusy()
   offChange()
   offOrbit?.()
   reportCam.flush()
@@ -1150,14 +1040,7 @@ onBeforeUnmount(() => {
 /** A failed load (not a cancelled one): shown over the canvas. */
 function failFrame(e: unknown): void {
   if (isAbort(e)) return
-  frameError.value = message(e)
-}
-
-/** An error as a sentence. */
-function message(e: unknown): string {
-  const text = e instanceof Error ? e.message : String(e)
-  const capital = text.charAt(0).toUpperCase() + text.slice(1)
-  return /[.!?]$/.test(capital) ? capital : `${capital}.`
+  frameError.value = errorSentence(e)
 }
 
 function onHover(key: string, um: [number, number] | null): void {
@@ -1167,42 +1050,25 @@ function onHover(key: string, um: [number, number] | null): void {
 
 /** The probe in the 3D view: the point of the surface under the pointer, on the mesh. */
 function onHover3d(key: string, picked: Picked | null): void {
-  const um = picked ? pointOnMesh(picked.um, picked.ray, onMesh, picked.reach) : undefined
+  const um = picked ? pointOnMesh(picked.um, picked.ray, onResult, picked.reach) : undefined
   hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
   hoverPanel.value = picked ? key : undefined
   hoverVessel.value = picked?.vessel
 }
 
-function onSlide(key: string, state: SlideState): void {
-  slideStates.value = { ...slideStates.value, [key]: state }
-}
-
-/** What a slide resampled onto the result's frame is, beside its name; none for its own slide. */
-const slideNote = computed(() =>
-  slideSource.value ? registeredNote(slideSource.value) : undefined,
-)
-
-/** The slide shown under the mesh, for the About panel: its name and the whole of the note. */
-const aboutSlide = computed(() =>
-  slideSource.value
-    ? { name: shownSlideName(meta.value, slideSource.value), note: slideNote.value?.full }
-    : undefined,
-)
-
 const status = computed<ViewerStatus>(() => {
   const list = panels.value
   const behind = written.value > 0 && list.some((p) => !p.current)
-  const slideBusy =
-    slideOpening.value || (slideSource.value && slideStateList.value.some((s) => s.loading > 0))
   return {
     drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
     drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
     drawnSlice: list.every((p) => p.drawnSlice) ? list.map((p) => p.drawnSlice).join(' ') : '',
     busy:
-      busyLoads.value > 0 ||
-      list.some((p) => p.frameLoading || p.scanning) ||
+      (meshShell?.busyLoads.value ?? 0) > 0 ||
+      meshPanels.value.some((p) => p.frameLoading) ||
+      list.some((p) => p.scanning) ||
       behind ||
-      !!slideBusy,
+      (meshShell?.slideBusy.value ?? false),
   }
 })
 watch(
@@ -1217,72 +1083,73 @@ watch(
 const totalsError = ref('')
 /** Reading the run information failed (RunAbout), until a read succeeds again. */
 const aboutError = ref('')
-/** What went wrong, over the canvases: loading values, looking for new times, the slide. */
+/**
+ * What went wrong, over the canvases: loading values, looking for new times, the slide, the
+ * voxel engine (its bricks, its GPU).
+ */
 const stageErrors = computed(() => {
-  const tileError = slideSource.value ? slideStateList.value.find((s) => s.error)?.error : undefined
+  const tileError = meshShell?.tileError.value
   return [
     ...new Set([
       frameError.value,
       refreshError.value,
-      slideError.value,
+      meshShell?.slideError.value ?? '',
       totalsError.value,
       aboutError.value,
-      tileError ? message(tileError) : '',
+      tileError ? errorSentence(tileError) : '',
+      voxelShell?.trouble.value ?? '',
     ]),
   ].filter(Boolean)
 })
-// the flow arrows of the 3D view of a result with a perfusion: the legend of their scale (that
-// of the renderers: arrows.ts)
-const flow3d = dimension === 3 ? source.flow : undefined
-const velocity = flow3d?.velocity
-const hasArrows = computed(() => is3d.value && velocity !== undefined)
-/** What each panel of the 3D view draws of the arrows (MeshView3d's `arrows`), by panel. */
-const arrowsShown = ref<Record<string, ArrowsShown | undefined>>({})
-/** What each panel of the 2D view draws of the perfusion (MeshView's `flowKey`), by panel. */
-const flowKeys = shallowRef<Record<string, FlowKey | undefined>>({})
-/**
- * The arrows of panel `p` as its legend says them: those it draws, as its renderer scales them;
- * no flow at all said; nothing claimed of arrows not drawn (the camera on the kept side, opacity
- * 0, the cutaway without its clip).
- */
-function arrowsOf(p: Panel): ArrowsOfPanel | undefined {
-  if (!arrows.value) return undefined
-  if (!is3d.value) {
-    const key = flowKeys.value[p.key]
-    if (!key) return undefined
-    const where = key.slice ? 'slice' : 'plane'
-    const scale = key.scale && { ...key.scale, vmax: key.vmax, spacing: key.spacing }
-    return { scale, where }
-  }
-  if (!hasArrows.value) return undefined
-  const shown = arrowsShown.value[p.key]
-  if (shown?.scale && shown.count > 0 && shown.layout) {
-    return { scale: shown.scale, where: shown.layout }
-  }
-  return shown?.vmax === 0 && shown.layout ? { scale: undefined, where: shown.layout } : undefined
-}
+/** The pressure lines drawn: in the 3D view, of the result's pressure, while on. */
+const pressureLinesDrawn = computed(() =>
+  is3d.value && plines.value ? meshShell?.pressureLines : undefined,
+)
 /**
  * The legends of the perfusion drawn: one, or one per panel (named) where the panels' arrows
  * differ; the pressure lines' step in the first.
  */
 const flowLegendsShown = computed(() => {
+  if (!meshShell) return []
   const step = is3d.value
     ? pressureLinesDrawn.value?.step
     : plines.value
-      ? Object.values(flowKeys.value).find((key) => key && key.levels.length > 0)?.step
+      ? Object.values(meshShell.flowKeys.value).find((key) => key && key.levels.length > 0)?.step
       : undefined
   const lines = step !== undefined && Number.isFinite(step) ? step : undefined
   return flowLegends(
     lines,
-    panels.value.map((p) => ({ key: p.key, arrows: arrowsOf(p) })),
+    panels.value.map((p) => ({ key: p.key, arrows: meshShell.arrowsOf(p.key, arrows.value) })),
     labelOf,
   )
 })
 /**
  * What the view tells beside them: what of the URL it does not know, what the 3D view cannot
- * draw.
+ * draw, the budget asked for where it is none, what the voxel engine says of its budget.
  */
-const stageNotices = computed(() => [...Object.values(urlNotes.value), ...panelNotices.value])
+const stageNotices = computed(() =>
+  [
+    ...Object.values(urlNotes.value),
+    ...panelNotices.value,
+    ...voxelNotices.value,
+    voxelShell ? budget.note : '',
+    voxelShell?.note.value ?? '',
+  ].filter(Boolean),
+)
+/**
+ * What the voxel panels say of their pictures (held in part by the atlas at rest, a cut
+ * iso-surface), each once, with the variables of the panels which say it when others do not.
+ */
+const voxelNotices = computed(() =>
+  voxelShell
+    ? groupNotices(
+        voxelPanels.value.map((p) => ({
+          label: labelOf(p.key),
+          sentences: voxelShell.sentencesOf(p),
+        })),
+      )
+    : [],
+)
 /**
  * What the panels of the 3D view tell: their renderers' sentences, each once, with the variables
  * of the panels which tell it when others do not; and why a panel draws no iso-surface or no
@@ -1293,7 +1160,7 @@ const panelNotices = computed(() => {
   const told = groupNotices(
     panels.value.map((p) => ({ label: labelOf(p.key), sentences: notice3d.value[p.key] ?? [] })),
   )
-  const none = panels.value
+  const none = meshPanels.value
     .flatMap((p) => [noIsoNote(p) || uniformNote(p), noCloudNote(p)])
     .filter(Boolean)
   return [...told, ...none]
@@ -1302,26 +1169,30 @@ const panelNotices = computed(() => {
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
 const progressText = computed(() =>
-  meta.value.complete
+  complete.value
     ? ' times'
     : ` of ${String(T)} times ${source.kind === 'live' ? 'computed' : 'written'}`,
 )
 /** The time of the frames shown (the first panel's: they show the same). */
 const timeShown = computed(() =>
-  formatTime(source.times[panels.value[0]?.frame?.t ?? 0] ?? 0, unit),
+  formatTime(source.times[meshShell ? (meshPanels.value[0]?.frame?.t ?? 0) : t.value] ?? 0, unit),
 )
 /** The study by name; the scene, and the slide it lies on, beside it. */
-const title = computed(() => fileTitle(meta.value.study))
+const title = computed(() => (meshMeta.value ? fileTitle(meshMeta.value.study) : source.title))
+/** The study's file, or the store's place: the title's hint. */
+const titleHint = computed(() => meshMeta.value?.study ?? source.href)
 const facts = computed(() => {
+  const meta = meshMeta.value
+  if (!meta) return []
   // the scene by name, unless it says nothing more (`scene.json`, or the study's name)
-  const scene = fileTitle(meta.value.scene)
+  const scene = fileTitle(meta.scene)
   const out =
     scene === 'scene' || scene === title.value
       ? []
-      : [{ key: 'scene', value: scene, title: meta.value.scene }]
-  const slide = meta.value.slide
+      : [{ key: 'scene', value: scene, title: meta.scene }]
+  const slide = meta.slide
   if (slide) out.push({ key: 'slide', value: slide.name, title: slide.name })
-  const n = meta.value.refinements
+  const n = meta.refinements
   if (n > 0)
     out.push({ key: 'refined', value: `${String(n)}\u00d7`, title: `${String(n)} refinements` })
   return out
@@ -1353,9 +1224,16 @@ const averagedFor = computed(() =>
         ? 'the volume'
         : undefined,
 )
+/** What the 3D view draws of panel `p`'s values averaged to the vertices (a mesh's cell values). */
+function averagedOf(p: PanelModel): string | undefined {
+  if (!meshSource) return undefined
+  return placementOf((p as Panel).layer, meshSource.properties) !== 'vertex'
+    ? averagedFor.value
+    : undefined
+}
 
 /** The iso-surfaces of a panel in words, in the iso mode: `, iso-surfaces at 1, 2 and 3 mM`. */
-function isoWords(p: Panel): string {
+function isoWords(p: PanelModel): string {
   if (mode.value !== 'iso') return ''
   const levels = isoOf(p)
   const last = levels.at(-1)
@@ -1372,36 +1250,35 @@ function isoWords(p: Panel): string {
 }
 
 /** A panel's canvas in words: the variable, the time, the colormap and its range. */
-function describe(p: Panel): string {
+function describe(p: PanelModel): string {
   const name = labelOf(p.key)
+  const mesh = meshShell ? (p as Panel) : undefined
+  /** The values of the time shown are there: a mesh panel's frame, a voxel store's written. */
+  const shown = mesh ? mesh.frame !== undefined : written.value > 0
+  const what = mesh ? 'mesh' : 'grid'
+  const [lo, hi] = p.range
+  const u = unitsOf(p.key)
+  const range = `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
   if (is3d.value) {
-    if (!p.frame) return `The mesh of ${title.value} ${view3dWords.value}`
-    const [lo, hi] = p.range
-    const u = unitsOf(p.key)
-    const none = noIsoNote(p) || uniformNote(p) || noCloudNote(p)
+    if (!shown) return `The ${what} of ${title.value} ${view3dWords.value}`
+    const none = mesh ? noIsoNote(mesh) || uniformNote(mesh) || noCloudNote(mesh) : ''
     const volume = mode.value === 'volume' ? ', as a cloud' : ''
-    const at = isSteady(p.layer) ? '' : ` at ${timeShown.value},`
+    const at = isSteadyKey(p.key) ? '' : ` at ${timeShown.value},`
     return (
-      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume},${at} ` +
-      `${p.colormap} from ${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}` +
+      `${readable(name)} ${view3dWords.value}${isoWords(p)}${volume},${at} ${range}` +
       (none ? `. ${none}` : '')
     )
   }
-  const where = plane.value ? sliceWords.value : 'the mesh'
-  if (!p.frame) return `${plane.value ? 'The slice' : 'The mesh'} of ${title.value}`
-  const [lo, hi] = p.range
-  const u = unitsOf(p.key)
-  const at = isSteady(p.layer) ? '' : ` at ${timeShown.value}`
-  return (
-    `${readable(name)} on ${where}${at}, ${p.colormap} from ` +
-    `${formatQuantity(lo, u)} to ${formatQuantity(hi, u)}`
-  )
+  const where = plane.value ? sliceWords.value : `the ${what}`
+  if (!shown) return `${plane.value ? 'The slice' : `The ${what}`} of ${title.value}`
+  const at = isSteadyKey(p.key) ? '' : ` at ${timeShown.value}`
+  return `${readable(name)} on ${where}${at}, ${range}`
 }
 
 /** The probe's rows: the pressure not among them, the probe's perfusion has it. */
 const probeRows = computed<ProbeRow[]>(() =>
   panels.value
-    .filter((p) => p.layer.kind !== 'flow')
+    .filter((p) => !(meshSource?.flow && p.key.startsWith('flow:')))
     .map((p) => ({
       key: p.key,
       label: labelOf(p.key),
@@ -1414,12 +1291,12 @@ const probeRows = computed<ProbeRow[]>(() =>
  * at the pinned point highlighted.
  */
 const flowProbe = computed(() => {
-  const flow = source.flow
-  if (!flow) return undefined
-  const under = hoverHit.value
+  const flow = meshSource?.flow
+  if (!flow || !meshShell) return undefined
+  const under = meshShell.hoverHit.value
   if (under) return { dimension, at: flowAt(flow, dimension, under), pin: undefined }
   const pin = points.value.find((p) => p.n === highlight.value)
-  const hit = pin && pinHits.value.find((h) => h.key === pinKey(pin))?.hit
+  const hit = pin && meshShell.pinHits.value.find((h) => h.key === pinKey(pin))?.hit
   return {
     dimension,
     at: hit && flowAt(flow, dimension, hit),
@@ -1427,7 +1304,7 @@ const flowProbe = computed(() => {
   }
 })
 /** The panels which have a time course: not those of a steady variable (the pressure). */
-const coursePanels = computed(() => panels.value.filter((p) => !isSteady(p.layer)))
+const coursePanels = computed(() => panels.value.filter((p) => !isSteadyKey(p.key)))
 const courseSeries = computed<CourseSeries[]>(() =>
   coursePanels.value.map((p) => ({
     key: p.key,
@@ -1447,16 +1324,19 @@ const courseNote = computed(() => {
   const of = progress.reduce((sum, [, n]) => sum + n, 0)
   return `Loading ${String(done)} of ${String(of)} times…`
 })
-/** The colour of a tag of the mesh, as CSS: that of its outline (style.ts `tagColour`). */
-const meshTagNames = tagNamesOf(mesh)
-const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')})`
+/** The tags of the tool bar, those whose outlines are drawn (a mesh's; a voxel store has none). */
+const tagNames = meshShell?.tagNames ?? []
+const tags = meshShell?.tags ?? ref<string[]>([])
+/** The tags drawn, in that order, whatever order they were switched on in. */
+const tagsShown = computed(() => tagNames.filter((name) => tags.value.includes(name)))
+const swatch = (name: string) => meshShell?.swatch(name) ?? ''
 </script>
 
 <template>
   <div class="shell">
     <header class="head">
       <div class="title">
-        <h1 :title="meta.study">{{ title }}</h1>
+        <h1 :title="titleHint">{{ title }}</h1>
         <span v-for="fact in facts" :key="fact.key" class="fact" :title="fact.title">
           <span class="fact-key">{{ fact.key }}</span> {{ fact.value }}
         </span>
@@ -1468,7 +1348,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           >{{ progressText }}</span
         >
         <button
-          v-if="!meta.complete && source.kind === 'store'"
+          v-if="!complete && source.kind !== 'live'"
           type="button"
           class="button small"
           aria-label="Refresh"
@@ -1498,10 +1378,11 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :layers="layers"
       :tag-names="tagNames"
       :swatch="swatch"
-      :slide-name="slideSource ? shownSlideName(meta, slideSource) : undefined"
-      :slide-note="slideNote"
+      :slide-name="meshShell?.slideName.value"
+      :slide-note="meshShell?.slideNote.value"
       :flow="flowShown"
       :trees="is3d ? treeChoices : []"
+      :voxel="voxelSource !== undefined"
       @fit="fitView"
     />
     <div
@@ -1511,99 +1392,137 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :class="{ several: panels.length > 1 }"
     >
       <div ref="viewPanels" class="view-panels">
-        <div
-          v-for="p in panels"
-          :key="p.key"
-          class="view-panel"
-          :data-layer="p.key"
-          :data-drawn="p.drawn"
-        >
-          <MeshView3d
-            v-if="is3d && plane && orbit"
-            :mesh="mesh"
-            :values="p.meshValues"
-            :colormap="p.colormap"
-            :range="p.range"
-            :opacity="opacity"
-            :edges="edges"
-            :tags="tags"
-            :pins="points"
-            :highlight="highlight"
-            :cursor="hoverPanel === p.key ? undefined : hover3d"
-            :orbit="orbit"
-            :description="describe(p)"
-            :slice="plane"
-            :clip="clip"
-            :side="side"
-            :mode="mode"
-            :iso="isoOf(p)"
-            :flow="flow3d"
-            :pressure-lines="pressureLinesDrawn !== undefined"
-            :arrows="arrows"
-            :arrow-opacity="aop"
-            :vessels="source.vessels"
-            :trees="vessels.shown.value"
-            :vessel-opacity="vessels.opacity.value"
-            :whole-trees="vessels.whole.value"
-            @arrows="(s) => (arrowsShown = { ...arrowsShown, [p.key]: s })"
-            @hover="(picked) => onHover3d(p.key, picked)"
-            @pin="pinAt3d"
-            @unpin="unpin"
-            @highlight="(n) => (highlight = n)"
-            @drawn="p.onDrawn"
-            @notice="(sentences) => (notice3d = { ...notice3d, [p.key]: sentences })"
-            @iso-drawn="
-              (values, levels, triangles, span) =>
-                (isoCounts = told(isoCounts, p.key, { values, levels, triangles, span }))
-            "
-            @cloud-drawn="
-              (values, extent) => (volumeSpans = told(volumeSpans, p.key, { values, extent }))
-            "
-            @error="(message) => emit('error', message)"
-          />
-          <MeshView
-            v-else
-            :mesh="mesh"
-            :values="p.meshValues"
-            :colormap="p.colormap"
-            :range="p.range"
-            :opacity="opacity"
-            :edges="edges"
-            :tags="tags"
-            :pins="points"
-            :highlight="highlight"
-            :cursor="hoverPanel === p.key ? undefined : hover"
-            :camera="camera"
-            :description="describe(p)"
-            :slide="slideOn ? slideSource : undefined"
-            :slide-display="slideDisplay"
-            :slide-cache="slideCache"
-            :slice="plane"
-            :flow="source.flow"
-            :pressure-lines="plines"
-            :flow-arrows="arrows"
-            :arrow-opacity="aop"
-            @flow-key="(key) => (flowKeys = { ...flowKeys, [p.key]: key })"
-            @sliced="(slots) => (sliceSlots = slots)"
-            @slide="(state) => onSlide(p.key, state)"
-            @hover="(um) => onHover(p.key, um)"
-            @pin="pinAt"
-            @unpin="unpin"
-            @highlight="(n) => (highlight = n)"
-            @drawn="p.onDrawn"
-            @error="(message) => emit('error', message)"
-          />
-          <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true"
-            >{{ labelOf(p.key)
-            }}<template v-if="unitsOf(p.key)"> ({{ displayUnits(unitsOf(p.key)) }})</template></span
+        <template v-if="meshShell">
+          <div
+            v-for="p in meshPanels"
+            :key="p.key"
+            class="view-panel"
+            :data-layer="p.key"
+            :data-drawn="p.drawn"
           >
-        </div>
+            <MeshView3d
+              v-if="is3d && plane && orbit"
+              :mesh="meshShell.mesh"
+              :values="p.meshValues"
+              :colormap="p.colormap"
+              :range="p.range"
+              :opacity="opacity"
+              :edges="edges"
+              :tags="tags"
+              :pins="points"
+              :highlight="highlight"
+              :cursor="hoverPanel === p.key ? undefined : hover3d"
+              :orbit="orbit"
+              :description="describe(p)"
+              :slice="plane"
+              :clip="clip"
+              :side="side"
+              :mode="mode"
+              :iso="isoOf(p)"
+              :flow="meshShell.flow3d"
+              :pressure-lines="pressureLinesDrawn !== undefined"
+              :arrows="arrows"
+              :arrow-opacity="aop"
+              :vessels="meshSource?.vessels"
+              :trees="vessels.shown.value"
+              :vessel-opacity="vessels.opacity.value"
+              :whole-trees="vessels.whole.value"
+              @arrows="
+                (s) =>
+                  (meshShell!.arrowsShown.value = { ...meshShell!.arrowsShown.value, [p.key]: s })
+              "
+              @hover="(picked) => onHover3d(p.key, picked)"
+              @pin="pinAt3d"
+              @unpin="unpin"
+              @highlight="(n) => (highlight = n)"
+              @drawn="p.onDrawn"
+              @notice="(sentences) => (notice3d = { ...notice3d, [p.key]: sentences })"
+              @iso-drawn="
+                (values, levels, triangles, span) =>
+                  (isoCounts = told(isoCounts, p.key, { values, levels, triangles, span }))
+              "
+              @cloud-drawn="
+                (values, extent) => (volumeSpans = told(volumeSpans, p.key, { values, extent }))
+              "
+              @error="(message) => emit('error', message)"
+            />
+            <MeshView
+              v-else
+              :mesh="meshShell.mesh"
+              :values="p.meshValues"
+              :colormap="p.colormap"
+              :range="p.range"
+              :opacity="opacity"
+              :edges="edges"
+              :tags="tags"
+              :pins="points"
+              :highlight="highlight"
+              :cursor="hoverPanel === p.key ? undefined : hover"
+              :camera="camera"
+              :description="describe(p)"
+              :slide="slideOn ? meshShell.slideSource.value : undefined"
+              :slide-display="slideDisplay"
+              :slide-cache="meshShell.slideCache.value"
+              :slice="plane"
+              :flow="meshSource?.flow"
+              :pressure-lines="plines"
+              :flow-arrows="arrows"
+              :arrow-opacity="aop"
+              @flow-key="
+                (key) =>
+                  (meshShell!.flowKeys.value = { ...meshShell!.flowKeys.value, [p.key]: key })
+              "
+              @sliced="(slots) => (meshShell!.sliceSlots.value = slots)"
+              @slide="(state) => meshShell!.onSlide(p.key, state)"
+              @hover="(um) => onHover(p.key, um)"
+              @pin="pinAt"
+              @unpin="unpin"
+              @highlight="(n) => (highlight = n)"
+              @drawn="p.onDrawn"
+              @error="(message) => emit('error', message)"
+            />
+            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
+              panelLabel(p.key)
+            }}</span>
+          </div>
+        </template>
+        <template v-else-if="voxelShell">
+          <div
+            v-for="p in voxelPanels"
+            :key="p.key"
+            class="view-panel"
+            :data-layer="p.key"
+            :data-drawn="p.drawn"
+          >
+            <VoxelView
+              v-if="voxelShell.engine.value"
+              :id="voxelShell.idOf(p)"
+              :voxel="voxelShell"
+              :panel="p"
+              :drawn-key="voxelDrawnKey(p.key, t)"
+              :range="p.range"
+              :slice="sceneText"
+              :camera="camera"
+              :orbit="orbit"
+              :box="source.box"
+              :description="describe(p)"
+              @drawn="p.onDrawn"
+            />
+            <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
+              panelLabel(p.key)
+            }}</span>
+          </div>
+        </template>
         <div v-for="k in spare" :key="`spare${String(k)}`" class="view-panel-spare"></div>
       </div>
       <p v-if="written === 0" class="stage-note">
         No output time is {{ source.kind === 'live' ? 'computed' : 'written' }} yet.
       </p>
-      <p v-else-if="plane && !is3d && sliceSlots === 0" class="stage-note" role="status">
+      <p
+        v-else-if="plane && !is3d && meshShell?.sliceSlots.value === 0"
+        class="stage-note"
+        role="status"
+      >
         The plane {{ AXIS_NAMES[plane.axis] }} = {{ formatPosition(plane.position) }} µm cuts
         nothing of the mesh.
       </p>
@@ -1617,12 +1536,15 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           <p v-for="text in stageNotices" :key="text" class="stage-notice">{{ text }}</p>
         </div>
       </div>
+      <!-- what playback has to say, over the panels' bottom right corner: of no room of its own -->
+      <p class="play-note" role="status">{{ playback.note.value }}</p>
     </div>
     <SliceBar
       v-if="plane && box"
       class="slices"
       :plane="plane"
       :box="box"
+      :modes="modes"
       :view="view"
       :mode="mode"
       :clip="clip"
@@ -1643,6 +1565,7 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       :written="written"
       :unit="unit"
       @update:t="moveTime"
+      @hold="playback.hold"
     />
     <aside class="side">
       <div class="legends">
@@ -1658,8 +1581,8 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           :note="p.rangeNote"
           :iso="is3d && mode === 'iso' ? isoSlotsOf(p) : undefined"
           :iso-auto="slotsOf(p.key).map((slot) => slot === 'auto')"
-          :averaged="placementOf(p.layer, source.properties) !== 'vertex' ? averagedFor : undefined"
-          :steady="isSteady(p.layer)"
+          :averaged="averagedOf(p)"
+          :steady="isSteadyKey(p.key)"
           :hint="optionOf(p.key)?.hint"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
@@ -1676,14 +1599,19 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
           </li>
         </ul>
       </div>
+      <!-- the probe and the time course read the mesh under the pointer and the points pinned on
+           it: a voxel store's canvas has neither yet (the plan's Tasks 7 and 9), so they are not
+           offered for it rather than ask for a pointer they do not follow -->
       <ProbeReadout
+        v-if="!voxelSource"
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
         :flow="flowProbe"
-        :vessel="is3d && source.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
+        :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
       />
       <TimeCourse
+        v-if="!voxelSource"
         :series="courseSeries"
         :unit="unit"
         :pins="points"
@@ -1699,22 +1627,22 @@ const swatch = (name: string) => `rgb(${tagColour(name, meshTagNames).join(' ')}
       />
       <!-- the totals and the run information, where the result has them -->
       <TotalsPlot
-        v-if="meta.totals && source.totals"
-        :source="source"
+        v-if="meshSource && meshMeta?.totals && meshSource.totals"
+        :source="meshSource"
         :written="written"
-        :complete="meta.complete"
+        :complete="complete"
         :unit="unit"
         :t="t"
-        @error="(text) => (totalsError = text && message(text))"
+        @error="(text) => (totalsError = text && errorSentence(text))"
       />
       <RunAbout
-        v-if="meta.run && source.run"
-        :source="source"
-        :scene="meta.scene"
+        v-if="meshSource && meshMeta?.run"
+        :source="meshSource"
+        :scene="meshMeta.scene"
         :written="written"
-        :complete="meta.complete"
-        :slide="aboutSlide"
-        @error="(text) => (aboutError = text && message(text))"
+        :complete="complete"
+        :slide="meshShell?.aboutSlide.value"
+        @error="(text) => (aboutError = text && errorSentence(text))"
       />
     </aside>
   </div>
@@ -1832,6 +1760,27 @@ h1 {
 
 .stage-errors {
   color: var(--_error);
+}
+
+/* playback's note: over the panels' bottom right corner, of no room of its own */
+.play-note {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  color: var(--_fg-soft);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* empty, unseen but still a live region: what comes into it is announced */
+.play-note:empty {
+  opacity: 0;
 }
 
 .stage-messages p {

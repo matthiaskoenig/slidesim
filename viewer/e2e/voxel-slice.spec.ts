@@ -1,8 +1,10 @@
 // The voxel viewer's slices (voxel/gpu/slice-pass.ts) in Chromium with WebGPU (SwiftShader, as
 // CI): a plane through the atlas drawn in value mode (r and g: the value and the level drawn) and in
 // colour mode, on a grid of 128 x 64 x 8 voxels of 1 um whose bricks the harness fills
-// (harness/voxel-slice.ts): at level 0 every pixel centre on a voxel centre reads the stored value
-// exactly, a coarse slice its coarse values, NaN the background, a log range decades evenly.
+// (harness/voxel-slice.ts), as the FEM viewer's picture (y downwards across z, z upwards across x
+// and y; the harness's row 0 is the picture's bottom): at level 0 every pixel centre on a voxel
+// centre reads the stored value exactly, a coarse slice its coarse values, NaN the background, a
+// log range decades evenly.
 import { expect, test, type Page } from '@playwright/test'
 
 type Vec3 = [number, number, number]
@@ -30,13 +32,14 @@ test('a_level_0_slice_equals_the_stored_values', async ({ page }) => {
   await open(page)
   await page.evaluate(() => window.slice.upload(0, [0, 0, 0]))
   await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
-  // the plane z = 3.5 um (voxel centres of z index 3), 128 x 64 px over the grid's 128 x 64 um
+  // the plane z = 3.5 um (voxel centres of z index 3), 128 x 64 px over the grid's 128 x 64 um,
+  // y downwards: the bottom row is y = 63
   const { values, levels } = await page.evaluate(() =>
     window.slice.values({ axis: 2, positionUm: 3.5, width: 128, height: 64, finest: 0 }),
   )
   for (let y = 0; y < 64; y++)
     for (let x = 0; x < 128; x++) {
-      const i = y * 128 + x
+      const i = (63 - y) * 128 + x
       expect(levels[i]).toBe(0)
       expect(values[i]).toBe(Math.fround(linear([x + 0.5, y + 0.5, 3.5])))
     }
@@ -51,7 +54,7 @@ test('a_coarse_slice_equals_the_stored_coarse_values', async ({ page }) => {
   )
   for (let y = 0; y < 32; y++)
     for (let x = 0; x < 64; x++) {
-      const i = y * 64 + x
+      const i = (31 - y) * 64 + x
       expect(levels[i]).toBe(1)
       expect(values[i]).toBe(Math.fround(linear([2 * x + 1, 2 * y + 1, 3])))
     }
@@ -60,7 +63,7 @@ test('a_coarse_slice_equals_the_stored_coarse_values', async ({ page }) => {
 test('a_slice_along_x_reads_its_plane', async ({ page }) => {
   await open(page)
   await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
-  // the plane x = 100.5 um: its in-plane axes y (width, 64 px) and z (height, 8 px)
+  // the plane x = 100.5 um: its in-plane axes y (width, 64 px) and z (height, 8 px, upwards)
   const { values, levels } = await page.evaluate(() =>
     window.slice.values({ axis: 0, positionUm: 100.5, width: 64, height: 8, finest: 0 }),
   )
@@ -133,7 +136,8 @@ test('pressure_lines_on_a_slice_lie_on_the_level_set', async ({ page }) => {
   const hits = new Map<number, number>(levels.map((l) => [l, 0]))
   for (let y = 0; y < 128; y++)
     for (let x = 0; x < 256; x++) {
-      const a = alpha[y * 256 + x] ?? 0
+      // y downwards: the bottom row is the plane's highest y
+      const a = alpha[(127 - y) * 256 + x] ?? 0
       const v = linear([(x + 0.5) / 2, (y + 0.5) / 2, 3.5])
       // the field changes by about 0.28 per pixel (its gradient 0.5, 0.25 at 2 px per um)
       const nearest = levels.reduce((m, l) => (Math.abs(v - l) < Math.abs(v - m) ? l : m))

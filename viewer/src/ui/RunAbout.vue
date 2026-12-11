@@ -7,12 +7,12 @@
 -->
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import type { ResultSource, RunInfo } from '../source/types'
+import type { MeshSource, RunInfo } from '../source/types'
 import { isAbort } from './frames'
 import { formatDuration, phaseRows, runFacts } from './run-info'
 
 const props = defineProps<{
-  source: ResultSource
+  source: MeshSource
   /** The root attribute `scene`: the scene's file. */
   scene: string
   /** The output times written: a run going on is read again as they grow. */
@@ -33,17 +33,15 @@ let controller: AbortController | undefined
 watch(
   () => [props.written, props.complete] as const,
   () => {
-    const source = props.source
-    if (!source.run) return
     controller?.abort()
     const ours = new AbortController()
     controller = ours
-    source
-      .run(ours.signal)
+    props.source
+      .record(ours.signal)
       .then((next) => {
         if (ours.signal.aborted) return
         emit('error', '')
-        if (next) run.value = next
+        if (next?.kind === 'fem') run.value = next.info
       })
       .catch((error: unknown) => {
         if (isAbort(error)) return

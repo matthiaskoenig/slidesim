@@ -1,6 +1,16 @@
 // The voxel viewer's view state (voxel/ui/state.ts), default colour ranges and time
-// (voxel/ui/ranges.ts), and playback's clock (voxel/ui/playback.ts).
+// (voxel/ui/ranges.ts), and playback's clock (voxel/ui/playback.ts); the panel of a voxel store
+// in the shell (src/ui/voxel-panel.ts).
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import FileSystemStore from '@zarrita/storage/fs'
 import { describe, expect, test, vi } from 'vitest'
+import { ref } from 'vue'
+import { fixtureVoxel } from '../scripts/fixture-voxel'
+import { openVoxelSource } from '../src/source/voxel'
+import { createVoxelPanel } from '../src/ui/voxel-panel'
+import { DEFAULT_BUDGET, HELD_IN_PART, panelSentences, parseBudget } from '../src/ui/voxel-shell'
 import {
   provenanceOf,
   type DeviceRecord,
@@ -49,6 +59,7 @@ function meta(levels: ([number, number] | null)[][]): VoxelMeta {
     fields: [image],
     properties: [],
     mriLevel: null,
+    vessels: false,
   }
 }
 
@@ -542,5 +553,80 @@ describe('the machine of a run', () => {
     expect(provenanceOf({ infrastructure: before })?.infrastructure).toEqual(before)
     const wrong = machine({ uuid: 7 as unknown as string })
     expect(provenanceOf({ infrastructure: wrong })?.infrastructure).toBeUndefined()
+  })
+})
+
+describe('the budget of the atlas', () => {
+  test('a_panel_held_in_part_at_rest_says_so_and_what_its_layers_say', () => {
+    expect(HELD_IN_PART).toBe(
+      'The GPU budget holds the picture only in part: open with a larger budget (MiB).',
+    )
+    expect(panelSentences(0, [], false)).toEqual([])
+    expect(panelSentences(46, [], false)).toEqual([HELD_IN_PART])
+    // playing, playback's note says it of the times played
+    expect(panelSentences(46, [], true)).toEqual([])
+    // the layers' clauses as sentences, also while playing
+    const iso = 'iso-surfaces cut at 100 triangles: fewer values, or a smaller grid'
+    expect(panelSentences(3, [iso], true)).toEqual([
+      'Iso-surfaces cut at 100 triangles: fewer values, or a smaller grid.',
+    ])
+    expect(panelSentences(3, [iso], false)).toEqual([
+      HELD_IN_PART,
+      'Iso-surfaces cut at 100 triangles: fewer values, or a smaller grid.',
+    ])
+  })
+
+  test('a_budget_which_is_no_number_of_mib_above_0_is_said_and_the_default_used', () => {
+    expect(DEFAULT_BUDGET).toBe(256)
+    expect(parseBudget(undefined)).toEqual({ value: 256, note: '' })
+    expect(parseBudget('')).toEqual({ value: 256, note: '' })
+    expect(parseBudget('512')).toEqual({ value: 512, note: '' })
+    expect(parseBudget('64.5')).toEqual({ value: 64.5, note: '' })
+    for (const text of ['abc', '-5', '0', 'Infinity']) {
+      expect(parseBudget(text)).toEqual({
+        value: 256,
+        note: `The budget ${text} is not a number of MiB above 0: 256 MiB are used.`,
+      })
+    }
+  })
+})
+
+describe('the panel of a voxel store', () => {
+  test('a_voxel_panel_s_default_range_is_all_times_of_the_finest_level_written_everywhere', async () => {
+    // level 0 of ged written at the first time only: level 1 is the finest written at every time
+    const value = (level: number, t: number, x: number, y: number, z: number): number =>
+      1 + level * 1000 + t * 100 + x + 3 * y + 7 * z
+    const dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-panel-'))
+    try {
+      await fixtureVoxel(join(dir, 'a.zarr'), {
+        grid: { minUm: [0, 0, 0], voxelUm: 10, dims: [16, 16, 8] },
+        times: [0, 60, 120],
+        fields: [{ name: 'ged', levels: 2, value, written: (level, t) => level > 0 || t === 0 }],
+      })
+      const source = await openVoxelSource(new FileSystemStore(join(dir, 'a.zarr')))
+      const t = ref(1)
+      const panel = createVoxelPanel('field:ged', {
+        source,
+        t,
+        scales: {},
+        sample: () => undefined,
+        slice: ref('z:40'),
+        ready: () => false,
+      })
+      expect(panel.rangeMode).toBe('all')
+      expect(panel.log).toBe(false)
+      // level 1 (8 x 8 x 4 voxels) over the three times: 1 + 1000 at t 0 to the most at t 2
+      const all = source.extent('field:ged', 'all')
+      expect(all).toEqual([1001, 1001 + 200 + 7 + 3 * 7 + 7 * 3])
+      expect(panel.range).toEqual(all)
+      expect(panel.rangeNote).toBe('Range of all 3 times')
+      // this time: level 1's at t 1
+      panel.rangeMode = 'time'
+      expect(panel.range).toEqual(source.extent('field:ged', 1))
+      expect(panel.range).toEqual([1101, 1101 + 49])
+      panel.dispose()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -11,6 +11,8 @@
 // hide. Drawn twice, over the samples of the nearest solid of its pixel (`fs`) and over the others
 // (`fs_others`: an outline's, a tube's beside one nearer or beside none; their ray ends at the
 // farthest of them), so that an outline has no halo: each sample has the volume before its own.
+// While the view moves (`depthMode` 2) it is drawn once into the canvas, over the tubes resolved
+// into it, each pixel's ray ending at the nearest of its samples' solids.
 
 struct Volume {
   invViewProj: mat4x4f,
@@ -26,7 +28,8 @@ struct Volume {
   viewport: vec2f,
   mode: u32,
   valueMode: u32,
-  // 1: the rays end at `depth`, of the target's size
+  // 1: the rays end at `depth`, of the target's size, a ray over each sample's solid; 2: the
+  // target of one sample, each pixel's ray ending at the nearest of its samples' solids
   depthMode: u32,
   pad: u32,
 }
@@ -143,7 +146,13 @@ fn ray(frag: vec4f, others: bool) -> Drawn {
   }
   var mask = 0xffffffffu;
   var end = tmax;
-  if (volume.depthMode == 1u) {
+  if (volume.depthMode == 2u) {
+    // one ray for the pixel, to the nearest of its samples' solids
+    let samples = min(textureNumSamples(depth), 32u);
+    for (var k = 0u; k < samples; k++) {
+      end = min(end, endOf(frag, ndc, near, dir, k, tmin, tmax));
+    }
+  } else if (volume.depthMode == 1u) {
     // where each sample's ray ends: the solid it shows, else the ray's end
     let samples = min(textureNumSamples(depth), 32u);
     var nearest = tmax;

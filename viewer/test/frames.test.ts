@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { extent, FrameLoader, isAbort, type Layer } from '../src/ui/frames'
-import type { ResultSource } from '../src/source/types'
+import type { MeshSource } from '../src/source/types'
 
 interface Read {
   id: string
@@ -11,7 +11,7 @@ interface Read {
 }
 
 /** A source whose reads wait until the test answers them. */
-function fakeSource(): { source: ResultSource; reads: Read[] } {
+function fakeSource(): { source: MeshSource; reads: Read[] } {
   const reads: Read[] = []
   const read = (id: string, t: number, signal?: AbortSignal) =>
     new Promise<Float64Array>((resolve, reject) => {
@@ -23,7 +23,7 @@ function fakeSource(): { source: ResultSource; reads: Read[] } {
   const source = {
     field: read,
     cells: (name: string, t: number, signal?: AbortSignal) => read(`cells:${name}`, t, signal),
-  } as unknown as ResultSource
+  } as unknown as MeshSource
   return { source, reads }
 }
 
@@ -120,7 +120,7 @@ describe('frame loader', () => {
     const reads: ((values: Float64Array) => void)[] = []
     const source = {
       field: () => new Promise<Float64Array>((resolve) => reads.push(resolve)),
-    } as unknown as ResultSource
+    } as unknown as MeshSource
     const loader = new FrameLoader(source, { cacheBytes: 64 })
     const controller = new AbortController()
     const given = loader.load(S, 0, { signal: controller.signal })

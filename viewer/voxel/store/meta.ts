@@ -45,6 +45,8 @@ export interface VoxelMeta {
   properties: VoxelImage[]
   /** The level of `mri` that is the MRI volume, `null` without MRI. */
   mriLevel: number | null
+  /** Whether the store has the vessel trees (`vessels/`). */
+  vessels: boolean
   /**
    * The record of the run, its sections as written; a section of a shape other than its contract's
    * is left out, the others kept. Undefined where the store has none.

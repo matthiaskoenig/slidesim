@@ -1,13 +1,15 @@
 // Opens a result/3 store of the voxel engine (docs/methods/voxel/store.md) for the voxel viewer:
-// over HTTP (zarrita's FetchStore, range requests for the chunks of a shard) or from a local folder
-// (FolderStore). The opening reads the root and each image level's metadata (small JSON files,
-// concurrently), or takes them from an opening before (the decoding workers take the page's); a
-// chunk is read when asked for, as one 64^3 brick of float32. The run's inputs,
-// which the store keeps as plain files under `inputs/`, are read whole when asked for.
-import { indexFetch } from '../../src/source/index-fetch'
+// over HTTP (zarrita's FetchStore, range requests for the chunks of a shard), from a local folder
+// (FolderStore) or through a readable the page holds (src/source/location.ts). The opening reads
+// the root and each image level's metadata (small JSON files, concurrently), or takes them from an
+// opening before (the decoding workers take the page's); a refresh reads them again past any HTTP
+// cache, as a run writes more times; a chunk is read when asked for, as one 64^3 brick of float32.
+// The run's inputs, which the store keeps as plain files under `inputs/`, are read whole when
+// asked for.
 import * as zarr from 'zarrita'
-import type { Vessels } from '../../src/source/types'
-import { FolderStore } from './folder-store'
+import type { RequestFetch } from '../../src/source/index-fetch'
+import { NO_STORE, readerOf, type RootNode } from '../../src/source/location'
+import type { StoreLocation, Totals, Vessels } from '../../src/source/types'
 import {
   BRICK,
   imageInfoOf,
@@ -19,22 +21,15 @@ import {
   type VoxelMeta,
 } from './meta'
 
-/** A time course of `totals/`, over the store's own times (`totals/time`). */
-export interface VoxelSeries {
-  name: string
-  units: string
-  description: string
-  values: Float64Array
-}
-
-export interface VoxelTotals {
-  /** The times of the time courses (the output and the curve times), s. */
-  time: Float64Array
-  series: VoxelSeries[]
-}
-
 export interface VoxelStore {
+  /** The store's metadata, as of the opening or the last refresh. */
   meta: VoxelMeta
+  /**
+   * Reads the metadata again, past any HTTP cache (a run writes more times, and each level's
+   * ranges with them): resolves whether it changed; rejects where the store was written again by
+   * another run (another grid, times or images).
+   */
+  refresh(): Promise<boolean>
   /**
    * The brick (`x`, `y`, `z`) of `level` of image `name` at output time index `t` (`null` for a
    * property): 64^3 float32, x fastest, NaN past the grid's edge; `'absent'` where the store holds
@@ -53,7 +48,8 @@ export interface VoxelStore {
   vessels(): Promise<Vessels | undefined>
   /** The lumen concentration of each vessel piece at output time index `t`, where stored. */
   vesselValues(field: string, t: number): Promise<Float32Array | undefined>
-  totals(): Promise<VoxelTotals>
+  /** The time courses of `totals/`, over the store's own times (`totals/time`). */
+  totals(): Promise<Totals>
   /**
    * Where the stored input at `path` (an `InputFile.stored`, `inputs/<name>`) is fetched from: its
    * URL; undefined for a store of a local folder, which has none.
@@ -63,11 +59,11 @@ export interface VoxelStore {
   input(path: string): Promise<Blob>
 }
 
-type Store = zarr.FetchStore | FolderStore
+type Store = zarr.AsyncReadable
 type Root = zarr.Location<Store>
 
 export interface OpenOptions {
-  fetch?: typeof fetch
+  fetch?: RequestFetch | typeof fetch
   /**
    * The store's metadata as an opening of the same store read them: none is read again, an
    * array's own metadata only once a chunk of it is read. The decoding workers take the page's,
@@ -75,46 +71,89 @@ export interface OpenOptions {
    * images about twice the requests, before the first picture).
    */
   meta?: VoxelMeta
+  /** The root node as read before (openResult reads it to tell the kinds apart): not read again. */
+  root?: RootNode
 }
 
 export async function openVoxelStore(
-  source: string | FileSystemDirectoryHandle,
+  source: StoreLocation,
   options: OpenOptions = {},
 ): Promise<VoxelStore> {
-  const href =
-    typeof source === 'string'
-      ? new URL(source, typeof location === 'undefined' ? undefined : location.href).href
-      : source.name
-  const store: Store =
-    typeof source === 'string'
-      ? // a shard's index by a suffix range (`bytes=-n`), not by a HEAD's length: a host that
-        // gzips its files (GitHub Pages) answers a HEAD with the gzipped length, while the
-        // browser asks a range for the file's own bytes (`Accept-Encoding: identity`)
-        new zarr.FetchStore(href, {
-          useSuffixRequest: true,
-          fetch: indexFetch(options.fetch),
-        })
-      : new FolderStore(source)
+  const reader = readerOf(source, options.fetch)
+  const { store, href } = reader
   const error = (message: string): Error => new Error(`the store at ${href}: ${message}`)
   const root = zarr.root(store)
 
+  /** Each array opened, by its path: its chunks are read through it. */
   const arrays = new Map<string, Promise<zarr.Array<zarr.DataType, Store>>>()
-  const openArray = (path: string): Promise<zarr.Array<zarr.DataType, Store>> => {
-    let found = arrays.get(path)
-    if (!found) {
-      found = zarr.open.v3(root.resolve(path), { kind: 'array' }).catch((e: unknown) => {
-        arrays.delete(path)
-        throw error(`cannot open ${path}: ${String(e)}`)
-      })
-      arrays.set(path, found)
+  const opener =
+    (at: Root, cache?: typeof arrays): OpenArray =>
+    (path) => {
+      let found = cache?.get(path)
+      if (!found) {
+        found = zarr.open.v3(at.resolve(path), { kind: 'array' }).catch((e: unknown) => {
+          cache?.delete(path)
+          throw error(`cannot open ${path}: ${String(e)}`)
+        })
+        cache?.set(path, found)
+      }
+      return found
     }
-    return found
+  const openArray = opener(root, arrays)
+  // the metadata again, each file read past any HTTP cache (and its arrays not kept: their chunks
+  // are read through those opened first, of the same shape)
+  const getRange = store.getRange?.bind(store)
+  const fresh = zarr.root<Store>({
+    get: (key, opts) => store.get(key, { ...opts, ...NO_STORE }),
+    ...(getRange
+      ? { getRange: (key, range, opts) => getRange(key, range, { ...opts, ...NO_STORE }) }
+      : {}),
+  })
+
+  const self: VoxelStore = {
+    meta:
+      options.meta ??
+      (await readMeta(root, href, openArray, error, { attributes: options.root?.attributes })),
+    refresh,
+    chunk,
+    vessels,
+    vesselValues,
+    totals,
+    inputUrl,
+    input,
   }
 
-  const meta = options.meta ?? (await readMeta(root, href, openArray, error))
+  async function refresh(): Promise<boolean> {
+    const before = self.meta
+    // the vessel trees are written with the grid, before any output time: not asked for again
+    // (a store without them would answer each poll with a 404)
+    const next = await readMeta(fresh, href, opener(fresh), error, { vessels: before.vessels })
+    if (JSON.stringify(next) === JSON.stringify(before)) return false
+    const shape = (m: VoxelMeta) =>
+      JSON.stringify([
+        m.grid,
+        m.times,
+        m.mriLevel,
+        ...[...m.fields, ...m.properties].map((i) => [i.name, i.levels.map((l) => l.shape)]),
+      ])
+    if (shape(next) !== shape(before)) {
+      throw error('the store was written again by another run: open it again')
+    }
+    self.meta = next
+    // the totals grow with the run
+    totalsRead = undefined
+    return true
+  }
 
-  const chunk: VoxelStore['chunk'] = async (name, level, t, brick, signal, into) => {
-    const img = imageOf(meta, name)
+  async function chunk(
+    name: string,
+    level: number,
+    t: number | null,
+    brick: [number, number, number],
+    signal?: AbortSignal,
+    into?: Float32Array,
+  ): Promise<Float32Array | 'absent'> {
+    const img = imageOf(self.meta, name)
     const lv = img?.levels[level]
     if (!img || !lv) throw error(`no level ${String(level)} of ${name}`)
     const group = `${img.kind === 'field' ? 'fields' : 'properties'}/${name}`
@@ -135,10 +174,12 @@ export async function openVoxelStore(
   }
 
   let vesselsRead: Promise<Vessels | undefined> | undefined
-  const vessels = (): Promise<Vessels | undefined> =>
-    (vesselsRead ??= readVessels(root, openArray, error))
+  function vessels(): Promise<Vessels | undefined> {
+    if (!self.meta.vessels) return Promise.resolve(undefined)
+    return (vesselsRead ??= readVessels(root, openArray, error))
+  }
 
-  const vesselValues = async (field: string, t: number): Promise<Float32Array | undefined> => {
+  async function vesselValues(field: string, t: number): Promise<Float32Array | undefined> {
     let array: zarr.Array<zarr.DataType, Store>
     try {
       array = await openArray(`vessels/${field}`)
@@ -150,13 +191,16 @@ export async function openVoxelStore(
     return got.data
   }
 
-  let totalsRead: Promise<VoxelTotals> | undefined
-  const totals = (): Promise<VoxelTotals> => (totalsRead ??= readTotals(root, openArray, error))
+  let totalsRead: Promise<Totals> | undefined
+  function totals(): Promise<Totals> {
+    return (totalsRead ??= readTotals(root, openArray, error))
+  }
 
-  const inputUrl = (path: string): string | undefined =>
-    typeof source === 'string' ? inputUrlOf(href, path) : undefined
+  function inputUrl(path: string): string | undefined {
+    return reader.url ? inputUrlOf(href, path) : undefined
+  }
 
-  const input = async (path: string): Promise<Blob> => {
+  async function input(path: string): Promise<Blob> {
     if (!isInput(path)) throw error(`${path} is not an input of the run (inputs/<name>)`)
     let bytes: Uint8Array | undefined
     try {
@@ -168,7 +212,7 @@ export async function openVoxelStore(
     return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mediaType(path) })
   }
 
-  return { meta, chunk, vessels, vesselValues, totals, inputUrl, input }
+  return self
 }
 
 /** The store's metadata: its root's, then each image's and its levels', concurrently. */
@@ -177,8 +221,14 @@ async function readMeta(
   href: string,
   openArray: OpenArray,
   error: (message: string) => Error,
+  known: {
+    /** The root's attributes, as read before. */
+    attributes?: Record<string, unknown> | undefined
+    /** Whether the store has the vessel trees, as read before. */
+    vessels?: boolean
+  } = {},
 ): Promise<VoxelMeta> {
-  const head = rootMeta(await groupAttributes(root, '', error), error)
+  const head = rootMeta(known.attributes ?? (await groupAttributes(root, '', error)), error)
   const T = head.times.length
   const image = async (name: string, kind: 'field' | 'property'): Promise<VoxelImage> => {
     const group = `${kind === 'field' ? 'fields' : 'properties'}/${name}`
@@ -207,9 +257,22 @@ async function readMeta(
       ...(info !== undefined ? { info } : {}),
     }
   }
-  const [fields, properties] = await Promise.all([
+  const [fields, properties, vessels] = await Promise.all([
     Promise.all(head.fields.map((n) => image(n, 'field'))),
     Promise.all(head.properties.map((n) => image(n, 'property'))),
+    // whether the store has the vessel trees: their group's metadata alone; a group not there
+    // is none, any other failure (a server's error, the network) no answer, which fails the
+    // opening rather than hide the trees for the page's life
+    known.vessels ??
+      zarr.open.v3(root.resolve('vessels'), { kind: 'group' }).then(
+        () => true,
+        (e: unknown) => {
+          if (zarr.isZarritaError(e, 'NotFoundError')) return false
+          throw error(
+            `the vessel trees cannot be read: ${e instanceof Error ? e.message : String(e)}`,
+          )
+        },
+      ),
   ])
   return {
     href,
@@ -218,6 +281,7 @@ async function readMeta(
     fields,
     properties,
     mriLevel: head.mriLevel,
+    vessels,
     ...(head.provenance !== undefined ? { provenance: head.provenance } : {}),
   }
 }
@@ -364,7 +428,7 @@ async function readTotals(
   root: Root,
   openArray: OpenArray,
   error: (message: string) => Error,
-): Promise<VoxelTotals> {
+): Promise<Totals> {
   let names: string[]
   try {
     const attrs = (await zarr.open.v3(root.resolve('totals'), { kind: 'group' })).attrs

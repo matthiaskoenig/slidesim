@@ -1,10 +1,11 @@
 <!--
-  The time bar: play and pause, looping, the slider over the written output times, the time shown
-  and the last written one, and the speed of playback.
+  The time bar: play and pause, looping, the slider over the written output times (held while the
+  user drags it: `hold`), the time shown and the last written one, and the speed of playback.
 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { formatTime, type TimeUnit } from './format'
+import { SPEEDS } from './playback'
 
 const props = defineProps<{
   /** All output times, s. */
@@ -18,9 +19,10 @@ const playing = defineModel<boolean>('playing', { required: true })
 /** Playback starts again at the first time after the last. */
 const loop = defineModel<boolean>('loop', { required: true })
 const speed = defineModel<number>('speed', { required: true })
-
-/** Output times per second. */
-const SPEEDS = [1, 2, 5, 10]
+const emit = defineEmits<{
+  /** The user holds the slider (true), and lets it go. */
+  hold: [on: boolean]
+}>()
 
 const last = computed(() => Math.max(props.written - 1, 0))
 const now = computed(() =>
@@ -40,6 +42,28 @@ const ghosts = computed(() => {
   return [...forms].flatMap((form) =>
     Array.from({ length: 10 }, (_, d) => form.replaceAll('#', String(d))),
   )
+})
+
+/**
+ * The slider pressed: held until the pointer is let go anywhere (the page hears every release,
+ * the slider only those over it), or the window loses it.
+ */
+function press(): void {
+  emit('hold', true)
+  window.addEventListener('pointerup', release)
+  window.addEventListener('pointercancel', release)
+  window.addEventListener('blur', release)
+}
+function release(): void {
+  window.removeEventListener('pointerup', release)
+  window.removeEventListener('pointercancel', release)
+  window.removeEventListener('blur', release)
+  emit('hold', false)
+}
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerup', release)
+  window.removeEventListener('pointercancel', release)
+  window.removeEventListener('blur', release)
 })
 
 function onSlider(event: Event): void {
@@ -95,6 +119,8 @@ function onSlider(event: Event): void {
       aria-label="Time"
       :aria-valuetext="now"
       @input="onSlider"
+      @pointerdown="press"
+      @change="emit('hold', false)"
     />
     <span class="times">
       <span class="time-slot time-slot-now">
