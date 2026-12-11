@@ -153,6 +153,25 @@ async function firstPicture(page: Page): Promise<number> {
   })
 }
 
+/**
+ * Waits for the Totals plot of a finished store: its reads (a request per series) start at the
+ * first picture, and would be counted in the times measured after it. A store without totals logs
+ * so.
+ */
+async function totalsShown(page: Page): Promise<void> {
+  const start = Date.now()
+  const plot = page.getByRole('heading', { name: 'Totals over time' })
+  const shown = await plot.waitFor({ timeout: 60_000 }).then(
+    () => true,
+    () => false,
+  )
+  console.log(
+    shown
+      ? `totals shown ${String(Date.now() - start)} ms after the store loaded`
+      : 'no totals plot: the times measured may overlap the read of the totals',
+  )
+}
+
 function median(values: number[]): number {
   return percentile(values, 0.5)
 }
@@ -345,6 +364,7 @@ for (const [name, store] of [
         await open(page, baseURL ?? '', url, scene)
         gate(scene.name, await firstPicture(page), FIRST_PICTURE_MS, 'first picture')
         await until(page, 'loaded', 120_000)
+        await totalsShown(page)
 
         if (scene.name === '3D') {
           // turning: a step per frame, the frames' times from their start to the GPU done; first
