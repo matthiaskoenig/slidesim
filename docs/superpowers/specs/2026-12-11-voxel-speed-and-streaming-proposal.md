@@ -56,26 +56,26 @@ The pyramid with continuous zoom the user described exists end to end: amount-ke
 
 | | What | Step (set 1000, 100 um, calibrated) | Results | dt |
 | --- | --- | --- | --- | --- |
-| **T1** | Today's scheme; the well links leave the chain: a pass before the sweep sums each voxel's in-flow from its A and P terminals, a pass after it sums the V terminals' in-flows; the chain runs a link-free kernel | about 85 ms (-37 %) | bit for bit (links first in the CPU's row order) | 0.25 s |
-| **T2 (pick)** | T1, and the A, P and V trees as 1D plug flow | about 72 ms (-47 %) | change by the removed smear (section 1) | 0.5 to 1 s at today's accuracy |
+| **T1** | Today's scheme; the well links leave the chain: a pass before the sweep sums each voxel's in-flow from its A and P terminals, a pass after it sums the V terminals' in-flows; the chain runs a link-free kernel | 90.0 ms measured (-30 %), set 10 67.5 ms (-38 %) | bit for bit with the links first in the CPU's row order; within float rounding (5e-7) of today's | 0.25 s |
+| **T2 (pick)** | T1, and the A, P and V trees as 1D plug flow | about 79 ms (-39 %), projected from T1 | change by the removed smear (section 1) | 0.5 to 1 s at today's accuracy |
 | T3 | Plug-flow trees only, links stay on the chain | about 114 ms (-15 %) | change | 0.5 to 1 s |
 
-T2 is the pick: about 3.7 times less time per simulated second at dt 0.5 s (a 300 s run at 100 um from about 210 s to about 90 s), the trees' transport becomes the model's exact solution, and several cards get simpler (each card evaluates the trees by formula; only the V terminals' sums cross between cards). It replaces the scale plan's Tasks 6 and 7 (the trees apart in the chain) and changes Tasks 8 and 9 (re-profile after the link-free kernel). T1 is the fallback if the user keeps the physics as it is.
+T2 is the pick: about 3.4 times less step time per simulated second at dt 0.5 s (a 300 s run at 100 um from about 210 s to about 100 s end to end), the trees' transport becomes the model's exact solution, and several cards get simpler (each card evaluates the trees by formula; only the V terminals' sums cross between cards). It replaces the scale plan's Tasks 6 and 7 (the trees apart in the chain) and changes Tasks 8 and 9 (re-profile after the link-free kernel). T1 is the fallback if the user keeps the physics as it is; it is measured and bit-exact against a links-first reference, so it can go ahead in the scale plan regardless.
 
-**Measured since (real kernels, RTX 4090, `/datam2/workspaces/slidesim-links-spike/`):** T1 is bit for bit with a links-first kernel and within float rounding of today's (largest 6e-7 mM, `fixed_balance` 0).
+**Measured since (real kernels, RTX 4090, 3 alternating rounds, `/datam2/workspaces/slidesim-links-spike/round3/`):** T1 equals a links-first kernel bit for bit and today's kernel within float rounding (largest 4.9e-7 mM on a 0.5 mM field), `fixed_balance` 0.
 
-| Case | today | T1 measured | T1 projected |
-| --- | --- | --- | --- |
-| set 10, 100 um | 109.2 ms | 68.9 ms (-37 %) | 67 to 72 ms |
-| set 1000 calibrated, 100 um | 128.5 ms | 115.0 ms (-10.5 %) | about 85 ms |
+| Case | today | T1, per-link atomics | **T1, warp-combined atomics** | T1, passes fused across steps (timing only) |
+| --- | --- | --- | --- | --- |
+| set 10, 100 um | 109.3 ms | 68.9 ms | **67.5 ms (-38 %)** | 67.6 ms |
+| set 1000 calibrated, 100 um | 128.6 ms | 115.1 ms | **90.0 ms (-30 %)** | 83.6 ms (-35 %) |
 
-The link-free tissue chain does what the ablation predicted (55 ms against 120 ms on set 1000), but on set 1000 96 % of the tissue cells carry links (overlapping 4000 um balls, about 4 links per cell), so the passes before and after the sweep are full-grid passes with about 650 million integer atomics on about 2000 terminal addresses: 49 ms. Their floor is about 18 ms of table reads; warp-combined and atomic-free passes are being measured. T2's step is today's T1 step less the A/P and V fronts (11 ms on set 1000), so its projection moves with the passes.
+On set 1000, 96 % of the tissue cells carry links (overlapping 4000 um balls), so the passes before and after the sweep are full-grid passes; warp-combined atomics bring them from 49 to 24 ms, the same as a pass with no atomics at all (23.8 ms): reading the link table is now the cost. Fusing step n's pass after the sweep with step n+1's pass before it reads the table once per step (-7 % more), legal while nothing drains into the A and P trees. T2's step (T1 less the A/P and V fronts, 11 ms on set 1000) is about 79 ms on set 1000 and about 60 ms on set 10.
 
 The T2 step times above are projections; the plug-flow kernels are not built. The fixed-point balance in single needs one 128-bit content counter per tree and integer rings for the V terminals: sketched, not built. The dt gain was measured at 1000 um only.
 
 ## 3. Other simulator levers
 
-1. **Several fields or ensemble members in one sweep**, values interleaved per cell so one memory sector serves several fields and the static loads are shared: estimated 2 to 3 times the throughput per field at four fields; no constraint lifted, bits per field unchanged. This is the lever for the lobule track's TPM and SPT models (several species per phase) and for parameter scans. Next: a two- and four-field prototype of the wavefront kernel.
+1. **Several fields or ensemble members in one sweep**, values interleaved per cell so one memory sector serves several fields and the static loads are shared: measured bit for bit per field: 1.7 to 1.9 times the throughput per field at two fields, 2.3 to 3.2 times at four (four fields at 100 um need a 48 GB card such as the L40S: set 1000 2.28x, set 10 2.97x); no constraint lifted. Build it on T1's link-free kernel (with the links inline the registers climb to 196 at four fields). This is the lever for the lobule track's TPM and SPT models (several species per phase) and for parameter scans. 
 2. **Adaptive time step for long infusions** (the field is steady to 1e-6 after about 120 s): estimated 5 to 10 times fewer steps over 1800 s. Needs the implicit diffusion (lobule PR 2). Not measured.
 3. **The phases outside the steps** (17 to 29 % of hu-hpc runs): observation 9 to 20 s (region curves reduced in double, which runs at 1/64 rate on Ada cards), setup 14 to 22 s, output 6 to 9 s. Up to about 10 % end to end.
 4. **The lower faces stored at the cell's own slot:** -8 % for 12 to 24 more bytes per cell; needs the 64 B per voxel rule lifted. Low priority.
