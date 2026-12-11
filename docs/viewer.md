@@ -161,7 +161,7 @@ always of the time shown: a new time empties the row until its own value arrives
 the cursor keeps the last value until the next. The point is said wherever it lies within the
 grid's box, "no value" where the store holds none there (a vessel's lumen), "Off the grid" beside
 the grid. In the 3D view the probe reads the point the pointer picks ([The 3D view](#the-3d-view),
-Points). The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
+Points). Unlike the mesh's, the other panels do not mark the probed point yet. The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
 store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
@@ -226,7 +226,9 @@ its image's sample (at most 0.7 s from the store's opening) before its first pic
 opens in the range it keeps. An iso view's default values are the sample's quartiles. The
 **log** box switches it: on a range from 0, from the sample's 1st percentile of its positive values
 (a log scale from 0 draws every voxel at its top).
-A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso
+A pointer over a slice reads the value under it at the finest level the store has written at the
+time shown, which it names (finer than the level drawn where that is coarser); a read in flight
+gives way to the newest point the pointer rests on. A volume or iso
 panel draws the vessel trees as tubes of their radii (or as lines, or not: the panel's menu),
 coloured by the lumen concentration of its field or by tree. Below the panels a plot shows the
 time courses of `totals/` (the excreted amount at the biliary root first where the store has it),
