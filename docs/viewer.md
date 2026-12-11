@@ -294,19 +294,21 @@ the [reference runs](#the-reference-runs) of set 10: `bile-200um` at 200 um and 
 
 | Gate                                | Budget | 200 um, 2D | 200 um, 3D | 100 um, 2D | 100 um, 3D |
 | ----------------------------------- | ------ | ---------- | ---------- | ---------- | ---------- |
-| First picture                       | 1 s    | 0.48 s     | 0.48 s     | 0.45 s     | 0.45 s     |
-| Frame while turning, four volumes   | 16 ms  |            | 13.5 ms    |            | 13.3 ms    |
-| The same, the clip off              | 16 ms  |            | 13.0 ms    |            | 12.5 ms    |
-| Turning's warm-up, 90th percentile  | 60 ms  |            | 33 ms      |            | 32 ms      |
-| New time, coarse                    | 100 ms | 24 ms      | 29 ms      | 30 ms      | 32 ms      |
-| New time, every brick wanted        | 1 s    | 0.32 s     | 0.32 s     | 0.53 s     | 0.34 s     |
-| Slice move, first frame             | 50 ms  | 9 ms       |            | 9 ms       |            |
-| Slice move, every brick wanted      | 0.5 s  | 25 ms      |            | 23 ms      |            |
-| Playback at 2/s, worst step         | 50 ms  | 0.3 ms     | 0.2 ms     | 0.4 ms     | 0.2 ms     |
-| Playback at 10/s, longest frame     | 50 ms  | 28 ms      |            | 31 ms      |            |
+| First picture                       | 1 s    | 0.37 s     | 0.43 s     | 0.36 s     | 0.39 s     |
+| Frame while turning, four volumes   | 16 ms  |            | 10.0 ms    |            | 9.7 ms     |
+| The same, the clip off              | 16 ms  |            | 10.4 ms    |            | 10.2 ms    |
+| Turning's warm-up, 90th percentile  | 60 ms  |            | 15 ms      |            | 10 ms      |
+| New time, coarse                    | 100 ms | 32 ms      | 33 ms      | 30 ms      | 34 ms      |
+| New time, every brick wanted        | 1 s    | 0.17 s     | 0.18 s     | 0.34 s     | 0.30 s     |
+| Slice move, first frame             | 50 ms  | 13 ms      |            | 13 ms      |            |
+| Slice move, every brick wanted      | 0.5 s  | 29 ms      |            | 28 ms      |            |
+| Playback at 2/s, worst step         | 50 ms  | 0.2 ms     | 0.3 ms     | 0.3 ms     | 0.3 ms     |
+| Playback at 10/s, longest frame     | 50 ms  | 26 ms      |            | 26 ms      |            |
 
-The iso values changed (best of 3, 200 ms) take 73 ms at 200 um and 79 ms at 100 um, two iso
+The iso values changed (best of 3, 200 ms) take 80 ms at 200 um and 79 ms at 100 um, two iso
 panels clipped at mid-height: the clip leaves few enough bricks for the finest level at 200 um.
+The gate logs the range requests of each new time (a brick each, and a shard's index the first
+time it is read): the 2D scene's new time 120 s reads some 350 of either run.
 
 The decoding workers take the store's metadata from the page (without the run's record and the
 images' descriptions) instead of each reading it again
