@@ -903,27 +903,30 @@ calibrated perfusion, the shipped study `testdata/studies/voxels/vessels_10_ged_
 10000 (`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of
 the first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit
 (the share against today's in brackets), and the serial cost per node at which the runs take today's
-time. Set 10000's row is not measured yet: its job (1701251, `gpu_a100` on hu-hpc, the passes at 0,
-5 and 30 s) was still queued when this was written, and its row is added here when it has run.
+time. Set 10000's row was measured by the same commit in hu-hpc's job 1701251 (32 CPUs and an
+A100 80 GB of `gpu_a100`, the passes on data at 0, 5 and 30 s): its fronts and passes are those of
+the order, which no card changes, and its chains are modelled with the same fits as the other rows.
 
-| | Set 10 | Set 1000 |
-| --- | --- | --- |
-| Tissue cells, nodes | 188 371 854, 11 067 | 181 760 302, 179 449 |
-| Fronts today, tissue alone | 16 865, 15 025 | 14 218, 11 607 |
-| Fronts of the A and P trees together, of V | 1852, 1324 | 2126, 1847 |
-| Fronts with node runs, with node chains | 15 030, 15 035 | 11 635, 11 716 |
-| Longest run: runs, chains (nodes) | 3928, 607 | 59 964, 241 |
-| Run cells beyond the first of each front's longest: runs, chains | 7798, 7643 | 112 569, 60 980 |
-| Ball voxels draining into A and P nodes, V nodes feeding tissue | 0, 0 (of 6 158 655 links) | 0, 0 (of 672 763 228) |
-| Passes: structural; on data max, mean | 1; 1, 1.000 (22 steps) | 1; 1, 1.000 (22 steps) |
-| Today (ms) | 216.0 | 191.8 |
-| Split, whole-part repeats = from the first front read | 227.0 (+5.1 %) | 202.9 (+5.8 %) |
-| Node runs; break-even \(s\) | 201.1 (-6.9 %); 1.9 us | 170.8 (-11.0 %); 254 ns |
-| Node chains; break-even \(s\) | 201.2 (-6.9 %); 1.95 us | 171.5 (-10.6 %); 478 ns |
-| The same with the table's fit: today, split, runs, chains | 146.2, 153.9, 135.7, 135.7 | 129.3, 137.2, 114.5, 114.9 |
+| | Set 10 | Set 1000 | Set 10000 |
+| --- | --- | --- | --- |
+| Tissue cells, nodes | 188 371 854, 11 067 | 181 760 302, 179 449 | 180 450 856, 841 515 |
+| Fronts today, tissue alone | 16 865, 15 025 | 14 218, 11 607 | 15 119, 12 447 |
+| Fronts of the A and P trees together, of V | 1852, 1324 | 2126, 1847 | 2142, 2096 |
+| Fronts with node runs, with node chains | 15 030, 15 035 | 11 635, 11 716 | 12 529, 12 688 |
+| Longest run: runs, chains (nodes) | 3928, 607 | 59 964, 241 | 280 748, 125 |
+| Run cells beyond the first of each front's longest: runs, chains | 7798, 7643 | 112 569, 60 980 | 446 838, 176 012 |
+| Ball voxels draining into A and P nodes, V nodes feeding tissue | 0, 0 (of 6 158 655 links) | 0, 0 (of 672 763 228) | 0, 0 (of 6 708 172 672) |
+| Passes: structural; on data max, mean | 1; 1, 1.000 (22 steps) | 1; 1, 1.000 (22 steps) | 1; 1, 1.000 (3 steps) |
+| Today (ms) | 216.0 | 191.8 | 198.9 |
+| Split, whole-part repeats = from the first front read | 227.0 (+5.1 %) | 202.9 (+5.8 %) | 211.6 (+6.4 %) |
+| Node runs; break-even \(s\) | 201.1 (-6.9 %); 1.9 us | 170.8 (-11.0 %); 254 ns | 177.8 (-10.6 %); 75 ns |
+| Node chains; break-even \(s\) | 201.2 (-6.9 %); 1.95 us | 171.5 (-10.6 %); 478 ns | 179.1 (-9.9 %); 355 ns |
+| The same with the table's fit: today, split, runs, chains | 146.2, 153.9, 135.7, 135.7 | 129.3, 137.2, 114.5, 114.9 | 134.4, 143.4, 119.5, 120.4 |
 
 Today's chain on set 1000 is the traced one (191.8 and 129.3 ms): a least-squares fit with an
-intercept reproduces the traced sum by construction, so the row checks nothing.
+intercept reproduces the traced sum by construction, so the row checks nothing. Set 10000's is
+modelled, not traced: the table's fit, which the job did not print, is \(a\) times the fronts plus
+\(b\) times the cells of each order (the walked fit so gives the job's figures).
 
 The study the earlier measurements of this page took for set 1000 trees at 100 um
 (`trees1000_100.study.json`: \(k_{across}\) 107.4 and the arterial terminal conductance alone, the
