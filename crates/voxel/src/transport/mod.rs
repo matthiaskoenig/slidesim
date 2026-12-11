@@ -72,7 +72,7 @@ use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
-pub use order::{OrderTimes, SweepOrder, chain_model};
+pub use order::{OrderTimes, SweepOrder, TreesApart, chain_model};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
 use device_plan::FlowsIn;
@@ -245,6 +245,14 @@ impl CpuState {
                 Ok(())
             }
             CpuState::Parts(parts) => parts.step(t, h),
+        }
+    }
+
+    /// Whether the sweep takes the trees apart from the tissue ([`crate::transport::TreesApart`]).
+    fn is_apart(&self) -> bool {
+        match self {
+            CpuState::Whole(sweep) => sweep.is_apart(),
+            CpuState::Parts(parts) => parts.is_apart(),
         }
     }
 
@@ -426,16 +434,17 @@ fn invalid(message: String) -> VoxelError {
     VoxelError::Contract(ContractError::Invalid(message))
 }
 
-/// Refuses a partition with the trees apart ([`Partition::trees_apart`]): its sweep is not built
-/// yet, only its count of the passes ([`crate::partition::passes`]) and its emulation
-/// ([`crate::partition::emulate`]) take it.
+/// Refuses a partition with the trees apart ([`Partition::trees_apart`]) for the order of one
+/// part with every node ([`SweepOrder::of_part`]): with the trees apart a part's order is its
+/// [`TreesApart`] order.
 ///
 /// Errors: [`VoxelError::Contract`] for a partition with the trees apart.
 pub(crate) fn refuse_trees_apart(partition: &Partition) -> Result<(), VoxelError> {
     if partition.has_trees_apart() {
         return Err(invalid(
-            "a partition with the trees apart: the transport does not sweep it yet, only its \
-             count of the passes and its emulation take it"
+            "a partition with the trees apart: a part's order with every node in its chain \
+             takes the trees in the chain; with the trees apart a part sweeps in the order of \
+             the trees apart"
                 .into(),
         ));
     }
@@ -470,6 +479,24 @@ impl Transport {
     /// and 0 threads; [`VoxelError::Solver`] where the pool cannot be built.
     pub fn new(plan: TransportPlan, threads: usize) -> Result<Transport, VoxelError> {
         let pool = cpu_pool(&plan, threads)?;
+        let sweep = match plan.trees_apart() {
+            Some(_) => pool.install(|| sweep::Sweep::apart(&plan)),
+            None => sweep::Sweep::new(&plan),
+        };
+        let state = CpuState::Whole(Box::new(sweep));
+        Ok(Transport::on_cpu_with(Arc::new(plan), pool, state))
+    }
+
+    /// [`Transport::new`] with the trees in one chain with the tissue ([`TransportPlan::order`],
+    /// the well links on it) whatever the plan's links: the reference the sweep with the trees
+    /// apart equals bit for bit, for the tests ([`crate::testing::transport_in_one_chain`]).
+    ///
+    /// Errors: those of [`Transport::new`].
+    pub(crate) fn in_one_chain(
+        plan: TransportPlan,
+        threads: usize,
+    ) -> Result<Transport, VoxelError> {
+        let pool = cpu_pool(&plan, threads)?;
         let state = CpuState::Whole(Box::new(sweep::Sweep::new(&plan)));
         Ok(Transport::on_cpu_with(Arc::new(plan), pool, state))
     }
@@ -477,11 +504,16 @@ impl Transport {
     /// The transport of `plan` on the CPU at time 0 as [`Transport::new`], its sweep cut into the
     /// parts of `partition`: one rank per card on a host thread of its own, the ranks exchanging
     /// what crosses the cuts on a [`crate::partition::HostExchange`], each rank's blocks on it,
-    /// their sweeps on a rayon pool of `threads` threads. Every result equals
-    /// [`Transport::new`]'s bit for bit; [`Transport::passes`] counts the passes of its steps.
+    /// their sweeps on a rayon pool of `threads` threads. With the trees apart
+    /// ([`Partition::trees_apart`]) each pass sweeps the inflow trees' nodes, the pass before the
+    /// tissue and every block's tissue, and the step's end the draining trees' nodes, where the
+    /// plan takes the trees apart ([`TransportPlan::trees_apart`]); else, and for a partition
+    /// with the trees in the chain, each pass sweeps the tissue and the nodes that feed it in one
+    /// chain ([`Transport::sweep_order`] names which). Every result equals [`Transport::new`]'s
+    /// bit for bit; [`Transport::passes`] counts the passes of its steps.
     ///
     /// Errors: those of [`Transport::new`]; [`VoxelError::Contract`] for a partition of another
-    /// grid or with the trees apart ([`Partition::trees_apart`], not swept yet).
+    /// grid.
     pub fn on_parts(
         plan: TransportPlan,
         partition: &Partition,
@@ -494,10 +526,9 @@ impl Transport {
                 plan.dims
             )));
         }
-        refuse_trees_apart(partition)?;
         let pool = Arc::new(cpu_pool(&plan, threads)?);
         let plan = Arc::new(plan);
-        let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool))?;
+        let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool));
         let state = CpuState::Parts(Box::new(parts));
         Ok(Transport::on_cpu_with(plan, pool, state))
     }
@@ -512,7 +543,10 @@ impl Transport {
             field: plan.field.clone(),
             dt: plan.dt,
             bound: plan.bound,
-            depth: plan.order().depth(),
+            depth: match state.is_apart() {
+                true => plan.trees_apart().map_or(0, |a| a.order().depth()),
+                false => plan.order().depth(),
+            },
             courant: f64::NAN,
             cells: plan.cells(),
             dims: plan.dims,
@@ -797,9 +831,24 @@ impl Transport {
     }
 
     /// The number of wavefronts of the sweep (one where the field is not advected, a single
-    /// launch on a CUDA device).
+    /// launch on a CUDA device): with the trees apart the inflow trees', the tissue's and the
+    /// draining trees' together ([`crate::transport::TreesApart`]).
     pub fn depth(&self) -> usize {
         self.depth
+    }
+
+    /// How the sweep orders the trees' nodes and the tissue: on the CPU the trees apart where its
+    /// plan takes them apart ([`TransportPlan::trees_apart`]), else the one chain; on a CUDA
+    /// device the one chain.
+    pub fn sweep_order(&self) -> contracts::VoxelSweepOrder {
+        let apart = match &self.backend {
+            Backend::Cpu { state, .. } => state.is_apart(),
+            Backend::Cuda { .. } => false,
+        };
+        match apart {
+            true => contracts::VoxelSweepOrder::TreesApart,
+            false => contracts::VoxelSweepOrder::Chain,
+        }
     }
 
     /// Opens the exchange of the blood on a CUDA device for a launch of the cells

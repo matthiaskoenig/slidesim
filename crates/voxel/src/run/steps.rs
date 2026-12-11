@@ -502,6 +502,7 @@ pub(super) fn steps(
             steps: transport.steps(),
             depth: transport.depth() as u64,
             well_links: transport.well_links(),
+            order: transport.sweep_order(),
             courant: transport.courant(),
             residual,
             timings: VoxelTransportTimings {
