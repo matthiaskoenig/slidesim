@@ -27,7 +27,11 @@
 //! tissue cells and every node ([`TreesApart::of_members`]): each pass sweeps the inflow trees'
 //! nodes, then sums each of its tissue cells' in-flows from their nodes (the pass before the
 //! tissue, [`sweep::links_before`]) and sweeps its tissue without the links; the draining trees'
-//! nodes are those upwind of no tissue, swept once after the last pass.
+//! nodes are those upwind of no tissue, swept once after the last pass. Each part holds the sums
+//! of every tissue cell, its own among them, and its pass before the tissue asks each tissue cell
+//! whether it is due: a pass costs the whole tissue's cells on every part, which the CPU's
+//! reference of a partition takes for the simplicity of one index; a device holds its own part's
+//! sums alone.
 //!
 //! The first pass of a step computes every cell of the part; a repeated pass only the cells one
 //! of whose inputs changed in its bits, a value or a segment sum received or the new value of a
