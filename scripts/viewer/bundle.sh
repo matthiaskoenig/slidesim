@@ -8,10 +8,12 @@
 #   `example/result.zarr` by default;
 # - the viewer, built here (`npm run build --prefix viewer`), in <page>/viewer/;
 # - the store, copied to <page>/example/result.zarr;
+# - for the page voxel, any further stores given as <name>=<result.zarr>, each copied to
+#   <page>/<name>/result.zarr (the runs its page offers, `?store=<name>/result.zarr`);
 # - the colour scheme and styles every page loads from the folder above it, docs/viewer/page.js
 #   and docs/viewer/page.css, as the site's build puts them there.
 #
-# Usage: scripts/viewer/bundle.sh <viewer dir> <page> <result.zarr>
+# Usage: scripts/viewer/bundle.sh <viewer dir> <page> <result.zarr> [<name>=<result.zarr> ...]
 # Needs: the viewer's packages (npm ci --prefix viewer). The docs workflow bundles the store of
 # testdata/studies/lobules/viewer_example.study.json (a run of `slidesim run`) with the page app,
 # that of testdata/studies/lobules3d/viewer_example.study.json with the page app3d and that of
@@ -24,24 +26,38 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-USAGE="usage: scripts/viewer/bundle.sh <viewer dir> <page> <result.zarr>"
+USAGE="usage: scripts/viewer/bundle.sh <viewer dir> <page> <result.zarr> [<name>=<result.zarr> ...]"
 DIR="${1:?$USAGE}"
 PAGE="${2:?$USAGE}"
 STORE="${3:?$USAGE}"
+shift 3
+RUNS=("$@")
 [[ "$PAGE" =~ ^[a-z0-9]+$ && -f "$ROOT/docs/viewer/$PAGE/index.html" ]] ||
   { echo "no page docs/viewer/$PAGE/index.html (app, app3d, vessels or voxel)" >&2; exit 2; }
 [[ -f "$STORE/zarr.json" ]] || { echo "no store at $STORE (no zarr.json)" >&2; exit 2; }
-# the page voxel shows a result/3 store of the voxel engine, the others a result/2 store
+# the page voxel shows result/3 stores of the voxel engine, the others a result/2 store
 if [[ "$PAGE" == voxel ]]; then
-  grep -q '"contract": *"result/3"' "$STORE/zarr.json" || {
-    echo "no result/3 store at $STORE (another contract in zarr.json: rerun the study)" >&2
-    exit 2
-  }
+  for store in "$STORE" "${RUNS[@]#*=}"; do
+    [[ -f "$store/zarr.json" ]] || { echo "no store at $store (no zarr.json)" >&2; exit 2; }
+    grep -q '"contract": *"result/3"' "$store/zarr.json" || {
+      echo "no result/3 store at $store (another contract in zarr.json: rerun the study)" >&2
+      exit 2
+    }
+  done
+  for run in "${RUNS[@]}"; do
+    name="${run%%=*}"
+    [[ "$run" == *=* && "$name" =~ ^[a-z0-9][a-z0-9-]*$ && "$name" != example &&
+      "$name" != viewer ]] || {
+      echo "not <name>=<result.zarr> of a name of a-z, 0-9 and -, nor example or viewer: $run" >&2
+      exit 2
+    }
+  done
 else
   grep -q '"version": *"result/2"' "$STORE/zarr.json" || {
     echo "no result/2 store at $STORE (another version in zarr.json: rerun the study)" >&2
     exit 2
   }
+  [[ ${#RUNS[@]} -eq 0 ]] || { echo "only the page voxel takes further stores" >&2; exit 2; }
 fi
 [[ -d "$ROOT/viewer/node_modules" ]] ||
   { echo "no viewer/node_modules: run npm ci --prefix viewer" >&2; exit 2; }
@@ -57,4 +73,10 @@ cp -R "$ROOT/viewer/dist" "$OUT/viewer"
 cp "$ROOT/docs/viewer/$PAGE/index.html" "$OUT/"
 cp "$ROOT/docs/viewer/page.js" "$ROOT/docs/viewer/page.css" "$DIR/"
 cp -R "$STORE" "$OUT/example/result.zarr"
+for run in "${RUNS[@]}"; do
+  name="${run%%=*}"
+  rm -rf "${OUT:?}/$name"
+  mkdir -p "$OUT/$name"
+  cp -R "${run#*=}" "$OUT/$name/result.zarr"
+done
 echo "the viewer's page $PAGE in $OUT ($(du -sh "$OUT" | cut -f1))"
