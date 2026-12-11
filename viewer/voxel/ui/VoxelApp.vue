@@ -46,6 +46,7 @@ import {
   type ViewState,
   type Zoom,
 } from './state'
+import { isAbort } from '../../src/ui/frames'
 import RunRecordDialog from '../../src/ui/RunRecordDialog.vue'
 import VoxelPanel from './VoxelPanel.vue'
 
@@ -504,19 +505,16 @@ function onWheel(i: number, factor: number, view: PanelViewMode): void {
   }
 }
 
-let probing = false
-async function onPointer(
-  i: number,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): Promise<void> {
+/** The probe read in flight: a new pointer position aborts it, the newest position's read wins. */
+let probing: AbortController | undefined
+function onPointer(i: number, x: number, y: number, width: number, height: number): void {
   const panel = state.panels[i]
   const e = engine.value
   const m = panel ? metas.value[panel.store] : undefined
-  if (!panel || !e || !m || probing) return
+  if (!panel || !e || !m) return
   if (panel.view !== 'slice') {
+    probing?.abort()
+    probing = undefined
     probes.value[i] = 'probe: in a slice view'
     return
   }
@@ -528,22 +526,36 @@ async function onPointer(
   p[panel.axis] = state.slice[panel.axis]
   p[u] = z.centre[0] + (x - width / 2) * scale * z.umPerPixel
   p[v] = z.centre[1] + pictureSign(panel.axis) * (y - height / 2) * scale * z.umPerPixel
-  probing = true
-  try {
-    const got = await probeAt(i, p)
-    probes.value[i] = got
-      ? `${formatNumber(got.value)} at (${p.map((c) => formatNumber(c)).join(', ')}) um, level ${String(got.level)}`
-      : ''
-  } finally {
-    probing = false
-  }
+  const before = probing
+  const mine = new AbortController()
+  probing = mine
+  probeAt(i, p, mine.signal).then(
+    (got) => {
+      if (probing !== mine) return
+      probing = undefined
+      probes.value[i] = got
+        ? `${formatNumber(got.value)} at (${p.map((c) => formatNumber(c)).join(', ')}) um, level ${String(got.level)}`
+        : ''
+    },
+    (err: unknown) => {
+      if (probing !== mine || isAbort(err)) return
+      probing = undefined
+      probes.value[i] = `probe: ${String(err instanceof Error ? err.message : err)}`
+    },
+  )
+  // after the new read has asked for its brick: a brick both want is read on, not again
+  before?.abort()
 }
 
 /** The value of panel `i`'s image at `p` (um) at the time shown, at the finest level written. */
-function probeAt(i: number, p: Vec3): Promise<{ value: number; level: number } | undefined> {
+function probeAt(
+  i: number,
+  p: Vec3,
+  signal?: AbortSignal,
+): Promise<{ value: number; level: number } | undefined> {
   const panel = state.panels[i]
   const bricks = panel && probeBricks[panel.store]
-  return bricks ? bricks.valueAt(panel.image, state.time, p) : Promise.resolve(undefined)
+  return bricks ? bricks.valueAt(panel.image, state.time, p, signal) : Promise.resolve(undefined)
 }
 
 /** What the engine reports going wrong: failed bricks, a lost device. */
@@ -871,6 +883,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   cancelAnimationFrame(raf)
   engine.value?.destroy()
+  probing?.abort()
   for (const bricks of probeBricks) bricks.destroy()
 })
 </script>

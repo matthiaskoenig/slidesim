@@ -351,6 +351,46 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
   expect(got?.value).toBe(value(0, 1, 12, 34, 15))
 })
 
+test('the_probe_reads_where_the_pointer_rests_after_a_slow_read', async ({ page }) => {
+  // the plane z = 155 um at 2 um a pixel: x of 300 um left of the centre in the first brick (x
+  // below 640 um), 250 um right of it in the second
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 1,
+    slice: [0, 0, 155],
+    panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+    zooms: { '2': { centre: [400, 350], umPerPixel: 2 } },
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const canvas = viewer.locator('canvas').first()
+  const probe = viewer.locator('.probe').first()
+  const box = await canvas.boundingBox()
+  if (!box) throw new Error('no canvas')
+  const scale = await page.evaluate(() => window.devicePixelRatio || 1)
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  const rest = { x: cx - 150 / scale, y: cy }
+  // where the pointer rests read first: its brick is on the host from then on
+  await page.mouse.move(rest.x, rest.y)
+  await expect(probe).toContainText('at (')
+  const resting = (await probe.textContent()) ?? ''
+  await page.mouse.move(cx, cy - 40)
+  await expect(probe).not.toHaveText(resting)
+  // every brick read from now on held 1.5 s: the second brick's read is in flight while the
+  // pointer moves back to rest, whose value is on the host
+  await page.route(/a\.zarr\/fields\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 1500))
+    await route.continue()
+  })
+  await page.mouse.move(cx + 125 / scale, cy)
+  await page.mouse.move(rest.x, rest.y)
+  await expect(probe).toHaveText(resting)
+  // the slow read ends and leaves the value where the pointer rests
+  await page.waitForTimeout(2500)
+  await expect(probe).toHaveText(resting)
+})
+
 test('the_vessels_are_drawn_coloured_by_the_lumen_concentration', async ({ page }) => {
   await open(page, ['a.zarr'])
   await settled(page)
