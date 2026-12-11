@@ -1814,17 +1814,17 @@ export class VoxelEngine {
         const tubes = (p.tubes ??= new VesselTubes(this.device, this.#format))
         // in the tubes' bands' order: no second pass over the pieces; worked out ahead where
         // playback's times ahead had them
-        const made = (v: Vessels) => {
+        const coloured = (v: Vessels) => {
           const kept = this.#tubeColours.get(key, this.#frames)
           if (kept) {
             this.#coloursReady++
             return kept
           }
-          const made = colours(tubes.order(v))
-          if (made) this.#tubeColours.set(key, made, this.#frames)
-          return made
+          const fresh = colours(tubes.order(v))
+          if (fresh) this.#tubeColours.set(key, fresh, this.#frames)
+          return fresh
         }
-        tubes.set(v, grid, v && made(v))
+        tubes.set(v, grid, v && coloured(v))
       } else {
         p.vessels.set(v, colours())
         p.linesWithin = v ? piecesWithin(v, grid) : 0
@@ -1858,12 +1858,14 @@ export class VoxelEngine {
   /** What panel's vessels drawn with `view` are of: the store, the style, the colours' inputs. */
   #vesselsKey(view: PanelView): string {
     const drawn = view.vessels
-    const lumen = drawn?.colour === 'lumen'
-    return JSON.stringify([
-      view.store,
-      drawn,
-      ...(lumen ? [view.image, view.time, view.range, view.log, view.colormap] : []),
-    ])
+    // the panel's own inputs joined, the vessels' choices by their JSON (a small object)
+    const parts = [String(view.store), JSON.stringify(drawn ?? null)]
+    if (drawn?.colour === 'lumen') {
+      const [lo, hi] = view.range
+      parts.push(view.image, String(view.time), `${String(lo)},${String(hi)}`, String(view.log))
+      parts.push(view.colormap)
+    }
+    return parts.join('\n')
   }
 
   /**
@@ -1872,11 +1874,11 @@ export class VoxelEngine {
    */
   #colourAhead(p: PanelGpu, view: PanelView): void {
     const tubes = p.tubes
-    if (view.vessels?.style !== 'tubes' || !tubes) return
+    // what needs no key first: it is asked of every time ahead every frame
+    const vessels = this.#vessels.get(view.store)
+    if (view.vessels?.style !== 'tubes' || !tubes || !vessels) return
     const key = this.#vesselsKey(view)
     if (this.#colouring.has(key) || this.#tubeColours.has(key)) return
-    const vessels = this.#vessels.get(view.store)
-    if (!vessels) return
     this.#colouring.add(key)
     const values = this.#lumenOf(view)
     const idle = (fn: () => void) => {
