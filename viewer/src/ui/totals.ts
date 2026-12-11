@@ -8,7 +8,7 @@
 // lane, as the live page's totals do (`formatAmount`); their rates per s.
 import type { Total, Totals } from '../source/types'
 import type { PlotLane } from './course-plot'
-import { formatAmount, formatQuantity, molePrefix, readable } from './format'
+import { formatAmount, formatNumber, formatQuantity, molePrefix, readable } from './format'
 
 /** The most totals shown at once: the size of the palette. */
 export const MAX_TOTALS = 8
@@ -41,9 +41,12 @@ export function amountSuffix(units: string): string | undefined {
 
 /**
  * A value of a total of `units` in words: an amount in mol with its own SI prefix, a ratio (`1`)
- * without units.
+ * without units. A zero has no prefix of its own: with the units of its lane (`laneUnits`, as
+ * `totalLanes` gives them) it takes those, not the bare mol.
  */
-export function formatTotal(value: number, units: string): string {
+export function formatTotal(value: number, units: string, laneUnits?: string): string {
+  if (value === 0 && laneUnits !== undefined)
+    return laneUnits ? `${formatNumber(0)}\u00a0${laneUnits}` : formatNumber(0)
   const suffix = amountSuffix(units)
   if (suffix !== undefined) return formatAmount(value, suffix)
   return formatQuantity(value, units === '1' ? '' : units)
@@ -206,6 +209,19 @@ export function totalsReached(totals: Totals): number {
 }
 
 /**
+ * `totals` over their first `written` times: a result on a mesh writes its totals of an output
+ * time before it says the time is written (docs/contracts.md), so a read may hold one time more
+ * than the time bar offers. The same `totals` where they hold no more.
+ */
+export function totalsUpTo(totals: Totals, written: number): Totals {
+  if (totals.time.length <= written) return totals
+  return {
+    time: totals.time.subarray(0, written),
+    series: totals.series.map((s) => ({ ...s, values: s.values.subarray(0, written) })),
+  }
+}
+
+/**
  * The index of the time of `totals` shown at `seconds`: the last time reached at or before it
  * (the voxel engine's totals have times of their own, between the output times); undefined before
  * the first and after the last reached.
@@ -225,8 +241,8 @@ export function totalAt(totals: Totals, seconds: number): number | undefined {
 /**
  * The lanes of the totals `shown` among `totals`, over their own times as far as reached
  * (`totalsReached`): a lane per units (amounts, rates, concentrations, ratios), in the order of
- * the run, a line per total. An amount's lane is in mol with the SI prefix of its largest value reached (`fmol/µm`,
- * `pmol/s`).
+ * the run, a line per total. An amount's lane is in mol with the SI prefix of its largest value
+ * reached (`fmol/µm`, `pmol/s`).
  */
 export function totalLanes(totals: Totals, shown: readonly ShownTotal[]): PlotLane[] {
   const reached = totalsReached(totals)

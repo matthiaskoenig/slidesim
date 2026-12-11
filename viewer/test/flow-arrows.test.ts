@@ -42,6 +42,16 @@ describe('the legend of the flow of a voxel store', () => {
     expect(legend.notes).toEqual(['Colour log of the speed'])
   })
 
+  test('a_speed_range_from_0_has_no_middle_on_its_log_scale', () => {
+    // no log of 0: the bar's ends alone, no 0 or NaN between them
+    for (const lo of [0, -1]) {
+      expect(voxelFlowLegend({ range: [lo, 10], lines: true, arrows: false }).ticks).toEqual([
+        { at: 0, text: `≤\u00a0${lo === 0 ? '0.00' : '\u22121.00'}` },
+        { at: 1, text: '≥\u00a010.0' },
+      ])
+    }
+  })
+
   test('the_arrows_scale_is_their_spacing_and_their_length_by_the_speed_log', () => {
     const legend = voxelFlowLegend({ range: [0.01, 10], lines: true, arrows: true, spacing: 20 })
     expect(legend.title).toBe('Flow lines and arrows')

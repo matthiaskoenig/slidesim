@@ -17,6 +17,7 @@ import {
   totalStyle,
   toggleTotal,
   totalsReached,
+  totalsUpTo,
 } from '../src/ui/totals'
 import { contrast, deltaE, pairsOf, paletteTokens } from './palette'
 
@@ -27,14 +28,17 @@ const total = (name: string, units: string, values: number[]): Total => ({
   values: Float64Array.from(values),
 })
 
-/** The totals `series` over the times `time`, s. */
-/** `totals` as a run which has written `n` output times has them: NaN after those. */
-const cut = (totals: Total[], n: number): Total[] =>
+/**
+ * `totals` as a run of `length` output times which has written the first `n` has them: NaN after
+ * those.
+ */
+const cut = (totals: Total[], n: number, length: number): Total[] =>
   totals.map((t) => ({
     ...t,
-    values: Float64Array.from({ length: 4 }, (_, k) => (k < n ? (t.values[k] ?? NaN) : NaN)),
+    values: Float64Array.from({ length }, (_, k) => (k < n ? (t.values[k] ?? NaN) : NaN)),
   }))
 
+/** The totals `series` over the times `time`, s. */
 const over = (time: number[], series: Total[]): Totals => ({
   time: Float64Array.from(time),
   series,
@@ -127,7 +131,7 @@ describe('the totals of a run', () => {
       { name: 'S.amount', n: 1 },
       { name: 'S.inflow.portal_wall', n: 2 },
     ]
-    const lanes = totalLanes(over([0, 60, 120, 180], cut(TOTALS, 2)), shown)
+    const lanes = totalLanes(over([0, 60, 120, 180], cut(TOTALS, 2, 4)), shown)
     expect(lanes.map((l) => [l.key, l.label, l.units, l.lines.map((x) => x.n)])).toEqual([
       // in the order of the store, in mol with the prefix of the lane's largest value (12 amol,
       // 4 amol/s)
@@ -149,7 +153,7 @@ describe('the totals of a run', () => {
 
   test('fem_totals_run_over_the_output_times', () => {
     // a run of 4 output times which has written 2: its totals NaN after them
-    const totals = over([0, 60, 120, 180], cut(TOTALS, 2))
+    const totals = over([0, 60, 120, 180], cut(TOTALS, 2, 4))
     expect(totalsReached(totals)).toBe(2)
     const [lane] = totalLanes(totals, [{ name: 'S.amount', n: 1 }])
     expect(lane?.lines[0]?.points.map((p) => [p.t, p.time, p.value])).toEqual([
@@ -163,6 +167,16 @@ describe('the totals of a run', () => {
     // a rate's first value is NaN (no step before it): the times reached are those of any total
     expect(totalsReached(over([0, 60], [total('S.exchange', 'mM*um^3/s', [NaN, NaN])]))).toBe(0)
     expect(totalsReached(over([], []))).toBe(0)
+  })
+
+  test('fem_totals_are_never_ahead_of_the_times_written', () => {
+    // the run writes its totals before it says the time is written: at 2 times written, the
+    // totals may reach a third
+    const totals = totalsUpTo(over([0, 60, 120, 180], cut(TOTALS, 3, 4)), 2)
+    expect(totalsReached(totals)).toBe(2)
+    expect(Array.from(totals.time)).toEqual([0, 60])
+    expect(totalAt(totals, 120)).toBeUndefined()
+    expect(totals.series.map((s) => s.values.length)).toEqual(TOTALS.map(() => 2))
   })
 
   test('voxel_totals_run_over_their_own_times', () => {
@@ -300,6 +314,9 @@ describe('the totals of a run', () => {
     expect(formatTotal(2.5e6, 'mM*um^2')).toBe('2.50\u00a0pmol/µm')
     expect(formatTotal(-7, 'mM*um^3/s')).toBe('\u22127.00\u00a0amol/s')
     expect(formatTotal(4, 'Pa')).toBe('4.00\u00a0Pa')
+    // a zero has no prefix of its own: it takes its lane's, not the bare mol
+    expect(formatTotal(0, 'mM*um^2', lane?.units)).toBe('0.00\u00a0pmol/µm')
+    expect(formatTotal(0, 'mM*um^3')).toBe('0.00\u00a0mol')
   })
 
   test('a_total_shown_has_a_letter_and_a_colour_of_its_own', () => {

@@ -59,7 +59,7 @@ const WRITING = (times: number): VoxelFixture => ({
  * The record of a run, ended or still running, of a study which writes `early` at t 0 only and
  * every other image at every time (`voxel.images`).
  */
-const RECORD = (ended: boolean, images?: unknown[]): VoxelFixture['provenance'] => {
+const RECORD = (ended: boolean, images?: unknown[]): NonNullable<VoxelFixture['provenance']> => {
   const record = exampleProvenance(GRID)
   return {
     ...record,

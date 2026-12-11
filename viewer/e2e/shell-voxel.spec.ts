@@ -1290,8 +1290,12 @@ test('each_voxel_variable_has_a_colour_bar_with_the_fem_range_modes', async ({ p
   await page.getByLabel('Range maximum of ged').press('Enter')
   await expect(mode).toHaveValue('fixed')
   await expect(viewer(page)).toHaveAttribute('data-drawn-range', /^0,500 /)
-  // the other panel's legend keeps its own range
-  await expect(page.locator('.legend').nth(1)).not.toHaveAttribute('data-hi', '500')
+  // the other panel's legend keeps its own mode and range: cells.ged's values are ged's, over all
+  // times (566), not ged's Fixed 500
+  await expect(
+    page.locator('.legend').nth(1).locator('select[aria-label^="Range of"]'),
+  ).toHaveValue('all')
+  await expect(page.locator('.legend').nth(1)).toHaveAttribute('data-hi', '566')
 })
 
 test('a_steady_voxel_property_offers_auto_and_fixed', async ({ page }) => {
@@ -1328,6 +1332,10 @@ test('the_totals_plot_shows_a_time_course', async ({ page }) => {
   await settled(page, 'field:ged@1')
   await expect(line.locator('.point.current')).toHaveAttribute('data-t', '2')
   await expect(totals.locator('.total-value')).toHaveText('10.0\u00a0µmol')
+  // at the first time none has come out yet: a zero in the lane's µmol, not the bare mol
+  await page.keyboard.press('Home')
+  await settled(page, 'field:ged@0')
+  await expect(totals.locator('.total-value')).toHaveText('0.00\u00a0µmol')
 })
 
 test('a_store_still_written_shows_its_totals_once_it_is_whole', async ({ page }) => {
@@ -1338,7 +1346,8 @@ test('a_store_still_written_shows_its_totals_once_it_is_whole', async ({ page })
     ...whole,
     fields: whole.fields.map((f) => ({ ...f, written: (_level: number, t: number) => t < times })),
   })
-  const { totals, ...writing } = written(2)
+  const writing = written(2)
+  delete writing.totals
   await fixtureVoxel(join(dir, 'writing.zarr'), writing)
   await open(page, '&time=60', 'field:ged@1', 'writing.zarr')
   await expect(page.locator('.state .status')).toHaveText('2 of 3 times written')
@@ -1347,7 +1356,7 @@ test('a_store_still_written_shows_its_totals_once_it_is_whole', async ({ page })
   await expect(page.getByRole('heading', { name: 'Totals over time' })).toHaveCount(0)
   // every time written, the totals with them: the store is whole and its totals are read
   // written aside and moved in at once: a look while it is written finds the store whole or not
-  await fixtureVoxel(join(dir, 'writing-next.zarr'), { ...written(3), totals })
+  await fixtureVoxel(join(dir, 'writing-next.zarr'), written(3))
   await rm(join(dir, 'writing-old.zarr'), { recursive: true, force: true })
   await rename(join(dir, 'writing.zarr'), join(dir, 'writing-old.zarr'))
   await rename(join(dir, 'writing-next.zarr'), join(dir, 'writing.zarr'))
@@ -1358,9 +1367,14 @@ test('a_store_still_written_shows_its_totals_once_it_is_whole', async ({ page })
 
 test('the_about_panel_shows_the_run_s_record', async ({ page }) => {
   await open(page, '', 'field:ged@2', 'recorded.zarr')
-  await page.getByRole('button', { name: 'About this run' }).click()
+  const button = page.getByRole('button', { name: 'About this run' })
+  // a button which opens a dialog: no disclosure's triangle, which promises an expand in place
+  expect(await button.evaluate((b) => getComputedStyle(b, '::before').content)).toBe('none')
+  await button.click()
   const about = page.getByRole('dialog', { name: 'About this run' })
   await expect(about).toBeVisible()
+  // the store's name, its URL in its tooltip
+  await expect(about.locator('.store-name')).toHaveAttribute('title', `${server.url}recorded.zarr`)
   const sections = about.locator('section h3')
   await expect(sections).toHaveText([
     'Simulation',

@@ -75,7 +75,10 @@ export interface VoxelFlowDrawn {
 export interface VoxelFlowLegendText {
   /** What is drawn: `Flow lines`, `Flow arrows`, `Flow lines and arrows`. */
   title: string
-  /** The ends, read "≤ lo" and "≥ hi", and the geometric middle, at their places on the log bar. */
+  /**
+   * The ends, read "≤ lo" and "≥ hi", and the geometric middle (where `lo` is above 0), at their
+   * places on the log bar.
+   */
   ticks: SpeedTick[]
   /** The colour's scale, and the arrows' grid and length. */
   notes: string[]
@@ -104,7 +107,8 @@ export function voxelFlowLegend(flow: VoxelFlowDrawn): VoxelFlowLegendText {
     title,
     ticks: [
       { at: 0, text: `\u2264${NBSP}${formatNumber(lo)}` },
-      { at: 0.5, text: formatNumber(Math.sqrt(lo * hi)) },
+      // no log of a speed of 0 or below (the engine clamps it): the bar's ends alone
+      ...(lo > 0 && hi > lo ? [{ at: 0.5, text: formatNumber(Math.sqrt(lo * hi)) }] : []),
       { at: 1, text: `\u2265${NBSP}${formatNumber(hi)}` },
     ],
     notes,

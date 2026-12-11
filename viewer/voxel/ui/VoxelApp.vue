@@ -142,7 +142,7 @@ const aboutStores = computed(() =>
           input: (path: string) => store.input(path),
         }
       : null
-    return [{ record, name }]
+    return [{ record, name, href: state.stores[i] ?? name }]
   }),
 )
 

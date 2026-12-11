@@ -27,8 +27,11 @@ export type VoxelRecord = Extract<RunRecord, { kind: 'voxel' }>
 
 const props = defineProps<{
   open: boolean
-  /** The records of the stores, each with the store's name; `null` where a store has none. */
-  records: { record: VoxelRecord | null; name: string }[]
+  /**
+   * The records of the stores, each with the store's name and URL (its tooltip); `null` where a
+   * store has none.
+   */
+  records: { record: VoxelRecord | null; name: string; href: string }[]
 }>()
 
 const emit = defineEmits<{ close: [] }>()
@@ -128,7 +131,7 @@ function onClick(event: MouseEvent): void {
       >
         <option v-for="(s, i) in records" :key="i" :value="i">{{ s.name }}</option>
       </select>
-      <span v-else class="store-name" :title="records[0]?.name">{{ records[0]?.name }}</span>
+      <span v-else class="store-name" :title="records[0]?.href">{{ records[0]?.name }}</span>
       <button type="button" class="close" aria-label="close" @click="emit('close')">×</button>
     </header>
     <!-- the sections exist only while the dialog is open: nothing is computed behind it -->

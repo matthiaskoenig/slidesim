@@ -65,6 +65,7 @@ import { meshPlayback, useMeshShell } from './mesh-shell'
 import { placementOf } from './properties'
 import RunAbout from './RunAbout.vue'
 import TotalsPlot from './TotalsPlot.vue'
+import { totalsUpTo } from './totals'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
@@ -1161,11 +1162,22 @@ follow(
   'the totals',
   () => !voxelSource || pictured.value,
 )
+/**
+ * The totals the plot shows: a result on a mesh's over the output times written, never ahead of
+ * the time bar (its totals of a time are written before the time is said written); a voxel
+ * store's over their own times.
+ */
+const totalsOfTimes = computed(() =>
+  meshSource && totals.value ? totalsUpTo(totals.value, written.value) : totals.value,
+)
 /** The totals plot: of a result on a mesh whose store has them, of a voxel store with any. */
 const totalsShown = computed(() =>
   meshSource ? meshMeta.value?.totals === true : (totals.value?.series.length ?? 0) > 0,
 )
-/** The record of the run, as last read: of a result on a mesh whose store has it, of a voxel store. */
+/**
+ * The record of the run, as last read: of a result on a mesh whose store has it, of a voxel
+ * store.
+ */
 const record = shallowRef<RunRecord | null>(null)
 follow(
   meshMeta.value?.run || voxelSource ? source.record.bind(source) : undefined,
@@ -1723,12 +1735,18 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
         @highlight="(n) => (highlight = n)"
       />
       <!-- the totals and the run information, where the result has them -->
-      <TotalsPlot v-if="totalsShown" :totals="totals" :unit="unit" :time="source.times[t] ?? 0" />
+      <TotalsPlot
+        v-if="totalsShown"
+        :totals="totalsOfTimes"
+        :unit="unit"
+        :time="source.times[t] ?? 0"
+      />
       <RunAbout
         v-if="meshMeta?.run || voxelSource"
         :record="record"
         :kind="voxelSource ? 'voxel' : 'fem'"
         :title="title"
+        :href="source.href"
         :slide="meshShell?.aboutSlide.value"
       />
     </aside>

@@ -82,6 +82,8 @@ const entries = computed(() =>
         description: total.description,
         value: value !== undefined && Number.isFinite(value) ? value : undefined,
         units: total.units,
+        /** Its lane's units, which a zero takes (it has no prefix of its own). */
+        laneUnits: lanes.value.find((lane) => lane.key === total.units)?.units,
       },
     ]
   }),
@@ -223,7 +225,7 @@ const isShown = (name: string) => chosen.value.find((s) => s.name === name)
         <span
           class="total-value"
           :data-value="e.value === undefined ? undefined : String(e.value)"
-          >{{ e.value === undefined ? '' : formatTotal(e.value, e.units) }}</span
+          >{{ e.value === undefined ? '' : formatTotal(e.value, e.units, e.laneUnits) }}</span
         >
       </li>
     </ul>

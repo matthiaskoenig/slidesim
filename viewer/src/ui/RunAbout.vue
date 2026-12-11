@@ -22,6 +22,8 @@ const props = defineProps<{
   kind: 'fem' | 'voxel'
   /** The run's name in words (the study's), which the voxel record's dialog names. */
   title: string
+  /** The store's URL: the tooltip of its name in the voxel record's dialog. */
+  href: string
   /** The slide shown under the mesh, with what it is where it was registered onto the frame. */
   slide?: { name: string; note?: string | undefined } | undefined
 }>()
@@ -43,7 +45,11 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
 /** The voxel record's dialog is open. */
 const open = ref(false)
 const records = computed(() => [
-  { record: props.record?.kind === 'voxel' ? props.record : null, name: props.title },
+  {
+    record: props.record?.kind === 'voxel' ? props.record : null,
+    name: props.title,
+    href: props.href,
+  },
 ])
 </script>
 
@@ -126,8 +132,9 @@ const records = computed(() => [
   display: none;
 }
 
-/* the disclosure's triangle: right while closed, down while open */
-.about-summary::before {
+/* the disclosure's triangle: right while closed, down while open (not on the voxel record's button,
+   which opens a dialog, no expand in place) */
+.about > .about-summary::before {
   flex: none;
   width: 0;
   height: 0;
