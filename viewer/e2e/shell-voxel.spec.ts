@@ -803,6 +803,20 @@ async function notesSeen(page: Page): Promise<string[]> {
 }
 
 /**
+ * Plays once through every time of the store (it loops), until the note is gone: the bricks of
+ * the times ahead are asked for at Play, and on a loaded machine the first steps may wait for
+ * them, which the note rightly says of the store. After the first round every time is held: no
+ * step waits for its time.
+ */
+async function playEveryTimeOnce(page: Page): Promise<void> {
+  await play(page).click()
+  await expect
+    .poll(async () => (await steps(page)).some((s) => s.time === 0), { timeout: 30_000 })
+    .toBe(true)
+  await expect(playNote(page)).toHaveText('', { timeout: 20_000 })
+}
+
+/**
  * Every frame of the page made `ms` slower, as on SwiftShader with one CPU (CI): a step comes on
  * the first frame past its beat, late by up to a frame, its time there all along.
  */
@@ -821,11 +835,12 @@ async function slowFrames(page: Page, ms: number): Promise<void> {
 
 test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
   await openLong(page, 0)
+  await playEveryTimeOnce(page)
   await watchNote(page)
   // slow frames: no step is late for want of its time, and no word of a slow store
   await slowFrames(page, 120)
-  await play(page).click()
-  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(2)
+  const playing = await stepCount(page)
+  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(playing + 2)
   // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
   const hide = (hidden: boolean) =>
     page.evaluate((hidden) => {
@@ -848,11 +863,10 @@ test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) 
 
 test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   await openLong(page, 0)
+  await playEveryTimeOnce(page)
   await watchNote(page)
   // slow frames: no step is late for want of its time, and no word of a slow store
   await slowFrames(page, 120)
-  await play(page).click()
-  await expect.poll(() => stepCount(page)).toBeGreaterThanOrEqual(1)
   const box = await timeSlider(page).boundingBox()
   if (!box) throw new Error('no time slider')
   // held for 2 s on the middle of the times
