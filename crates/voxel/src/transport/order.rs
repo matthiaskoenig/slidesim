@@ -52,9 +52,6 @@ pub struct SweepOrder {
     cells: Vec<u32>,
     /// Where each wavefront starts in `cells`, and the end of the last.
     offsets: Vec<usize>,
-    /// The runs of nodes of an order with node runs ([`SweepOrder::with_node_runs`]), each a
-    /// range of `cells` within one wavefront; empty for an order whose every cell is swept alone.
-    runs: Vec<Range<usize>>,
     /// The wall-clock times of the passes that built the order.
     times: OrderTimes,
 }
@@ -103,7 +100,6 @@ impl SweepOrder {
             depth,
             cells,
             offsets,
-            runs: Vec::new(),
             times,
         })
     }
@@ -164,7 +160,6 @@ impl SweepOrder {
             depth,
             cells,
             offsets,
-            runs: Vec::new(),
             times: OrderTimes {
                 sort: 0.0,
                 depth: 0.0,
@@ -180,7 +175,7 @@ impl SweepOrder {
     ///
     /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
     /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
-    pub fn of_tree(
+    pub(crate) fn of_tree(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
         tree: TreeId,
@@ -199,7 +194,7 @@ impl SweepOrder {
     ///
     /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
     /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
-    pub fn of_tissue(
+    pub(crate) fn of_tissue(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
     ) -> Result<SweepOrder, VoxelError> {
@@ -232,120 +227,6 @@ impl SweepOrder {
             depth,
             cells,
             offsets,
-            runs: Vec::new(),
-            times,
-        })
-    }
-
-    /// The sweep order of `plan`'s cells with runs of nodes: a node whose only upwind node is `m`
-    /// continues `m`'s run in `m`'s wavefront, swept after `m` by the same thread, where no other
-    /// upwind cell holds it back,
-    ///
-    /// ```text
-    /// depth(n) = max(depth(m), max over other upwind u: depth(u) + 1)
-    /// ```
-    ///
-    /// and starts a run of its own where one does (`depth(n) > depth(m)`); every other cell's depth
-    /// is one more than its deepest upwind cell's (0 without one), the runs' depths counted, so the
-    /// cells below a run lie shallower than in [`TransportPlan::order`]: that is the gain. A run
-    /// holds every node reached from its first over such links (a node whose only upwind node
-    /// branches continues it too), in the order of the pressures, which sweeps each after its
-    /// upwind nodes. A wavefront holds its tissue cells in the Morton order of their voxels, then
-    /// its runs by their first node ascending ([`SweepOrder::node_runs`]).
-    ///
-    /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
-    /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
-    pub fn with_node_runs(
-        plan: &TransportPlan,
-        flow: &PerfusionSolution,
-    ) -> Result<SweepOrder, VoxelError> {
-        SweepOrder::with_runs(plan, flow, false)
-    }
-
-    /// [`SweepOrder::with_node_runs`] with runs along the chains of the trees alone: a node
-    /// continues the run of its only upwind node `m` only where it is also `m`'s only downwind
-    /// node, so that a run follows the pieces of one vessel segment and stops at a branching,
-    /// and one thread sweeps at most the pieces between two branchings, not a whole subtree.
-    ///
-    /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
-    /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
-    pub fn with_node_chains(
-        plan: &TransportPlan,
-        flow: &PerfusionSolution,
-    ) -> Result<SweepOrder, VoxelError> {
-        SweepOrder::with_runs(plan, flow, true)
-    }
-
-    /// The order with runs of nodes, along the chains of the trees alone where `chains`
-    /// ([`SweepOrder::with_node_runs`], [`SweepOrder::with_node_chains`]).
-    fn with_runs(
-        plan: &TransportPlan,
-        flow: &PerfusionSolution,
-        chains: bool,
-    ) -> Result<SweepOrder, VoxelError> {
-        let sorting = Instant::now();
-        let pressures = pressures(plan, flow)?;
-        let visit = visit_order(&pressures);
-        let sort = sorting.elapsed().as_secs_f64();
-        let deepening = Instant::now();
-        let (depth, head) = run_depths(plan, &visit, &pressures, chains)?;
-        drop(pressures);
-        let tissue_cells = plan.tissue_cells;
-        // The tissue cells' wavefronts in the Morton order.
-        let spatial = spatial_order(plan)?;
-        let tissue_depth: Vec<u32> = (depth.iter().enumerate())
-            .map(|(c, &d)| if c < tissue_cells { d } else { NONE })
-            .collect();
-        let (tissue, tissue_offsets) = wavefronts(&tissue_depth, &spatial);
-        drop(tissue_depth);
-        // The runs by their wavefront, then their first node; each run's nodes in the visit.
-        let mut firsts: Vec<(u32, u32)> = (tissue_cells..plan.cells())
-            .filter(|&c| head[c - tissue_cells] as usize == c)
-            .map(|c| (depth[c], c as u32))
-            .collect();
-        firsts.sort_unstable();
-        let mut length = vec![0usize; plan.cells() - tissue_cells];
-        for c in tissue_cells..plan.cells() {
-            length[head[c - tissue_cells] as usize - tissue_cells] += 1;
-        }
-        let fronts = (depth.iter().max()).map_or(0, |&d| d as usize + 1);
-        let fronts = fronts.max(tissue_offsets.len() - 1);
-        let mut cells = Vec::with_capacity(plan.cells());
-        let mut offsets = Vec::with_capacity(fronts + 1);
-        let mut runs = Vec::with_capacity(firsts.len());
-        // Where each run's next node goes in `cells`.
-        let mut next = vec![0usize; plan.cells() - tissue_cells];
-        let mut first = firsts.iter().peekable();
-        for d in 0..fronts {
-            offsets.push(cells.len());
-            if d + 1 < tissue_offsets.len() {
-                cells.extend_from_slice(&tissue[tissue_offsets[d]..tissue_offsets[d + 1]]);
-            }
-            while let Some(&(_, c)) = first.next_if(|&&(e, _)| e as usize == d) {
-                let n = c as usize - tissue_cells;
-                next[n] = cells.len();
-                runs.push(cells.len()..cells.len() + length[n]);
-                cells.resize(cells.len() + length[n], 0);
-            }
-        }
-        offsets.push(cells.len());
-        for &c in &visit {
-            let c = c as usize;
-            if c >= tissue_cells {
-                let at = &mut next[head[c - tissue_cells] as usize - tissue_cells];
-                cells[*at] = c as u32;
-                *at += 1;
-            }
-        }
-        let times = OrderTimes {
-            sort,
-            depth: deepening.elapsed().as_secs_f64(),
-        };
-        Ok(SweepOrder {
-            depth,
-            cells,
-            offsets,
-            runs,
             times,
         })
     }
@@ -356,7 +237,6 @@ impl SweepOrder {
             depth: Vec::new(),
             cells: Vec::new(),
             offsets: vec![0],
-            runs: Vec::new(),
             times: OrderTimes {
                 sort: 0.0,
                 depth: 0.0,
@@ -394,25 +274,6 @@ impl SweepOrder {
     /// Where `c` is no cell of the plan.
     pub fn depth_of(&self, c: usize) -> u32 {
         self.depth[c]
-    }
-
-    /// The runs of nodes of an order with node runs ([`SweepOrder::with_node_runs`]), each a
-    /// range of [`SweepOrder::cells`] within one wavefront that one thread sweeps in its order,
-    /// by wavefront and then by their first node; empty for an order whose every cell is swept
-    /// alone.
-    pub fn node_runs(&self) -> &[Range<usize>] {
-        &self.runs
-    }
-
-    /// The cells of each wavefront one thread sweeps after one another: the longest of its runs
-    /// of nodes ([`SweepOrder::node_runs`]), 1 for a wavefront of cells swept alone.
-    pub fn longest_runs(&self) -> Vec<usize> {
-        let mut longest = vec![1usize; self.depth()];
-        for run in &self.runs {
-            let d = self.offsets.partition_point(|&o| o <= run.start) - 1;
-            longest[d] = longest[d].max(run.len());
-        }
-        longest
     }
 
     /// The cells of each wavefront.
@@ -494,6 +355,28 @@ impl TreesApart {
         member: impl Fn(usize) -> bool,
         spatial: &Spatial,
     ) -> Option<TreesApart> {
+        TreesApart::build(plan, member, spatial, false)
+    }
+
+    /// [`TreesApart::of_plan`] where flows may run against the phases: a cell's upwind cell of a
+    /// later phase counts for no depth, its value arriving from the pass before, as the
+    /// emulation of a sweep cut into parts with the trees apart takes it
+    /// ([`crate::partition::emulate::PartedSweep`], which repeats the passes until such values
+    /// settle).
+    pub(crate) fn with_drains(plan: &TransportPlan, spatial: &Spatial) -> TreesApart {
+        TreesApart::build(plan, |_| true, spatial, true)
+            .expect("no flow against the phases refused")
+    }
+
+    /// The order of the cells `member` keeps with the trees apart ([`TreesApart::of_members`]);
+    /// a flow against the phases refused (`None`), or where `drains` counted for no depth
+    /// ([`TreesApart::with_drains`]).
+    fn build(
+        plan: &TransportPlan,
+        member: impl Fn(usize) -> bool,
+        spatial: &Spatial,
+        drains: bool,
+    ) -> Option<TreesApart> {
         let started = Instant::now();
         let mut depth = vec![NONE; plan.cells()];
         let mut fronts = [0u32; PHASES];
@@ -513,7 +396,7 @@ impl TreesApart {
                     deepest = Some(deepest.map_or(depth[u], |d| d.max(depth[u])));
                 }
             });
-            if against {
+            if against && !drains {
                 return None;
             }
             let d = deepest.map_or(0, |d| d + 1);
@@ -535,7 +418,6 @@ impl TreesApart {
             depth,
             cells,
             offsets,
-            runs: Vec::new(),
             times: OrderTimes {
                 sort: spatial.time,
                 depth: started.elapsed().as_secs_f64(),
@@ -674,118 +556,6 @@ fn each_upwind(plan: &TransportPlan, c: usize, mut upwind: impl FnMut(u32)) {
             upwind(plan.other_cell(&link, node));
         }
     });
-}
-
-/// The depth of each cell of `plan` with runs of nodes ([`SweepOrder::with_node_runs`]), the
-/// cells visited in the order `visit`, falling by `pressures`, and the first node of each node's
-/// run (the node itself where it starts one), by node.
-fn run_depths(
-    plan: &TransportPlan,
-    visit: &[u32],
-    pressures: &[f64],
-    chains: bool,
-) -> Result<(Vec<u32>, Vec<u32>), VoxelError> {
-    let tissue_cells = plan.tissue_cells;
-    // Where `chains`, the downwind nodes of each node over its edges.
-    let mut downwind = vec![
-        0u32;
-        if chains {
-            plan.cells() - tissue_cells
-        } else {
-            0
-        }
-    ];
-    if chains {
-        for face in &plan.faces[plan.tissue_faces..] {
-            if face.flow > 0.0 {
-                downwind[face.up as usize - tissue_cells] += 1;
-            }
-        }
-    }
-    let mut depth = vec![NONE; plan.cells()];
-    let mut head = vec![NONE; plan.cells() - tissue_cells];
-    for &c in visit {
-        let c = c as usize;
-        // The deepest upwind cell but the one upwind node, that node, and whether there are
-        // several upwind nodes.
-        let mut deepest: Option<u32> = None;
-        let mut only: Option<u32> = None;
-        let mut several = false;
-        let mut against: Option<u32> = None;
-        let mut upwind = |u: u32| {
-            if pressures[u as usize].partial_cmp(&pressures[c]) != Some(Greater) {
-                if against.is_none() {
-                    against = Some(u);
-                }
-                return;
-            }
-            if c >= tissue_cells && u as usize >= tissue_cells && !several {
-                match only {
-                    None => return only = Some(u),
-                    Some(m) if m == u => return,
-                    Some(m) => {
-                        // The first upwind node counts as any other.
-                        several = true;
-                        let d = depth[m as usize];
-                        deepest = Some(deepest.map_or(d, |e| e.max(d)));
-                    }
-                }
-            }
-            let d = depth[u as usize];
-            deepest = Some(deepest.map_or(d, |e| e.max(d)));
-        };
-        let (faces, _) = plan.row(c);
-        for &f in faces {
-            let face = &plan.faces[f as usize];
-            if face.down as usize == c && face.flow > 0.0 {
-                upwind(face.up);
-            }
-        }
-        plan.well_links_of(c, |link, node| {
-            if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                upwind(plan.other_cell(&link, node));
-            }
-        });
-        if let Some(u) = against {
-            return Err(VoxelError::Cycle {
-                up: name(plan, u as usize),
-                down: name(plan, c),
-                up_pa: pressures[u as usize],
-                down_pa: pressures[c],
-            });
-        }
-        let others = deepest.map(|d| d + 1);
-        match (only, several) {
-            (Some(m), false) => {
-                let m = m as usize;
-                // Along the chains a node after a branching starts a run of its own, after `m`.
-                let alone = !chains || downwind[m - tissue_cells] == 1;
-                let after_m = if alone { depth[m] } else { depth[m] + 1 };
-                let d = others.map_or(after_m, |o| o.max(after_m));
-                depth[c] = d;
-                head[c - tissue_cells] = if d == depth[m] {
-                    head[m - tissue_cells]
-                } else {
-                    c as u32
-                };
-            }
-            _ => {
-                depth[c] = others.unwrap_or(0);
-                if c >= tissue_cells {
-                    head[c - tissue_cells] = c as u32;
-                }
-            }
-        }
-    }
-    Ok((depth, head))
-}
-
-/// The time in ms of a chain of wavefronts whose fronts hold `fronts[d]` cells each, by the fit
-/// of a wavefront's time `a + b c` (`docs/methods/voxel/transport.md`, "The wavefront chain"):
-/// `sum_d (a + b c_d)` with `a_us` in us per wavefront and `b_ns` in ns per cell.
-pub fn chain_model(a_us: f64, b_ns: f64, fronts: &[u64]) -> f64 {
-    let cells: u64 = fronts.iter().sum();
-    (a_us * fronts.len() as f64 + b_ns * 1e-3 * cells as f64) * 1e-3
 }
 
 /// The most voxels along an axis of a grid whose voxels take Morton keys ([`morton`]): 2^21,

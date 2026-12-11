@@ -72,7 +72,7 @@ use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind, check_sizes};
-pub use order::{OrderTimes, SweepOrder, TreesApart, chain_model};
+pub use order::{OrderTimes, SweepOrder, TreesApart};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
 use device_plan::FlowsIn;

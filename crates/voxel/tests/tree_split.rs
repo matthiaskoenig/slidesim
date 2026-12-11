@@ -1,5 +1,5 @@
-//! The trees swept apart from the tissue: the orders of the tissue alone, of each tree alone and
-//! of the cells with runs of nodes, the crossings of a sweep with the trees apart, its emulated
+//! The trees swept apart from the tissue: the orders of the tissue alone and of each tree alone,
+//! the crossings of a sweep with the trees apart, its emulated
 //! passes, which settle on the one-chain bits, and the CPU's sweep with the trees apart and the
 //! well links summed in passes before and after the tissue, equal to the links-first chain.
 
@@ -17,8 +17,8 @@ use voxel::partition::emulate::{PartedSweep, PassScratch};
 use voxel::partition::passes::{Crossings, FlowOrder, PassCount, count_crossings};
 use voxel::partition::{Axis, Partition, layer_weights, swept_before};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::testing::transport_in_one_chain;
-use voxel::transport::{SweepOrder, Transport, TransportPlan, Upwind, chain_model};
+use voxel::testing::{tissue_order, transport_in_one_chain, tree_order};
+use voxel::transport::{SweepOrder, Transport, TransportPlan, Upwind};
 use voxel::{Device, PerfusionProblem};
 
 /// The study's step in s.
@@ -57,7 +57,7 @@ fn cells_of(order: &SweepOrder) -> (HashSet<usize>, usize) {
 #[test]
 fn the_tissue_order_has_no_node() {
     let (_, flow, plan) = set_10_trees_1000();
-    let tissue = on_one_thread(|| SweepOrder::of_tissue(&plan, &flow)).unwrap();
+    let tissue = on_one_thread(|| tissue_order(&plan, &flow)).unwrap();
     let (cells, count) = cells_of(&tissue);
     assert_eq!(count, plan.tissue_cells(), "every tissue cell once");
     assert_eq!(cells, (0..plan.tissue_cells()).collect::<HashSet<_>>());
@@ -83,7 +83,7 @@ fn each_tree_order_holds_its_nodes() {
     let mut all = HashSet::new();
     let mut total = 0;
     for tree in [TreeId::A, TreeId::P, TreeId::V] {
-        let order = on_one_thread(|| SweepOrder::of_tree(&plan, &flow, tree)).unwrap();
+        let order = on_one_thread(|| tree_order(&plan, &flow, tree)).unwrap();
         let (cells, count) = cells_of(&order);
         assert!(count > 0, "{tree:?}: nodes");
         for &c in &cells {
@@ -294,78 +294,6 @@ fn a_ball_draining_into_an_inflow_node_puts_the_a_and_p_trees_in_the_passes() {
     }
 }
 
-/// Every cell of `order` (of `plan`'s cells with runs of nodes) once, each after its upwind
-/// cells: in an earlier wavefront or earlier in its run; the depth no more than the plan's. The
-/// longest run.
-fn runs_keep_every_upwind_before_its_cell(plan: &TransportPlan, order: &SweepOrder) -> usize {
-    let tissue_cells = plan.tissue_cells();
-    let (cells, count) = cells_of(order);
-    assert_eq!(count, plan.cells(), "every cell once");
-    assert_eq!(cells.len(), plan.cells());
-    assert!(order.depth() <= plan.order().depth());
-    // The run of each node and its place in it.
-    let mut run_of = vec![None; plan.cells()];
-    let mut in_runs = 0;
-    for (r, run) in order.node_runs().iter().enumerate() {
-        let d = order.depth_of(order.cells()[run.start] as usize);
-        for (i, &c) in order.cells()[run.clone()].iter().enumerate() {
-            let c = c as usize;
-            assert!(c >= tissue_cells, "a tissue cell in a run");
-            assert_eq!(order.depth_of(c), d, "a run within one wavefront");
-            run_of[c] = Some((r, i));
-            in_runs += 1;
-        }
-    }
-    assert_eq!(
-        in_runs,
-        plan.cells() - tissue_cells,
-        "every node in one run"
-    );
-    assert!(
-        order.node_runs().iter().any(|r| r.len() > 1),
-        "some node continues a run"
-    );
-    let upwind = upwind_cells(plan);
-    for c in 0..plan.cells() {
-        for &u in &upwind[c] {
-            let earlier_front = order.depth_of(u) < order.depth_of(c);
-            let earlier_in_run = match (run_of[u], run_of[c]) {
-                (Some((ru, iu)), Some((rc, ic))) => ru == rc && iu < ic,
-                _ => false,
-            };
-            assert!(
-                earlier_front || earlier_in_run,
-                "cell {u} upwind of {c}: depths {} and {}, runs {:?} and {:?}",
-                order.depth_of(u),
-                order.depth_of(c),
-                run_of[u],
-                run_of[c]
-            );
-        }
-    }
-    // The longest run of each wavefront.
-    let longest = order.longest_runs();
-    assert_eq!(longest.len(), order.depth());
-    let most = order.node_runs().iter().map(|r| r.len()).max().unwrap();
-    assert_eq!(longest.iter().copied().max(), Some(most));
-    most
-}
-
-#[test]
-fn node_runs_keep_every_upwind_before_its_cell() {
-    let (_, flow, plan) = set_10_trees_1000();
-    let runs = on_one_thread(|| SweepOrder::with_node_runs(&plan, &flow)).unwrap();
-    let longest = runs_keep_every_upwind_before_its_cell(&plan, &runs);
-    // Along the chains alone a run stops at a branching: shorter runs, the depth no less.
-    let chains = on_one_thread(|| SweepOrder::with_node_chains(&plan, &flow)).unwrap();
-    let longest_chain = runs_keep_every_upwind_before_its_cell(&plan, &chains);
-    assert!(
-        longest_chain < longest,
-        "{longest_chain} and {longest} nodes"
-    );
-    assert!(runs.depth() <= chains.depth());
-}
-
 /// Set 10 with trees at 400 um cut by `partition` with the trees apart, emulated in double and
 /// single over `steps` steps against the chain: the most passes of a step, within the count of
 /// the crossings, and at least `least`.
@@ -432,9 +360,9 @@ fn the_order_apart_takes_each_phase_in_its_own_order() {
         (plan.cells(), plan.cells()),
         "every cell once"
     );
-    let tissue = on_one_thread(|| SweepOrder::of_tissue(&plan, &flow)).unwrap();
+    let tissue = on_one_thread(|| tissue_order(&plan, &flow)).unwrap();
     let trees = [TreeId::A, TreeId::P, TreeId::V]
-        .map(|tree| on_one_thread(|| SweepOrder::of_tree(&plan, &flow, tree)).unwrap());
+        .map(|tree| on_one_thread(|| tree_order(&plan, &flow, tree)).unwrap());
     let (inflow, middle, draining) = (
         apart.inflow_fronts(),
         apart.tissue_fronts(),
@@ -605,7 +533,7 @@ fn falls_back_to_the_chain(
 }
 
 #[test]
-fn a_study_with_draining_terminals_is_refused_or_falls_back() {
+fn a_study_with_draining_terminals_falls_back_to_the_chain() {
     // The fallback, chosen as the plan is built: the one chain with the links on it, named by
     // the transport (and the run's summary, `order`).
     let problem = venous_ball_feeding_tissue();
@@ -620,11 +548,4 @@ fn a_study_with_draining_terminals_is_refused_or_falls_back() {
         &flow,
         &field,
     );
-}
-
-#[test]
-fn the_chain_model_sums_a_term_per_front_and_per_cell() {
-    // 3 fronts of 10 us and 1000 + 0 + 2000 cells of 2 ns: 30 us + 6 us.
-    assert!((chain_model(10.0, 2.0, &[1000, 0, 2000]) - 0.036).abs() < 1e-12);
-    assert_eq!(chain_model(10.0, 2.0, &[]), 0.0);
 }

@@ -754,6 +754,31 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
     SweepOrder::of_part_in_plan(plan, &tissue_part, &spatial, part)
 }
 
+/// The sweep order of the nodes of the tree `tree` of `plan` alone, which `flow` drives
+/// ([`SweepOrder::of_tree`]): the reference of the trees' phases of an order with the trees
+/// apart.
+///
+/// Errors: those of [`SweepOrder::of_tree`].
+pub fn tree_order(
+    plan: &TransportPlan,
+    flow: &PerfusionSolution,
+    tree: vessels::TreeId,
+) -> Result<SweepOrder, VoxelError> {
+    SweepOrder::of_tree(plan, flow, tree)
+}
+
+/// The sweep order of the tissue cells of `plan` alone, which `flow` drives
+/// ([`SweepOrder::of_tissue`]): the reference of the tissue's phase of an order with the trees
+/// apart.
+///
+/// Errors: those of [`SweepOrder::of_tissue`].
+pub fn tissue_order(
+    plan: &TransportPlan,
+    flow: &PerfusionSolution,
+) -> Result<SweepOrder, VoxelError> {
+    SweepOrder::of_tissue(plan, flow)
+}
+
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
 /// with it (the concentrations of its tissue cells in mM); nothing on a CUDA device.
 pub fn change_blood(transport: &mut Transport, f: impl FnOnce(&mut [f64])) {
