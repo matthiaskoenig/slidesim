@@ -6,7 +6,7 @@
 // URL alone; a z slice is the FEM picture (y downwards); a brick that fails is said. The play bar
 // plays a voxel store as an FEM result, on the voxel engine's clock and plan: at its speed, in a
 // loop, a step only once its time has arrived, slower where the store cannot keep up, said.
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
@@ -1328,6 +1328,32 @@ test('the_totals_plot_shows_a_time_course', async ({ page }) => {
   await settled(page, 'field:ged@1')
   await expect(line.locator('.point.current')).toHaveAttribute('data-t', '2')
   await expect(totals.locator('.total-value')).toHaveText('10.0\u00a0µmol')
+})
+
+test('a_store_still_written_shows_its_totals_once_it_is_whole', async ({ page }) => {
+  // the engine writes the totals once, at its end: a store at its first two times has none, and
+  // asks for none (each request a 404 the browser logs, which afterEach fails on)
+  const whole = fixture([80, 70, 30])
+  const written = (times: number): VoxelFixture => ({
+    ...whole,
+    fields: whole.fields.map((f) => ({ ...f, written: (_level: number, t: number) => t < times })),
+  })
+  const { totals, ...writing } = written(2)
+  await fixtureVoxel(join(dir, 'writing.zarr'), writing)
+  await open(page, '&time=60', 'field:ged@1', 'writing.zarr')
+  await expect(page.locator('.state .status')).toHaveText('2 of 3 times written')
+  await page.locator('.state').getByRole('button', { name: 'Refresh' }).click()
+  await expect(page.locator('.state .status')).toHaveText('2 of 3 times written')
+  await expect(page.getByRole('heading', { name: 'Totals over time' })).toHaveCount(0)
+  // every time written, the totals with them: the store is whole and its totals are read
+  // written aside and moved in at once: a look while it is written finds the store whole or not
+  await fixtureVoxel(join(dir, 'writing-next.zarr'), { ...written(3), totals })
+  await rm(join(dir, 'writing-old.zarr'), { recursive: true, force: true })
+  await rename(join(dir, 'writing.zarr'), join(dir, 'writing-old.zarr'))
+  await rename(join(dir, 'writing-next.zarr'), join(dir, 'writing.zarr'))
+  // the viewer looks again by itself every few seconds
+  await expect(page.locator('.state .status')).toHaveText('3 times', { timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: 'Totals over time' })).toBeVisible()
 })
 
 test('the_about_panel_shows_the_run_s_record', async ({ page }) => {

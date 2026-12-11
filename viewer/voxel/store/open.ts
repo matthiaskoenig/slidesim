@@ -140,8 +140,6 @@ export async function openVoxelStore(
       throw error('the store was written again by another run: open it again')
     }
     self.meta = next
-    // the totals grow with the run
-    totalsRead = undefined
     return true
   }
 
@@ -191,6 +189,7 @@ export async function openVoxelStore(
     return got.data
   }
 
+  // read once: the engine writes the totals at the end of its run, the source asks only then
   let totalsRead: Promise<Totals> | undefined
   function totals(): Promise<Totals> {
     return (totalsRead ??= readTotals(root, openArray, error))

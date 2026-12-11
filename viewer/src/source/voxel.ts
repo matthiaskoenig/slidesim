@@ -255,9 +255,12 @@ export async function openVoxelSource(
       return lo <= hi ? [lo, hi] : undefined
     },
     vessels: () => store.vessels(),
-    // one read of the totals is shared by every caller: an abort leaves it running for the others
+    // the engine writes the totals once, at the end of its run: none are asked for before (each
+    // request a 404 the browser logs). One read is shared by every caller: an abort leaves it
+    // running for the others
     async totals(signal) {
       signal?.throwIfAborted()
+      if (!completeOf(store.meta)) return { time: new Float64Array(), series: [] }
       const totals = await store.totals()
       signal?.throwIfAborted()
       return totals
