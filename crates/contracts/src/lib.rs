@@ -68,8 +68,8 @@ pub use voxel_summary::{
     BileTerminalFlow, DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION,
     VoxelBileSummary, VoxelCellLink, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice,
     VoxelDiffusionSummary, VoxelFluidBalance, VoxelLumenCounts, VoxelLumenPhases,
-    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
-    VoxelPreconditioner, VoxelSummary, VoxelSweepOrder, VoxelTransportSummary,
+    VoxelMappingSummary, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
+    VoxelPhases, VoxelPreconditioner, VoxelSummary, VoxelSweepOrder, VoxelTransportSummary,
     VoxelTransportTimings, VoxelWellLinks, schema_voxel_summary,
 };
 

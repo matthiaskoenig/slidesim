@@ -3593,6 +3593,21 @@ fn slidesim_run_engine_voxel_maps_a_lobule_study() {
     let summary: Value =
         serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap();
     assert_eq!(summary["version"], "voxel-summary/2");
+    // The differences printed are the ones the summary keeps beside the results.
+    assert_eq!(summary["mapping"]["voxel_um"], 10.0, "{summary}");
+    let keys: Vec<&str> = (summary["mapping"]["differences"].as_array().unwrap().iter())
+        .map(|d| d["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "perfusion",
+            "mesh",
+            "cells.solver",
+            "cells.outputs",
+            "solver"
+        ]
+    );
     assert!(summary["perfusion"]["terminals"].is_null(), "{summary}");
     let held: Vec<&str> = (summary["perfusion"]["held"].as_array().unwrap().iter())
         .map(|h| h["tag"].as_str().unwrap())
@@ -3621,7 +3636,7 @@ fn slidesim_run_refuses_an_engine_it_cannot_give() {
     let lobule = spt_lobule_study(&dir);
     let voxels = voxel_beads_study(&dir, 1000.0);
     let out = dir.join("out");
-    let cases: [(&Path, &[&str], &str); 6] = [
+    let cases: [(&Path, &[&str], &str); 7] = [
         (
             &voxels,
             &["--engine", "fem"],
@@ -3647,6 +3662,8 @@ fn slidesim_run_refuses_an_engine_it_cannot_give() {
             &["--engine", "voxel", "--voxel-um", "10"],
             "leave --voxel-um out",
         ),
+        // without --engine, the same: not sent to --engine voxel, which would refuse it
+        (&voxels, &["--voxel-um", "10"], "leave --voxel-um out"),
         (
             &lobule_study(),
             &["--engine", "voxel", "--voxel-um", "10"],

@@ -4,7 +4,8 @@
 //! setup between the two runs ([`lobule_voxel_study`]). The finite elements run the study as it
 //! is, or, beside the voxel engine, its isotropic variant ([`isotropic_study`]).
 
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::study::{CellSolverKind, Coefficient, Condition, Perfusion, Study};
 use crate::voxel::{check_isotropic, check_voxel_um};
@@ -29,7 +30,9 @@ fn invalid(message: String) -> ContractError {
 ///   no `terminal_conductance_total_um3_per_s_pa` (no vessel trees).
 /// - A field's boundaries and the tables of `voxel.inflow` are on `corner.tag` alone, where the
 ///   blood enters (a field's boundary a `dirichlet` concentration: [`crate::voxel_field`]
-///   refuses a flux).
+///   refuses a flux), and every field has one of them: the engine holds the field there at
+///   the concentration given, at 0 without one, a sink where the finite elements have a wall
+///   without diffusive flux.
 /// - No `bile`: the voxel engine's bile drains through a biliary tree, which lobules lack.
 /// - The cell parameters are numbers or tables over the lobules' zonation map
 ///   (`zonation.map`), as is a `replace` (its map and its value): the voxel engine takes each
@@ -74,6 +77,18 @@ pub fn check_voxel_lobules(study: &Study, spec: &LobuleSpec) -> Result<(), Contr
     for f in &study.fields {
         for b in &f.boundaries {
             inflow_only(format!("field '{}': boundary", f.id), &b.tag)?;
+        }
+        let held = (f.boundaries.iter())
+            .any(|b| b.tag == *corner && matches!(b.condition, Condition::Dirichlet { .. }))
+            || (study.voxel.iter().flat_map(|v| &v.inflow)).any(|i| i.field == f.id);
+        if !held {
+            return Err(invalid(format!(
+                "field '{}': no dirichlet on '{corner}': the voxel engine holds a field at the \
+                 portal walls at the concentration given there, which the blood carries in; \
+                 without one it would hold it at 0, a sink where the finite elements have a \
+                 wall without diffusive flux",
+                f.id
+            )));
         }
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
@@ -156,8 +171,10 @@ fn check_lobule_pressures(
 
 /// One difference in setup between a lobule study on the finite elements and its mapping to the
 /// voxel engine ([`lobule_voxel_study`]), for the app and the command line to list beside the
-/// results: the key of the study it concerns, what each engine runs and why they differ.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// results (a mapped run's summary keeps them, [`crate::VoxelMappingSummary`]): the key of the
+/// study it concerns, what each engine runs and why they differ.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetupDifference {
     /// The key of the study, such as `perfusion` or `cells.solver`.
     pub key: String,
@@ -253,11 +270,15 @@ pub fn lobule_voxel_study(
     mapped.result = None;
     if let Some(cells) = &mut mapped.cells {
         cells.outputs.clear();
+        cells.solver = CellSolverKind::Batched;
     }
     let precision = precision_of(study);
     mapped.voxel = Some(VoxelOptions {
         voxel_um: Some(voxel_um),
         precision,
+        // without cells a curve time a step, not the engine's default of one a second (each a
+        // stop of the transport): the finite elements' courses have a point a step
+        curve_dt: study.cells.is_none().then_some(study.time.dt),
         ..VoxelOptions::default()
     });
     check_voxels(&mapped, scene)?;
@@ -339,13 +360,24 @@ fn differences(
     } else {
         ""
     };
+    let per_layer = if scene.dimension == 2 {
+        format!(
+            "; its amounts and flows are those of a layer {voxel_um} um thick (mM um^3, \
+             um^3/s): over {voxel_um} they are the finite elements' per um (mM um^2, um^2/s)"
+        )
+    } else {
+        String::new()
+    };
     differences.push(difference(
         "mesh",
         format!(
             "{elements} of {} um at the vein walls to {} um in the interior, {refinements}",
             spec.size.wall_um, spec.size.interior_um
         ),
-        format!("a grid of voxels of {voxel_um} um{thickness}, each holding its tissue fraction"),
+        format!(
+            "a grid of voxels of {voxel_um} um{thickness}, each holding its tissue \
+             fraction{per_layer}"
+        ),
         "the finite elements grade their mesh to the vein walls; the voxel grid is uniform and \
          cuts the walls, which each voxel's tissue fraction and the distance of its faces to a \
          wall carry",

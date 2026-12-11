@@ -15,8 +15,8 @@ use contracts::{
     MeshOptions, MeshSource, PERFUSION_RTOL, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
     RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
-    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
-    VoxelSpec, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision,
+    VoxelMappingSummary, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
+    VoxelPhases, VoxelSpec, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision,
     check_observation_grid, check_voxels, lobule_voxel_study,
 };
 use rayon::ThreadPoolBuilder;
@@ -109,11 +109,12 @@ const BILE_PROPERTIES: [&str; 4] = [
 ///   and `tissue_fraction` (each voxel's share, 1), with beads and for a lobule `held_tag` (the
 ///   held voxels' tag, 0 none and k the k-th of the group's attribute `tags`: a bead's
 ///   `A_terminal`, `P_terminal`, `V_terminal`, a lobule's `portal_wall`, `central_wall`), for a
-///   lobule `zonation` (0 at the portal field to 1 at the central vein, NaN without tissue),
-///   every coarse level the plain mean;
+///   lobule `zonation` (0 on the portal walls to 1 at the central vein, NaN in a voxel without
+///   a cell: no tissue, or held by a vein), every coarse level the plain mean;
 /// - each field's concentration in its phase at the output times (mM, NaN in a voxel outside it:
-///   a bead, no tissue), every coarse level the mean weighted by the phase's volume, `porosity *
-///   tissue_fraction` (a field of the bile phase's porosity the bile's fraction);
+///   one held by a bead or a vein, or without tissue), every coarse level the mean weighted by
+///   the phase's volume, `porosity * tissue_fraction` (a field of the bile phase's porosity the
+///   bile's fraction);
 /// - with cells, the images `cells.<state>` of each species state the cells store at the output
 ///   times (its concentration in its compartment, NaN in a voxel without a cell, every coarse
 ///   level weighted by its compartment's volume, plain for one of a fixed size), and with
@@ -196,7 +197,7 @@ pub fn run(
 }
 
 /// How a voxel run runs, and how it was started.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     /// The device asked for.
     pub device: DeviceChoice,
@@ -211,6 +212,10 @@ pub struct RunOptions {
     /// ([`crate::provenance::command_line`] cuts its directories); empty for a run started by
     /// other code than a command.
     pub command: Vec<String>,
+    /// Called with the mapping of a run with [`RunOptions::voxel_um`] once the study is mapped,
+    /// before anything is voxelized or solved: the command line's hook to print the differences
+    /// before the run. The summary keeps them ([`VoxelSummary::mapping`]).
+    pub on_mapping: Option<fn(&VoxelMappingSummary)>,
 }
 
 impl RunOptions {
@@ -221,6 +226,7 @@ impl RunOptions {
             threads,
             voxel_um: None,
             command: Vec::new(),
+            on_mapping: None,
         }
     }
 }
@@ -296,10 +302,21 @@ fn run_solving_to(
     let study_keys = images::StudyKeys::of(&study_bytes);
     let (scene, scene_bytes) = Scene::read(&study.scene)?;
     // A lobule study of the finite elements mapped to the voxel engine at the edge asked for:
-    // the run is the mapped study's, its input files the study's as given.
-    let study = match options.voxel_um {
-        Some(voxel_um) => lobule_voxel_study(&study, &scene, voxel_um)?.study,
-        None => study,
+    // the run is the mapped study's, its input files the study's as given; its differences told
+    // (`RunOptions::on_mapping`) and kept in the summary.
+    let (study, mapping) = match options.voxel_um {
+        Some(voxel_um) => {
+            let mapped = lobule_voxel_study(&study, &scene, voxel_um)?;
+            let mapping = VoxelMappingSummary {
+                voxel_um,
+                differences: mapped.differences,
+            };
+            if let Some(on_mapping) = options.on_mapping {
+                on_mapping(&mapping);
+            }
+            (mapped.study, Some(mapping))
+        }
+        None => (study, None),
     };
     check_voxels(&study, &scene)?;
     let Some(perfusion) = &study.perfusion else {
@@ -405,6 +422,7 @@ fn run_solving_to(
         observation: cell_model.is_some() || observe::observes(&options),
         bile: study.bile.is_some(),
         vcycle,
+        zonation: matches!(geometry, RunScene::Lobules { .. }),
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
@@ -439,13 +457,18 @@ fn run_solving_to(
     drop((study_bytes, scene_bytes));
     prepare_out(out)?;
     let ran = pool.install(|| {
-        let problem = match (&geometry, &lobule) {
+        // A lobule's zonation, the one part of its voxels the run reads after the assembly (the
+        // store's property, the cells' map); the rest dropped with them.
+        let mut zonation: Option<Vec<f32>> = None;
+        let problem = match (&geometry, lobule.take()) {
             (RunScene::Vessels(spec), _) => {
                 let trees = raw.as_ref().expect("the trees are read");
                 PerfusionProblem::assemble(spec, perfusion, trees)?
             }
             (RunScene::Lobules { spec, .. }, Some(voxels)) => {
-                PerfusionProblem::assemble_lobule(voxels, spec, perfusion)?
+                let problem = PerfusionProblem::assemble_lobule(&voxels, spec, perfusion)?;
+                zonation = Some(voxels.zonation);
+                problem
             }
             (RunScene::Lobules { .. }, None) => unreachable!("the lobules are voxelized"),
         };
@@ -624,7 +647,7 @@ fn run_solving_to(
             None => &[],
         };
         let held_property = (!held_tags.is_empty()).then_some(HELD_TAG);
-        let zonation_property = lobule.as_ref().map(|_| ZONATION);
+        let zonation_property = zonation.as_ref().map(|_| ZONATION);
         let properties: Vec<String> = (PROPERTIES.iter())
             .chain(&held_property)
             .chain(&zonation_property)
@@ -773,18 +796,19 @@ fn run_solving_to(
                 tags: Some(held_tags.clone()),
             })?;
         }
-        if let Some(voxels) = &lobule {
-            // The zonation where the voxel holds tissue, as the cells read it; NaN outside.
-            let zonation = (voxels.zonation.par_iter().enumerate())
+        if let Some(zonation) = &zonation {
+            // The zonation where the voxel holds a cell (tissue and no vein), as the cells read
+            // it; NaN elsewhere.
+            let cells = (zonation.par_iter().enumerate())
                 .map(|(v, &z)| {
-                    if problem.fractions.tissue(v) > 0.0 {
+                    if problem.fractions.tissue(v) > 0.0 && problem.held_tag[v] == 0 {
                         z
                     } else {
                         f32::NAN
                     }
                 })
                 .collect();
-            property(ZONATION, zonation)?;
+            property(ZONATION, cells)?;
         }
         if let Some(solved) = &bile_solution {
             property(
@@ -948,7 +972,7 @@ fn run_solving_to(
                     study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
-                    lobule.as_ref().map(|voxels| voxels.zonation.as_slice()),
+                    zonation.as_deref(),
                 )?;
                 let setup = generated + building.elapsed().as_secs_f64();
                 Some(CellRun::new(
@@ -1029,6 +1053,7 @@ fn run_solving_to(
                     },
                 }),
             phases,
+            mapping: mapping.clone(),
         };
         let path = out.join(SUMMARY_FILE);
         let text = serde_json::to_string_pretty(&summary).expect("a summary is JSON") + "\n";

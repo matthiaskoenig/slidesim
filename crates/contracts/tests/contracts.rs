@@ -308,6 +308,7 @@ fn voxel_summary(
         cells,
         observation,
         phases,
+        mapping: None,
     }
 }
 
@@ -3222,7 +3223,14 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
             && mesh.fem.contains("1 uniform refinement"),
         "{mesh:?}"
     );
-    assert!(mesh.voxel.contains("5 um"), "{mesh:?}");
+    // A 2D lobule's voxels are a layer one voxel thick: its amounts and flows are per that
+    // layer, not per um as the finite elements' are.
+    assert_eq!(
+        mesh.voxel,
+        "a grid of voxels of 5 um, one voxel thick, each holding its tissue fraction; its \
+         amounts and flows are those of a layer 5 um thick (mM um^3, um^3/s): over 5 they are \
+         the finite elements' per um (mM um^2, um^2/s)"
+    );
     assert!(
         mapping.differences[2].fem.contains("batched")
             && mapping.differences[2].voxel.contains("Rodas3"),
@@ -3261,9 +3269,14 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     assert_eq!(mapped.mesh, contracts::MeshOptions::default());
     assert_eq!(mapped.solver, contracts::SolverOptions::default());
     assert_eq!(mapped.fields, study.fields);
+    // The cells' solver and outputs are the finite elements': listed, and their defaults in the
+    // mapped study, so its run does not report them again as not run.
     let mut cells = study.cells.clone().unwrap();
     cells.outputs.clear();
+    cells.solver = contracts::CellSolverKind::Batched;
     assert_eq!(mapped.cells, Some(cells));
+    // With cells, the curve times are the ends of the split steps, as the engine's default.
+    assert_eq!(voxel.curve_dt, None);
     assert_eq!(mapped.time, study.time);
     // The mapped study is one the voxel engine takes, its zonated parameters included.
     check_voxels(mapped, &scene).unwrap();
@@ -3284,6 +3297,19 @@ fn the_spt_lobule_study_maps_with_its_differences_listed() {
     assert_eq!(keys, ["perfusion", "mesh", "cells.solver", "solver"]);
 }
 
+#[test]
+fn a_lobule_study_without_cells_maps_its_curve_times_to_its_steps() {
+    // Without cells the voxel engine's totals default to a curve time a second, each a stop of
+    // the transport: a study of 10 s steps would take ten steps of 1 s each. The mapping takes
+    // the study's step instead, as the finite elements' courses have a point a step.
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    study.cells = None;
+    study.time.dt = 10.0;
+    let mapping = lobule_voxel_study(&study, &scene, 5.0).unwrap();
+    let voxel = mapping.study.voxel.as_ref().unwrap();
+    assert_eq!(voxel.curve_dt, Some(10.0));
+    assert_eq!(mapping.study.curve_dt(), 10.0);
+}
 #[test]
 fn the_mapping_runs_in_single_where_the_cells_tolerance_allows_and_says_so() {
     let (mut study, scene) = lobule_study("spt_batched.study.json");
@@ -3399,6 +3425,22 @@ fn a_lobule_study_with_a_flux_boundary_is_refused_naming_it() {
     });
     assert!(
         error.contains("field 'S': boundary 'portal_wall'") && error.contains("flux"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_field_without_a_concentration_at_the_portal_walls_is_refused_naming_it() {
+    // Without a dirichlet at the portal walls the voxel engine would hold the field at 0 there, a
+    // sink, where the finite elements have a wall without diffusive flux: refused, not mapped.
+    let error = lobule_mapping_err(|s| s.fields[1].boundaries.clear());
+    assert!(
+        error.ends_with(
+            "field 'P': no dirichlet on 'portal_wall': the voxel engine holds a field at the \
+             portal walls at the concentration given there, which the blood carries in; \
+             without one it would hold it at 0, a sink where the finite elements have a wall \
+             without diffusive flux"
+        ),
         "{error}"
     );
 }

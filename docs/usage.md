@@ -332,13 +332,13 @@ target/release/slidesim run testdata/studies/lobules/spt_batched.study.json \
 ```
 
 Before the run it prints what the voxel engine runs otherwise than the finite elements, each with
-its key, what either engine runs and why:
+its key, what either engine runs and why (its `summary.json` keeps them, `mapping`):
 
 ```text
 the voxel engine runs the study mapped to voxels of 10 um, 5 differences from the finite elements:
   perfusion: the finite elements anisotropic: k_along 0.0156 um^2 along the gradient of the map 'zonation', k_across 0.0175 um^2 across it; the voxel engine isotropic: k_across 0.0175 um^2 in every direction
     why: the voxel engine's permeability is isotropic: a tensor on a voxel grid needs a wider stencil, whose face flows no longer follow one pressure order, which its upwind sweep relies on; k_along differs from k_across by 11 %, and run beside the voxel engine the finite elements take the isotropic variant
-  mesh: the finite elements triangles of 5 um at the vein walls to 20 um in the interior, 1 uniform refinement; the voxel engine a grid of voxels of 10 um, one voxel thick, each holding its tissue fraction
+  mesh: the finite elements triangles of 5 um at the vein walls to 20 um in the interior, 1 uniform refinement; the voxel engine a grid of voxels of 10 um, one voxel thick, each holding its tissue fraction; its amounts and flows are those of a layer 10 um thick (mM um^3, um^3/s): over 10 they are the finite elements' per um (mM um^2, um^2/s)
     why: ...
   cells.solver: ...
   cells.outputs: ...
@@ -351,7 +351,9 @@ their pressure and the fields' concentrations, its central veins at theirs; the 
 over the zonation take each voxel's own value. The store has the properties `held_tag` (the
 portal and the central walls) and `zonation` and no vessels; the totals count what enters at the
 portal walls and leaves at the central ones (`<id>.inflow.portal_wall`,
-`<id>.outflow.central_wall`). `--engine voxel` without `--voxel-um` on such a study, `--voxel-um`
+`<id>.outflow.central_wall`). A 2D lobule's totals and flows are those of its layer one voxel
+thick (mM*um^3, um^3/s): divided by `--voxel-um` they are the finite elements' per um of
+thickness (mM*um^2, um^2/s). `--engine voxel` without `--voxel-um` on such a study, `--voxel-um`
 without `--engine voxel` or on a study of the voxel engine, and `--engine fem` on a study of the
 voxel engine are refused, each with its reason. A study written for the voxel engine (with a
 `voxel` section that gives `voxel.voxel_um`) runs without these options.

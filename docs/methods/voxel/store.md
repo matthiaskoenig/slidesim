@@ -9,8 +9,8 @@
     and CT their images, the vessel pieces with their flows and the fields' lumen concentrations
     (none for a lobule), and the totals at every curve time, the regions' among them
     (`crates/voxel/src/store/`). The voxel viewer reads the pyramids, a flat store of a 2D lobule
-    in its slice view ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by key, is on the page
-    [Contracts](../../contracts.md#result3).
+    in its slice view ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by
+    key, is on the page [Contracts](../../contracts.md#result3).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
 (about 6 GB in single precision for a liver at 20 um), so a reader never holds a field in memory:

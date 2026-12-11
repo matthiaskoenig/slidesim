@@ -12,7 +12,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{GridMeta, Phase, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
+use crate::{
+    GridMeta, Phase, Precision, SetupDifference, TerminalTree, ThreadsSummary, VoxelTerminals,
+};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
 pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/2";
@@ -65,6 +67,23 @@ pub struct VoxelSummary {
     pub observation: Option<VoxelObservationSummary>,
     /// The time of each phase.
     pub phases: VoxelPhases,
+    /// The mapping of a lobule study of the finite elements to the voxel engine the run ran
+    /// (`slidesim run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel
+    /// edge and every difference in setup from the finite elements' run; `None` (`null`) for a
+    /// study run as it is.
+    pub mapping: Option<VoxelMappingSummary>,
+}
+
+/// The mapping of a lobule study of the finite elements to the voxel engine a run ran
+/// ([`VoxelSummary::mapping`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelMappingSummary {
+    /// The voxel edge in um the study was mapped at.
+    pub voxel_um: f64,
+    /// Every difference in setup between the finite elements' run of the study and the voxel
+    /// engine's, in the order of [`crate::LobuleMapping::differences`].
+    pub differences: Vec<SetupDifference>,
 }
 
 /// The time in s of each phase of a voxel run: the wall time, but the cells' split steps on a
@@ -124,10 +143,9 @@ pub struct VoxelPerfusionSummary {
     /// The vessel pieces of the trees' graph (trees mode); 0 with beads and for lobules.
     pub nodes: usize,
     /// Each root of the trees (trees mode; none with beads and for lobules), in the order of the
-    /// graph: the
-    /// tree's root tag, the pressure at the root point and the flow from it into the tree. With
-    /// the bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow
-    /// negative: the bile leaves there.
+    /// graph: the tree's root tag, the pressure at the root point and the flow from it into the
+    /// tree. With the bile phase the biliary tree's root `B_root` comes last, from the bile's
+    /// solve, its flow negative: the bile leaves there.
     pub roots: Vec<TagFlow>,
     /// The voxels held at a tag's pressure, per tag (none with trees): the beads `A_terminal`,
     /// `P_terminal`, `V_terminal`, or a lobule's veins, its portal and its central walls

@@ -293,10 +293,11 @@ between the two centres to \(10^{-6} h\), and
 \]
 
 The pressure and the concentration drop from \(v\)'s centre to the wall, through \(v\)'s tissue:
-the face's conductance is \(\sigma h\, \theta_v / \vartheta\) in the perfusion and the diffusive
-conductance \(D\, \phi\, h\, \theta_v / \vartheta\) in the transport, in place of the harmonic
-mean of the two voxels' tissue fractions over the distance \(h\) between their centres (a held
-voxel deep in a vein has no tissue, which would close the face). The floor of 1/8 bounds a face
+with \(t_v\) the tissue fraction of \(v\), the face's conductance is
+\(\sigma h\, t_v / \vartheta\) in the perfusion and the diffusive conductance
+\(D\, \phi\, h\, t_v / \vartheta\) in the transport, in place of the harmonic mean of the two
+voxels' tissue fractions over the distance \(h\) between their centres (a held voxel deep in a
+vein has no tissue, which would close the face). The floor of 1/8 bounds a face
 at 8 times the conductance of a face between two voxels of the same tissue. A central vein's
 faces carry the flow out and no diffusion, the finite elements' natural condition there. The wall
 faces are kept sorted by the key \(6 v + k\) of the free voxel and the direction \(k\) to the held

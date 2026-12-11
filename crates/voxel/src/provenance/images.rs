@@ -790,26 +790,26 @@ pub fn property_info(name: &str, run: &RunContext) -> Result<ImageInfo, VoxelErr
         let method = match geometry {
             Geometry::Beads => {
                 "The beads mode carves no lumen: every voxel is tissue, its lumen \
-                                fraction 0 and its tissue fraction 1 \
-                                (docs/methods/voxel/geometry.md)."
+                 fraction 0 and its tissue fraction 1 \
+                 (docs/methods/voxel/geometry.md)."
             }
             Geometry::Trees => {
                 "64 stratified samples per voxel, the centres of a 4 x 4 x 4 \
-                                subdivision, tested against the vessel pieces of every tree of \
-                                the vessel set, each a capsule (the points within its radius of \
-                                the segment between its ends), joined by OR: the lumen fraction \
-                                is the share of the samples inside a capsule, a multiple of 1/64, \
-                                the tissue fraction the rest. Each coarse level is the plain mean \
-                                of its block (docs/methods/voxel/geometry.md)."
+                 subdivision, tested against the vessel pieces of every tree of \
+                 the vessel set, each a capsule (the points within its radius of \
+                 the segment between its ends), joined by OR: the lumen fraction \
+                 is the share of the samples inside a capsule, a multiple of 1/64, \
+                 the tissue fraction the rest. Each coarse level is the plain mean \
+                 of its block (docs/methods/voxel/geometry.md)."
             }
             Geometry::Lobules => {
                 "64 stratified samples per voxel, the centres of a 4 x 4 x 4 \
-                                  subdivision, tested against the lobules' level set: the tissue \
-                                  fraction is the share of the samples in the tissue (off the \
-                                  veins, inside the outer border and, in 3D, below the slab's \
-                                  height), a multiple of 1/64, the lumen fraction the rest. Each \
-                                  coarse level is the plain mean of its block \
-                                  (docs/methods/voxel/geometry.md)."
+                 subdivision, tested against the lobules' level set: the tissue \
+                 fraction is the share of the samples in the tissue (off the \
+                 veins, inside the outer border and, in 3D, below the slab's \
+                 height), a multiple of 1/64, the lumen fraction the rest. Each \
+                 coarse level is the plain mean of its block \
+                 (docs/methods/voxel/geometry.md)."
             }
         };
         ImageInfo {
@@ -878,8 +878,8 @@ pub fn property_info(name: &str, run: &RunContext) -> Result<ImageInfo, VoxelErr
         }
         Geometry::Lobules => {
             "held at the pressures of the portal and the central veins (held_tag), \
-                              each face from a free voxel to a vein's wall of the conductance \
-                              over the distance from the voxel's centre to the wall"
+             each face from a free voxel to a vein's wall of the conductance \
+             over the distance from the voxel's centre to the wall"
                 .to_string()
         }
         Geometry::Trees => format!(
@@ -950,16 +950,16 @@ pub fn property_info(name: &str, run: &RunContext) -> Result<ImageInfo, VoxelErr
             match geometry {
                 Geometry::Beads => {
                     "The share of each voxel the lumen of the vessels fills: \
-                                    none, the beads mode carves no lumen."
+                     none, the beads mode carves no lumen."
                 }
                 Geometry::Trees => {
                     "The share of each voxel the lumen of the vessels fills: \
-                                    those of every tree of the vessel set, the blood's of A, P \
-                                    and V and, where the set has it, the bile ducts of B."
+                     those of every tree of the vessel set, the blood's of A, P \
+                     and V and, where the set has it, the bile ducts of B."
                 }
                 Geometry::Lobules => {
                     "The share of each voxel outside the tissue: in the lumen \
-                                      of a vein, or past the lobules' outer border."
+                     of a vein, or past the lobules' outer border."
                 }
             }
             .into(),
@@ -1015,9 +1015,10 @@ pub fn property_info(name: &str, run: &RunContext) -> Result<ImageInfo, VoxelErr
             units: String::new(),
             kind: ImageKind::Property,
             description: "The relative position of each voxel's centre between the walls, 0 on \
-                          the portal and 1 on the central walls, NaN in a voxel without tissue: \
-                          the value the study's tables over the zonation map read, the cells' \
-                          parameters among them. A coarse level is the plain mean of its block."
+                          the portal and 1 on the central walls, NaN in a voxel without a cell \
+                          (no tissue, or held by a vein): the value the study's tables over the \
+                          zonation map read, the cells' parameters among them. A coarse level is \
+                          the plain mean of its block."
                 .into(),
             derivation: Derivation {
                 method: "The lobules' relative position at the voxel's centre, as the finite \

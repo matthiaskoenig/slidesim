@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    LobuleSpec, MeshSource, Precision, Scene, Study, VoxelSummary, lobule_voxel_study,
+    LobuleSpec, MeshSource, PERFUSION_RTOL, Precision, Scene, Study, VoxelSummary,
+    lobule_voxel_study,
 };
 use lobules::{Lobules, Lobules3d, Vessel};
 use serde_json::{Value, json};
@@ -205,6 +206,37 @@ fn every_vein_holds_voxels_of_its_tag() {
             Vessel::Central(_) => 2,
         };
         assert_eq!(voxels.held_tag[v], tag, "voxel {v} at {c:?}");
+    }
+}
+
+#[test]
+fn the_shipped_lobules_of_seven_reach_every_vein_at_a_coarse_edge() {
+    // The scenes the command line maps beyond the one lobule: rings 1 in 2D (seven lobules, the
+    // outer border cutting the outer corners' veins, jittered) at 10 and 5 um, and the curved
+    // tubes of rings 1 in 3D at 10 um. Each voxelizes: `LobuleVoxels::new` refuses a vein that
+    // holds no voxel beside the tissue, naming it, so every vein holds one; both walls held.
+    let lobules3d = lobules_dir().join("../lobules3d");
+    for (path, voxel_um) in [
+        (lobules_dir().join("ring1.scene.json"), 10.0),
+        (lobules_dir().join("ring1.scene.json"), 5.0),
+        (lobules3d.join("lobules7_h150.scene.json"), 10.0),
+    ] {
+        let (spec, dimension) = scene(&path);
+        let voxels = voxelize(&spec, dimension, voxel_um)
+            .unwrap_or_else(|e| panic!("{} at {voxel_um} um: {e}", path.display()));
+        for tag in [1, 2] {
+            assert!(
+                voxels.held_tag.contains(&tag),
+                "{} at {voxel_um} um: no voxel of tag {tag}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            voxels.grid.dims[2] == 1,
+            dimension == 2,
+            "{}",
+            path.display()
+        );
     }
 }
 
@@ -443,7 +475,7 @@ fn the_lobule_perfusion_conserves_its_flow() {
         &problem,
         &Device::Cpu { threads: 1 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap();
     let [portal, central] = solution.held_flow[..] else {
@@ -500,6 +532,10 @@ fn run_mapped_lobule(study: &Path, out: &Path) -> (VoxelSummary, BTreeMap<String
         ..RunOptions::new(DeviceChoice::Cpu, Some(1))
     };
     let summary = run(study, out, &options).unwrap();
+    // The mapping the run ran, kept in the summary beside the results.
+    let mapping = summary.mapping.as_ref().expect("a mapped run");
+    assert_eq!(mapping.voxel_um, 10.0);
+    assert!(mapping.differences.iter().any(|d| d.key == "mesh"));
     let totals = totals(out);
     let residuals: Vec<(&String, f64)> = (totals.iter())
         .filter(|(name, _)| name.ends_with(".residual"))
@@ -588,6 +624,63 @@ fn a_2d_spt_lobule_runs_and_balances() {
         .filter(|z| !z.is_nan())
         .fold((1.0f32, 0.0f32), |(lo, hi), &z| (lo.min(z), hi.max(z)));
     assert!(low < 0.1 && high > 0.9, "{low} {high}");
+}
+
+#[test]
+fn a_mapped_lobule_study_without_cells_steps_at_its_dt() {
+    // The SPT study's fields without its cells, in steps of 10 s over 40 s, mapped at 10 um: four
+    // steps, not the forty of a curve time a second, the engine's default without cells.
+    let dir = studies::scratch("lobule", "no-cells");
+    let study = lobule_study(&dir, "spt_batched.study.json", |study| {
+        study.as_object_mut().unwrap().remove("cells");
+        study["time"]["end"] = Value::from(40.0);
+        study["time"]["dt"] = Value::from(10.0);
+        study["time"]["outputs"] = json!([0.0, 20.0, 40.0]);
+    });
+    let options = RunOptions {
+        voxel_um: Some(10.0),
+        ..RunOptions::new(DeviceChoice::Cpu, Some(1))
+    };
+    let summary = run(&study, &dir.join("out"), &options).unwrap();
+    for transport in &summary.transport {
+        assert_eq!(transport.steps, 4, "{}", transport.field);
+    }
+    assert_eq!(
+        totals(&dir.join("out"))["time"],
+        [0.0, 10.0, 20.0, 30.0, 40.0]
+    );
+}
+
+#[test]
+fn a_lobule_study_whose_region_misses_the_grid_is_refused_before_anything_is_written() {
+    // A voxel study of the 2D lobule (its tissue isotropic, its voxel edge 10 um) with a region
+    // far beyond the lobule: the run checks the regions against the grid the lobules make, before
+    // it voxelizes and before an earlier run's outputs go.
+    let dir = studies::scratch("lobule", "region-off-grid");
+    let study = lobule_study(&dir, "spt_batched.study.json", |study| {
+        let perfusion = study["perfusion"].as_object_mut().unwrap();
+        perfusion.remove("k_along");
+        perfusion.remove("direction");
+        study["voxel"] = json!({
+            "voxel_um": 10.0,
+            "regions": [{"id": "far", "min_um": [1.0e6, 0.0, -10.0], "max_um": [1.1e6, 1.0e5, 1.0e5]}]
+        });
+    });
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("summary.json"), "an earlier run's\n").unwrap();
+    let error = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, VoxelError::Contract(_)), "{message}");
+    assert!(
+        message.contains("voxel.regions[0] 'far': the box [1000000, 1100000) um on x holds no voxel centre of the grid"),
+        "{message}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("summary.json")).unwrap(),
+        "an earlier run's\n"
+    );
+    assert!(!out.join(RESULT_STORE).exists());
 }
 
 #[test]

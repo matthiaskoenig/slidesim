@@ -28,7 +28,15 @@ pub struct HostRun {
     /// partial voxel's bound) above [`crate::transport::KAPPA_VCYCLE`], as
     /// [`crate::transport::diffusing_of`] counts them for a device.
     pub vcycle: usize,
+    /// Whether the run is a lobule's: it keeps the lobule's zonation, a `float` per voxel
+    /// ([`ZONATION_BYTES`]), from the voxelization to its end (the store's property and the
+    /// cells' map), the rest of the voxelized lobule dropped once the problem is assembled.
+    pub zonation: bool,
 }
+
+/// What a lobule's zonation adds to every phase of its run ([`HostRun::zonation`]), in bytes per
+/// voxel: a `float` per voxel, on the CPU and on a CUDA device alike.
+pub const ZONATION_BYTES: u64 = 4;
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
 /// takes the highest ([`HostPhases::bytes`]), since each phase drops what the next does not need.
@@ -141,7 +149,12 @@ impl HostPhases {
             .saturating_add(observation)
             .saturating_add(vcycle);
         let first = if perfusion > plan { perfusion } else { plan };
-        if first > transport { first } else { transport }
+        let highest = if first > transport { first } else { transport };
+        if run.zonation {
+            highest.saturating_add(ZONATION_BYTES)
+        } else {
+            highest
+        }
     }
 
     /// The highest of the phases of `run` in bytes ([`HostPhases::per_voxel`]), saturating.
@@ -404,6 +417,29 @@ mod tests {
             observation: false,
             bile: false,
             vcycle: 0,
+            zonation: false,
+        }
+    }
+
+    #[test]
+    fn a_lobule_s_zonation_adds_its_float_per_voxel_to_every_phase() {
+        // The zonation is held from the voxelization to the run's end: 4 bytes per voxel on top
+        // of whichever phase peaks, on either device.
+        for phases in [CPU_PHASES, CUDA_PHASES] {
+            for plain in [run(1000, 1, None), run(1000, 2, Some(3))] {
+                let lobule = HostRun {
+                    zonation: true,
+                    ..plain
+                };
+                assert_eq!(
+                    phases.per_voxel(&lobule),
+                    phases.per_voxel(&plain) + ZONATION_BYTES
+                );
+                assert_eq!(
+                    phases.bytes(&lobule),
+                    phases.bytes(&plain) + 1000 * ZONATION_BYTES
+                );
+            }
         }
     }
 
@@ -512,6 +548,7 @@ mod tests {
             observation: false,
             bile: false,
             vcycle: fields,
+            zonation: false,
         };
         for (run, peak) in [(vcycle(1), 419.3), (vcycle(2), 811.5)] {
             let counted = CPU_PHASES.per_voxel(&run);
@@ -541,6 +578,7 @@ mod tests {
             observation,
             bile: true,
             vcycle: 0,
+            zonation: false,
         };
         for (phases, run, peak) in [
             (CPU_PHASES, bile(1, false), 353.9),

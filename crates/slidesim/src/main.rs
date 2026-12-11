@@ -320,7 +320,7 @@ fn engine_of(
              voxel edge with --voxel-um UM"
                 .into(),
         ),
-        (Some(EngineArg::Voxel), Some(_), true) => Err(
+        (Some(EngineArg::Voxel) | None, Some(_), true) => Err(
             "--voxel-um maps a study of the finite elements to the voxel engine, and this study \
              runs on it as it is: leave --voxel-um out"
                 .into(),
@@ -387,15 +387,6 @@ fn voxel_command(args: &RunArgs, map_at: Option<f64>) -> ExitCode {
         eprintln!("error: {message}");
         return ExitCode::FAILURE;
     }
-    if let Some(voxel_um) = map_at {
-        match mapping(&args.study, voxel_um) {
-            Ok(mapping) => print_mapping(&mapping, voxel_um),
-            Err(e) => {
-                eprintln!("error: {}", simulation::causes(&anyhow::Error::from(e)));
-                return ExitCode::FAILURE;
-            }
-        }
-    }
     let device = args.device.map_or(DeviceChoice::Auto, DeviceChoice::from);
     let threads = args.threads.map(NonZeroUsize::get);
     progress::install();
@@ -409,6 +400,7 @@ fn voxel_command(args: &RunArgs, map_at: Option<f64>) -> ExitCode {
         threads,
         voxel_um: map_at,
         command,
+        on_mapping: Some(print_mapping),
     };
     match voxel::run::run(&args.study, &args.out, &options) {
         Ok(summary) => {
@@ -548,23 +540,11 @@ fn voxel_command(args: &RunArgs, map_at: Option<f64>) -> ExitCode {
     }
 }
 
-/// The mapping of the lobule study of the file `study` to the voxel engine at `voxel_um`
-/// (`contracts::lobule_voxel_study`).
-///
-/// Errors: those of loading the study and its scene, and of the mapping.
-fn mapping(
-    study: &std::path::Path,
-    voxel_um: f64,
-) -> Result<contracts::LobuleMapping, contracts::ContractError> {
-    let study = Study::load(study)?;
-    let scene = contracts::Scene::load(&study.scene)?;
-    contracts::lobule_voxel_study(&study, &scene, voxel_um)
-}
-
-/// Prints `mapping`, at `voxel_um`, on stdout: a line, then per difference its key, what the
-/// finite elements run, what the voxel engine runs, and why.
-fn print_mapping(mapping: &contracts::LobuleMapping, voxel_um: f64) {
-    let count = mapping.differences.len();
+/// Prints the `mapping` of a lobule study to the voxel engine on stdout, as the run maps it and
+/// before it runs: a line, then per difference its key, what the finite elements run, what the
+/// voxel engine runs, and why.
+fn print_mapping(mapping: &contracts::VoxelMappingSummary) {
+    let (count, voxel_um) = (mapping.differences.len(), mapping.voxel_um);
     println!(
         "the voxel engine runs the study mapped to voxels of {voxel_um} um, {count} difference{} \
          from the finite elements:",
