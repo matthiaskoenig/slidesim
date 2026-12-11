@@ -348,7 +348,8 @@ test('four_panels_at_1400_x_900_keep_their_legends_within_the_side_panel', async
     ['field:ged@2', 'cells:ged@2', 'field:ged_bile@2', 'imaging:mri@2'].join(' '),
   )
   await expect(page.getByRole('region', { name: 'Time course' })).toHaveCount(0)
-  await expect(page.getByText('Point at the grid')).toBeVisible()
+  // the iso mode reads a surface only
+  await expect(page.getByText('Point at a surface')).toBeVisible()
   await page.locator('.legends > *').last().scrollIntoViewIfNeeded()
   const box = await page.evaluate(() => {
     const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
@@ -727,9 +728,12 @@ test('the_probe_in_3d_reads_the_surface_under_the_pointer', async ({ page }) => 
   await page.evaluate(() => window.voxelEngine?.setTime(2))
   await expect(probe.locator('.probe-time')).toHaveText('at 120 s')
   await onSurface()
+  // on the canvas with no surface under the pointer: no point; the iso mode reads a surface only
+  await page.mouse.move(rect.x + 4, rect.y + 4)
+  await expect(probe.locator('.probe-where')).toHaveText('Point at a surface')
   // the pointer away: no point
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height + 200)
-  await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
+  await expect(probe.locator('.probe-where')).toHaveText('Point at a surface')
   await expect(row).not.toHaveAttribute('data-value')
 
   // the volume: a tube under the pointer names its tree and radius (tree A's top, halfway along

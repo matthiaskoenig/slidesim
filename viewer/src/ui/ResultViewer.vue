@@ -1749,6 +1749,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
             ? {
                 inside: !!hoverPoint && onResult(hoverPoint),
                 ...(is3d && mode === 'volume' ? { entry: probe3d?.surface === 'entry' } : {}),
+                ...(is3d && mode === 'iso' ? { iso: true } : {}),
               }
             : undefined
         "
