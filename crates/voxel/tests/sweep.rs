@@ -735,8 +735,11 @@ fn the_continuity_is_brick_sums_over_the_steps() {
 /// keep the beads', and again on the calibrated perfusion of #57 (`0x7f24_4321_0af0_7f6e`
 /// before): the sweep without the sources, on #58 and that perfusion, gives the same hashes.
 /// The trees' re-pinned when the biliary tree's lumen was carved from the tissue
-/// (`0x2f70_e48d_2a88_0ea0` before); the beads carve no lumen and keep theirs.
-const SWEEP_TREES_1000_BITS: u64 = 0xae7b_ebf9_c3ee_7728;
+/// (`0x2f70_e48d_2a88_0ea0` before); the beads carve no lumen and keep theirs. The trees'
+/// re-pinned when a tissue cell's sums took its well links first, for the trees apart
+/// (`0xae7b_ebf9_c3ee_7728` before, the state moved by at most 3.3e-16 mM); the beads have no
+/// well links and keep theirs.
+const SWEEP_TREES_1000_BITS: u64 = 0x4f62_ce1e_6833_f15b;
 /// See [`SWEEP_TREES_1000_BITS`].
 const SWEEP_BEADS_1000_BITS: u64 = 0x9ce3_bcaf_651c_f8fa;
 
