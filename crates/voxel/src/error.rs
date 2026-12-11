@@ -89,13 +89,21 @@ pub enum VoxelError {
     /// ([`crate::transport::DIFFUSION_MAX_ITERATIONS`]) or broke down, its residual relative to
     /// its right-hand side still above the tolerance of the precision
     /// ([`crate::transport::DIFFUSION_RTOL_DOUBLE`], [`crate::transport::DIFFUSION_RTOL_SINGLE`]).
+    /// The message names the step's diffusion number and a shorter `time.dt` as the remedy (the
+    /// number scales with the step).
     #[error(
-        "the implicit diffusion of field '{field}' did not converge: residual {residual:e} of the \
-         right-hand side after {iterations} iterations"
+        "the implicit diffusion of field '{field}' did not converge in the step to {time} s: \
+         residual {residual:e} of the right-hand side after {iterations} iterations at the \
+         diffusion number {kappa:.3e}; a shorter `time.dt` lowers it"
     )]
     Diffusion {
         /// The id of the field.
         field: String,
+        /// The time in s at the step's end; NaN for a diffusion stepped on its own, outside a
+        /// transport ([`crate::transport::Diffusion::step`]).
+        time: f64,
+        /// The diffusion number of the step, `dt max D / S`.
+        kappa: f64,
         /// The iterations taken.
         iterations: u32,
         /// The residual `||b - A x|| / ||b||` it stopped at.
@@ -246,6 +254,29 @@ pub enum VoxelError {
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
+}
+
+impl VoxelError {
+    /// The error of a transport's step that ends at `time` s: a [`VoxelError::Diffusion`] of its
+    /// diffusion, stepped on its own, at that time; any other error as it is.
+    pub(crate) fn at(self, time: f64) -> VoxelError {
+        match self {
+            VoxelError::Diffusion {
+                field,
+                kappa,
+                iterations,
+                residual,
+                ..
+            } => VoxelError::Diffusion {
+                field,
+                time,
+                kappa,
+                iterations,
+                residual,
+            },
+            other => other,
+        }
+    }
 }
 
 /// `bytes` in GB (1e9 bytes).

@@ -845,6 +845,8 @@ impl<R: Real> DeviceDiffusion<R> {
         }
         let failed = |iterations, r_norm| VoxelError::Diffusion {
             field: self.field.clone(),
+            time: f64::NAN,
+            kappa: self.kappa,
             iterations,
             residual: relative(r_norm),
         };

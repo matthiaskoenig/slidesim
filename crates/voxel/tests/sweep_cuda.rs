@@ -541,6 +541,31 @@ fn gpu_jacobi_diffusion_fused_and_iterated_equals_the_cpu_bit_for_bit() {
 }
 
 #[test]
+fn a_device_diffusion_that_does_not_converge_names_the_time_of_its_step() {
+    // The pulse in a 32^3 block at kappa 1680 in double with Jacobi forced on the device, which
+    // does not reach double's tolerance within DIFFUSION_MAX_ITERATIONS (single's 1e-6 of the
+    // recurrence's residual it reaches): the transport's step to 10 s fails naming the field, the
+    // time of the step's end, the diffusion number and a shorter `time.dt` as the remedy.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let _forced = testing::force_device_preconditioner(Preconditioner::Jacobi);
+    let case = &Diffused::cases()[0];
+    let mut transport = case.gpu(&dev, Precision::Double);
+    let error = transport.advance(case.dt).unwrap_err();
+    let VoxelError::Diffusion { time, kappa, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((time, kappa), (case.dt, 1680.0), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("field 'ged'")
+            && message.contains("in the step to 10 s")
+            && message.contains("a shorter `time.dt`"),
+        "{message}"
+    );
+}
+
+#[test]
 fn gpu_single_balance_closes_exactly_with_implicit_diffusion() {
     // Single precision rounds each face's diffusive flux once to the fixed point, which both of its
     // cells give and take, and books a held link's in the same units: the balance residual in units

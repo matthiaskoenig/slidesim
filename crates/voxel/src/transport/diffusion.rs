@@ -702,6 +702,8 @@ impl Diffusion {
         if !solved {
             return Err(VoxelError::Diffusion {
                 field: self.field.clone(),
+                time: f64::NAN,
+                kappa: self.kappa,
                 iterations,
                 residual,
             });
@@ -1335,7 +1337,7 @@ impl DiffusionSteps {
             continuity: 0.0,
         };
         self.diffusion.set_step(h);
-        let (stats, links) = solve(&mut self.diffusion, &end)?;
+        let (stats, links) = solve(&mut self.diffusion, &end).map_err(|e| e.at(t + h))?;
         self.diffusion.book(&mut totals, &links);
         Ok(DiffusedStep {
             stats,

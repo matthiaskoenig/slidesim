@@ -1901,7 +1901,7 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             // The values at the step's start, the sweep done with them, hold the iterate, a value
             // per voxel (the step's buffer's first address; the values after the sweep its
             // second).
-            diffusion.step(&self.arrays, h)?;
+            diffusion.step(&self.arrays, h).map_err(|e| e.at(t + h))?;
         }
         Ok(())
     }

@@ -3,11 +3,11 @@
 //! where the step couples the cells and by Jacobi where it hardly does.
 
 use contracts::{Coefficient, Precision, VoxelOptions};
-use voxel::PerfusionProblem;
 use voxel::transport::{
-    BoundaryTotals, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE, Diffusion, KAPPA_VCYCLE,
-    Preconditioner, Transport, TransportPlan,
+    BoundaryTotals, DIFFUSION_MAX_ITERATIONS, DIFFUSION_RESIDUAL_FLOOR, DIFFUSION_RTOL_DOUBLE,
+    Diffusion, KAPPA_VCYCLE, Preconditioner, Transport, TransportPlan,
 };
+use voxel::{PerfusionProblem, VoxelError};
 
 mod common;
 
@@ -237,6 +237,43 @@ fn a_restarted_solve_meets_its_tolerance_again() {
             "{dt} s: {restarted_amount} against {amount}"
         );
     }
+}
+
+#[test]
+fn a_diffusion_that_does_not_converge_names_its_step_and_the_remedy() {
+    // The pulse at kappa 1680 under Jacobi (`diffusion_with`), which does not converge within
+    // `DIFFUSION_MAX_ITERATIONS`: the error names the field, the diffusion number, the iterations
+    // and the residual, and a shorter `time.dt` as the remedy; stepped on its own, outside a
+    // transport, it knows no time of the step.
+    let (_, plan, u) = pulse(10.0);
+    let mut diffusion =
+        voxel::testing::diffusion_with(&plan, 10.0, Precision::Double, Preconditioner::Jacobi)
+            .unwrap()
+            .unwrap();
+    let mut next = u.clone();
+    let error = on_one_thread(|| diffusion.step(&mut next, &[], &mut no_totals())).unwrap_err();
+    let VoxelError::Diffusion {
+        ref field,
+        time,
+        kappa,
+        iterations,
+        residual,
+    } = error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(field, "ged");
+    assert!(time.is_nan(), "{error}");
+    assert_eq!(kappa, 1680.0);
+    assert_eq!(iterations, DIFFUSION_MAX_ITERATIONS);
+    assert!(residual > DIFFUSION_RTOL_DOUBLE, "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("diffusion number 1.680e3")
+            && message.contains("200 iterations")
+            && message.contains("a shorter `time.dt`"),
+        "{message}"
+    );
 }
 
 #[test]
