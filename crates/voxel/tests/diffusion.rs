@@ -200,6 +200,46 @@ fn the_floors_amount_keeps_its_bits_on_any_number_of_threads() {
 }
 
 #[test]
+fn a_restarted_solve_meets_its_tolerance_again() {
+    // The pulse at kappa 0.042 (Jacobi) and at 16.8 (the V-cycle), 6 steps in double with the
+    // conjugate gradient restarted from its true residual once a step, at its first convergence
+    // (`restart_the_diffusion_once_a_step`, as where the recurrence's residual drifted): a restart
+    // a step, at least one iteration more each, the values within 1e-12 of the pulse of the solve
+    // without restarts and the amount kept.
+    for dt in [2.5e-4, 0.1] {
+        let run = |restart: bool| {
+            let (_, plan, u) = pulse(dt);
+            let mut transport = Transport::new(plan, 1).unwrap();
+            if restart {
+                voxel::testing::restart_the_diffusion_once_a_step(&mut transport);
+            }
+            transport.set_state(&u).unwrap();
+            transport.advance(6.0 * dt).unwrap();
+            let amount = transport.amounts().unwrap().tissue;
+            let tally = transport.diffusion().unwrap().unwrap();
+            (transport.state().unwrap(), amount, tally)
+        };
+        let (plain, amount, plain_tally) = run(false);
+        let (restarted, restarted_amount, tally) = run(true);
+        eprintln!("{dt} s: {plain_tally:?} against {tally:?}");
+        assert_eq!(plain_tally.restarts, 0, "{dt} s: {plain_tally:?}");
+        assert_eq!(tally.restarts, 6, "{dt} s: {tally:?}");
+        assert!(
+            tally.mean_iterations >= plain_tally.mean_iterations + 1.0,
+            "{dt} s: {tally:?}"
+        );
+        let deviation = (plain.iter().zip(&restarted))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(deviation <= 1e-12, "{dt} s: {deviation:e}");
+        assert!(
+            (restarted_amount / amount - 1.0).abs() <= 1e-13,
+            "{dt} s: {restarted_amount} against {amount}"
+        );
+    }
+}
+
+#[test]
 fn a_field_without_diffusion_skips_the_solve() {
     // Diffusion 0: no solve, the sweep's values are the step's; a field that is not advected
     // either keeps every value's bits.

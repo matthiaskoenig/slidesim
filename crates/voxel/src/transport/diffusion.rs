@@ -144,6 +144,10 @@ pub enum Preconditioner {
 pub struct DiffusionStats {
     /// The iterations of the conjugate gradient (0 where its start met the tolerance).
     pub iterations: u32,
+    /// The conjugate gradient's restarts from its true residual, in double where the recurrence's
+    /// residual met the tolerance and the true one did not (0 in single, which stops on the
+    /// recurrence's).
+    pub restarts: u32,
     /// The true residual of the solution relative to the right-hand side, `||b - A x|| / ||b||`
     /// (its absolute value where `b` is 0).
     pub residual: f64,
@@ -290,6 +294,9 @@ pub struct Diffusion {
     /// The preconditioner given in place of the diffusion number's choice (the measures of
     /// [`crate::testing::diffusion_with`]).
     forced: Option<Preconditioner>,
+    /// Whether the solve in double restarts once a step at its first convergence, for the tests
+    /// of the restart ([`crate::testing::restart_the_diffusion_once_a_step`]).
+    restart_once: bool,
     /// The inflow held links of the tissue cells, in the order of the cells and then of their
     /// rows: the order of their keys.
     links: Vec<HeldLink>,
@@ -484,6 +491,7 @@ impl Diffusion {
             held_single,
             rate,
             forced: preconditioner,
+            restart_once: false,
             links,
             link_offsets,
             tissue,
@@ -681,12 +689,15 @@ impl Diffusion {
             links: &self.links,
             link_offsets: &self.link_offsets,
         };
-        let (solved, iterations, residual, r_norm) = match &mut self.precise {
+        let (solved, [iterations, restarts], residual, r_norm) = match &mut self.precise {
             Precise::Double(solver) => {
                 let floor = DIFFUSION_RESIDUAL_FLOOR * f64::EPSILON * (1.0 + 2.0 * self.kappa);
-                solver.solve(&grid, u, inflow_at_end, self.rtol.max(floor), true)
+                let rtol = self.rtol.max(floor);
+                solver.solve(&grid, u, inflow_at_end, rtol, true, self.restart_once)
             }
-            Precise::Single(solver, _) => solver.solve(&grid, u, inflow_at_end, self.rtol, false),
+            Precise::Single(solver, _) => {
+                solver.solve(&grid, u, inflow_at_end, self.rtol, false, false)
+            }
         };
         if !solved {
             return Err(VoxelError::Diffusion {
@@ -697,6 +708,7 @@ impl Diffusion {
         }
         let stats = DiffusionStats {
             iterations,
+            restarts,
             residual,
             preconditioner,
             floored: 0,
@@ -916,9 +928,10 @@ impl<R: Real> Solver<R> {
     /// Solves the system of the values `u` after the sweep and the inflow `inflow_at_end` from
     /// `x = u'` to the tolerance `rtol`, the solution in `x`; `verify` the stop of double
     /// precision on the true residual (restarting from it where the recurrence's was below the
-    /// tolerance and it is not), else the stop of single precision on the recurrence's residual.
-    /// Returns whether it converged, its iterations, its residual relative to `||b||` and its
-    /// residual's norm.
+    /// tolerance and it is not, and with `restart_once` at the first such stop whatever it is),
+    /// else the stop of single precision on the recurrence's residual. Returns whether it
+    /// converged, its iterations and restarts, its residual relative to `||b||` and its residual's
+    /// norm.
     fn solve(
         &mut self,
         grid: &Grid,
@@ -926,7 +939,8 @@ impl<R: Real> Solver<R> {
         inflow_at_end: &[f64],
         rtol: f64,
         verify: bool,
-    ) -> (bool, u32, f64, f64) {
+        restart_once: bool,
+    ) -> (bool, [u32; 2], f64, f64) {
         self.load(grid, u, inflow_at_end);
         self.true_residual(grid);
         let [b2, r2] = dots(grid, [(&self.b, &self.b), (&self.r, &self.r)]);
@@ -934,21 +948,21 @@ impl<R: Real> Solver<R> {
         let tolerance = rtol * b_norm;
         let relative = |r: f64| if b_norm > 0.0 { r / b_norm } else { r };
         let mut r_norm = r2.sqrt();
-        let mut iterations = 0;
+        let (mut iterations, mut restarts) = (0, 0);
         if r_norm <= tolerance {
-            return (true, iterations, relative(r_norm), r_norm);
+            return (true, [iterations, restarts], relative(r_norm), r_norm);
         }
         let mut rz = self.precondition(grid);
         copy(&self.z, &mut self.p);
         loop {
             if iterations == DIFFUSION_MAX_ITERATIONS {
-                return (false, iterations, relative(r_norm), r_norm);
+                return (false, [iterations, restarts], relative(r_norm), r_norm);
             }
             iterations += 1;
             matvec(grid, &self.face, &self.diag, &self.p, &mut self.q);
             let [pq] = dots(grid, [(&self.p, &self.q)]);
             if !(pq > 0.0 && rz.is_finite()) {
-                return (false, iterations, relative(r_norm), r_norm);
+                return (false, [iterations, restarts], relative(r_norm), r_norm);
             }
             let alpha = rz / pq;
             axpy(R::of(alpha), &self.p, &mut self.x);
@@ -966,15 +980,16 @@ impl<R: Real> Solver<R> {
             };
             if r_norm <= tolerance {
                 if !verify {
-                    return (true, iterations, relative(r_norm), r_norm);
+                    return (true, [iterations, restarts], relative(r_norm), r_norm);
                 }
                 // The recurrence's residual drifts from the true one: the true one decides, and
                 // where it is not within the tolerance the conjugate gradient restarts from it.
                 self.true_residual(grid);
                 r_norm = dots(grid, [(&self.r, &self.r)])[0].sqrt();
-                if r_norm <= tolerance {
-                    return (true, iterations, relative(r_norm), r_norm);
+                if r_norm <= tolerance && !(restart_once && restarts == 0) {
+                    return (true, [iterations, restarts], relative(r_norm), r_norm);
                 }
+                restarts += 1;
                 rz = self.precondition(grid);
                 copy(&self.z, &mut self.p);
                 continue;
@@ -1170,6 +1185,9 @@ pub struct DiffusionTally {
     pub max_iterations: u32,
     /// The mean iterations of a step (0 before the first).
     pub mean_iterations: f64,
+    /// The conjugate gradient's restarts from its true residual over the steps
+    /// ([`DiffusionStats::restarts`]).
+    pub restarts: u64,
     /// The tissue cells floored at 0 over the steps ([`DiffusionStats::floored`]).
     pub floored: u64,
     /// The amount in mM um^3 the floor added over the steps, outside the balance's terms
@@ -1209,6 +1227,8 @@ pub(crate) struct DiffusionSteps {
     iterations: u64,
     /// The most iterations of a step.
     max_iterations: u32,
+    /// The conjugate gradient's restarts over the steps.
+    restarts: u64,
     /// The tissue cells floored at 0 over the steps.
     floored: u64,
     /// The amount the floor added over the steps.
@@ -1240,6 +1260,7 @@ impl DiffusionSteps {
             steps: 0,
             iterations: 0,
             max_iterations: 0,
+            restarts: 0,
             floored: 0,
             floored_amount: 0.0,
         }))
@@ -1340,6 +1361,7 @@ impl DiffusionSteps {
         self.steps += 1;
         self.iterations += u64::from(stats.iterations);
         self.max_iterations = self.max_iterations.max(stats.iterations);
+        self.restarts += u64::from(stats.restarts);
         self.floored += stats.floored;
         self.floored_amount += stats.floored_amount;
     }
@@ -1360,6 +1382,12 @@ impl DiffusionSteps {
         }
     }
 
+    /// Makes each step's solve in double restart once at its first convergence, for the tests of
+    /// the restart ([`crate::testing::restart_the_diffusion_once_a_step`]).
+    pub(crate) fn restart_once_a_step(&mut self) {
+        self.diffusion.restart_once = true;
+    }
+
     /// The tally of the steps so far.
     pub(crate) fn tally(&self) -> DiffusionTally {
         DiffusionTally {
@@ -1372,6 +1400,7 @@ impl DiffusionSteps {
             } else {
                 self.iterations as f64 / self.steps as f64
             },
+            restarts: self.restarts,
             floored: self.floored,
             floored_amount: self.floored_amount,
         }

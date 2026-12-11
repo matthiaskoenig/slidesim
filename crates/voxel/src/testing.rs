@@ -609,6 +609,15 @@ pub fn drop_step_graph(transport: &mut Transport) {
     transport.drop_step_graph();
 }
 
+/// Makes each step's implicit diffusion of `transport` in double restart its conjugate gradient
+/// from the true residual once, at its first convergence, as where the recurrence's residual met
+/// the tolerance and the true one did not (a drift no small case shows), on the CPU and on a CUDA
+/// device alike: for the tests of the restart, which then runs at every step (the tally's
+/// `restarts`). Single precision, which stops on the recurrence's residual, does not restart.
+pub fn restart_the_diffusion_once_a_step(transport: &mut Transport) {
+    transport.restart_the_diffusion_once_a_step();
+}
+
 /// While the guard lives, the implicit diffusions made on a CUDA device take `preconditioner` at
 /// every step, whatever their diffusion number ([`crate::transport::KAPPA_VCYCLE`]), for the
 /// measures of its cost; one guard at a time in a process. The device's memory counts

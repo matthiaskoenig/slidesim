@@ -1096,6 +1096,20 @@ impl Transport {
         }
     }
 
+    /// Makes each step's diffusion in double restart its conjugate gradient once, at its first
+    /// convergence, on the CPU and on a CUDA device alike, for the tests
+    /// ([`crate::testing::restart_the_diffusion_once_a_step`]); nothing where nothing diffuses.
+    pub(crate) fn restart_the_diffusion_once_a_step(&mut self) {
+        match &mut self.backend {
+            Backend::Cpu { diffusion, .. } => {
+                if let Some(diffusion) = diffusion {
+                    diffusion.restart_once_a_step();
+                }
+            }
+            Backend::Cuda { state, .. } => state.restart_once_a_step(),
+        }
+    }
+
     /// On a CUDA device the graph of a step dropped, as flows without cells have none, for the
     /// tests ([`crate::testing::drop_step_graph`]); nothing on the CPU.
     pub(crate) fn drop_step_graph(&mut self) {

@@ -274,6 +274,11 @@ pub(crate) struct DeviceDiffusion<R: Real> {
     iterations: u64,
     /// The most iterations of a step.
     max_iterations: u32,
+    /// The conjugate gradient's restarts over the steps.
+    restarts: u64,
+    /// Whether the solve in double restarts once a step at its first convergence, as the CPU's
+    /// ([`crate::testing::restart_the_diffusion_once_a_step`]).
+    pub(crate) restart_once: bool,
 }
 
 /// The cells along each axis of a level as the kernels' 32-bit arguments.
@@ -351,6 +356,8 @@ impl<R: Real> DeviceDiffusion<R> {
             steps: 0,
             iterations: 0,
             max_iterations: 0,
+            restarts: 0,
+            restart_once: false,
         };
         let stream = device.stream();
         let n = voxels as u64;
@@ -793,20 +800,21 @@ impl<R: Real> DeviceDiffusion<R> {
         let stream = self.device.stream();
         let cfg = linear((arrays.cells as usize).max(1), THREADS);
         launch!(stream, self.k.gather, cfg, arrays)?;
-        let iterations = self.solve(arrays)?;
+        let [iterations, restarts] = self.solve(arrays)?;
         self.apply(arrays)?;
         self.steps += 1;
         self.iterations += u64::from(iterations);
+        self.restarts += u64::from(restarts);
         self.max_iterations = self.max_iterations.max(iterations);
         Ok(())
     }
 
     /// The conjugate gradient of the step from `x = u'`, the CPU's `Solver::solve` scalar for
-    /// scalar. Returns its iterations.
+    /// scalar. Returns its iterations and its restarts.
     ///
     /// Errors: [`VoxelError::Diffusion`] where it does not reach its tolerance;
     /// [`VoxelError::Cuda`] where a launch or a copy fails.
-    fn solve(&self, arrays: &ArraysArg) -> Result<u32, VoxelError> {
+    fn solve(&self, arrays: &ArraysArg) -> Result<[u32; 2], VoxelError> {
         let single = R::PRECISION == contracts::Precision::Single;
         let rtol = match single {
             true => self.rtol,
@@ -831,9 +839,9 @@ impl<R: Real> DeviceDiffusion<R> {
         let tolerance = rtol * b_norm;
         let relative = |r: f64| if b_norm > 0.0 { r / b_norm } else { r };
         let mut r_norm = r2.sqrt();
-        let mut iterations = 0;
+        let (mut iterations, mut restarts) = (0, 0);
         if r_norm <= tolerance {
-            return Ok(iterations);
+            return Ok([iterations, restarts]);
         }
         let failed = |iterations, r_norm| VoxelError::Diffusion {
             field: self.field.clone(),
@@ -875,16 +883,17 @@ impl<R: Real> DeviceDiffusion<R> {
             r_norm = r2.sqrt();
             if r_norm <= tolerance {
                 if single {
-                    return Ok(iterations);
+                    return Ok([iterations, restarts]);
                 }
                 // The recurrence's residual drifts from the true one: the true one decides, and
                 // where it is not within the tolerance the conjugate gradient restarts from it
                 // (under Jacobi its search direction made in the same pass).
                 let [_, r2, rz_seed] = self.true_residual(arrays, false, jacobi)?;
                 r_norm = r2.sqrt();
-                if r_norm <= tolerance {
-                    return Ok(iterations);
+                if r_norm <= tolerance && !(self.restart_once && restarts == 0) {
+                    return Ok([iterations, restarts]);
                 }
+                restarts += 1;
                 rz = match jacobi {
                     true => rz_seed,
                     false => self.precondition(arrays, true)?,
@@ -974,6 +983,7 @@ impl<R: Real> DeviceDiffusion<R> {
             } else {
                 self.iterations as f64 / self.steps as f64
             },
+            restarts: self.restarts,
             floored: floored[0],
             floored_amount: f64::from_bits(floored[1]),
         })

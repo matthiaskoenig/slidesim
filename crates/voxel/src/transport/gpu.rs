@@ -271,6 +271,10 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// ([`crate::testing::drop_step_graph`]): each step then launches nothing.
     fn drop_graph(&mut self);
 
+    /// Makes each step's diffusion in double restart once at its first convergence, for the tests
+    /// ([`crate::testing::restart_the_diffusion_once_a_step`]); nothing where nothing diffuses.
+    fn restart_once_a_step(&mut self);
+
     /// The first tissue cell, by the index of its voxel, whose sink its in-flow cannot carry at
     /// the step `dt` s (`S_c + dt (q_in + Q_c) <= 0`, the host's `TransportPlan::with_step`): its
     /// voxel, its in-flow and its source in um^3/s as the device holds them; `None` where every
@@ -2174,6 +2178,12 @@ impl<R: Real> DeviceTransport for Sweep<R> {
 
     fn drop_graph(&mut self) {
         self.graph = None;
+    }
+
+    fn restart_once_a_step(&mut self) {
+        if let Some(diffusion) = &mut self.diffusion {
+            diffusion.restart_once = true;
+        }
     }
 
     fn fixed_overflow(&self) -> Result<bool, VoxelError> {

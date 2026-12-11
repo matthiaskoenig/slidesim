@@ -431,7 +431,7 @@ fn assert_diffused_alike_at(
         let tally = |x: &DiffusionTally| {
             let p = format!("{:?}", x.preconditioner);
             let bits = [x.kappa.to_bits(), x.mean_iterations.to_bits()];
-            (p, bits, x.steps, x.max_iterations, x.floored)
+            (p, bits, x.steps, x.max_iterations, x.restarts, x.floored)
         };
         assert_eq!(
             tally(gt),
@@ -489,7 +489,10 @@ fn gpu_jacobi_diffusion_fused_and_iterated_equals_the_cpu_bit_for_bit() {
     // the device's values, amounts, totals and tallies are the CPU's bit for bit after each of six
     // steps and of a rest of half a step (a step whose coefficients are built anew), each step
     // taking two iterations or more; in single its values and fixed-point amounts are its
-    // emulation's after each of six steps.
+    // emulation's after each of six steps. The restart from the true residual, which no case here
+    // needs (its recurrence's residual does not drift so far), made to run once a step on both
+    // (`restart_the_diffusion_once_a_step`, the direction seeded in the true residual's pass and
+    // `p . A p` taken from it): the same bits again, a restart a step.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     for case in Diffused::jacobi_cases() {
@@ -513,6 +516,18 @@ fn gpu_jacobi_diffusion_fused_and_iterated_equals_the_cpu_bit_for_bit() {
             case.name
         );
         assert_diffused_alike_at(case.name, &times, &gpu, &cpu);
+        assert_eq!(tally.restarts, 0, "{}: {tally:?}", case.name);
+        let restarting = |mut transport: Transport| {
+            testing::restart_the_diffusion_once_a_step(&mut transport);
+            diffused_at(transport, &times)
+        };
+        let cpu = restarting(case.cpu());
+        let gpu = restarting(case.gpu(&dev, Precision::Double));
+        let tally = &gpu[gpu.len() - 1].1;
+        eprintln!("{}, a restart a step: {tally:?}", case.name);
+        assert_eq!(tally.restarts, tally.steps, "{}: {tally:?}", case.name);
+        let name = format!("{}, a restart a step", case.name);
+        assert_diffused_alike_at(&name, &times, &gpu, &cpu);
         assert_diffused_as_emulated(&dev, &case);
         let single = case.gpu(&dev, Precision::Single);
         let tally = diffused_at(single, &times[..6]).pop().unwrap().1;
