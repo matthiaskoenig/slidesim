@@ -153,8 +153,13 @@ their own times (the engine's are finer than the output times: the time shown ma
 them at or before it; the engine's names in words, `ged in the blood`, `ged out through B root`,
 the totals of its regions in a group **Regions** of their own, `ged in the blood (periportal)`),
 and **About this run**, which opens the record of the run (below) in a dialog: too wide for the
-column. The probe, the pins and their time courses, the cutaway, the Lines bar, edges and tags of
-a voxel store come to that shell in turn; until then the voxel page below has them.
+column. The **Probe** on the 2D slice reads the voxel under the cursor (or where a touch taps) at
+the time shown, at the finest level the store has written at that time, which it names (`level
+0`): that may be finer than the level drawn. It reads the stored bricks in the page, each once
+(64 MiB of them are kept, read by two workers of their own beside the picture's), and says "Off
+the grid" beside the grid and where the store holds no value. The probe in the 3D view, the pins
+and their time courses, the cutaway, the Lines bar, edges and tags of a voxel store come to that
+shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine

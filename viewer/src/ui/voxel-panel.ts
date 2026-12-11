@@ -1,6 +1,9 @@
 // A view panel of a voxel store: one variable (an image of the store) with its colormap and range,
 // what its canvas shows (VoxelView.vue reports it once the voxel engine has drawn it whole), the
-// probe and the time courses (none yet). Its range needs no read: "Auto, this time" is the stored
+// probe and the time courses (none yet). The probe's value is the store's at the probe's point at
+// the time shown, of the finest level written then (the source's `valueAt`, from the bricks on the
+// host): each new point or time aborts the read before it, whose value shows until the next
+// arrives; none off the grid or where the store holds no value. Its range needs no read: "Auto, this time" is the stored
 // range of the finest level written at every time, at the time shown, and "Auto, all times" their
 // union (the source's `extent`, from the store's metadata); a store still being written widens it
 // as its times arrive. A low end of a single voxel's few molecules (six decades and more below the
@@ -15,6 +18,8 @@ import type { VoxelSource } from '../source/types'
 import { bulkLow, defaultRange, type ValueSample } from '../../voxel/ui/ranges'
 import { allTimesNote, logRange, resolveRange, round3, scaleNote, scaleOf } from './range'
 import type { Scale } from './session'
+import type { Point } from './pins'
+import { isAbort } from './frames'
 import type { CoursePoint, PanelModel } from './types'
 
 /** What the panels of a voxel store share. */
@@ -30,6 +35,8 @@ export interface VoxelPanelContext {
   slice: Ref<string>
   /** Whether the bricks panel `p` wants of time `t` have arrived, at the level it plays at. */
   ready(p: PanelModel, t: number): boolean
+  /** The probe's point (on the slice's plane in a 3D store), um; none without a pointer. */
+  probe: Readonly<Ref<Point | undefined>>
 }
 
 /** A variable the same at every time: the perfusion's and the other properties. */
@@ -175,6 +182,44 @@ function panelState(key: string, ctx: VoxelPanelContext) {
     drawnScale.value = scale
   }
 
+  // the probe: the value at its point at the time shown, read again as either changes, and as
+  // the store grows (a finer level may be written since)
+  const probeValue = ref<number>()
+  const probeLevel = ref<number>()
+  let probing: AbortController | undefined
+  function probe(): void {
+    const at = ctx.probe.value
+    const before = probing
+    probing = undefined
+    if (!at) {
+      before?.abort()
+      probeValue.value = undefined
+      probeLevel.value = undefined
+      return
+    }
+    const mine = new AbortController()
+    probing = mine
+    source.valueAt(key, t.value, [at[0], at[1], at[2] ?? 0], mine.signal).then(
+      (got) => {
+        if (probing !== mine) return
+        probing = undefined
+        const held = got && !Number.isNaN(got.value) ? got : undefined
+        probeValue.value = held?.value
+        probeLevel.value = held?.level
+      },
+      (error: unknown) => {
+        if (probing !== mine || isAbort(error)) return
+        probing = undefined
+        probeValue.value = undefined
+        probeLevel.value = undefined
+      },
+    )
+    // after the new read has asked for its bricks: a brick both want is read on, not again
+    before?.abort()
+  }
+  watch([ctx.probe, t], probe)
+  const offProbe = source.on('change', probe)
+
   return {
     state: {
       key,
@@ -186,7 +231,8 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       scaleKnown,
       range,
       rangeNote,
-      probeValue: undefined as number | undefined,
+      probeValue,
+      probeLevel,
       courses: shallowRef<Record<string, CoursePoint[]>>({}),
       courseProgress: undefined as [number, number] | undefined,
       // the ranges come with the store's metadata: nothing to read
@@ -201,6 +247,11 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       prefetch: () => undefined,
       stopAhead: () => undefined,
     },
-    stop: off,
+    stop: () => {
+      off()
+      offProbe()
+      probing?.abort()
+      probing = undefined
+    },
   }
 }

@@ -16,6 +16,7 @@ import {
 } from '../render/engine'
 import { flatAxis, imageOf, levelBricks, type VoxelMeta } from '../store/meta'
 import { openVoxelStore } from '../store/open'
+import { BrickCache } from '../bricks/host-cache'
 import type { Camera } from '../../src/gpu/view'
 import { pictureSign, toPicture } from '../../src/slice/plane'
 import type { BrickKey } from '../bricks/key'
@@ -65,6 +66,8 @@ const error = ref('')
 const state = reactive<ViewState>(decodeState(props.v))
 const levels = ref<(number | undefined)[]>([])
 const probes = ref<string[]>([])
+/** The bricks the probe read of each store, by its index. */
+const probeBricks: BrickCache[] = []
 /** What the engine says of each panel's layers (a cut iso-surface). */
 const notes = ref<string[]>([])
 /** The vessel pieces of each store, by its index (not known yet: undefined). */
@@ -373,7 +376,9 @@ async function openStores(
   const moved = new Map<number, number>()
   for (const [k, source] of sources.entries()) {
     try {
-      const index = e.addStore(await openVoxelStore(source), source)
+      const store = await openVoxelStore(source)
+      const index = e.addStore(store, source)
+      probeBricks[index] = new BrickCache(store, source)
       openedAt.set(index, performance.now())
       const meta = e.stores[index]?.meta
       if (!meta) continue
@@ -525,14 +530,20 @@ async function onPointer(
   p[v] = z.centre[1] + pictureSign(panel.axis) * (y - height / 2) * scale * z.umPerPixel
   probing = true
   try {
-    const got = await e.probe(viewOf(panel), p)
-    probes.value[i] =
-      got && got.level >= 0
-        ? `${formatNumber(got.value)} at (${p.map((c) => formatNumber(c)).join(', ')}) um, level ${String(got.level)}`
-        : ''
+    const got = await probeAt(i, p)
+    probes.value[i] = got
+      ? `${formatNumber(got.value)} at (${p.map((c) => formatNumber(c)).join(', ')}) um, level ${String(got.level)}`
+      : ''
   } finally {
     probing = false
   }
+}
+
+/** The value of panel `i`'s image at `p` (um) at the time shown, at the finest level written. */
+function probeAt(i: number, p: Vec3): Promise<{ value: number; level: number } | undefined> {
+  const panel = state.panels[i]
+  const bricks = panel && probeBricks[panel.store]
+  return bricks ? bricks.valueAt(panel.image, state.time, p) : Promise.resolve(undefined)
 }
 
 /** What the engine reports going wrong: failed bricks, a lost device. */
@@ -718,10 +729,7 @@ const hook = {
   ready: false,
   state: () => JSON.parse(JSON.stringify(state)) as ViewState,
   stats: () => engine.value?.stats(),
-  probeAt: async (i: number, p: Vec3) => {
-    const panel = state.panels[i]
-    return panel && engine.value ? engine.value.probe(viewOf(panel), p) : undefined
-  },
+  probeAt,
   /** The timing gates' moves: the time, a slice, the camera turned by `degrees`. */
   setTime: (t: number) => {
     state.time = t
@@ -863,6 +871,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   cancelAnimationFrame(raf)
   engine.value?.destroy()
+  for (const bricks of probeBricks) bricks.destroy()
 })
 </script>
 

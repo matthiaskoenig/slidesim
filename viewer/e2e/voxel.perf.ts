@@ -8,7 +8,8 @@
 // Four panels (the agent in blood, cells, bile and the MRI) in two scenes, as every panel follows
 // the slice bar: the 2D scene, four z slices at mid-height (`view=2d&slice=z:<mid>`), and the 3D
 // scene, four volumes (`view=3d&mode=volume`); each bound holds in each scene it is measured in.
-// The iso-surfaces in their own scene of two panels (`view=3d&mode=iso&vars=ged,cells.ged`). The
+// The iso-surfaces in their own scene of two panels (`view=3d&mode=iso&vars=ged,cells.ged`). In
+// the 2D scene the pointer rests on a panel, so the probe reads with each new time and slice. The
 // gates read the engine through the shell's test hook `window.voxelEngine` and move the view
 // through the viewer element's attributes, as a page embedding it does.
 import { existsSync } from 'node:fs'
@@ -380,6 +381,16 @@ for (const [name, store] of [
         gate(scene.name, await firstPicture(page), FIRST_PICTURE_MS, 'first picture')
         await until(page, 'loaded', 120_000)
         await totalsShown(page)
+        if (scene.name === '2D') {
+          // the pointer still over the first panel: the probe reads its point at each new time
+          // and slice, its bricks beside the picture's
+          const box = await page.locator('.voxel-view canvas').first().boundingBox()
+          if (!box) throw new Error('no canvas')
+          await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4)
+          await expect
+            .poll(() => page.locator('.probe-cursor[data-value]').count(), { timeout: 30_000 })
+            .toBeGreaterThan(0)
+        }
 
         if (scene.name === '3D') {
           // turning: a step per frame, the frames' times from their start to the GPU done; first

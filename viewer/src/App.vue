@@ -14,7 +14,7 @@
   as stores open and runs start.
 -->
 <script setup lang="ts">
-import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import { openResult } from './source/open'
 import type { ResultSource, StoreLocation } from './source/types'
@@ -343,6 +343,14 @@ watch(
   },
   { immediate: true },
 )
+
+// a voxel store's probe reads through workers of its own: they end with the store shown
+watch(source, (_, before) => {
+  if (before?.kind === 'voxel') before.close()
+})
+onBeforeUnmount(() => {
+  if (source.value?.kind === 'voxel') source.value.close()
+})
 
 /** A message as a sentence: the sources write theirs to be quoted after a colon. */
 function sentence(message: string): string {

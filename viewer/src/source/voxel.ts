@@ -1,7 +1,11 @@
 // The source of a result/3 store of the voxel engine (docs/methods/voxel/store.md): its images as
 // the variables of the FEM viewer, its frame in um, the times written so far and each variable's
 // range, all from the store's metadata (voxel/store/open.ts); the engine reads the bricks through
-// the source's one opened store. A store a run is still writing grows through `refresh()`.
+// the source's one opened store. A store a run is still writing grows through `refresh()`. The
+// probe reads the value at a point from the bricks on the host (voxel/bricks/host-cache.ts), at
+// the finest level written at the time, through decoding workers of the source's own.
+import { BrickCache } from '../../voxel/bricks/host-cache'
+import type { PoolWorker } from '../../voxel/bricks/pool'
 import { openVoxelStore, type OpenOptions } from '../../voxel/store/open'
 import { flatAxis, type VoxelImage, type VoxelMeta } from '../../voxel/store/meta'
 import type { Box3 } from '../slice/plane'
@@ -186,10 +190,15 @@ function titleOf(meta: VoxelMeta): string {
   return last === 'result.zarr' ? (parts.pop() ?? last) : last.replace(/\.zarr$/, '')
 }
 
+export interface VoxelSourceOptions extends Pick<OpenOptions, 'fetch' | 'root'> {
+  /** Makes a decoding worker of the probe (default one of decode.worker.ts; a test's own). */
+  workers?: () => PoolWorker
+}
+
 /** Opens the result/3 store at `location` as a source; rejects naming it where it is not one. */
 export async function openVoxelSource(
   location: StoreLocation,
-  options: Pick<OpenOptions, 'fetch' | 'root'> = {},
+  options: VoxelSourceOptions = {},
 ): Promise<VoxelSource> {
   const store = await openVoxelStore(location, options)
   const { meta } = store
@@ -207,6 +216,8 @@ export async function openVoxelSource(
   }
   const listeners = new Set<() => void>()
   let refreshing = Promise.resolve()
+  /** The bricks the probe read, made with its first read. */
+  let bricks: BrickCache | undefined
 
   const imageOf = (key: string): string => {
     const name = images.get(key)
@@ -255,6 +266,15 @@ export async function openVoxelSource(
       return lo <= hi ? [lo, hi] : undefined
     },
     vessels: () => store.vessels(),
+    async valueAt(key, t, um, signal) {
+      const image = imageOf(key)
+      bricks ??= new BrickCache(store, location, options.workers ? { spawn: options.workers } : {})
+      return bricks.valueAt(image, t, um, signal)
+    },
+    close() {
+      bricks?.destroy()
+      bricks = undefined
+    },
     // the engine writes the totals once, at the end of its run: none are asked for before (each
     // request a 404 the browser logs). One read is shared by every caller: an abort leaves it
     // running for the others

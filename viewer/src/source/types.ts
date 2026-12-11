@@ -321,6 +321,20 @@ export interface VoxelSource extends SourceBase {
    */
   extent(key: string, t: number | 'all'): [number, number] | undefined
   vessels(): Promise<Vessels | undefined>
+  /**
+   * The value of the variable `key` at `um` at time index `t`, of the finest level written at
+   * that time, and that level (which may be finer than the level drawn); undefined off the grid
+   * and where no level is written at `t`; NaN where the store holds no value there. A flat store
+   * reads its one layer whatever `um[2]`. Read from the bricks on the host, each once.
+   */
+  valueAt(
+    key: string,
+    t: number,
+    um: readonly [number, number, number],
+    signal?: AbortSignal,
+  ): Promise<{ value: number; level: number } | undefined>
+  /** Ends the reads of `valueAt` and its workers (a later read starts them again). */
+  close(): void
 }
 
 /** What the viewer draws: a result on a mesh or a voxel store. */

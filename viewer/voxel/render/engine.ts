@@ -14,7 +14,7 @@ import {
   type Vec3,
 } from '../../src/gpu3d/orbit'
 import { View, type Camera } from '../../src/gpu/view'
-import { fromPicture, planeBounds, toPicture, type Box3 } from '../../src/slice/plane'
+import { fromPicture, planeBounds, type Box3 } from '../../src/slice/plane'
 import { isFolder } from '../../src/source/location'
 import type { StoreLocation, Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
@@ -1983,61 +1983,6 @@ export class VoxelEngine {
     )
     this.#vesselValues.set(key, values, this.#frames)
     return values
-  }
-
-  /** The value and the level a slice panel's plane holds at `p` (um), drawn in value mode. */
-  async probe(view: PanelView, p: Vec3): Promise<{ value: number; level: number } | undefined> {
-    const table = this.table(view.store, view.image, view.time)
-    if (!table) return undefined
-    const pass = new SlicePass(this.device, this.atlas, 'rg32float', 'value')
-    const axis = view.axis
-    const [u, v] = planeAxes(axis)
-    const viewProj = orthoForCamera(axis, toPicture([p[u] ?? 0, p[v] ?? 0], axis), 1, 1, 1)
-    const texture = this.device.createTexture({
-      size: [1, 1],
-      format: 'rg32float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-    })
-    const read = this.device.createBuffer({
-      size: 256,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    })
-    const encoder = this.device.createCommandEncoder()
-    const rp = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: texture.createView(),
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: [0, -1, 0, 0],
-        },
-      ],
-    })
-    pass.draw(rp, {
-      table,
-      axis,
-      positionUm: p[axis],
-      viewProj,
-      finest: this.#panelsFinest(view),
-      range: view.range,
-      log: view.log,
-      colormap: view.colormap,
-    })
-    rp.end()
-    encoder.copyTextureToBuffer({ texture }, { buffer: read, bytesPerRow: 256 }, [1, 1])
-    this.device.queue.submit([encoder.finish()])
-    await read.mapAsync(GPUMapMode.READ)
-    const f = new Float32Array(read.getMappedRange().slice(0, 8))
-    read.unmap()
-    read.destroy()
-    texture.destroy()
-    pass.destroy()
-    return { value: f[0] ?? NaN, level: f[1] ?? -1 }
-  }
-
-  #panelsFinest(view: PanelView): number {
-    for (const p of this.#panels.values()) if (p.last.includes(`"${view.image}"`)) return p.level
-    return 0
   }
 
   destroy(): void {

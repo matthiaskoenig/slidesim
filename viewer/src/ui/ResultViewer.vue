@@ -600,6 +600,7 @@ const voxelContext = voxelSource &&
     sample: (key: string) => voxelShell.sample(key),
     slice: sceneText,
     ready: (p: PanelModel, time: number) => voxelShell.ready(p, time),
+    probe: hoverPoint,
   }
 
 /** A point is the result's: of the mesh, or within the voxel grid's box. */
@@ -1389,6 +1390,7 @@ const probeRows = computed<ProbeRow[]>(() =>
       label: labelOf(p.key),
       units: unitsOf(p.key),
       value: p.probeValue,
+      ...(p.probeLevel === undefined ? {} : { level: p.probeLevel }),
     })),
 )
 /**
@@ -1614,6 +1616,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :box="source.box"
               :description="describe(p)"
               @drawn="p.onDrawn"
+              @hover="(um) => onHover(p.key, um)"
             />
             <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
               panelLabel(p.key)
@@ -1708,14 +1711,14 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           </li>
         </ul>
       </div>
-      <!-- the probe and the time course read the mesh under the pointer and the points pinned on
-           it: a voxel store's canvas has neither yet (the plan's Tasks 7 and 9), so they are not
-           offered for it rather than ask for a pointer they do not follow -->
+      <!-- the probe reads the result under the pointer, the time course the points pinned on
+           it: a voxel store's canvas pins no point yet (the plan's Task 9), so its time course is
+           not offered rather than ask for points it cannot take -->
       <ProbeReadout
-        v-if="!voxelSource"
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
+        :grid="voxelSource !== undefined"
         :flow="flowProbe"
         :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
       />

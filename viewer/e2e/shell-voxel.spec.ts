@@ -324,10 +324,9 @@ test('a_voxel_store_opens_on_its_slice_at_mid_height', async ({ page }) => {
 })
 
 test('four_panels_at_1400_x_900_keep_their_legends_within_the_side_panel', async ({ page }) => {
-  // four legends with their iso levels: the side panel scrolls on its own where they are taller
-  // than it (the page does not), and the last legend scrolled to lies whole within it, the time
-  // bar still on the page; no probe or time course is offered (a voxel canvas follows no pointer
-  // yet)
+  // four legends with their iso levels and the probe: the side panel scrolls on its own where they
+  // are taller than it (the page does not), and the last legend scrolled to lies whole within it,
+  // the time bar still on the page; no time course is offered (a voxel canvas pins no point yet)
   await page.setViewportSize({ width: 1400, height: 900 })
   await open(
     page,
@@ -335,7 +334,7 @@ test('four_panels_at_1400_x_900_keep_their_legends_within_the_side_panel', async
     ['field:ged@2', 'cells:ged@2', 'field:ged_bile@2', 'imaging:mri@2'].join(' '),
   )
   await expect(page.getByRole('region', { name: 'Time course' })).toHaveCount(0)
-  await expect(page.getByText('Point at the mesh')).toHaveCount(0)
+  await expect(page.getByText('Point at the grid')).toBeVisible()
   await page.locator('.legends > *').last().scrollIntoViewIfNeeded()
   const box = await page.evaluate(() => {
     const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
@@ -519,6 +518,46 @@ test('a_z_slice_is_drawn_as_the_fem_picture_with_y_down', async ({ page }) => {
   // voxel (0, 0, 4) at the top left, (0, 63, 4) at the bottom left
   near([left + 2, top + 2], value(0, 0, 0, 0, 4))
   near([left + 2, bottom - 2], value(0, 0, 0, 63, 4))
+})
+
+test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
+  // the plane z = 45 um (voxel centres of z index 4) at t 1
+  await open(page, '&slice=z:45&time=60', 'field:ged@1')
+  const probe = page.getByRole('region', { name: 'Probe' })
+  await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
+  const rect = await page.locator(CANVAS).boundingBox()
+  if (!rect) throw new Error('no canvas')
+  const view = new View()
+  view.setSize({ width: rect.width, height: rect.height, dpr: 1 })
+  view.setBounds(planeBounds(BOX, 2))
+  // the voxel (12, 3, 4) at its centre: (125, 35, 45) um
+  const at = (um: [number, number]): [number, number] => {
+    const [x, y] = view.toPx(toPicture(um, 2))
+    return [rect.x + x, rect.y + y]
+  }
+  await page.mouse.move(...at([125, 35]))
+  const row = probe.locator('.probe-cursor[data-layer="field:ged"]')
+  await expect(row).toHaveAttribute('data-value', String(value(0, 1, 12, 3, 4)))
+  expect(value(0, 1, 12, 3, 4)).toBe(150)
+  await expect(row.locator('.probe-value')).toHaveText('150\u00a0mM')
+  await expect(row.locator('.probe-level')).toHaveText('level 0')
+  // the point, within the pointer's whole pixels of the canvas (closer than 1.58 um)
+  const where = (await probe.locator('.probe-where').textContent()) ?? ''
+  const point = /^x (\S+), y (\S+), z (\S+) µm$/.exec(where)?.slice(1).map(Number)
+  expect(point?.[0]).toBeCloseTo(125, -0.5)
+  expect(point?.[1]).toBeCloseTo(35, -0.5)
+  expect(point?.[2]).toBe(45)
+  // off the grid (beside it on the canvas): no value; the pointer away: none either
+  const inside = ([x, y]: [number, number]) =>
+    x > rect.x + 2 && x < rect.x + rect.width - 2 && y > rect.y + 2 && y < rect.y + rect.height - 2
+  const off = [at([-20, 35]), at([125, -20]), at([1300, 35]), at([125, 660])].find(inside)
+  if (!off) throw new Error('the grid fills the canvas')
+  await page.mouse.move(...off)
+  await expect(row).not.toHaveAttribute('data-value')
+  await expect(row.locator('.probe-level')).toHaveCount(0)
+  await expect(probe.locator('.probe-where')).toHaveText('Off the grid')
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height + 200)
+  await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
 })
 
 test('fit_view_fits_the_grid', async ({ page }) => {

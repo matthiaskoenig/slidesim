@@ -7,7 +7,8 @@
   moves the view the panels share: in the 2D slice it pans (drag) and zooms (wheel) the camera
   `camera`, as the FEM viewer's slices (the picture's axes of slice/plane.ts, y downwards across
   z); in the 3D view it turns (drag), pans (Shift or the right button) and zooms (wheel) the orbit
-  `orbit`. A double click fits the view.
+  `orbit`. A double click fits the view. In the 2D slice the probe is where the mouse is (`hover`:
+  the picture's point, um, as MeshView tells it, through the camera), and where a touch taps.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -42,6 +43,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** On the screen: `key` in `range` (`lo,hi`) on `slice`, in the scale `scale`. */
   drawn: [key: string, range: string, slice: string, scale: 'log' | 'linear']
+  /** The probe's point of the slice's picture, um (slice/plane.ts `fromPicture`); none: away. */
+  hover: [um: [number, number] | null]
 }>()
 
 /** The panel's view of the engine. */
@@ -132,7 +135,10 @@ watch(
 )
 // into the 3D view: its default view fits this canvas's aspect
 watch(is3d, (on) => {
-  if (on) resize()
+  if (!on) return
+  resize()
+  // the 3D view's probe is no point of the slice
+  emit('hover', null)
 })
 
 /** The user moved the 2D view here: the others follow. */
@@ -148,11 +154,22 @@ function fit(): void {
   }
   view2d.fit()
   moved2d()
+  if (mouse) hover(mouse)
 }
 
 // The pointer: a drag pans the slice, or turns (pans with Shift or the right button) the orbit;
 // the wheel zooms.
-let press: { id: number; at: [number, number]; pan: boolean } | undefined
+let press: { id: number; at: [number, number]; pan: boolean; moved: boolean } | undefined
+/** CSS px a press may move and still be a tap. */
+const TAP_SLOP = 4
+/** Where the mouse is over the canvas, CSS px; none: away. */
+let mouse: [number, number] | undefined
+
+/** The probe at `at` (CSS px) of the 2D slice; none in the 3D view (the plan's Task 8). */
+function hover(at: [number, number] | undefined): void {
+  if (is3d()) return
+  emit('hover', at ? view2d.toUm(at) : null)
+}
 
 function point(event: PointerEvent | WheelEvent): [number, number] {
   const r = canvas.value?.getBoundingClientRect()
@@ -162,17 +179,25 @@ function point(event: PointerEvent | WheelEvent): [number, number] {
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0 && event.button !== 2) return
   canvas.value?.setPointerCapture(event.pointerId)
-  press = { id: event.pointerId, at: point(event), pan: event.button === 2 || event.shiftKey }
+  const at = point(event)
+  press = { id: event.pointerId, at, pan: event.button === 2 || event.shiftKey, moved: false }
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (press?.id !== event.pointerId) return
   const at = point(event)
+  if (event.pointerType === 'mouse') mouse = at
+  if (press?.id !== event.pointerId) {
+    if (event.pointerType === 'mouse') hover(at)
+    return
+  }
   const [dx, dy] = [at[0] - press.at[0], at[1] - press.at[1]]
+  if (!press.moved && Math.hypot(dx, dy) <= TAP_SLOP) return
+  press.moved = true
   press.at = at
   if (!is3d()) {
     view2d.panBy(dx, dy)
     moved2d()
+    if (event.pointerType === 'mouse') hover(at)
     return
   }
   const orbit = props.orbit
@@ -182,7 +207,31 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (press?.id !== event.pointerId) return
+  const moved = press.moved
+  const at = point(event)
+  press = undefined
+  if (event.pointerType !== 'mouse') {
+    // a touch has no hover: the probe reads where it tapped
+    if (!moved) hover(at)
+    return
+  }
+  // a drag let go of beyond the canvas (it held the pointer): the mouse is away
+  const [w, h] = size()
+  if (at[0] < 0 || at[1] < 0 || at[0] > w || at[1] > h) {
+    mouse = undefined
+    hover(undefined)
+  }
+}
+
+function onPointerCancel(event: PointerEvent): void {
   if (press?.id === event.pointerId) press = undefined
+}
+
+function onLeave(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse') return
+  mouse = undefined
+  if (!press) hover(undefined)
 }
 
 function onWheel(event: WheelEvent): void {
@@ -191,8 +240,10 @@ function onWheel(event: WheelEvent): void {
   const scale = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1
   const factor = Math.exp((-event.deltaY * scale) / 500)
   if (!is3d()) {
-    view2d.zoomAt(point(event), factor)
+    mouse = point(event)
+    view2d.zoomAt(mouse, factor)
     moved2d()
+    hover(mouse)
     return
   }
   const orbit = props.orbit
@@ -210,7 +261,8 @@ function onWheel(event: WheelEvent): void {
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
+      @pointercancel="onPointerCancel"
+      @pointerleave="onLeave"
       @wheel="onWheel"
       @dblclick="fit"
       @contextmenu.prevent

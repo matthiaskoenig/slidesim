@@ -49,6 +49,8 @@ export interface ProbeRow {
   units: string
   /** The value under the pointer; undefined off the mesh or without a pointer. */
   value: number | undefined
+  /** The level of a voxel store the value is of (the finest written at the time). */
+  level?: number
 }
 
 /** A lane of the time course: a panel's variable at the pinned points over time. */
@@ -124,8 +126,8 @@ export interface PanelModel {
   rangeNote: string
   /** The value under the probe at the time shown; undefined off the result or without a pointer. */
   probeValue: number | undefined
-  /** The level of a voxel store the probe's value is of. */
-  probeLevel?: number
+  /** The level of a voxel store the probe's value is of; undefined without a value. */
+  probeLevel?: number | undefined
   /** The time courses of the pinned points, by their key (`pinKey`). */
   courses: Record<string, CoursePoint[]>
   /** The times of the courses loaded and to load, while they load. */

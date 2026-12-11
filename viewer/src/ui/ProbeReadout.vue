@@ -1,7 +1,8 @@
 <!--
   The probe: the value of each panel's variable under the pointer, in whichever panel it is, read
   from the store's values of the time shown (P1 within a triangle for a field, the cell's value
-  for a cell value), and where it is. A row per variable (the pressure of a perfusion is in the
+  for a cell value; of a voxel store the voxel's at the finest level written then, the row naming
+  that level), and where it is: on the mesh, or on the grid of a voxel store. A row per variable (the pressure of a perfusion is in the
   perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the
   result has a perfusion, below them the steady perfusion there (the same at every time): the
   pressure, the speed and the velocity's components; with the pointer away, at the pinned point
@@ -29,6 +30,8 @@ const props = defineProps<{
   flow?: { dimension: 2 | 3; at: FlowAt | undefined; pin: number | undefined } | undefined
   /** The vessel under the pointer (none: none there), and the name of a tree by its letter. */
   vessel?: { at: VesselHit | undefined; label: (tree: string) => string } | undefined
+  /** The result is a voxel store's grid, not a mesh. */
+  grid?: boolean
 }>()
 
 /** The rows of the vessel, there also without one. */
@@ -81,8 +84,9 @@ const shown = computed(
     props.vessel?.at !== undefined,
 )
 const where = computed(() => {
-  if (!props.um) return 'Point at the mesh'
-  if (!shown.value) return 'Off the mesh'
+  const on = props.grid ? 'grid' : 'mesh'
+  if (!props.um) return `Point at the ${on}`
+  if (!shown.value) return `Off the ${on}`
   return formatWhere(props.um)
 })
 </script>
@@ -102,6 +106,9 @@ const where = computed(() => {
       :title="row.value === undefined ? undefined : String(row.value)"
     >
       <span class="probe-name">{{ row.label }}</span>
+      <span v-if="row.value !== undefined && row.level !== undefined" class="probe-level"
+        >level {{ row.level }}</span
+      >
       <span class="probe-value">{{
         row.value === undefined ? '' : formatQuantity(row.value, row.units)
       }}</span>
@@ -184,6 +191,14 @@ const where = computed(() => {
   min-width: 0;
   color: var(--_fg-soft);
   text-overflow: ellipsis;
+}
+
+.probe-level {
+  flex: none;
+  margin-left: auto;
+  color: var(--_fg-soft);
+  font-size: var(--_font-size-small);
+  font-variant-numeric: tabular-nums;
 }
 
 .probe-value {
