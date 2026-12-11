@@ -23,7 +23,9 @@ const CENTROID: usize = 3;
 /// The cells of a process on sbmlsim-core's engine: the model translated to C, compiled once
 /// and loaded by every process ([`CellModel::new`]; `sbmlsim_c`, cached across processes and
 /// runs, see [`sbmlsim_c::Library::build`]), and one [`Stepper`] per cell, initialized with the
-/// cell's parameters ([`CellSetup::parameters`]) as a simulation initializes its model.
+/// cell's parameters ([`CellSetup::parameters`]) as a simulation initializes its model. A
+/// stepper has no seed: its simultaneous events are ordered as by sbmlsim-core's default seed,
+/// and a model with draws of distrib is refused, as the batched kernel and the CUDA target do.
 ///
 /// An advance sets the paths of the linked species (driven species) into the parameters of each
 /// stepper ([`Stepper::set_parameters`]), starts it from the cell's state with the accumulators
@@ -142,6 +144,7 @@ impl EngineCells {
                     Arc::clone(description),
                     settings.clone(),
                     changes,
+                    None,
                 )
                 .map_err(|e| CellsError::Element {
                     element: setup.elements[i],
@@ -343,6 +346,7 @@ impl EngineCells {
                         Arc::clone(&self.description),
                         self.settings.clone(),
                         &changes,
+                        None,
                     )
                     .map_err(|e| error(format!("the cell model does not initialize: {e}")))
                 }

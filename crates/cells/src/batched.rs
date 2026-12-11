@@ -483,6 +483,7 @@ impl BatchedCells {
                     Arc::clone(description),
                     settings.clone(),
                     changes,
+                    None,
                 )
                 .map_err(|e| CellsError::Element {
                     element: setup.elements[i],
