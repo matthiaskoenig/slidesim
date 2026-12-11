@@ -23,7 +23,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use crate::MesherError;
+use crate::LobuleError;
 use crate::vector::{P3, cross, dot, norm, sub};
 
 /// The absolute tolerance in um of [`closest`] and [`Curve::lowest`]: the smallest distance or
@@ -290,10 +290,10 @@ pub struct Curve {
 }
 
 impl Curve {
-    /// The curve through `points`. Errors ([`MesherError::InvalidCurve`]) for fewer than 2
+    /// The curve through `points`. Errors ([`LobuleError::InvalidCurve`]) for fewer than 2
     /// points, a point which is not finite or two consecutive points which are equal.
-    pub fn new(points: Vec<P3>) -> Result<Curve, MesherError> {
-        let invalid = |m: String| Err(MesherError::InvalidCurve(m));
+    pub fn new(points: Vec<P3>) -> Result<Curve, LobuleError> {
+        let invalid = |m: String| Err(LobuleError::InvalidCurve(m));
         if points.len() < 2 {
             return invalid(format!("{} points, need 2 or more", points.len()));
         }

@@ -77,9 +77,10 @@ use contracts::{
     PerfusionSummary, RunInfo, Scene, Slide, SolverSummary, Study, Summary, utc_text,
     without_directories,
 };
+use lobules::{Lobules, Lobules3d};
 use maps::{Maps, VertexMap};
 use mesh::Mesh;
-use mesher::{Lobules, Lobules3d, MeshQuality};
+use mesher::MeshQuality;
 use parallel::Parallel;
 use pde::{Flow, PdeError, Problem};
 use petsc::{Comm, Petsc};
@@ -973,7 +974,8 @@ mod tests {
         OnEveryProcess, causes, dead_options, quality_line, significant, step_error, zonation_map,
     };
     use contracts::{MeshSource, Scene};
-    use mesher::{Lobules, Lobules3d, MeshQuality, Quality, TetQuality};
+    use lobules::{Lobules, Lobules3d};
+    use mesher::{MeshQuality, Quality, TetQuality};
     use pde::PdeError;
 
     /// The zonation map of the lobules is their exact relative position between the walls, at

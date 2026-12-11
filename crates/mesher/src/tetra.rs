@@ -1,10 +1,10 @@
 //! The tagged tetrahedral mesh, its validation and its quality.
 
+use lobules::vector::{P3, cross, dot, sub};
 use petsc::{Comm, Dm, Point};
 use serde::{Deserialize, Serialize};
 
 use crate::tagged::{NAME, agree_on_tags, label_value, read_tags};
-use crate::vector::{P3, cross, dot, sub};
 use crate::{MeshTag, MesherError, VolumeDomain};
 
 /// A tetrahedral mesh with tags: `tetrahedra` positively oriented

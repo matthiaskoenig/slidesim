@@ -116,6 +116,16 @@ the outer border, the area tag `area_tag`. The size field is `wall_um` up to `2 
 hole walls, linear to `interior_um` at `10 interior_um`, with the size at the wall of a small
 hole lowered to the length of its polygon's segments.
 
+The geometry of the lobules, 2D and 3D, lives in the crate `lobules`, free of PETSc and of the
+mesher, so that a grid of voxels can be cut from the same lobules the mesher meshes. It gives the
+polygons, the zonation and the signed distances: of the walls (\(|x - c| - r\) of the nearest vein
+or corner, negative inside a vessel, with the vessel it measures), of the outer border
+(\((d_g - d_t) / 2\) with \(d_t\) and \(d_g\) the distances to the nearest vein within `rings` and
+of the ring beyond, zero on the border), the level set of the tissue (the smaller of the two) and
+a box which holds the tissue (the corners' box widened by the corner radius). The mesher turns
+them into its domain and size field (`mesher::lobule_domain`, `mesher::lobule_size`) and, in 3D,
+its volume domain (`mesher::lobule_volume_domain`).
+
 ### Zonation
 
 The zonation map of the lobules (`zonation.map`) is the relative position of a point between the
@@ -646,10 +656,13 @@ dropped, and 34,163 of the 649,771 tetrahedra hold some unmeshed lumen.
   between parts of one area included), the size field honoured within the edge ratio bounds,
   the quality bounds, the same mesh twice, and errors naming the place for crossings, overlaps,
   gaps between areas and untagged boundaries (`crates/mesher/tests`).
-- The lobules: area and wall lengths of one lobule and of a ring of 7 against the analytic
-  geometry, the zonation 0 on the corner walls, 1 on the centre walls and monotone between them,
-  seeded jitter, and the quality bounds over a sweep of the parameters.
-- The 3D lobules (`crates/mesher/tests/lobules3d.rs`): the control heights, the plane \(z = 0\)
+- The lobules (`crates/mesher/tests/lobules.rs`): area and wall lengths of one lobule and of a
+  ring of 7 against the analytic geometry, the zonation 0 on the corner walls, 1 on the centre
+  walls and monotone between them, seeded jitter, and the quality bounds over a sweep of the
+  parameters; their signed distances (`crates/lobules/tests/geometry.rs`): the level set zero on
+  the walls and the border, the wall distance naming the nearest vein, and every tissue point of
+  a 2 um grid inside the box.
+- The 3D lobules (`crates/lobules/tests/lobules3d.rs`): the control heights, the plane \(z = 0\)
   as the 2D lobule, straight axes without jitter and the jitter seeded per height, the nearest
   point against dense sampling, the tube distances, the sign of the tissue, the position on and
   between the walls and the size field against their formulas (`wall_um` at small vessels too),

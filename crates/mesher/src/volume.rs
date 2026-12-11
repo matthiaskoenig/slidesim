@@ -46,6 +46,8 @@
 
 use std::time::Instant;
 
+use contracts::LobuleSpec;
+use lobules::{Curve, Lobules3d};
 use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
 
@@ -727,5 +729,133 @@ fn untagged(domain: &VolumeDomain, surfaces: &[&Surface], face: [P3; 3]) -> Mesh
         tol: surface.crease_tol,
         edge_um,
         size_um: (domain.size)(at),
+    }
+}
+
+/// The volume domain of the tissue of `lobules` for [`generate_volume`], of the `spec` they were
+/// made from: the tags `area_tag` (dimension 3), `centre.tag`, `corner.tag` and `outer_tag`
+/// (dimension 2), value 1, sorted by name; the box [`Lobules3d::bounds`] with its planes `z = 0`
+/// and `z = H` as surfaces (`outer_tag`, `tol` 1e-6 um, exact faces of the box);
+/// [`Lobules3d::size`]; and two level sets, cut in this order:
+///
+/// 1. [`Lobules3d::border_distance`], its surface the lateral border (`outer_tag`, `tol =
+///    min(interior_um^2 / R, wall_um)`: its P1 cut at the interior size, but at most the
+///    size `wall_um` at the walls, see below);
+/// 2. the vessel distance of [`Lobules3d::vessel_distance`], its surfaces every tube, central
+///    veins then portal tracts (its tag, `|x - c(z*)| - r` of its vessel, `tol = wall_um^2 /
+///    (4 r)`, and the box of its axis widened by `r + 2 tol` as its [`Surface::near`]).
+///
+/// The tolerance of a tube, `h^2 / (4 r)` at the wall size `h = wall_um`: twice the first-order
+/// distance `h^2 / (8 r)` of a chord of length `h` from its circle (the P1 interpolation error on a
+/// wall of radius `r` at the size `h`), which is to first order the distance of a chord of `sqrt(2)
+/// h`, the longest edge of Mmg's nominal interval; the exact distance of a chord of `h`, `r -
+/// sqrt(r^2 - h^2 / 4)`, is at most `h^2 / (4 r)` for every chord up to the diameter.
+/// [`MAX_WALL_OVER_RADIUS`](lobules::MAX_WALL_OVER_RADIUS) keeps it at most `0.16 r` (`h <= 0.8
+/// r`), where the tubes take no border face at the creases. It grows with `h^2`, so it follows a
+/// larger `wall_um` without the 2D floor of 12 segments around a vessel (in 3D the wall size may
+/// come near the radius: `wall_um` 20 is 0.8 r at portal tracts of 25 um). It is no proven bound:
+/// the cut lies on the zero of the P1 interpolant on edges which Mmg makes up to about 1.7 times
+/// the size, so a wall may go beyond it, which is an [`MesherError::UntaggedFace`] naming the tube
+/// and its distance, not a wrong tag (seven lobules of 600 um at `wall_um` 20 and `interior_um`
+/// 100: a central wall at 1.01 tol; the examples at `interior_um` 50: 0.58 to 0.66 tol for one
+/// lobule, 0.92 for seven). It is not widened for that: a larger tolerance of the portal tracts
+/// takes border faces at their creases with the lateral border into the tube (at `h^2 / (2 r)` the
+/// wall deviation of the slab example rose from 0.29 of it on the same mesh to 1.00, faces off the
+/// tube taken at the full tolerance).
+///
+/// The precedence of the tagging is the planes (0), the tubes (1), the border (2): a face at a
+/// crease of a portal tract with the border lies within both tolerances and is the tube's.
+/// The bound of the border's tolerance: the border is cut where the mesh has the size of the
+/// walls next to a vessel, and a vertex of the cut lies off the bisector by at most the P1
+/// error of the element it is in, less than its size; so near the vessels, where the faces of
+/// the two surfaces meet, no face of the border lies farther than `wall_um` from it (a larger
+/// `wall_um` widens the bound with the elements), and a face farther than that from the
+/// bisector is no border face, whatever `interior_um` is. Away from the vessels the border
+/// is cut at `interior_um`, where this argument does not hold: a face of a strongly curved
+/// border (a large jitter) at a large `interior_um` could lie farther than `wall_um` from the
+/// bisector, which is a [`MesherError::UntaggedFace`] naming the border and its distance
+/// against the tolerance, never a wrong tag (the sweeps and the meshes at `interior_um` 100
+/// have none).
+///
+/// The background spacing is `interior_um`, the Hausdorff distance the smaller `wall_um^2 /
+/// (8 r)` of the two kinds of tubes (half the tolerance of the larger tube). The tissue is
+/// where both level sets are positive, so the mesh is that of [`Lobules3d::level_set`], their
+/// minimum.
+pub fn lobule_volume_domain<'a>(lobules: &'a Lobules3d, spec: &LobuleSpec) -> VolumeDomain<'a> {
+    let mut tags: Vec<MeshTag> = [
+        (&spec.area_tag, 3),
+        (&spec.centre.tag, 2),
+        (&spec.corner.tag, 2),
+        (&spec.outer_tag, 2),
+    ]
+    .map(|(name, dim)| MeshTag {
+        name: name.clone(),
+        value: 1,
+        dim,
+    })
+    .to_vec();
+    tags.sort_by(|a, b| (&a.name, a.value, a.dim).cmp(&(&b.name, b.value, b.dim)));
+    let tag = |name: &str| tags.iter().position(|t| t.name == name).unwrap() as u16;
+    let (area, centre, corner, outer) = (
+        tag(&spec.area_tag),
+        tag(&spec.centre.tag),
+        tag(&spec.corner.tag),
+        tag(&spec.outer_tag),
+    );
+    let height = lobules.heights()[lobules.heights().len() - 1];
+    let (rc, rk) = (spec.centre.radius_um, spec.corner.radius_um);
+    let h = spec.size.wall_um;
+    let plane = |z: f64| Surface {
+        tag: outer,
+        distance: Box::new(move |x: P3| x[2] - z),
+        tol: 1e-6,
+        crease_tol: 1e-6,
+        precedence: 0,
+        near: None,
+    };
+    fn tube(axis: &Curve, tag: u16, r: f64, h: f64) -> Surface<'_> {
+        let tol = h * h / (4.0 * r);
+        // A point within tol of the wall is within r + tol of the axis, so in the box of the
+        // axis widened by that; a margin of tol more for the rounding of the distance.
+        let [lo, hi] = axis.bounds();
+        let m = r + 2.0 * tol;
+        Surface {
+            tag,
+            distance: Box::new(move |x: P3| axis.nearest(x).distance - r),
+            tol,
+            crease_tol: tol,
+            precedence: 1,
+            near: Some([lo.map(|c| c - m), hi.map(|c| c + m)]),
+        }
+    }
+    let interior = spec.size.interior_um;
+    let hausdorff_um = h * h / (8.0 * rc.max(rk));
+    let border = LevelSet {
+        value: Box::new(|x| lobules.border_distance(x)),
+        hausdorff_um,
+        surfaces: vec![Surface {
+            tag: outer,
+            distance: Box::new(|x| lobules.border_distance(x)),
+            tol: (interior * interior / spec.lobule_radius_um).min(h),
+            crease_tol: (interior * interior / spec.lobule_radius_um).min(h),
+            precedence: 2,
+            near: None,
+        }],
+    };
+    let vessels = LevelSet {
+        value: Box::new(|x| lobules.vessel_distance(x).0),
+        hausdorff_um,
+        surfaces: (lobules.centrals().iter().map(|a| tube(a, centre, rc, h)))
+            .chain(lobules.portals().iter().map(|a| tube(a, corner, rk, h)))
+            .collect(),
+    };
+    VolumeDomain {
+        tags,
+        volume_tag: area,
+        bounds: lobules.bounds(),
+        level_sets: vec![border, vessels],
+        size: Box::new(|x| lobules.size(x)),
+        surfaces: vec![plane(0.0), plane(height)],
+        background_um: interior,
     }
 }

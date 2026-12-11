@@ -12,9 +12,10 @@ use std::time::Instant;
 
 use common::{dist3, prism_mesh, prism_spec, slab_spec, spec3};
 use contracts::LobuleSpec;
+use lobules::{LobuleError, Lobules, Lobules3d, Vessel};
 use mesher::{
-    GeneratedMesh, LevelSet, Lobules, Lobules3d, MeshQuality, MeshTag, MesherError, Surface,
-    TaggedMesh, TetMesh, TetQuality, Vessel, VolumeDomain, generate_volume,
+    GeneratedMesh, LevelSet, MeshQuality, MeshTag, MesherError, Surface, TaggedMesh, TetMesh,
+    TetQuality, VolumeDomain, generate_volume, lobule_volume_domain,
 };
 use petsc::{Dm, Petsc};
 
@@ -211,7 +212,7 @@ fn cylinder(tube: bool) -> VolumeDomain<'static> {
 /// The mesh of `spec`, and its domain's checks: every boundary face tagged, once.
 fn mesh_of(spec: &LobuleSpec) -> Result<(TetMesh, TetQuality), MesherError> {
     let lobules = Lobules3d::new(spec)?;
-    let (mesh, quality) = generate_volume(&lobules.domain(spec), &mut |_| {})?;
+    let (mesh, quality) = generate_volume(&lobule_volume_domain(&lobules, spec), &mut |_| {})?;
     let mut faces = mesh.faces.clone();
     faces.sort_unstable();
     assert_eq!(faces, boundary_faces(&mesh));
@@ -447,7 +448,7 @@ fn untagged_face_is_an_error() {
     // A lobule without the surface of its central vein: its wall faces lie on no other surface.
     let spec = prism_spec();
     let lobules = Lobules3d::new(&spec).unwrap();
-    let mut domain = lobules.domain(&spec);
+    let mut domain = lobule_volume_domain(&lobules, &spec);
     domain.level_sets[1].surfaces.remove(0);
     let e = generate_volume(&domain, &mut |_| {}).unwrap_err();
     let MesherError::UntaggedFace {
@@ -517,7 +518,8 @@ fn an_untagged_face_reports_the_element_it_was_cut_in() {
 fn straight_lobule_is_a_prism() {
     let spec = prism_spec();
     let lobules = Lobules3d::new(&spec).unwrap();
-    let (mesh, quality) = generate_volume(&lobules.domain(&spec), &mut |_| {}).unwrap();
+    let (mesh, quality) =
+        generate_volume(&lobule_volume_domain(&lobules, &spec), &mut |_| {}).unwrap();
     let (radius, rc, rk) = (100.0f64, 15.0f64, 12.0f64);
     let height = spec.axial.as_ref().unwrap().height_um;
     let exact =
@@ -753,9 +755,11 @@ fn edge_specs_mesh_or_refuse(height: f64) {
                 assert!(quality.wall_deviation.unwrap() <= 1.0, "{name}");
             }
             Err(
-                e @ (MesherError::VesselsTooClose { .. }
-                | MesherError::VesselReachesBorder { .. }
-                | MesherError::VesselBendsTooTightly { .. }),
+                e @ MesherError::Lobules(
+                    LobuleError::VesselsTooClose { .. }
+                    | LobuleError::VesselReachesBorder { .. }
+                    | LobuleError::VesselBendsTooTightly { .. },
+                ),
             ) => eprintln!("{name}: refused: {e}"),
             Err(e) => panic!("{name}: {e}"),
         }

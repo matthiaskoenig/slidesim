@@ -5,7 +5,8 @@
 //! surface that claims it.
 
 use contracts::{VesselSize, VesselSpec};
-use mesher::{LevelSet, MAX_WALL_OVER_RADIUS, MeshTag, Surface, VolumeDomain};
+use lobules::MAX_WALL_OVER_RADIUS;
+use mesher::{LevelSet, MeshTag, Surface, VolumeDomain};
 
 use crate::geometry::Vessels;
 use crate::read::{TreeId, VesselError};

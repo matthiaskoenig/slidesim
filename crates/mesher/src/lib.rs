@@ -13,46 +13,37 @@
 //! of the parts of `spade` and `rstar` it calls) iterates a hash map or set, so the same input
 //! gives the same mesh, bit for bit, on one target. Tag names are data: the mesher knows none.
 //!
-//! [`Lobules`] builds the domain of parametric ideal lobules (a hexagonal lattice of veins, the
-//! Voronoi cells around them, circular holes at their centres and corners) from a
-//! [`contracts::LobuleSpec`], and the relative position of a point between the two kinds of holes.
-//! [`Lobules3d`] is their 3D geometry for the volume mesher: the vessel axes as [`Curve`]s through
-//! points jittered per control height, the signed distances of the tubes and of the lateral
-//! border, the size field and the relative position, all in 3D distances.
+//! The geometry of the parametric ideal lobules lives in the crate `lobules`, free of PETSc;
+//! [`lobule_domain`] and [`lobule_size`] give the domain and the size field of its 2D
+//! [`Lobules`](lobules::Lobules), [`lobule_volume_domain`] the volume domain of its
+//! [`Lobules3d`](lobules::Lobules3d).
 
 mod adapt;
-mod curve;
 mod domain;
 mod generated;
 mod improve;
-mod lobules;
-mod lobules3d;
 mod mmg;
 mod quality;
-mod random;
 mod size;
 mod tagged;
 mod tetra;
 mod triangulate;
-mod vector;
 mod volume;
 
 pub use adapt::adapt;
-pub use curve::{Curve, Nearest};
-pub use domain::{Domain, MeshTag};
+pub use domain::{Domain, MeshTag, lobule_domain};
 pub use generated::{GeneratedMesh, MeshQuality, generated_to_dm};
-pub use lobules::Lobules;
-pub use lobules3d::{Lobules3d, MAX_WALL_OVER_RADIUS, Vessel};
 pub use mmg::mmg_memory_limit;
 pub use quality::Quality;
-pub use size::Size;
+pub use size::{Size, lobule_size};
 pub use tagged::TaggedMesh;
 pub use tetra::{
     SegmentRow, TerminalReport, TerminalRow, TetMesh, TetQuality, VesselReport, tetrahedron_volume,
 };
 pub use triangulate::triangulate;
-pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume};
+pub use volume::{LevelSet, Surface, VolumeDomain, generate_volume, lobule_volume_domain};
 
+use lobules::LobuleError;
 use petsc::Petsc;
 
 /// Why a domain cannot be meshed; coordinates are in um.
@@ -77,78 +68,6 @@ pub enum MesherError {
     /// midpoint of the segment between two input vertices.
     #[error("the edge {tag:?} at ({}, {}) um is not on a boundary of the areas", at[0], at[1])]
     EdgeOffBoundary { tag: String, at: [f64; 2] },
-    /// Two holes overlap or touch: the walls of tags `a` and `b`, the holes centred at `a_at`
-    /// and `b_at`.
-    #[error(
-        "the holes of {a:?} at ({}, {}) um and of {b:?} at ({}, {}) um overlap",
-        a_at[0], a_at[1], b_at[0], b_at[1]
-    )]
-    HolesOverlap {
-        a: String,
-        a_at: [f64; 2],
-        b: String,
-        b_at: [f64; 2],
-    },
-    /// A hole (the wall of tag `hole`, centred at `at`) reaches the outer border (tag `border`).
-    #[error(
-        "the hole of {hole:?} at ({}, {}) um reaches the outer border {border:?}",
-        at[0], at[1]
-    )]
-    HoleReachesBorder {
-        hole: String,
-        at: [f64; 2],
-        border: String,
-    },
-    /// The walls of two vessels of [`Lobules3d`] (of tags `a` and `b`) closer than `2 wall_um`
-    /// (`required_um`): `clearance_um` apart at the nearest points `a_at` and `b_at` of their
-    /// axes, whose z is the height. A `clearance_um` of at least `required_um` is a search which
-    /// stopped at its limit of splits before it proved the clearance, which the message says.
-    #[error(
-        "the walls of {a:?} at ({}, {}, {}) um and {b:?} at ({}, {}, {}) um are {}",
-        a_at[0], a_at[1], a_at[2], b_at[0], b_at[1], b_at[2],
-        shortfall("apart", *clearance_um, *required_um)
-    )]
-    VesselsTooClose {
-        a: String,
-        a_at: [f64; 3],
-        b: String,
-        b_at: [f64; 3],
-        clearance_um: f64,
-        required_um: f64,
-    },
-    /// The axis of a vessel of [`Lobules3d`] (of tag `vessel`) bends more tightly than its tube
-    /// allows: its radius of curvature `radius_um` at the point `at` (whose z is the height) is
-    /// less than the tube's radius plus `2 wall_um` (`required_um`), so the tube's inner wall
-    /// folds or comes closer than `2 wall_um` to its own centre of curvature. A `radius_um` of at
-    /// least `required_um` is a search which stopped at its limit of splits before it proved the
-    /// radius, which the message says.
-    #[error(
-        "the axis of {vessel:?} at ({}, {}, {}) um bends with a radius of curvature of {}",
-        at[0], at[1], at[2], bend(*radius_um, *required_um)
-    )]
-    VesselBendsTooTightly {
-        vessel: String,
-        at: [f64; 3],
-        radius_um: f64,
-        required_um: f64,
-    },
-    /// The wall of a central vein or an interior portal tract of [`Lobules3d`] (of tag
-    /// `vessel`) closer than `2 wall_um` (`required_um`) to the lateral border (tag `border`):
-    /// `clearance_um` from it at the point `at` of its axis, whose z is the height. A
-    /// `clearance_um` of at least `required_um` is a search which stopped at its limit of splits
-    /// before it proved the clearance, which the message says.
-    #[error(
-        "the wall of {vessel:?} at ({}, {}, {}) um is {}",
-        at[0], at[1], at[2],
-        shortfall(&format!("from the lateral border {border:?}"), *clearance_um, *required_um)
-    )]
-    VesselReachesBorder {
-        vessel: String,
-        at: [f64; 3],
-        border: String,
-        clearance_um: f64,
-        required_um: f64,
-    },
     /// A [`VolumeDomain`] which cannot be meshed: parameters which do not fit (see
     /// [`generate_volume`]), or bounds which do not contain the domain.
     #[error("volume domain: {0}")]
@@ -187,13 +106,6 @@ pub enum MesherError {
         at[0], at[1], at[2]
     )]
     Pieces { count: usize, at: [f64; 3] },
-    /// Points which give no [`Curve`]: fewer than 2, not finite, or two consecutive ones equal.
-    #[error("curve: {0}")]
-    InvalidCurve(String),
-    /// A [`LobuleSpec`](contracts::LobuleSpec) which gives no lobules: a radius which is not
-    /// finite and positive, a jitter out of range, tags which are not distinct, ...
-    #[error("lobules: {0}")]
-    InvalidLobules(String),
     /// A ring or chain crosses itself or another one at `at`.
     #[error(
         "rings or edges cross at ({}, {}) um (borders shared by areas must match exactly)",
@@ -241,37 +153,12 @@ pub enum MesherError {
         tetrahedra: usize,
         sizes: Option<[f64; 2]>,
     },
+    /// A [`LobuleSpec`](contracts::LobuleSpec) which gives no [`Lobules`](lobules::Lobules) or
+    /// [`Lobules3d`](lobules::Lobules3d), with the geometry's message.
+    #[error(transparent)]
+    Lobules(#[from] LobuleError),
     #[error(transparent)]
     Petsc(#[from] petsc::Error),
-}
-
-/// The end of the message of a clearance `clearance` (um) `relation` the other wall or border
-/// against the `required` one: less than it, or (a search stopped at its limit of splits, see
-/// [`Lobules3d::new`]) not proven to be at least it.
-fn shortfall(relation: &str, clearance: f64, required: f64) -> String {
-    if clearance < required {
-        format!("{clearance:.2} um {relation}, less than 2 wall_um = {required:.2} um")
-    } else {
-        format!(
-            "{clearance:.2} um {relation} at the closest points found, but the search stopped \
-             at its limit of 2^20 splits before it proved the clearance of 2 wall_um = \
-             {required:.2} um"
-        )
-    }
-}
-
-/// The end of the message of a radius of curvature `radius` (um) against the `required` one (see
-/// [`shortfall`]).
-fn bend(radius: f64, required: f64) -> String {
-    if radius < required {
-        format!("{radius:.2} um, less than its radius plus 2 wall_um = {required:.2} um")
-    } else {
-        format!(
-            "{radius:.2} um at the tightest point found, but the search stopped at its limit of \
-             2^20 splits before it proved a radius of at least its radius plus 2 wall_um = \
-             {required:.2} um"
-        )
-    }
 }
 
 /// [`triangulate`], [`adapt`] (on `PETSC_COMM_SELF`), a local improvement of the elements which

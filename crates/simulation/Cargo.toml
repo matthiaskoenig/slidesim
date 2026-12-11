@@ -11,6 +11,7 @@ anyhow = "1"
 cells = { path = "../cells", default-features = false }
 ceed = { path = "../ceed" }
 contracts = { path = "../contracts" }
+lobules = { path = "../lobules" }
 maps = { path = "../maps" }
 mesh = { path = "../mesh" }
 mesher = { path = "../mesher" }
