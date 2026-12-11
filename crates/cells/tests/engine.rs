@@ -470,6 +470,7 @@ fn engine_cells_match_stepper() {
                 Arc::clone(&description),
                 settings.clone(),
                 changes,
+                None,
             )
             .unwrap()
         })

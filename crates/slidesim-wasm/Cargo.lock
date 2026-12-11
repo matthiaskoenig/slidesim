@@ -1476,10 +1476,29 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-abi"
-version = "0.74.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.74.0#66bd8662b4ab81422c28edbdd7ec898291cc8db9"
+version = "0.80.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.80.0#d9554afb4cbfcb7e54f2a70e29a6f40abf0e39c1"
 dependencies = [
+ "sbmlsim-sensitivity",
  "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "sbmlsim-mathlib"
+version = "0.80.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.80.0#d9554afb4cbfcb7e54f2a70e29a6f40abf0e39c1"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "sbmlsim-sensitivity"
+version = "0.80.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.80.0#d9554afb4cbfcb7e54f2a70e29a6f40abf0e39c1"
+dependencies = [
+ "libm",
+ "sbmlsim-mathlib",
  "thiserror",
 ]
 
