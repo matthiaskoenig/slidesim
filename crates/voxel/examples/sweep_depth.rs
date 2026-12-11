@@ -19,7 +19,7 @@ use voxel::transport::{SweepOrder, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
 /// The perfusion's relative tolerance, a run's.
-const RTOL: f64 = 1e-10;
+const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {

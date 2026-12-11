@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use common::balls::{overlapping_wells, venous_ball_feeding_tissue};
 use common::sweep::results;
 use common::transport::{field, on_one_thread, plan_at, set_10_flow_at, set_10_recorded_flow_at};
-use contracts::{FieldSpec, Precision, VoxelSweepOrder};
+use contracts::{FieldSpec, PERFUSION_RTOL, Precision, VoxelSweepOrder};
 use rayon::ThreadPoolBuilder;
 use vessels::TreeId;
 use voxel::partition::emulate::{PartedSweep, PassScratch};
@@ -232,7 +232,7 @@ fn a_venous_ball_feeding_tissue_puts_the_v_tree_in_the_passes() {
         &problem,
         &Device::Cpu { threads: 1 },
         Precision::Double,
-        1e-10,
+        PERFUSION_RTOL,
     )
     .unwrap();
     let field = field(0.0, true, &["A_root"], 1.0);
@@ -475,7 +475,7 @@ fn a_plan_without_trees_runs_as_before() {
     // No portal tree: an arterial and a venous tree, the inflow trees' phase the arterial alone.
     let problem = overlapping_wells();
     let device = Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     let field = field(0.0, true, &["A_root"], 1.0);
     let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
     let trees: HashSet<TreeId> = (0..plan.cells() - plan.tissue_cells())
@@ -540,7 +540,7 @@ fn a_study_with_draining_terminals_falls_back_to_the_chain() {
     // the transport (and the run's summary, `order`).
     let problem = venous_ball_feeding_tissue();
     let device = Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
     let field = field(0.0, true, &["A_root"], 1.0);
     falls_back_to_the_chain("a venous ball feeding tissue", &problem, &flow, &field);
     let (problem, flow, field) = set_10_recorded_flow_at("trees", 1000.0);

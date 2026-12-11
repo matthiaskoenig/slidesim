@@ -33,7 +33,7 @@ use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
 /// The perfusion's relative tolerance, a run's.
-const RTOL: f64 = 1e-10;
+const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// The percentiles reported, in percent.
 const PERCENTILES: [f64; 9] = [1.0, 5.0, 10.0, 25.0, 50.0, 75.0, 90.0, 95.0, 99.0];

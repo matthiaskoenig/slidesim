@@ -30,8 +30,8 @@ use voxel::bile::{self, Secreting};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
-/// The solve's relative tolerance, a run's.
-const RTOL: f64 = 1e-10;
+/// The perfusion's relative tolerance, a run's.
+const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// The relative distance of the highest bile pressure from the target at which the calibration
 /// ends.

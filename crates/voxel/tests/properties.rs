@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use contracts::Precision;
+use contracts::{PERFUSION_RTOL, Precision};
 use serde_json::Value;
 use voxel::Device;
 use voxel::perfusion;
@@ -174,7 +174,7 @@ fn the_bile_pressure_property_equals_the_bile_solution() {
             &phases.bile,
             &Device::Cpu { threads: 1 },
             Precision::Double,
-            1e-10,
+            PERFUSION_RTOL,
         )
     })
     .unwrap();

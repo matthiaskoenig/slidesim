@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, Phase, Precision, RESULT_3_CONTRACT,
-    Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+    FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, PERFUSION_RTOL, Phase, Precision,
+    RESULT_3_CONTRACT, Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
 };
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
@@ -678,7 +678,7 @@ fn a_fully_lumen_voxel_shows_its_lumen() {
     // attenuation are those of its lumen, the concentration of its group's pieces, each piece's
     // its own.
     let problem = tube(30.0, 1000.0);
-    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, PERFUSION_RTOL).unwrap();
     let field = common::transport::field(0.0, true, &["A_root"], 1.0);
     let mut observed = Observed::of(problem, flow, field, false, options(0, false, Vec::new()));
     assert_eq!(observed.tissue_cells(), 0);

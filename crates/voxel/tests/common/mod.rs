@@ -58,8 +58,8 @@ pub fn wells_of(problem: &PerfusionProblem) -> Vec<WellLinks> {
         .collect()
 }
 
-/// The tolerance of every solve, that of the design.
-pub const RTOL: f64 = 1e-10;
+/// The tolerance of every perfusion solve of the tests, the run's ([`contracts::PERFUSION_RTOL`]).
+pub const RTOL: f64 = contracts::PERFUSION_RTOL;
 
 /// The largest difference between `actual` and `expected` relative to the largest magnitude of
 /// `expected`, both NaN at the same entries (a voxel that is no unknown).

@@ -11,7 +11,9 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks};
+use contracts::{
+    FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks,
+};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, flows_buffers, output_buffers,
     plan_build_bytes,
@@ -67,7 +69,7 @@ fn perfused_with(
         }
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let cpu = Device::Cpu { threads: THREADS };
-        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
         let options = Case::named(&format!("set10_{mode}_400um_bolus")).options();
         (problem, flow, field, options)
     })
@@ -761,7 +763,7 @@ fn a_2d_lobule_on_the_device_plan_steps_as_the_cpu_bit_for_bit() {
     let (problem, flow, field, options) = on_threads(THREADS, || {
         let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
         let cpu = Device::Cpu { threads: THREADS };
-        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
         let field = study.fields[0].clone();
         (problem, flow, field, VoxelOptions::default())
     });
@@ -825,7 +827,7 @@ fn a_2d_lobule_in_single_on_the_device_balances_exactly_each_step() {
     let (problem, flow, field) = on_threads(THREADS, || {
         let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
         let cpu = Device::Cpu { threads: THREADS };
-        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap();
         (problem, flow, study.fields[0].clone())
     });
     let options = VoxelOptions::default();

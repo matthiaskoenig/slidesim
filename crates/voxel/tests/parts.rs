@@ -8,7 +8,7 @@ use common::box_with_bead_faces;
 use common::reference::{Case, Perfused};
 use common::sweep::{cut, results};
 use common::transport::{field, plan_at};
-use contracts::{Precision, VoxelOptions, VoxelSweepOrder};
+use contracts::{PERFUSION_RTOL, Precision, VoxelOptions, VoxelSweepOrder};
 use rayon::ThreadPoolBuilder;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -82,7 +82,7 @@ fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, P
     let device = Device::Cpu { threads: 1 };
     let flow = PerfusionSolution {
         volume_source: source,
-        ..perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap()
+        ..perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap()
     };
     let field = field(0.0, true, &["V_terminal"], 1.0);
     let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), DT);

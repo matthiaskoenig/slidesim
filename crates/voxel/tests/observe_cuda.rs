@@ -24,7 +24,8 @@ use common::studies::scratch;
 use common::sweep::{fields_on_cuda, on_cuda, random_state};
 use common::transport::set_10;
 use contracts::{
-    FieldSpec, MriAgent, MriProtocol, Precision, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+    FieldSpec, MriAgent, MriProtocol, PERFUSION_RTOL, Precision, Shares, VoxelOptions, VoxelRegion,
+    VoxelSummary,
 };
 use serde_json::{Value, json};
 use voxel::cells::{CellModel, Cells, PhaseShares};
@@ -100,7 +101,8 @@ impl Perfused {
             let (spec, perfusion_spec, field, raw) = set_10(case.mode, case.voxel_um);
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let device = Device::Cuda(dev.clone());
-            let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+            let flow =
+                perfusion::solve(&problem, &device, Precision::Double, PERFUSION_RTOL).unwrap();
             let observed = options(1, cells, four_regions());
             let options = VoxelOptions {
                 regions: observed.regions,
