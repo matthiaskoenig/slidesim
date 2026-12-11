@@ -508,9 +508,11 @@ store's `result.zarr` without a server.
   Playback steps on its beat once the panels are ready: a voxel store's once the next time's
   bricks have arrived, a mesh's once the frame of the time shown is drawn. Where the store (or a
   live run) cannot keep the speed, it slows to what it delivers and says so in a note over the
-  panels' corner; it holds while the slider is dragged and while the page is hidden. Moving the time, or pausing, puts it into
-  the URL (`?time=`), so that the view can be linked. A voxel store opens, where the URL names no
-  time, at the time its first variable shows the most.
+  panels' corner; frames slower than the speed (a loaded machine) slow the steps too, but the
+  store is not blamed for them. It holds while the slider is dragged and while the page is
+  hidden. Moving the time, or pausing, puts it into the URL (`?time=`), so that the view can be
+  linked. A voxel store opens, where the URL names no time, at the time its first variable shows
+  the most.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point). A result with a perfusion adds the perfusion there, under
   **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's

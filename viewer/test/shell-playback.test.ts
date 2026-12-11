@@ -207,6 +207,25 @@ describe('the shell s playback', () => {
     expect(Math.abs(mean - 500)).toBeLessThan(10)
   })
 
+  test('each_step_says_its_beat_and_the_frame_before_it', async () => {
+    // a frame every 96 ms: each step on the first frame at its beat (8 ms early at most), the
+    // beats an interval apart whatever the frames, which the timing tests tell apart from the
+    // machine's frames
+    const { playing, playback, frame } = setup(40)
+    playing.value = true
+    await nextTick()
+    const start = performance.now()
+    for (let k = 0; k < 40; k++) frame(96)
+    const steps = playback.steps()
+    expect(steps.length).toBeGreaterThan(5)
+    steps.forEach((s, k) => {
+      expect(s.due).toBeCloseTo(start + 500 * (k + 1), 6)
+      expect(s.after).toBeLessThan(s.due - 8)
+      expect(s.at).toBeGreaterThanOrEqual(s.due - 8)
+      expect(s.at - s.after).toBeCloseTo(96, 6)
+    })
+  })
+
   test('a_time_the_user_chose_while_playing_is_shown_and_the_beat_starts_from_it', async () => {
     const { t, playing, driver, frame } = setup(10)
     playing.value = true

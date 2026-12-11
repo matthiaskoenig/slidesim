@@ -704,13 +704,26 @@ test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
   await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(7)
   const taken = await steps(page)
   expect(taken.slice(0, 7).map((s) => s.time)).toEqual([1, 2, 3, 4, 5, 6, 7])
-  // on the beat: the six intervals' mean within 5 % of 200 ms, each within 20 % (a slow frame
-  // of SwiftShader shifts a step, not the beat)
-  const intervals = taken.slice(1, 7).map((s, k) => s.at - (taken[k]?.at ?? 0))
-  const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length
-  expect(Math.abs(mean - 200), `${intervals.join(', ')} ms`).toBeLessThan(10)
-  for (const ms of intervals)
-    expect(Math.abs(ms - 200), `${intervals.join(', ')} ms`).toBeLessThan(40)
+  // on the beat, 200 ms apart, each step taken in the first frame at its beat (8 ms early at
+  // most): when the machine's frames come late (SwiftShader on a loaded machine), the step comes
+  // with its frame and the beat stays, unless the frame is a whole interval late, from which the
+  // beat starts again (no burst to catch up). The wall clock between steps is the frames', which
+  // the timing gates (voxel.perf.ts) measure
+  const seen = taken
+    .slice(0, 7)
+    .map(
+      (s) =>
+        `${String(s.time)}: due ${s.due.toFixed(0)}, at ${s.at.toFixed(0)}, after ${s.after.toFixed(0)}`,
+    )
+    .join('; ')
+  taken.slice(0, 7).forEach((s, k) => {
+    expect(s.at, seen).toBeGreaterThanOrEqual(s.due - 8)
+    expect(s.after, seen).toBeLessThan(s.due - 8)
+    const before = taken[k - 1]
+    if (!before) return
+    const beat = before.at - before.due > 200 ? before.at + 200 : before.due + 200
+    expect(s.due, seen).toBeCloseTo(beat, 6)
+  })
   // each step's time had arrived when it was drawn, and no note: the store keeps 5/s
   expect(
     await page.evaluate(() => {
@@ -723,10 +736,11 @@ test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
 })
 
 test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page }) => {
-  // every chunk 3 s on its way: a few bricks a second, too few for 10 times a second of two
-  // images even at their coarsest
-  await slowStore(page)
+  // opened at the store's own pace, then every chunk 3 s on its way: a few bricks a second, too
+  // few for 10 times a second of two images even at their coarsest (opened through the slow
+  // store, a loaded machine spent the test's minute before Play)
   await openLong(page, 0, 'ged,mri')
+  await slowStore(page)
   await speed(page).selectOption('10')
   await play(page).click()
   // waiting first, then the rate of the last steps
