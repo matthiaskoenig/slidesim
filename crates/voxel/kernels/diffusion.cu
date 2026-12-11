@@ -557,6 +557,9 @@ __device__ __forceinline__ int row_neighbour(int e) {
 // over its storage in float (the sweep's remainder of the amount over the value kept,
 // `new_value_fixed`). A value below 0 is set to 0 (in single the amount kept).
 
+// The slots a thread of `dif_apply` takes at a time, their scattered loads in flight together.
+constexpr u32 APPLY_SLOTS = 64;
+
 // The scratch of `dif_fluxes`, 8 bytes a voxel, over the residual's and the search direction's
 // buffer (one buffer of `2 voxels` REAL).
 __device__ __forceinline__ long long* dif_moved(const Dif& d) { return (long long*)d.r; }
@@ -616,10 +619,10 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if constexpr (SINGLE) flag_range(a, fx);
 }
 
-// The second pass, a thread over the slots its index apart by the threads of all (a fixed grid of
-// EXTREMUM_BLOCKS blocks); per block the cells floored into `count[b]` and in double the amount the
-// floor added into `added[b]`, summed in a fixed tree (no amount in single, which computes in no
-// double).
+// The second pass, the grid's threads over the slots in turn (`dif_fluxes`'s grid of blocks), a
+// thread APPLY_SLOTS slots at a time; per block the cells floored into `count[b]` and in double
+// the amount the floor added into `added[b]`, summed in a fixed tree (no amount in single, which
+// computes in no double).
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     dif_apply(const Arrays a, const Dif d, u64* count, double* added) {
     __shared__ u64 count_of[SWEEP_THREADS];
@@ -629,31 +632,46 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     REAL floor_added = 0;
     Fixed fx;
     if constexpr (SINGLE) fx = fixed_of(a);
-    for (u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x; s < a.cells;
-         s += (u64)gridDim.x * SWEEP_THREADS) {
-        const u32 w = a.word[s];
-        if (w & NODE) continue;
-        const u32 v = a.voxel[s];
-        const float t = slot_tissue(w);
-        if constexpr (SINGLE) {
-            const long long moved = dif_moved(d)[v];
-            const long long amount = a.amount[s] + moved;
-            check_range(fx, amount);
-            a.amount[s] = amount;
-            float value = u[s] + ((float)moved * fx.inv_two_e) / (fx.sv * t);
-            if (value < 0.0f) {
-                ++floored;
-                value = 0.0f;
+    // A thread takes APPLY_SLOTS slots a block's threads apart at a time and loads their sums at
+    // their voxels together before it uses any, so that those scattered loads overlap (on set 1000
+    // at 100 um the pass takes 25.6 ms a slot at a time, 20.5 ms by 4, 15.2 by 16, 12.2 by 64).
+    const u64 stride = (u64)gridDim.x * SWEEP_THREADS * APPLY_SLOTS;
+    for (u64 first = (u64)blockIdx.x * SWEEP_THREADS * APPLY_SLOTS + threadIdx.x; first < a.cells;
+         first += stride) {
+        u32 word[APPLY_SLOTS];
+        long long sum[APPLY_SLOTS];
+#pragma unroll
+        for (u32 j = 0; j < APPLY_SLOTS; ++j) {
+            const u64 s = first + (u64)j * SWEEP_THREADS;
+            word[j] = s < a.cells ? a.word[s] : NODE;
+            if (!(word[j] & NODE)) sum[j] = dif_moved(d)[a.voxel[s]];
+        }
+#pragma unroll
+        for (u32 j = 0; j < APPLY_SLOTS; ++j) {
+            const u64 s = first + (u64)j * SWEEP_THREADS;
+            const u32 w = word[j];
+            if (w & NODE) continue;
+            const float t = slot_tissue(w);
+            if constexpr (SINGLE) {
+                const long long moved = sum[j];
+                const long long amount = a.amount[s] + moved;
+                check_range(fx, amount);
+                a.amount[s] = amount;
+                float value = u[s] + ((float)moved * fx.inv_two_e) / (fx.sv * t);
+                if (value < 0.0f) {
+                    ++floored;
+                    value = 0.0f;
+                }
+                u[s] = value;
+            } else {
+                double value = __longlong_as_double(sum[j]);
+                if (value < 0.0) {
+                    ++floored;
+                    floor_added += -value * tissue_storage(a, t);
+                    value = 0.0;
+                }
+                u[s] = (REAL)value;
             }
-            u[s] = value;
-        } else {
-            double value = dif_value(d)[v];
-            if (value < 0.0) {
-                ++floored;
-                floor_added += -value * tissue_storage(a, t);
-                value = 0.0;
-            }
-            u[s] = (REAL)value;
         }
     }
     if constexpr (SINGLE) flag_range(a, fx);
