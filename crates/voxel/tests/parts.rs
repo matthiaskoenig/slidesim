@@ -8,7 +8,7 @@ use common::box_with_bead_faces;
 use common::reference::{Case, Perfused};
 use common::sweep::{cut, results};
 use common::transport::{field, plan_at};
-use contracts::{Precision, VoxelOptions};
+use contracts::{Precision, VoxelOptions, VoxelSweepOrder};
 use rayon::ThreadPoolBuilder;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -209,6 +209,35 @@ fn the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit() {
     on_pool(|| {
         for mode in ["beads", "trees"] {
             equals_the_whole_within_the_count(mode, partitions, STEPS);
+        }
+    });
+}
+
+#[test]
+fn the_parts_apart_equal_the_chain_bit_for_bit() {
+    // Set 10 in each mode at 400 um on one part and on 3 cards of 2 blocks along y with the trees
+    // apart: each pass sweeps the inflow trees' nodes, the pass before the tissue and the tissue,
+    // the step's end the draining tree's nodes; the results equal the whole grid's bit for bit
+    // in the one chain, the links on it.
+    on_pool(|| {
+        for mode in ["beads", "trees"] {
+            let (problem, _, plan) = set_10_bolus(mode);
+            assert!(plan.trees_apart().is_some(), "{mode}: the trees apart");
+            let chain = voxel::testing::transport_in_one_chain(plan.clone(), THREADS).unwrap();
+            let (chain, _) = stepped(chain, STEPS);
+            let reference = results(&chain);
+            let one = Partition::whole(problem.grid.dims);
+            for partition in [one, cut(&problem, Axis::Y, 3, 2)] {
+                let apart = partition.trees_apart();
+                let parted = Transport::on_parts(plan.clone(), &apart, THREADS).unwrap();
+                assert_eq!(parted.sweep_order(), VoxelSweepOrder::TreesApart);
+                let (parted, _) = stepped(parted, STEPS);
+                assert!(
+                    results(&parted) == reference,
+                    "{mode}, {} apart: not the chain's bits",
+                    named(&apart)
+                );
+            }
         }
     });
 }

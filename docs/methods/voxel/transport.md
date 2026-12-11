@@ -437,7 +437,9 @@ Recomputing the conductances from the tissue fractions instead of storing them t
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
 step at 200 um where loading behind the branches took 39 ms. The sums, the products and the update
 run in the order of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\), the edges,
-the well links, the boundary faces), and the kernels are compiled without fused multiply-adds: in
+the well links, the boundary faces; the CPU's reference sums a tissue cell's well links first since
+the trees went apart, [The trees and the chain](#the-trees-and-the-chain), and the device follows
+in Task 7), and the kernels are compiled without fused multiply-adds: in
 double every operation rounds as on the CPU; in single they are in `float` and each cell's amount in
 fixed point ([Precision, balance and determinism](#precision-balance-and-determinism)), and the
 wavefront kernel has no instruction in double (a test reads its PTX). The edges and the boundary faces keep their
@@ -951,6 +953,58 @@ on top of it for the trees' own fronts there, and kept only where they gain on t
 gate is set from the spike's row within 10 % (ruling S5-d): on the calibrated perfusion at 100 um,
 single, one RTX 4090, table links, a step of set 1000 trees at most 99 ms (90.0 measured) and of
 set 10 at most 74 ms (67.5 measured), with an end-to-end time measured in Task 7.
+
+**The trees apart on the CPU (Task 6).** The CPU's sweep takes this order as its own
+(`TransportPlan::trees_apart`, `TreesApart`): one order holds the A and P nodes' wavefronts (each
+node's depth from the upwind nodes of its tree, the two trees side by side), then the tissue's (each
+cell's depth from its upwind tissue cells), then the V nodes' (and the B tree's in the bile phase),
+built from the plan's own order without the pressures. A step sweeps:
+
+1. the A and P nodes, in their wavefronts (no tissue drains into them, so their in-flows come from
+   upwind nodes and roots alone);
+2. the pass before the tissue: each tissue cell's in-flows from the nodes of its well links and their
+   advected amounts, \(\sum q\) and \(\sum q\, u'_n\), summed from 0 in the order of the wells
+   (`sweep::links_before`; in single precision also the units they carry, each a fixed-point
+   integer);
+3. the tissue, in its wavefronts, each cell starting from its pre-summed in-flows and then summing
+   its faces and its boundary faces, no well link on the chain;
+4. the pass after the tissue: each V terminal's in-flows from the voxels its ball drains, in the
+   shape of every ball sum (`sweep::balls_after`: per segment of the ball's rows, the rows combined
+   in the fixed tree; in single precision integer units, in any order);
+5. the V nodes, in their wavefronts, each adding its balls' pre-summed in-flows after its edges;
+6. the booking, as before.
+
+**Links first (the controller's ruling S5-c).** For the trees apart to equal the one chain bit for
+bit, the chain's tissue cell sums its well links' in-flows before its faces, as the pass before the
+tissue does: the reference itself moved to this order (`sweep::sums_in`, and the single precision
+emulation's `Fixed::links_in`, which a device's pass before the tissue mirrors). A node keeps its
+order (its edges, its balls, its roots). The CPU in double, the single precision emulation and the
+device after Task 7 all take this order. The values moved by the rounding of the sums alone, the
+balance exact: on set 10 trees at 400 um after 80 steps of 0.25 s by at most 5.6e-16 mM in double
+and 3.0e-7 mM in single (the emulation of a device, 6.0e-7 of the 0.5 mM field), at 1000 um after
+40 steps by 3.3e-16 and 2.4e-7 mM; the sweep's extracts at 1000 um (`testdata/voxels/sweep`) hold
+to their 1e-12, and only the hash of the trees' state at 1000 um was pinned again.
+
+**Draining terminals: the chain, chosen before the run.** The order holds only where every flow
+runs from an earlier phase or the same one. Where a tissue voxel drains into an A or P terminal (the
+perfusion before the calibration drains 30.5 % of set 1000's links so, and set 10's frozen explicit
+references some) or a V terminal's ball feeds tissue (a venous ball with a voxel below its node's
+pressure), the plan finds it while it builds the order apart and keeps the trees in the one chain
+with the links on it (`TransportPlan::trees_apart` is `None`): the run's results are right and the
+same bits, its step slower. Refusing such a study would refuse perfusions that are physical (a
+terminal whose ball reaches tissue at a higher pressure) and the frozen references the accuracy
+tests compare with; the chain is the reference the trees apart are tested against anyway, so the
+fallback costs no second sum. The summary names the order of each field's sweep
+(`transport[].order`, `trees_apart` or `chain`); a CUDA device sweeps the chain until Task 7 moves
+it.
+
+The partitioned CPU sweep (`Transport::on_parts`) takes the trees apart where the partition and the
+plan do: each pass sweeps the A and P nodes, its own tissue cells' pass before the tissue and its
+tissue, and the step's end the V nodes from the gathered ball segments, the bits of the one chain on
+one part and on 3 cards of 2 blocks (`tests/parts.rs`). The emulation of a partition
+(`partition::emulate`) sweeps its passes in the same phases with the passes before and after the
+tissue, in double and in single, and still settles where links cross the phases (a draining
+terminal reads the previous pass's value, as the crossing rule above counts).
 
 ## Precision, balance and determinism
 

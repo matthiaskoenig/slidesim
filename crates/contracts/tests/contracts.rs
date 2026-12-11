@@ -296,6 +296,7 @@ fn voxel_summary(
             steps: 20,
             depth: 3,
             well_links: Some(contracts::VoxelWellLinks::Table),
+            order: contracts::VoxelSweepOrder::TreesApart,
             courant: 0.5,
             residual: 1e-14,
             timings: contracts::VoxelTransportTimings {
@@ -3184,6 +3185,7 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
         steps: 4,
         depth: 1,
         well_links: None,
+        order: contracts::VoxelSweepOrder::TreesApart,
         courant: 0.5,
         residual: 0.0,
         timings: contracts::VoxelTransportTimings {
@@ -3216,6 +3218,7 @@ fn a_transport_names_how_its_sweep_came_by_the_well_links() {
         steps: 4,
         depth: 1,
         well_links: None,
+        order: contracts::VoxelSweepOrder::TreesApart,
         courant: 0.5,
         residual: 0.0,
         timings: contracts::VoxelTransportTimings {
@@ -3238,6 +3241,45 @@ fn a_transport_names_how_its_sweep_came_by_the_well_links() {
         let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
         assert_eq!(back, transport);
     }
+}
+
+#[test]
+fn a_transport_names_how_its_sweep_ordered_the_trees() {
+    // The order of the sweep: `trees_apart` or `chain` (the fallback where a link runs against
+    // the trees apart); each reads back, and a summary without it is refused.
+    let transport = contracts::VoxelTransportSummary {
+        field: "ged".into(),
+        phase: contracts::Phase::Blood,
+        dt: 0.25,
+        bound_dt: Some(1.0),
+        steps: 4,
+        depth: 1,
+        well_links: None,
+        order: contracts::VoxelSweepOrder::TreesApart,
+        courant: 0.5,
+        residual: 0.0,
+        timings: contracts::VoxelTransportTimings {
+            plan: 0.0,
+            steps: 0.0,
+            output: 0.0,
+        },
+    };
+    for (order, named) in [
+        (contracts::VoxelSweepOrder::TreesApart, "trees_apart"),
+        (contracts::VoxelSweepOrder::Chain, "chain"),
+    ] {
+        let transport = contracts::VoxelTransportSummary {
+            order,
+            ..transport.clone()
+        };
+        let value = serde_json::to_value(&transport).unwrap();
+        assert_eq!(value["order"], named);
+        let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
+        assert_eq!(back, transport);
+    }
+    let mut without = serde_json::to_value(&transport).unwrap();
+    without.as_object_mut().unwrap().remove("order");
+    assert!(serde_json::from_value::<contracts::VoxelTransportSummary>(without).is_err());
 }
 
 /// The beads study of set 10 with a gadoxetate cell section that passes `check_voxel_cells`.

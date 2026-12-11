@@ -366,8 +366,12 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     None => "nothing diffuses".to_string(),
                 };
                 let links = way(t.well_links);
+                let order = match t.order {
+                    contracts::VoxelSweepOrder::TreesApart => " with the trees apart",
+                    contracts::VoxelSweepOrder::Chain => " in one chain",
+                };
                 println!(
-                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}{links}, \
+                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}{order}{links}, \
                      Courant number {:.3e}, balance residual {:.3e}",
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );

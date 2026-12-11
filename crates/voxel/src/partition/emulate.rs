@@ -42,9 +42,12 @@ use super::Partition;
 use crate::VoxelError;
 use crate::transport::TransportPlan;
 use crate::transport::gpu::{FixedBounds, fixed_scale};
-use crate::transport::sweep::{CELLS_PER_TASK, Rows, new_value, sums};
+use crate::transport::order::phase_of;
+use crate::transport::sweep::{
+    CELLS_PER_TASK, LinkSums, Rows, Whole, ball_in_flow, link_in_flow, new_value, sums_in,
+};
 
-use fixed::Fixed;
+use fixed::{BallIn, Fixed, LinksIn};
 
 /// The most passes a step may take before it is an error: the structural count of a partition
 /// of set 1000 at 100 um stays below 256.
@@ -59,6 +62,10 @@ pub struct EmulatedState {
     /// The amount of each cell in fixed point in single precision, a unit `2^-e` mM um^3
     /// ([`PartedSweep::scale`]); empty in double.
     pub amount: Vec<i64>,
+    /// In single precision the units the boundary faces moved into the cells (less those they
+    /// took out) and the compensation of the continuity residual added, booked apart from the
+    /// cells' amounts over the steps since the state was set; 0 in double.
+    pub moved: i128,
 }
 
 impl EmulatedState {
@@ -67,7 +74,16 @@ impl EmulatedState {
         let bits = |a: &[f64], b: &[f64]| {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
         };
-        bits(&self.u, &other.u) && self.amount == other.amount
+        bits(&self.u, &other.u) && self.amount == other.amount && self.moved == other.moved
+    }
+
+    /// The balance in fixed point of the steps from `first` to `self` in single precision: the
+    /// cells' amounts less those of `first` less the units booked in between ([`EmulatedState::
+    /// moved`]), 0 where every unit a step moves between cells leaves one cell as it enters the
+    /// other (a device's `fixed_balance`).
+    pub fn fixed_balance(&self, first: &EmulatedState) -> i128 {
+        let total = |s: &EmulatedState| s.amount.iter().map(|&a| i128::from(a)).sum::<i128>();
+        total(self) - total(first) - (self.moved - first.moved)
     }
 }
 
@@ -137,6 +153,10 @@ pub struct PartedSweep<'a> {
     /// tissue (A and P, [`super::swept_before`]), 2 for one swept after it; empty with the trees
     /// in the chain.
     node_phase: Vec<u8>,
+    /// With the trees apart the wavefronts of each phase's cells (the inflow trees' nodes, the
+    /// tissue, the draining trees' nodes), the plan's own wavefronts each kept to the phase's
+    /// cells; empty with the trees in the chain.
+    phase_fronts: Vec<Vec<Vec<u32>>>,
     /// The part of each tissue cell.
     part: Vec<u32>,
     /// The slots another part reads from the pass before: a tissue cell across a tissue face,
@@ -230,6 +250,23 @@ impl<'a> PartedSweep<'a> {
             false => Vec::new(),
         };
         let copies = if apart { 1 } else { parts };
+        let phase_fronts: Vec<Vec<Vec<u32>>> = match apart {
+            true => (0..3)
+                .map(|phase| {
+                    let order = plan.order();
+                    (0..order.depth())
+                        .map(|d| {
+                            let front = order.wavefront(d).iter().copied();
+                            front
+                                .filter(|&c| phase_of(plan, c as usize) == phase)
+                                .collect()
+                        })
+                        .filter(|front: &Vec<u32>| !front.is_empty())
+                        .collect()
+                })
+                .collect(),
+            false => Vec::new(),
+        };
         // A cell is a cut value where a cell reads it as upwind from the pass before: with the
         // trees in the chain a tissue cell another part reads (a node's copies are on every
         // part), with the trees apart also a tissue cell an A or P node reads and a V node a
@@ -281,6 +318,7 @@ impl<'a> PartedSweep<'a> {
             parts,
             copies,
             node_phase,
+            phase_fronts,
             part,
             cut,
             is_cut,
@@ -317,7 +355,11 @@ impl<'a> PartedSweep<'a> {
             Some(fixed) => fixed.amounts_of(self.plan, &u),
             None => Vec::new(),
         };
-        EmulatedState { u, amount }
+        EmulatedState {
+            u,
+            amount,
+            moved: 0,
+        }
     }
 
     /// The cut values: the slots a cell reads from the pass before. The tissue cells another part
@@ -464,14 +506,18 @@ impl<'a> PartedSweep<'a> {
                 .collect()
         };
         let u = take(&cur);
-        let amount = match &self.fixed {
+        let (amount, moved) = match &self.fixed {
             Some(fixed) => {
                 let [start, end] = [&start, &end].map(|x| floats(x));
                 fixed.book(plan, &state.u, &u, &state.amount, &start, &end, h as f32)
             }
-            None => Vec::new(),
+            None => (Vec::new(), 0),
         };
-        let next = EmulatedState { u, amount };
+        let next = EmulatedState {
+            u,
+            amount,
+            moved: state.moved + moved,
+        };
         let passes = StepPasses {
             passes: changes.len() as u32,
             changes,
@@ -480,7 +526,11 @@ impl<'a> PartedSweep<'a> {
     }
 
     /// One pass of every part's sweep from `state` with the cut values `prev`, writing each
-    /// tissue cell's and each node copy's new value to `cur`.
+    /// tissue cell's and each node copy's new value to `cur`. With the trees apart the pass sweeps
+    /// the inflow trees' nodes, sums the tissue cells' in-flows from their nodes (the pass before
+    /// the tissue), sweeps the tissue, sums the draining trees' nodes' in-flows from their balls
+    /// (the pass after it) and sweeps those nodes, each read as [`PartedSweep::reads_ahead`]
+    /// says.
     fn pass(
         &self,
         state: &EmulatedState,
@@ -503,41 +553,136 @@ impl<'a> PartedSweep<'a> {
             }
         };
         let (start_f, end_f) = (floats(start), floats(end));
-        let cell = |c: usize, q: usize, slot: usize, rows: &mut Rows| {
-            let value = self.new_value(
-                state,
-                c,
-                |u| ahead(c, q, u),
-                (start, end),
-                (&start_f, &end_f),
-                h,
-                rows,
-            );
-            cur[slot].store(value.to_bits(), Ordering::Relaxed);
-        };
-        let run = |rows: &mut Rows, cells: &[u32]| {
-            for &c in cells {
-                let c = c as usize;
-                if c < tissue_cells {
-                    cell(c, self.part[c] as usize, c, rows);
-                } else {
-                    for q in 0..self.copies {
-                        cell(c, q, self.slot_of(c, q), rows);
+        let sweep = |fronts: &mut dyn Iterator<Item = &[u32]>, summed: &Summed| {
+            let cell = |c: usize, q: usize, slot: usize, rows: &mut Rows| {
+                let value = self.new_value(
+                    state,
+                    c,
+                    |u| ahead(c, q, u),
+                    (start, end),
+                    (&start_f, &end_f),
+                    h,
+                    rows,
+                    summed,
+                );
+                cur[slot].store(value.to_bits(), Ordering::Relaxed);
+            };
+            let run = |rows: &mut Rows, cells: &[u32]| {
+                for &c in cells {
+                    let c = c as usize;
+                    if c < tissue_cells {
+                        cell(c, self.part[c] as usize, c, rows);
+                    } else {
+                        for q in 0..self.copies {
+                            cell(c, q, self.slot_of(c, q), rows);
+                        }
                     }
+                }
+            };
+            for cells in fronts {
+                if cells.len() <= CELLS_PER_TASK {
+                    run(&mut Rows::default(), cells);
+                } else {
+                    cells
+                        .par_chunks(CELLS_PER_TASK)
+                        .for_each_init(Rows::default, run);
                 }
             }
         };
-        let order = plan.order();
-        for d in 0..order.depth() {
-            let cells = order.wavefront(d);
-            if cells.len() <= CELLS_PER_TASK {
-                run(&mut Rows::default(), cells);
-            } else {
-                cells
-                    .par_chunks(CELLS_PER_TASK)
-                    .for_each_init(Rows::default, run);
+        if self.phase_fronts.is_empty() {
+            let order = plan.order();
+            let mut fronts = (0..order.depth()).map(|d| order.wavefront(d));
+            sweep(&mut fronts, &Summed::default());
+            return;
+        }
+        let fronts = |phase: usize| self.phase_fronts[phase].iter().map(Vec::as_slice);
+        sweep(&mut fronts(0), &Summed::default());
+        let summed = self.links_before(&ahead, h);
+        sweep(&mut fronts(1), &summed);
+        let summed = self.balls_after(state, &ahead, h, summed);
+        sweep(&mut fronts(2), &summed);
+    }
+
+    /// The pass before the tissue with the trees apart: each tissue cell's in-flows from the nodes
+    /// of its well links, `ahead(c, q, u)` the new value of the cell `u` as the cell `c` on part
+    /// `q` reads it, in double [`link_in_flow`]'s, in single [`Fixed::links_in`]'s.
+    fn links_before(&self, ahead: &(impl Fn(usize, usize, usize) -> f64 + Sync), h: f64) -> Summed {
+        let plan = self.plan;
+        let mut summed = Summed::default();
+        if plan.wells.is_none() {
+            return summed;
+        }
+        let cells = 0..plan.tissue_cells;
+        match &self.fixed {
+            Some(fixed) => {
+                let k = fixed.k(h as f32);
+                summed.links_single = (cells.into_par_iter())
+                    .map(|c| {
+                        let q = self.part[c] as usize;
+                        let ahead = |u: usize| ahead(c, q, u) as f32;
+                        fixed.links_in(plan, c, &ahead, k, &mut |_, _| {})
+                    })
+                    .collect();
+            }
+            None => {
+                summed.links = (cells.into_par_iter())
+                    .map(|c| {
+                        let q = self.part[c] as usize;
+                        link_in_flow(plan, c, &|u| ahead(c, q, u), &|x| x)
+                    })
+                    .collect();
             }
         }
+        summed
+    }
+
+    /// The pass after the tissue with the trees apart: the in-flows of each draining tree's node
+    /// from its balls, `ahead(c, q, u)` as in [`PartedSweep::links_before`], into `summed`: in
+    /// double per well ([`ball_in_flow`]), in single per node ([`Fixed::ball_in`]).
+    fn balls_after(
+        &self,
+        state: &EmulatedState,
+        ahead: &(impl Fn(usize, usize, usize) -> f64 + Sync),
+        h: f64,
+        mut summed: Summed,
+    ) -> Summed {
+        let plan = self.plan;
+        let Some(wells) = &plan.wells else {
+            return summed;
+        };
+        let tissue_cells = plan.tissue_cells;
+        let draining = |c: usize| self.phase(c) == 2;
+        match &self.fixed {
+            Some(fixed) => {
+                let k = fixed.k(h as f32);
+                summed.balls_single = (tissue_cells..plan.cells())
+                    .into_par_iter()
+                    .map(|c| match draining(c) {
+                        true => {
+                            let ahead = |u: usize| ahead(c, 0, u) as f32;
+                            let uc = state.u[c] as f32;
+                            fixed.ball_in(plan, c, uc, &ahead, k, &mut |_, _| {})
+                        }
+                        false => BallIn::default(),
+                    })
+                    .collect();
+            }
+            None => {
+                let all = wells.wells.wells();
+                summed.balls = (0..all.len())
+                    .into_par_iter()
+                    .map_init(Rows::default, |rows, w| {
+                        let c = tissue_cells + all[w].node as usize;
+                        if !draining(c) {
+                            return [0.0; 2];
+                        }
+                        let ahead = |u: usize| ahead(c, 0, u);
+                        ball_in_flow(plan, w, &ahead, &|x| x, rows, &Whole)
+                    })
+                    .collect();
+            }
+        }
+        summed
     }
 
     /// The passes of the step of `h` s from `t` from `state`, whose one-card step gave `next`
@@ -641,7 +786,9 @@ impl<'a> PartedSweep<'a> {
                         }
                     };
                     let ends = (start.as_slice(), end.as_slice());
-                    let value = self.new_value(state, c, ahead, ends, (&start_f, &end_f), h, rows);
+                    let floats = (start_f.as_slice(), end_f.as_slice());
+                    let inline = &Summed::default();
+                    let value = self.new_value(state, c, ahead, ends, floats, h, rows, inline);
                     if value.to_bits() == whole[c].to_bits() {
                         return;
                     }
@@ -745,8 +892,9 @@ impl<'a> PartedSweep<'a> {
 
     /// The new value of the cell `c` after the step `h` from `state`, `ahead` the new value of a
     /// cell upwind of it, the boundaries' inflow at the step's start and end `ends` (in single
-    /// precision as floats, `floats`): the CPU's in double, a device's in single
-    /// ([`Fixed::value`]).
+    /// precision as floats, `floats`), the in-flows the passes before and after the tissue summed
+    /// as `summed` holds them (each summed by the cell where it holds none): the CPU's in double,
+    /// a device's in single ([`Fixed::value`]).
     #[allow(clippy::too_many_arguments)]
     fn new_value(
         &self,
@@ -757,23 +905,65 @@ impl<'a> PartedSweep<'a> {
         floats: (&[f32], &[f32]),
         h: f64,
         rows: &mut Rows,
+        summed: &Summed,
     ) -> f64 {
         let plan = self.plan;
+        let tissue_cells = plan.tissue_cells;
         match &self.fixed {
             Some(fixed) => {
                 let old = |o: usize| state.u[o] as f32;
                 let ahead = |u: usize| ahead(u) as f32;
                 let (start, end) = floats;
-                let value =
-                    fixed.value(plan, c, state.amount[c], &old, &ahead, start, end, h as f32);
+                let links = summed.links_single.get(c).copied();
+                let ball = c
+                    .checked_sub(tissue_cells)
+                    .and_then(|n| summed.balls_single.get(n).copied());
+                let (amount, h) = (state.amount[c], h as f32);
+                let value = fixed.value(plan, c, amount, &old, &ahead, start, end, h, links, ball);
                 f64::from(value)
             }
             None => {
                 let (start, end) = ends;
-                let s = sums(plan, c, |o| state.u[o], ahead, |x| x, start, end, rows);
+                let old = |o: usize| state.u[o];
+                let s = sums_in(plan, c, old, ahead, |x| x, start, end, rows, summed);
                 new_value(state.u[c], plan.storage[c], s, h)
             }
         }
+    }
+}
+
+/// The in-flows the passes before and after the tissue sum with the trees apart, which the cells
+/// then read instead of summing them; each empty where its cells sum their own (the trees in the
+/// chain, the inflow trees' phase, the other precision).
+#[derive(Debug, Default)]
+struct Summed {
+    /// In double, each tissue cell's in-flows `[q, q u']` from its nodes ([`link_in_flow`]).
+    links: Vec<[f64; 2]>,
+    /// In double, each well's in-flows `[q, q u']` from its ball into its node, the draining
+    /// trees' wells' ([`ball_in_flow`]).
+    balls: Vec<[f64; 2]>,
+    /// In single, each tissue cell's in-flows from its nodes ([`Fixed::links_in`]).
+    links_single: Vec<LinksIn>,
+    /// In single, each node's in-flows from its balls, the draining trees' nodes'
+    /// ([`Fixed::ball_in`]).
+    balls_single: Vec<BallIn>,
+}
+
+impl LinkSums for Summed {
+    fn own(&self, _: u64) -> bool {
+        true
+    }
+
+    fn received(&self, well: usize, k: usize) -> [f64; 2] {
+        unreachable!("segment {k} of well {well}: the emulation's are its own")
+    }
+
+    fn links(&self, c: usize) -> Option<[f64; 2]> {
+        self.links.get(c).copied()
+    }
+
+    fn ball(&self, w: usize) -> Option<[f64; 2]> {
+        self.balls.get(w).copied()
     }
 }
 

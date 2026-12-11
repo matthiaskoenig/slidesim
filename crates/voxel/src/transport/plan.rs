@@ -27,7 +27,7 @@ use rayon::prelude::*;
 use vessels::TreeId;
 
 use super::device_plan::Upwind;
-use super::order::SweepOrder;
+use super::order::{SweepOrder, TreesApart};
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::{PerfusionSolution, VolumeSource};
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
@@ -306,6 +306,10 @@ pub struct TransportPlan {
     /// The cells in the wavefronts of the upwind graph of the flows, the order of the implicit
     /// sweep.
     pub(crate) order: SweepOrder,
+    /// The order with the trees apart from the tissue, which the CPU's sweep takes; `None` where
+    /// a flow runs against it (a tissue cell draining into a node of an inflow tree, a node of a
+    /// draining tree feeding a tissue cell) and the sweep keeps the trees in the chain.
+    pub(crate) apart: Option<TreesApart>,
     /// The id of the field.
     pub(crate) field: String,
 }
@@ -760,10 +764,12 @@ impl TransportPlan {
             bound_voxel,
             dt: f64::NAN,
             order: SweepOrder::empty(),
+            apart: None,
             field: field.id.clone(),
         };
         plan.continuity = plan.net_outflows();
         plan.order = SweepOrder::new(&plan, flow)?;
+        plan.apart = TreesApart::of_plan(&plan)?;
         Ok(plan)
     }
 
@@ -1015,6 +1021,15 @@ impl TransportPlan {
     /// plan's flows, which [`TransportPlan::new`] builds.
     pub fn order(&self) -> &SweepOrder {
         &self.order
+    }
+
+    /// The order of the implicit sweep with the trees apart from the tissue, which the CPU's
+    /// sweep takes ([`crate::transport::Transport::sweep_order`]): `None` where a flow runs
+    /// against it (a tissue cell draining into a node of an inflow tree, a node of a draining
+    /// tree feeding a tissue cell), and the sweep keeps the trees in the chain
+    /// ([`TransportPlan::order`]).
+    pub fn trees_apart(&self) -> Option<&TreesApart> {
+        self.apart.as_ref()
     }
 
     /// The step in s of the sweep ([`TransportPlan::with_step`]); NaN before it is set.

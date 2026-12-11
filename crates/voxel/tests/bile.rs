@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use contracts::{Bile, FieldSpec, Phase, Precision, VoxelOptions};
+use contracts::{Bile, FieldSpec, Phase, Precision, VoxelOptions, VoxelSweepOrder};
 use vessels::{TreeId, VesselTrees};
 use voxel::PerfusionProblem;
 use voxel::bile::{self, Phases, secreting};
@@ -804,6 +804,9 @@ fn a_bile_study_runs_on_the_cpu_with_the_excreted_amount_and_the_fluid_balance()
     assert_eq!(phases, [("ged", Phase::Blood), ("ged_bile", Phase::Bile)]);
     for t in &summary.transport {
         assert!(t.residual <= 1e-12, "{}: {}", t.field, t.residual);
+        // Each phase's sweep with its trees apart: the blood's arterial and portal nodes, the
+        // tissue, its venous nodes; the bile's tissue, then its biliary nodes.
+        assert_eq!(t.order, VoxelSweepOrder::TreesApart, "{}", t.field);
     }
     assert!(summary.phases.bile > 0.0);
 

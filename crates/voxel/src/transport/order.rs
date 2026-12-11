@@ -118,7 +118,8 @@ impl SweepOrder {
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures of `flow`, as the plan's own
     /// order refuses it; [`VoxelError::Contract`] for pressures of `flow` that are not those of
     /// the plan's problem, a partition of another grid, a part not below its parts and a
-    /// partition with the trees apart ([`Partition::trees_apart`], not swept yet).
+    /// partition with the trees apart ([`Partition::trees_apart`]: its parts take the order of the
+    /// trees apart, [`TreesApart`], of their own cells).
     pub fn of_part(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
@@ -434,6 +435,147 @@ impl SweepOrder {
     }
 }
 
+/// The phases of a sweep with the trees apart ([`TreesApart`]): the nodes of the inflow trees,
+/// the tissue, the nodes of the draining trees.
+const PHASES: usize = 3;
+
+/// The phase of the cell `c` of `plan` in a sweep with the trees apart: 0 for a node of an
+/// inflow tree (A or P, [`crate::partition::swept_before`]), 1 for a tissue cell, 2 for a node of
+/// a draining tree (V, and B in the bile phase).
+pub(crate) fn phase_of(plan: &TransportPlan, c: usize) -> usize {
+    if c < plan.tissue_cells {
+        1
+    } else if crate::partition::swept_before(plan.node_tree[c - plan.tissue_cells]) {
+        0
+    } else {
+        2
+    }
+}
+
+/// The order of a sweep with the trees apart from the tissue: the nodes of the inflow trees (A
+/// and P) first, each one's depth from the upwind nodes of those trees; then the tissue cells,
+/// each one's depth from its upwind tissue cells; then the nodes of the draining trees (V, and B
+/// in the bile phase), each one's depth from their upwind nodes. One [`SweepOrder`] holds the
+/// three in turn, the tissue's wavefronts after the inflow trees' and the draining trees' after
+/// the tissue's, each wavefront in the order of the plan's (the tissue cells by the Morton key of
+/// their voxel, the nodes ascending).
+///
+/// The well links run between the phases: a tissue cell's in-flows from the inflow trees' nodes
+/// are summed in a pass before the tissue's wavefronts, which then sweep without the links, and
+/// the draining trees' nodes' in-flows from their balls in a pass after them
+/// (`docs/methods/voxel/transport.md`, "The trees and the chain"). The order holds only where
+/// every flow runs from an earlier phase or the same one: no tissue cell drains into a node of
+/// an inflow tree, and no node of a draining tree feeds a tissue cell. Where one does, the sweep
+/// keeps the trees in the chain ([`TransportPlan::order`]), with the links on it.
+#[derive(Debug, Clone)]
+pub struct TreesApart {
+    /// The order: the inflow trees' wavefronts, the tissue's, the draining trees'.
+    order: SweepOrder,
+    /// The first wavefront of the tissue and of the draining trees in `order`.
+    starts: [usize; 2],
+}
+
+impl TreesApart {
+    /// The order of `plan`'s cells with the trees apart, built from its own order
+    /// ([`TransportPlan::order`]) without the pressures; `None` where a flow runs against the
+    /// phases (a tissue cell draining into a node of an inflow tree, a node of a draining tree
+    /// feeding a tissue cell), whose sweep keeps the trees in the chain.
+    pub(crate) fn of_plan(plan: &TransportPlan) -> Result<Option<TreesApart>, VoxelError> {
+        Ok(TreesApart::of_members(
+            plan,
+            |_| true,
+            &spatial_order(plan)?,
+        ))
+    }
+
+    /// [`TreesApart::of_plan`] of the cells `member` keeps, each one's depth from its upwind cells
+    /// of its own phase that `member` keeps, each wavefront in the order of `spatial`; `None`
+    /// where a flow into one of them runs against the phases, from a cell `member` keeps or not.
+    pub(crate) fn of_members(
+        plan: &TransportPlan,
+        member: impl Fn(usize) -> bool,
+        spatial: &[u32],
+    ) -> Option<TreesApart> {
+        let started = Instant::now();
+        let mut depth = vec![NONE; plan.cells()];
+        let mut fronts = [0u32; PHASES];
+        // The plan's order visits each cell after the cells upwind of it.
+        for &c in plan.order.cells() {
+            let c = c as usize;
+            if !member(c) {
+                continue;
+            }
+            let phase = phase_of(plan, c);
+            let (mut deepest, mut against) = (None::<u32>, false);
+            each_upwind(plan, c, |u| {
+                let u = u as usize;
+                let up = phase_of(plan, u);
+                against |= up > phase;
+                if up == phase && member(u) {
+                    deepest = Some(deepest.map_or(depth[u], |d| d.max(depth[u])));
+                }
+            });
+            if against {
+                return None;
+            }
+            let d = deepest.map_or(0, |d| d + 1);
+            depth[c] = d;
+            fronts[phase] = fronts[phase].max(d + 1);
+        }
+        // Each phase's wavefronts after the earlier phases'.
+        let first = [0, fronts[0], fronts[0] + fronts[1]];
+        for (c, d) in depth.iter_mut().enumerate() {
+            if *d != NONE {
+                *d += first[phase_of(plan, c)];
+            }
+        }
+        let (cells, mut offsets) = wavefronts(&depth, spatial);
+        // A last phase without cells leaves its wavefronts out of `wavefronts`' count.
+        let all = (first[2] + fronts[2]) as usize;
+        offsets.resize(all + 1, cells.len());
+        let order = SweepOrder {
+            depth,
+            cells,
+            offsets,
+            runs: Vec::new(),
+            times: OrderTimes {
+                sort: 0.0,
+                depth: started.elapsed().as_secs_f64(),
+            },
+        };
+        Some(TreesApart {
+            order,
+            starts: [first[1] as usize, first[2] as usize],
+        })
+    }
+
+    /// The order: the inflow trees' wavefronts, then the tissue's, then the draining trees'.
+    pub fn order(&self) -> &SweepOrder {
+        &self.order
+    }
+
+    /// The wavefronts of the nodes of the inflow trees (A and P) in [`TreesApart::order`].
+    pub fn inflow_fronts(&self) -> Range<usize> {
+        0..self.starts[0]
+    }
+
+    /// The wavefronts of the tissue cells in [`TreesApart::order`].
+    pub fn tissue_fronts(&self) -> Range<usize> {
+        self.starts[0]..self.starts[1]
+    }
+
+    /// The wavefronts of the nodes of the draining trees (V, and B in the bile phase) in
+    /// [`TreesApart::order`].
+    pub fn draining_fronts(&self) -> Range<usize> {
+        self.starts[1]..self.order.depth()
+    }
+
+    /// The cells of the wavefronts `fronts` of [`TreesApart::order`], one after the other.
+    pub(crate) fn fronts(&self, fronts: Range<usize>) -> impl Iterator<Item = &[u32]> {
+        fronts.map(|d| self.order.wavefront(d))
+    }
+}
+
 /// The pressure of each cell of `plan` in Pa: a tissue cell's its voxel's in `flow`, a node's its
 /// node's.
 fn pressures(plan: &TransportPlan, flow: &PerfusionSolution) -> Result<Vec<f64>, VoxelError> {
@@ -502,20 +644,7 @@ fn depths(
                 deepest = Some(deepest.map_or(d, |e| e.max(d)));
             }
         };
-        let (faces, _) = plan.row(c);
-        for &f in faces {
-            let face = &plan.faces[f as usize];
-            if face.down as usize == c && face.flow > 0.0 {
-                upwind(face.up);
-            }
-        }
-        plan.well_links_of(c, |link, node| {
-            // Into the node where the flow runs from the voxel, into the voxel where it runs
-            // from the node.
-            if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                upwind(plan.other_cell(&link, node));
-            }
-        });
+        each_upwind(plan, c, &mut upwind);
         if let (Some(u), Some(p)) = (against, pressures) {
             return Err(VoxelError::Cycle {
                 up: name(plan, u as usize),
@@ -527,6 +656,26 @@ fn depths(
         depth[c] = deepest.map_or(0, |d| d + 1);
     }
     Ok(depth)
+}
+
+/// Calls `upwind` with each cell upwind of the cell `c` of `plan`, whose flow into `c` is above
+/// 0: over its tissue faces and edges, then over its well links (into a node from a voxel of its
+/// ball, into a voxel from a node), in the order of its row.
+fn each_upwind(plan: &TransportPlan, c: usize, mut upwind: impl FnMut(u32)) {
+    let (faces, _) = plan.row(c);
+    for &f in faces {
+        let face = &plan.faces[f as usize];
+        if face.down as usize == c && face.flow > 0.0 {
+            upwind(face.up);
+        }
+    }
+    plan.well_links_of(c, |link, node| {
+        // Into the node where the flow runs from the voxel, into the voxel where it runs from
+        // the node.
+        if (node && link.q < 0.0) || (!node && link.q > 0.0) {
+            upwind(plan.other_cell(&link, node));
+        }
+    });
 }
 
 /// The depth of each cell of `plan` with runs of nodes ([`SweepOrder::with_node_runs`]), the

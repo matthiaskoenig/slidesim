@@ -1,22 +1,25 @@
 //! The trees swept apart from the tissue: the orders of the tissue alone, of each tree alone and
-//! of the cells with runs of nodes, the crossings of a sweep with the trees apart, and its
-//! emulated passes, which settle on the one-chain bits.
+//! of the cells with runs of nodes, the crossings of a sweep with the trees apart, its emulated
+//! passes, which settle on the one-chain bits, and the CPU's sweep with the trees apart and the
+//! well links summed in passes before and after the tissue, equal to the links-first chain.
 
 mod common;
 
 use std::collections::HashSet;
 
-use common::balls::venous_ball_feeding_tissue;
+use common::balls::{overlapping_wells, venous_ball_feeding_tissue};
+use common::sweep::results;
 use common::transport::{field, on_one_thread, plan_at, set_10_flow_at, set_10_recorded_flow_at};
-use contracts::Precision;
+use contracts::{FieldSpec, Precision, VoxelSweepOrder};
 use rayon::ThreadPoolBuilder;
 use vessels::TreeId;
 use voxel::partition::emulate::{PartedSweep, PassScratch};
 use voxel::partition::passes::{Crossings, FlowOrder, PassCount, count_crossings};
 use voxel::partition::{Axis, Partition, layer_weights, swept_before};
 use voxel::perfusion::{self, PerfusionSolution};
+use voxel::testing::transport_in_one_chain;
 use voxel::transport::{SweepOrder, Transport, TransportPlan, Upwind, chain_model};
-use voxel::{Device, PerfusionProblem, VoxelError};
+use voxel::{Device, PerfusionProblem};
 
 /// The study's step in s.
 const DT: f64 = 0.25;
@@ -404,16 +407,219 @@ fn the_emulated_trees_apart_on_three_slabs_equals_the_chain_bit_for_bit() {
 }
 
 #[test]
-fn a_partition_with_the_trees_apart_is_refused_until_its_sweep_is_built() {
+fn a_parts_order_with_every_node_refuses_the_trees_apart() {
     let (problem, flow, field) = set_10_flow_at("trees", 1000.0);
     let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
     let apart = Partition::whole(problem.grid.dims).trees_apart();
-    let refused = |e: VoxelError| {
-        let message = e.to_string();
-        assert!(message.contains("trees apart"), "{message}");
-    };
-    refused(on_one_thread(|| SweepOrder::of_part(&plan, &flow, &apart, 0)).unwrap_err());
-    refused(Transport::on_parts(plan, &apart, 1).unwrap_err());
+    let message = (on_one_thread(|| SweepOrder::of_part(&plan, &flow, &apart, 0)))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("trees apart"), "{message}");
+}
+
+#[test]
+fn the_order_apart_takes_each_phase_in_its_own_order() {
+    // The inflow trees' nodes in their own orders, the tissue in its own after them, the
+    // draining tree's nodes in its own after the tissue.
+    let (_, flow, plan) = set_10_trees_1000();
+    let apart = plan
+        .trees_apart()
+        .expect("set 10 trees at 1000 um takes the trees apart");
+    let order = apart.order();
+    let (cells, count) = cells_of(order);
+    assert_eq!(
+        (cells.len(), count),
+        (plan.cells(), plan.cells()),
+        "every cell once"
+    );
+    let tissue = on_one_thread(|| SweepOrder::of_tissue(&plan, &flow)).unwrap();
+    let trees = [TreeId::A, TreeId::P, TreeId::V]
+        .map(|tree| on_one_thread(|| SweepOrder::of_tree(&plan, &flow, tree)).unwrap());
+    let (inflow, middle, draining) = (
+        apart.inflow_fronts(),
+        apart.tissue_fronts(),
+        apart.draining_fronts(),
+    );
+    assert_eq!(inflow.len(), trees[0].depth().max(trees[1].depth()));
+    assert_eq!(middle.len(), tissue.depth());
+    assert_eq!(draining.len(), trees[2].depth());
+    assert_eq!(order.depth(), inflow.len() + middle.len() + draining.len());
+    let tissue_cells = plan.tissue_cells();
+    for c in 0..plan.cells() {
+        let expected = if c < tissue_cells {
+            middle.start as u32 + tissue.depth_of(c)
+        } else {
+            match plan.node_tree(c - tissue_cells) {
+                TreeId::A => trees[0].depth_of(c),
+                TreeId::P => trees[1].depth_of(c),
+                _ => draining.start as u32 + trees[2].depth_of(c),
+            }
+        };
+        assert_eq!(order.depth_of(c), expected, "cell {c}");
+    }
+}
+
+/// The transports of `plan` on the CPU on 4 threads with the trees apart ([`Transport::new`])
+/// and in the one chain, `steps` steps of [`DT`]: after each the same bits of the state, the
+/// amounts, the boundary's totals and the compensation; the transport of `plan` itself.
+fn the_cpu_apart_equals_the_chain(what: &str, plan: &TransportPlan, steps: usize) -> Transport {
+    let mut apart = Transport::new(plan.clone(), 4).unwrap();
+    let mut chain = transport_in_one_chain(plan.clone(), 4).unwrap();
+    assert_eq!(chain.sweep_order(), VoxelSweepOrder::Chain, "{what}");
+    for k in 1..=steps {
+        let t = k as f64 * DT;
+        apart.advance(t).unwrap();
+        chain.advance(t).unwrap();
+        assert!(
+            results(&apart) == results(&chain),
+            "{what}, step {k}: not the chain's bits"
+        );
+    }
+    apart
+}
+
+/// The emulated sweeps of `plan` on the whole grid of `dims` voxels with the trees apart (the
+/// links in passes before and after the tissue) and in the chain, in `precision`, `steps` steps
+/// of [`DT`]: after each the same bits, in one pass.
+fn the_emulated_apart_equals_the_chain(
+    what: &str,
+    plan: &TransportPlan,
+    dims: [usize; 3],
+    precision: Precision,
+    steps: usize,
+) {
+    let whole = Partition::whole(dims);
+    let chain = PartedSweep::new(plan, &whole, precision).unwrap();
+    let apart = PartedSweep::new(plan, &whole.clone().trees_apart(), precision).unwrap();
+    let mut state = chain.initial();
+    for k in 0..steps {
+        let t = k as f64 * DT;
+        let (next, _) = chain.step(&state, t, DT).unwrap();
+        let (passes_apart, passes) = apart.step(&state, t, DT).unwrap();
+        assert!(
+            passes_apart.same_bits(&next),
+            "{what}, {precision:?}, step {k}: not the chain's bits"
+        );
+        assert_eq!(passes.passes, 1, "{what}, {precision:?}, step {k}");
+        state = next;
+    }
+    assert!(state.u.iter().any(|&u| u > 0.0), "{what}: the field moved");
+}
+
+#[test]
+fn the_trees_apart_with_the_links_in_passes_equal_the_links_first_chain_bit_for_bit() {
+    let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow_at(mode, 400.0);
+        let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
+        assert!(plan.trees_apart().is_some(), "{mode}: the trees apart");
+        let what = format!("set 10 {mode} at 400 um");
+        let apart = the_cpu_apart_equals_the_chain(&what, &plan, 20);
+        assert_eq!(apart.sweep_order(), VoxelSweepOrder::TreesApart, "{what}");
+        let depth = plan.trees_apart().unwrap().order().depth();
+        assert_eq!(apart.depth(), depth, "{what}: the wavefronts apart");
+        assert!(apart.state().unwrap().iter().any(|&u| u > 0.0), "{what}");
+        for precision in [Precision::Double, Precision::Single] {
+            let dims = problem.grid.dims;
+            pool.install(|| the_emulated_apart_equals_the_chain(&what, &plan, dims, precision, 20));
+        }
+    }
+}
+
+#[test]
+fn a_plan_without_trees_runs_as_before() {
+    // Beads: no node, the order apart is the tissue's, the plan's own.
+    let (problem, flow, beads) = set_10_flow_at("beads", 1000.0);
+    let plan = plan_at(&problem, &flow, &beads, &Default::default(), DT);
+    let apart = plan.trees_apart().expect("beads take the trees apart");
+    assert_eq!(plan.cells(), plan.tissue_cells(), "no node");
+    assert!(apart.inflow_fronts().is_empty() && apart.draining_fronts().is_empty());
+    assert_eq!(
+        apart.order().cells(),
+        plan.order().cells(),
+        "the plan's own order"
+    );
+    assert_eq!(apart.order().depth(), plan.order().depth());
+    let transport = the_cpu_apart_equals_the_chain("set 10 beads", &plan, 12);
+    assert_eq!(transport.sweep_order(), VoxelSweepOrder::TreesApart);
+    // No portal tree: an arterial and a venous tree, the inflow trees' phase the arterial alone.
+    let problem = overlapping_wells();
+    let device = Device::Cpu { threads: 1 };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
+    let trees: HashSet<TreeId> = (0..plan.cells() - plan.tissue_cells())
+        .map(|n| plan.node_tree(n))
+        .collect();
+    assert_eq!(trees, [TreeId::A, TreeId::V].into());
+    let apart = plan
+        .trees_apart()
+        .expect("no link runs against the trees apart");
+    let tissue_cells = plan.tissue_cells();
+    let inflow: Vec<u32> = (apart.inflow_fronts())
+        .flat_map(|d| apart.order().wavefront(d).to_vec())
+        .collect();
+    assert!(!inflow.is_empty(), "the arterial nodes first");
+    assert!(
+        (inflow.iter()).all(|&c| plan.node_tree(c as usize - tissue_cells) == TreeId::A),
+        "the arterial nodes alone"
+    );
+    let transport = the_cpu_apart_equals_the_chain("no portal tree", &plan, 12);
+    assert!(transport.state().unwrap().iter().any(|&u| u > 0.0));
+    for precision in [Precision::Double, Precision::Single] {
+        let dims = problem.grid.dims;
+        the_emulated_apart_equals_the_chain("no portal tree", &plan, dims, precision, 12);
+    }
+}
+
+/// A study with draining terminals (`name`): the plan keeps the trees in the chain, its
+/// transport says so and equals the one chain bit for bit, alone and on parts with the trees
+/// apart.
+fn falls_back_to_the_chain(
+    name: &str,
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+) {
+    let plan = plan_at(problem, flow, field, &Default::default(), DT);
+    assert!(
+        plan.trees_apart().is_none(),
+        "{name}: the trees in the chain"
+    );
+    let transport = the_cpu_apart_equals_the_chain(name, &plan, 12);
+    assert_eq!(transport.sweep_order(), VoxelSweepOrder::Chain, "{name}");
+    assert_eq!(transport.depth(), plan.order().depth(), "{name}");
+    assert!(
+        transport.state().unwrap().iter().any(|&u| u > 0.0),
+        "{name}"
+    );
+    let apart = Partition::whole(problem.grid.dims).trees_apart();
+    let mut parted = Transport::on_parts(plan.clone(), &apart, 4).unwrap();
+    assert_eq!(
+        parted.sweep_order(),
+        VoxelSweepOrder::Chain,
+        "{name}: on parts"
+    );
+    parted.advance(12.0 * DT).unwrap();
+    assert!(results(&parted) == results(&transport), "{name}: on parts");
+}
+
+#[test]
+fn a_study_with_draining_terminals_is_refused_or_falls_back() {
+    // The fallback, chosen as the plan is built: the one chain with the links on it, named by
+    // the transport (and the run's summary, `order`).
+    let problem = venous_ball_feeding_tissue();
+    let device = Device::Cpu { threads: 1 };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    falls_back_to_the_chain("a venous ball feeding tissue", &problem, &flow, &field);
+    let (problem, flow, field) = set_10_recorded_flow_at("trees", 1000.0);
+    falls_back_to_the_chain(
+        "a ball draining into an inflow node",
+        &problem,
+        &flow,
+        &field,
+    );
 }
 
 #[test]

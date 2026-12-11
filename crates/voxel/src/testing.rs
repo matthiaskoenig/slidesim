@@ -701,6 +701,19 @@ pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelEr
     transport.ball_chunk_sums()
 }
 
+/// The transport of `plan` on the CPU at time 0 on `threads` threads with the trees in one chain
+/// with the tissue, the well links on it, whatever the plan's links ([`Transport::new`] takes
+/// the trees apart where the plan does, [`crate::transport::TransportPlan::trees_apart`]): the
+/// reference the trees apart equal bit for bit.
+///
+/// Errors: those of [`Transport::new`].
+pub fn transport_in_one_chain(
+    plan: TransportPlan,
+    threads: usize,
+) -> Result<Transport, VoxelError> {
+    Transport::in_one_chain(plan, threads)
+}
+
 /// The order the CPU's sweep cut by `partition` ([`Transport::on_parts`]) sweeps the part `part`
 /// in, built from `plan`'s own order without the pressures: the wavefronts of
 /// [`SweepOrder::of_part`].
