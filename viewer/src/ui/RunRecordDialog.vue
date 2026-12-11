@@ -29,9 +29,9 @@ const props = defineProps<{
   open: boolean
   /**
    * The records of the stores, each with the store's name and URL (its tooltip); `null` where a
-   * store has none.
+   * store has none, or where it could not be read (`error`, the sentence which says why).
    */
-  records: { record: VoxelRecord | null; name: string; href: string }[]
+  records: { record: VoxelRecord | null; error?: string | undefined; name: string; href: string }[]
 }>()
 
 const emit = defineEmits<{ close: [] }>()
@@ -68,6 +68,8 @@ watch(
 
 /** The record chosen, of the store whose name the head shows. */
 const chosenRecord = computed(() => props.records[chosen.value]?.record ?? undefined)
+/** Why the chosen store's record could not be read; '' where it was. */
+const chosenError = computed(() => props.records[chosen.value]?.error ?? '')
 const record = computed(() => chosenRecord.value?.provenance)
 
 const settings = computed(() => JSON.stringify(record.value?.settings ?? {}, null, 2))
@@ -136,7 +138,10 @@ function onClick(event: MouseEvent): void {
     </header>
     <!-- the sections exist only while the dialog is open: nothing is computed behind it -->
     <template v-if="open">
-      <div v-if="!record" class="about-body" tabindex="0">
+      <div v-if="!record && chosenError" class="about-body" tabindex="0">
+        <p class="not-recorded" role="alert">{{ chosenError }}</p>
+      </div>
+      <div v-else-if="!record" class="about-body" tabindex="0">
         <p class="not-recorded" role="note">
           Not recorded: this store was written before the engine recorded its runs, so it holds
           neither the record of its run nor the descriptions of its images.

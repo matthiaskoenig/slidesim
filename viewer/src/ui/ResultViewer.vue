@@ -1785,6 +1785,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
       <RunAbout
         v-if="meshMeta?.run || voxelSource"
         :record="record"
+        :error="aboutError"
         :kind="voxelSource ? 'voxel' : 'fem'"
         :title="title"
         :href="source.href"

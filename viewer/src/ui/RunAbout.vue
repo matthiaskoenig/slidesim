@@ -18,6 +18,8 @@ import RunRecordDialog from './RunRecordDialog.vue'
 const props = defineProps<{
   /** The record of the run, as last read; `null` where the store has none (yet). */
   record: RunRecord | null
+  /** Why the record could not be read (a sentence); '' where it was. */
+  error?: string | undefined
   /** The kind of the store: a mesh's shows nothing without a record, a voxel store's says so. */
   kind: 'fem' | 'voxel'
   /** The run's name in words (the study's), which the voxel record's dialog names. */
@@ -47,6 +49,7 @@ const open = ref(false)
 const records = computed(() => [
   {
     record: props.record?.kind === 'voxel' ? props.record : null,
+    error: props.error,
     name: props.title,
     href: props.href,
   },
