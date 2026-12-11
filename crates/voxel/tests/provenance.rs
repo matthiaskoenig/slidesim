@@ -291,8 +291,9 @@ fn a_run_s_store_holds_its_record_and_inputs() {
     let copy = Study::load(inputs.join(name)).unwrap();
     assert_eq!(copy.scene, inputs.join(scene_name));
     contracts::Scene::load(&copy.scene).unwrap();
-    assert_eq!(simulation.vessels.name, "Rectangle_quad_10");
-    assert_eq!(simulation.vessels.stored, None);
+    let vessels = simulation.vessels.as_ref().unwrap();
+    assert_eq!(vessels.name, "Rectangle_quad_10");
+    assert_eq!(vessels.stored, None);
     assert_eq!(simulation.cell_model, None);
     let mut stored: Vec<String> = (std::fs::read_dir(&inputs).unwrap())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -954,7 +955,7 @@ fn a_shipped_study_says_where_its_agent_enters_and_what_drives_its_blood() {
     }
     let pressure = description(&out, "properties/pressure");
     let (_, record) = record(&out);
-    let set = &record.simulation.vessels.name;
+    let set = &record.simulation.vessels.as_ref().unwrap().name;
     for root in &summary.perfusion.roots {
         let p = parameter(&pressure, &format!("pressure at {}", root.tag));
         assert_eq!(p.value, root.pressure_pa, "{}", root.tag);

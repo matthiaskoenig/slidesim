@@ -1183,7 +1183,7 @@
     },
     "VoxelOptions": {
       "additionalProperties": false,
-      "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of\nthe transport is the study's `time.dt`, at any length (its diffusion is implicit).",
+      "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"` or\n`\"lobules\"`: the finite elements refuse them ([`check_fem`]), and a study with them runs on\nthe voxel engine ([`runs_on_voxels`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`] (a lobules scene: its portal and central walls); the inflow\nconcentration of a field from its `inflow` table for the tag, or else from the field's\nconstant `dirichlet` boundary on that tag. The step of the transport is the study's\n`time.dt`, at any length (its diffusion is implicit).",
       "properties": {
         "ct": {
           "anyOf": [
@@ -1242,6 +1242,15 @@
           },
           "maxItems": 1000,
           "type": "array"
+        },
+        "voxel_um": {
+          "description": "The edge in um of the voxels of a lobules scene's grid, finite and > 0: required with a\nlobules scene, refused with a voxels scene, which sets its edge in `mesh.voxel_um`\n([`check_voxels`]).",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "type": "object"

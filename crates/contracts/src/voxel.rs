@@ -325,16 +325,24 @@ pub struct Inflow {
 /// and without cells.
 pub const DEFAULT_CURVE_DT: f64 = 1.0;
 
-/// The options of the voxel engine (`voxel` of a study), for a scene of `format: "voxels"`
-/// only: the finite elements refuse them ([`check_fem`]).
+/// The options of the voxel engine (`voxel` of a study), for a scene of `format: "voxels"` or
+/// `"lobules"`: the finite elements refuse them ([`check_fem`]), and a study with them runs on
+/// the voxel engine ([`runs_on_voxels`]).
 ///
 /// Where the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by
-/// the tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table
-/// for the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of
-/// the transport is the study's `time.dt`, at any length (its diffusion is implicit).
+/// the tags of [`VoxelTerminals`] (a lobules scene: its portal and central walls); the inflow
+/// concentration of a field from its `inflow` table for the tag, or else from the field's
+/// constant `dirichlet` boundary on that tag. The step of the transport is the study's
+/// `time.dt`, at any length (its diffusion is implicit).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelOptions {
+    /// The edge in um of the voxels of a lobules scene's grid, finite and > 0: required with a
+    /// lobules scene, refused with a voxels scene, which sets its edge in `mesh.voxel_um`
+    /// ([`check_voxels`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub voxel_um: Option<f64>,
     /// The precision of the states on a GPU, `single` (default) or `double`.
     #[serde(default)]
     pub precision: Precision,
@@ -612,6 +620,13 @@ impl VoxelOptions {
         time: &TimeSpec,
         cells: Option<&CellsSpec>,
     ) -> Result<(), ContractError> {
+        if let Some(voxel_um) = self.voxel_um
+            && !(voxel_um.is_finite() && voxel_um > 0.0)
+        {
+            return Err(invalid(format!(
+                "voxel.voxel_um must be finite and > 0, got {voxel_um}"
+            )));
+        }
         if let Some(curve_dt) = self.curve_dt {
             if !(curve_dt.is_finite() && curve_dt > 0.0) {
                 return Err(invalid(format!(
@@ -966,7 +981,7 @@ fn not_of_phase(protocol: &str, n: usize, field: &str, phase: Phase, key: &str) 
 }
 
 /// The name of a mesh source in a scene file.
-fn format_name(mesh: &MeshSource) -> &'static str {
+pub(crate) fn format_name(mesh: &MeshSource) -> &'static str {
     match mesh {
         MeshSource::Gmsh { .. } => "gmsh",
         MeshSource::Polygons { .. } => "polygons",
@@ -976,30 +991,81 @@ fn format_name(mesh: &MeshSource) -> &'static str {
     }
 }
 
-/// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
-/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]) and a bile section it runs
-/// ([`check_voxel_bile`]), its fields are ones the transport takes ([`voxel_field`]) and none is
-/// named as an array of the store's vessel pieces
-/// ([`VESSEL_ARRAYS`]), the default `voxel.curve_dt` of a study without `voxel` gives at most
-/// [`CURVE_TIMES_LIMIT`] curve times, and its fields and `voxel.inflow` name only the scene's
-/// inflow tags. It needs neither the vessel set nor the grid's voxels, so a run checks it before
-/// it reads either or touches its outputs.
+/// Checks a study against its scene for the voxel engine: the scene is a voxel grid or ideal
+/// lobules, the study's perfusion, bile and tags are ones the engine runs on it (on a voxel grid
+/// as listed below, on lobules [`crate::check_voxel_lobules`]), its fields are ones the
+/// transport takes ([`voxel_field`]) and none is named as an array of the store's vessel pieces
+/// ([`VESSEL_ARRAYS`]) or of its signals, its cells are ones the engine couples
+/// ([`check_voxel_cells`]), and the default `voxel.curve_dt` of a study without one gives
+/// at most [`CURVE_TIMES_LIMIT`] curve times. It needs neither the vessel set nor the grid's
+/// voxels, so a run checks it before it reads either or touches its outputs.
 ///
-/// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
-/// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
-/// takes none, and a field of the bile phase none at all.
+/// On a scene of `mesh.format` `voxels`: no `voxel.voxel_um` (the grid sets its edge in
+/// `mesh.voxel_um`); `perfusion` is required, one the engine runs on the grid
+/// ([`check_voxel_perfusion`]); a bile section it runs ([`check_voxel_bile`]); a field's
+/// boundaries and the tables of `voxel.inflow` on the inflow tags
+/// ([`VoxelTerminals::inflow_tags`], `dirichlet` concentrations: the draining tree takes none,
+/// and a field of the bile phase none at all); the observation's regions and levels on the grid
+/// ([`check_observation_grid`]); cell parameters which are numbers (a voxel grid has no map to
+/// tabulate them over).
 pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
-    let MeshSource::Voxels(spec) = &scene.mesh else {
-        return Err(invalid(format!(
-            "the voxel engine runs a scene of mesh.format voxels, and this scene is {}{}",
-            format_name(&scene.mesh),
-            if study.voxel.is_some() {
-                ": the study's voxel options name no voxel grid"
-            } else {
-                ""
-            }
-        )));
-    };
+    match &scene.mesh {
+        MeshSource::Voxels(spec) => check_voxel_grid(study, spec)?,
+        MeshSource::Lobules(spec) => crate::check_voxel_lobules(study, spec)?,
+        mesh => {
+            return Err(invalid(format!(
+                "the voxel engine runs a scene of mesh.format voxels or lobules, and this scene \
+                 is {}{}",
+                format_name(mesh),
+                if study.voxel.is_some() {
+                    ": the study's voxel options name no voxel grid"
+                } else {
+                    ""
+                }
+            )));
+        }
+    }
+    for f in &study.fields {
+        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
+        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
+        // outputs, as the store's attributes would refuse it after the perfusion.
+        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
+            return Err(invalid(format!(
+                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
+                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
+                 concentrations: name the field otherwise",
+                f.id
+            )));
+        }
+        voxel_field(f, study.bile.as_ref())?;
+        if f.id == "mri" || f.id == "ct" {
+            return Err(invalid(format!(
+                "field '{}': the id is the name of an array of the result's signals (mri, ct): \
+                 name the field otherwise (the cells.* arrays clash with none, a field id holds \
+                 no '.')",
+                f.id
+            )));
+        }
+    }
+    // Before the default curve step, the split step with cells: a split step it refuses is named
+    // for itself.
+    check_voxel_cells(study)?;
+    if study.voxel.as_ref().is_none_or(|v| v.curve_dt.is_none()) {
+        // The default `curve_dt` against `time.end`; a `curve_dt` the study gives is checked as it
+        // loads.
+        check_curve_times(study.curve_dt(), study.time.end)?;
+    }
+    Ok(())
+}
+
+/// The checks of [`check_voxels`] that a scene of `mesh.format` `voxels`, the grid `spec`, makes
+/// of a study, as [`check_voxels`] lists them.
+fn check_voxel_grid(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError> {
+    if study.voxel.as_ref().is_some_and(|v| v.voxel_um.is_some()) {
+        return Err(invalid(
+            "voxel.voxel_um: a voxels scene sets its voxel edge in mesh.voxel_um".into(),
+        ));
+    }
     let mode = spec.terminals;
     let inflow_tags = mode.inflow_tags();
     let Some(perfusion) = &study.perfusion else {
@@ -1024,41 +1090,28 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
     };
     for f in &study.fields {
-        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
-        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
-        // outputs, as the store's attributes would refuse it after the perfusion.
-        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
-            return Err(invalid(format!(
-                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
-                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
-                 concentrations: name the field otherwise",
-                f.id
-            )));
-        }
         // Before the tags: a field of the bile phase is refused any boundary for its phase.
         voxel_field(f, study.bile.as_ref())?;
         for b in &f.boundaries {
             inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
         }
-        if f.id == "mri" || f.id == "ct" {
-            return Err(invalid(format!(
-                "field '{}': the id is the name of an array of the result's signals (mri, ct): \
-                 name the field otherwise (the cells.* arrays clash with none, a field id holds \
-                 no '.')",
-                f.id
-            )));
-        }
     }
     if let Some(options) = &study.voxel {
-        check_observation_grid(options, spec)?;
+        check_observation_grid(options, spec.bounds_um[0], spec.voxel_um, spec.dims()?)?;
     }
-    // Before the default curve step, the split step with cells: a split step it refuses is named
-    // for itself.
-    check_voxel_cells(study)?;
-    if study.voxel.as_ref().is_none_or(|v| v.curve_dt.is_none()) {
-        // The default `curve_dt` against `time.end`; a `curve_dt` the study gives is checked as
-        // it loads.
-        check_curve_times(study.curve_dt(), study.time.end)?;
+    for (i, p) in study
+        .cells
+        .iter()
+        .flat_map(|c| c.parameters.iter())
+        .enumerate()
+    {
+        if !matches!(p.value, Coefficient::Constant(_)) || p.replace.is_some() {
+            return Err(invalid(format!(
+                "cells.parameters[{i}] '{}': the voxel engine takes a number on a voxels scene, \
+                 which has no map (a lobules scene takes a table over its zonation)",
+                p.id
+            )));
+        }
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
@@ -1066,14 +1119,21 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// The checks of `voxel.regions`, `voxel.images` and `voxel.mri.level` against the grid: each
+/// The checks of `voxel.regions`, `voxel.images` and `voxel.mri.level` against a grid of voxels
+/// of edge `voxel_um` from the lower corner `min_um`, `dims` voxels along x, y and z: each
 /// region's box holds a voxel centre (on every axis one of `min + (i + 1/2) voxel_um`, in
-/// `[min_um, max_um)`), and each level is one of the grid's ([`level_dims`]).
-fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<(), ContractError> {
-    let dims = spec.dims()?;
+/// `[min_um, max_um)`), and each level is one of the grid's ([`level_dims`]). [`check_voxels`]
+/// runs it for a voxels scene, whose grid the scene states; a run of a lobules scene, once it has
+/// built its grid.
+pub fn check_observation_grid(
+    options: &VoxelOptions,
+    min_um: [f64; 3],
+    voxel_um: f64,
+    dims: [usize; 3],
+) -> Result<(), ContractError> {
     for (n, r) in options.regions.iter().enumerate() {
         for (a, axis) in ["x", "y", "z"].into_iter().enumerate() {
-            let centre = |i: usize| spec.bounds_um[0][a] + (i as f64 + 0.5) * spec.voxel_um;
+            let centre = |i: usize| min_um[a] + (i as f64 + 0.5) * voxel_um;
             if !(0..dims[a]).any(|i| (r.min_um[a]..r.max_um[a]).contains(&centre(i))) {
                 return Err(invalid(format!(
                     "voxel.regions[{n}] '{}': the box [{}, {}) um on {axis} holds no voxel \
@@ -1205,12 +1265,13 @@ pub fn check_cells_precision(study: &Study, precision: Precision) -> Result<(), 
 /// porosity, below 1 (the cells' blood compartment is that share of the tissue, the cells'
 /// `1 - porosity`); the species of a link to a field of the bile phase lives in
 /// `cells.volumes.bile`; `cells.volumes.bile` only with the study's `bile`
-/// (the bile's volume is its `fraction` of the tissue); no area tags, parameters which are numbers,
-/// a `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
-/// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of `split_step`
-/// (curve times cut no split step). The tolerances are positive numbers by [`Study::load`]; their
-/// bound in single precision depends on the device ([`check_cells_precision`]). [`check_voxels`]
-/// runs it.
+/// (the bile's volume is its `fraction` of the tissue); no area tags, a `split_step` of
+/// `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of whole transport
+/// steps), a curve step ([`Study::curve_dt`]) of a whole multiple of `split_step` (curve times cut
+/// no split step). The parameters depend on the scene: numbers on a voxel grid, tables over the
+/// zonation on lobules ([`check_voxels`]). The tolerances are positive numbers by
+/// [`Study::load`]; their bound in single precision depends on the device
+/// ([`check_cells_precision`]). [`check_voxels`] runs it.
 pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
     let Some(cells) = &study.cells else {
         return Ok(());
@@ -1299,14 +1360,6 @@ pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
         return Err(invalid(
             "cells.areas: a voxel grid has no area tags, every tissue voxel holds a cell".into(),
         ));
-    }
-    for (i, p) in cells.parameters.iter().enumerate() {
-        if !matches!(p.value, Coefficient::Constant(_)) || p.replace.is_some() {
-            return Err(invalid(format!(
-                "cells.parameters[{i}] '{}': the voxel engine takes a number",
-                p.id
-            )));
-        }
     }
     let (s, dt) = (cells.split_step, study.time.dt);
     let k = (s / (2.0 * dt)).round();
@@ -1514,6 +1567,38 @@ pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<
             )));
         }
     }
+    check_isotropic(perfusion)?;
+    match mode {
+        VoxelTerminals::Beads => {
+            if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
+                return Err(invalid(
+                    "perfusion.terminal_conductance_total_um3_per_s_pa: mesh.terminals \"beads\" holds \
+                     its terminals at the beads' pressures, without wells for a conductance in \
+                     series with; it is read in the trees mode alone"
+                        .into(),
+                ));
+            }
+        }
+        VoxelTerminals::Trees => {
+            if let Some(ball_um) = spec.terminal_ball_um
+                && ball_um < spec.voxel_um
+            {
+                return Err(invalid(format!(
+                    "mesh.terminal_ball_um {ball_um} um is smaller than mesh.voxel_um {} um: a \
+                     terminal's well spreads over a ball of voxels, so the ball spans at least a \
+                     voxel",
+                    spec.voxel_um
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The permeability of the voxel engine's perfusion: isotropic and uniform, a constant `k_across`
+/// and no `k_along` or `direction` (no permeability by map), the permeability and the viscosity
+/// finite and > 0.
+pub(crate) fn check_isotropic(perfusion: &Perfusion) -> Result<(), ContractError> {
     let Coefficient::Constant(k) = perfusion.k_across else {
         return Err(invalid(
             "perfusion.k_across: the voxel engine takes a constant permeability, not a table \
@@ -1545,45 +1630,24 @@ pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<
             )));
         }
     }
-    match mode {
-        VoxelTerminals::Beads => {
-            if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
-                return Err(invalid(
-                    "perfusion.terminal_conductance_total_um3_per_s_pa: mesh.terminals \"beads\" holds \
-                     its terminals at the beads' pressures, without wells for a conductance in \
-                     series with; it is read in the trees mode alone"
-                        .into(),
-                ));
-            }
-        }
-        VoxelTerminals::Trees => {
-            if let Some(ball_um) = spec.terminal_ball_um
-                && ball_um < spec.voxel_um
-            {
-                return Err(invalid(format!(
-                    "mesh.terminal_ball_um {ball_um} um is smaller than mesh.voxel_um {} um: a \
-                     terminal's well spreads over a ball of voxels, so the ball spans at least a \
-                     voxel",
-                    spec.voxel_um
-                )));
-            }
-        }
-    }
     Ok(())
 }
 
-/// Whether the study file `study_path` names a scene of `mesh.format` `voxels`: the engine that
-/// runs it, the voxel engine or else the finite elements.
+/// Whether the study file `study_path` runs on the voxel engine: it has a `voxel` section (not
+/// `null`), or it names a scene of `mesh.format` `voxels`; else the finite elements run it.
 ///
 /// It reads the raw JSON of the study and of its scene and validates neither, so a voxel study
 /// with any mistake still goes to the voxel engine, whose loading reports it; the study's
 /// `scene` resolves against the study's directory as [`Study::load`] resolves it. A study or
-/// scene that cannot be read, is no JSON or names no scene is no voxel study: the finite
-/// elements' loading reports what is wrong with it.
-pub fn names_voxel_scene(study_path: &Path) -> bool {
+/// scene that cannot be read, is no JSON or names no scene, and has no `voxel` section, is no
+/// voxel study: the finite elements' loading reports what is wrong with it.
+pub fn runs_on_voxels(study_path: &Path) -> bool {
     let Ok(study) = crate::read_json(study_path) else {
         return false;
     };
+    if study.get("voxel").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
     let Some(scene) = study.get("scene").and_then(|s| s.as_str()) else {
         return false;
     };

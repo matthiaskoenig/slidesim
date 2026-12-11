@@ -4,7 +4,7 @@ use contracts::{
     AxialSpec, Bile, Coefficient, Condition, ContractError, Inflow, MeshSource, MriProtocol, Phase,
     Polygons, Precision, ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec,
     VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims,
-    level_dims, names_voxel_scene, voxel_field,
+    isotropic_study, level_dims, lobule_voxel_study, runs_on_voxels, voxel_field,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -3090,11 +3090,8 @@ fn a_perfusion_tag_of_the_other_terminal_mode_is_refused() {
 }
 
 #[test]
-fn a_study_names_a_voxel_scene_by_the_raw_json_alone() {
-    let dir = std::env::temp_dir().join(format!(
-        "contracts-names-voxel-scene-{}",
-        std::process::id()
-    ));
+fn a_study_runs_on_voxels_by_the_raw_json_alone() {
+    let dir = std::env::temp_dir().join(format!("contracts-runs-on-voxels-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("scenes")).unwrap();
     let write = |name: &str, value: serde_json::Value| {
         std::fs::write(dir.join(name), value.to_string()).unwrap();
@@ -3109,21 +3106,386 @@ fn a_study_names_a_voxel_scene_by_the_raw_json_alone() {
         "scenes/mesh.scene.json",
         serde_json::json!({"mesh": {"format": "gmsh"}}),
     );
-    let invalid = serde_json::json!({"voxel": {"curve_dt": 0}, "fields": []});
+    let invalid = serde_json::json!({"fields": []});
     let mut voxel = invalid.clone();
     voxel["scene"] = "scenes/grid.scene.json".into();
-    assert!(names_voxel_scene(&write("voxel.study.json", voxel)));
+    assert!(runs_on_voxels(&write("voxel.study.json", voxel)));
     let mut fem = invalid.clone();
     fem["scene"] = "scenes/mesh.scene.json".into();
-    assert!(!names_voxel_scene(&write("fem.study.json", fem)));
+    assert!(!runs_on_voxels(&write("fem.study.json", fem)));
     let mut missing = invalid.clone();
     missing["scene"] = "scenes/none.scene.json".into();
-    assert!(!names_voxel_scene(&write("missing.study.json", missing)));
-    assert!(!names_voxel_scene(&write("no-scene.study.json", invalid)));
+    assert!(!runs_on_voxels(&write("missing.study.json", missing)));
+    assert!(!runs_on_voxels(&write("no-scene.study.json", invalid)));
     std::fs::write(dir.join("broken.study.json"), "{").unwrap();
-    assert!(!names_voxel_scene(&dir.join("broken.study.json")));
-    assert!(!names_voxel_scene(&dir.join("absent.study.json")));
+    assert!(!runs_on_voxels(&dir.join("broken.study.json")));
+    assert!(!runs_on_voxels(&dir.join("absent.study.json")));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_study_with_a_voxel_section_runs_on_voxels() {
+    let dir = std::env::temp_dir().join(format!("contracts-voxel-section-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, value: serde_json::Value| {
+        std::fs::write(dir.join(name), value.to_string()).unwrap();
+        dir.join(name)
+    };
+    write(
+        "lobule.scene.json",
+        serde_json::json!({"mesh": {"format": "lobules"}}),
+    );
+    let fem = serde_json::json!({"scene": "lobule.scene.json", "fields": []});
+    assert!(!runs_on_voxels(&write("fem.study.json", fem.clone())));
+    // Any voxel section, even one that does not load: the voxel engine's loading reports it.
+    for section in [
+        serde_json::json!({"voxel_um": 5.0}),
+        serde_json::json!({}),
+        serde_json::json!({"voxel_um": 0}),
+    ] {
+        let mut voxel = fem.clone();
+        voxel["voxel"] = section.clone();
+        assert!(
+            runs_on_voxels(&write("voxel.study.json", voxel)),
+            "{section}"
+        );
+    }
+    // A voxel section on a study without a scene runs on voxels too, which report the scene.
+    let lone = serde_json::json!({"voxel": {"voxel_um": 5.0}});
+    assert!(runs_on_voxels(&write("lone.study.json", lone)));
+    // `null` is no section.
+    let mut null = fem.clone();
+    null["voxel"] = serde_json::Value::Null;
+    assert!(!runs_on_voxels(&write("null.study.json", null)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The directory of the lobule studies.
+fn lobules_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules")
+}
+
+/// The lobule study `name` of `testdata/studies/lobules` and its scene, both as loaded.
+fn lobule_study(name: &str) -> (Study, Scene) {
+    let study = Study::load(lobules_dir().join(name)).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    (study, scene)
+}
+
+/// The error of mapping the SPT lobule study at 5 um after `change`.
+fn lobule_mapping_err(change: impl FnOnce(&mut Study)) -> String {
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    change(&mut study);
+    lobule_voxel_study(&study, &scene, 5.0)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn the_spt_lobule_study_maps_with_its_differences_listed() {
+    let (study, scene) = lobule_study("spt_batched.study.json");
+    let mapping = lobule_voxel_study(&study, &scene, 5.0).unwrap();
+    let keys: Vec<&str> = (mapping.differences.iter())
+        .map(|d| d.key.as_str())
+        .collect();
+    assert_eq!(keys, ["perfusion", "mesh", "cells.solver", "solver"]);
+    let perfusion = &mapping.differences[0];
+    assert!(
+        perfusion.fem.contains("0.0156") && perfusion.fem.contains("0.0175"),
+        "{perfusion:?}"
+    );
+    assert!(perfusion.voxel.contains("0.0175"), "{perfusion:?}");
+    assert!(perfusion.why.contains("11 %"), "{perfusion:?}");
+    let mesh = &mapping.differences[1];
+    assert!(
+        mesh.fem.contains("5 um") && mesh.fem.contains("20 um") && mesh.fem.contains("1 "),
+        "{mesh:?}"
+    );
+    assert!(mesh.voxel.contains("5 um"), "{mesh:?}");
+    assert!(
+        mapping.differences[2].fem.contains("batched")
+            && mapping.differences[2].voxel.contains("Rodas3"),
+        "{:?}",
+        mapping.differences[2]
+    );
+    assert!(
+        mapping.differences[3].fem.contains("1e-6"),
+        "{:?}",
+        mapping.differences[3]
+    );
+    for d in &mapping.differences {
+        assert!(!d.why.is_empty(), "{d:?}");
+    }
+
+    let mapped = &mapping.study;
+    let voxel = mapped.voxel.as_ref().unwrap();
+    assert_eq!(voxel.voxel_um, Some(5.0));
+    let perfusion = mapped.perfusion.as_ref().unwrap();
+    assert_eq!(perfusion.k_along, None);
+    assert_eq!(perfusion.direction, None);
+    assert_eq!(perfusion.k_across, Coefficient::Constant(0.0175));
+    // What only the finite elements read is dropped; the rest is the study's.
+    assert_eq!(mapped.mesh, contracts::MeshOptions::default());
+    assert_eq!(mapped.solver, contracts::SolverOptions::default());
+    assert_eq!(mapped.fields, study.fields);
+    assert_eq!(mapped.cells, study.cells);
+    assert_eq!(mapped.time, study.time);
+    // The mapped study is one the voxel engine takes, its zonated parameters included.
+    check_voxels(mapped, &scene).unwrap();
+    // The finite elements run the study as it is, the comparison its isotropic variant.
+    let isotropic = isotropic_study(&study);
+    assert_eq!(isotropic.perfusion.as_ref(), Some(perfusion));
+    assert_eq!(isotropic.mesh, study.mesh);
+    assert_eq!(isotropic.voxel, None);
+    check_fem(&isotropic, &scene).unwrap();
+}
+
+#[test]
+fn the_mapping_drops_and_lists_what_only_the_fem_reads() {
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    study.result = Some(contracts::ResultOptions {
+        raster: Some(contracts::RasterOptions {
+            um_per_px: 2.0,
+            origin_um: None,
+            levels: 3,
+        }),
+    });
+    let isotropic = isotropic_study(&study);
+    let mapping = lobule_voxel_study(&isotropic, &scene, 10.0).unwrap();
+    let keys: Vec<&str> = (mapping.differences.iter())
+        .map(|d| d.key.as_str())
+        .collect();
+    // An isotropic study differs in no perfusion.
+    assert_eq!(keys, ["mesh", "cells.solver", "solver", "result.raster"]);
+    assert!(
+        mapping.differences[3].fem.contains("2 um"),
+        "{:?}",
+        mapping.differences[3]
+    );
+    assert_eq!(mapping.study.result, None);
+    assert_eq!(mapping.study.voxel.as_ref().unwrap().voxel_um, Some(10.0));
+}
+
+#[test]
+fn the_mapping_refuses_what_has_no_voxel_counterpart_naming_its_key() {
+    let table = Coefficient::Table(Table {
+        map: "zonation".into(),
+        points: vec![[0.0, 600.0], [1.0, 800.0]],
+    });
+    type Change = Box<dyn FnOnce(&mut Study)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("time.adaptive", Box::new(|s| s.time.adaptive = true)),
+        (
+            "cells.areas",
+            Box::new(|s| s.cells.as_mut().unwrap().areas = Some(vec!["tissue".into()])),
+        ),
+        (
+            "field 'S': decay",
+            Box::new(|s| s.fields[0].decay = Coefficient::Constant(0.1)),
+        ),
+        (
+            "field 'P': source",
+            Box::new(|s| s.fields[1].source = Coefficient::Constant(0.1)),
+        ),
+        (
+            "field 'S': diffusion",
+            Box::new(move |s| s.fields[0].diffusion = table),
+        ),
+        (
+            "voxel",
+            Box::new(|s| s.voxel = Some(VoxelOptions::default())),
+        ),
+    ];
+    for (key, change) in cases {
+        let error = lobule_mapping_err(change);
+        assert!(error.contains(key), "{key}: {error}");
+    }
+    let (study, scene) = lobule_study("spt_batched.study.json");
+    for voxel_um in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let error = lobule_voxel_study(&study, &scene, voxel_um)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("voxel_um"), "{voxel_um}: {error}");
+    }
+    let (voxels, voxels_scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let error = lobule_voxel_study(&voxels, &voxels_scene, 5.0)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("lobules") && error.contains("voxels"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_lobule_study_with_a_flux_boundary_is_refused_naming_it() {
+    let error = lobule_mapping_err(|s| {
+        s.fields[0].boundaries[0].condition = Condition::Flux { value: 1.0 };
+    });
+    assert!(
+        error.contains("field 'S': boundary 'portal_wall'") && error.contains("flux"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_dirichlet_on_the_central_wall_is_refused() {
+    let error = lobule_mapping_err(|s| {
+        s.fields[1].boundaries.push(contracts::BoundarySpec {
+            tag: "central_wall".into(),
+            condition: Condition::Dirichlet { value: 0.0 },
+        });
+    });
+    assert!(
+        error.ends_with(
+            "field 'P': boundary 'central_wall': the voxel engine takes a concentration where \
+             the blood enters a lobule, at 'portal_wall'"
+        ),
+        "{error}"
+    );
+    // So is a table of `voxel.inflow` there, on a study of the voxel engine.
+    let (study, scene) = lobule_study("spt_batched.study.json");
+    let mut mapped = lobule_voxel_study(&study, &scene, 5.0).unwrap().study;
+    mapped.voxel.as_mut().unwrap().inflow = vec![Inflow {
+        tag: "central_wall".into(),
+        field: "S".into(),
+        points: vec![[0.0, 1.0]],
+    }];
+    let error = check_voxels(&mapped, &scene).unwrap_err().to_string();
+    assert!(
+        error.contains("voxel.inflow[0]") && error.contains("at 'portal_wall'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_portal_pressure_not_above_the_central_is_refused() {
+    for portal in [0.0, -10.0] {
+        let error = lobule_mapping_err(|s| {
+            s.perfusion.as_mut().unwrap().boundaries[0].pressure = portal;
+        });
+        assert!(
+            error.contains("perfusion.boundaries")
+                && error.contains("'portal_wall'")
+                && error.contains("'central_wall'")
+                && error.contains("above"),
+            "{portal}: {error}"
+        );
+    }
+    let error = lobule_mapping_err(|s| {
+        s.perfusion.as_mut().unwrap().boundaries.pop();
+    });
+    assert!(
+        error.contains("perfusion.boundaries") && error.contains("'central_wall'"),
+        "{error}"
+    );
+    let error = lobule_mapping_err(|s| {
+        s.perfusion.as_mut().unwrap().boundaries[1].tag = "field_cut".into();
+    });
+    assert!(error.contains("'field_cut'"), "{error}");
+    let error = lobule_mapping_err(|s| s.perfusion = None);
+    assert!(error.contains("perfusion"), "{error}");
+}
+
+#[test]
+fn a_parameter_table_over_another_map_is_refused() {
+    let error = lobule_mapping_err(|s| {
+        let cells = s.cells.as_mut().unwrap();
+        let Coefficient::Table(table) = &mut cells.parameters[1].value else {
+            panic!("position is a table");
+        };
+        table.map = "necrosis".into();
+    });
+    assert!(
+        error.contains("cells.parameters[1] 'position'")
+            && error.contains("'necrosis'")
+            && error.contains("'zonation'"),
+        "{error}"
+    );
+    let error = lobule_mapping_err(|s| {
+        s.cells.as_mut().unwrap().parameters[0].replace = Some(contracts::Replace {
+            map: "necrosis".into(),
+            above: 0.5,
+            value: Coefficient::Constant(1.0),
+        });
+    });
+    assert!(
+        error.contains("cells.parameters[0] 'pattern'") && error.contains("'necrosis'"),
+        "{error}"
+    );
+    // A replace over the zonation, with a table over it, maps.
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    study.cells.as_mut().unwrap().parameters[0].replace = Some(contracts::Replace {
+        map: "zonation".into(),
+        above: 0.5,
+        value: Coefficient::Table(Table {
+            map: "zonation".into(),
+            points: vec![[0.0, 1.0], [1.0, 2.0]],
+        }),
+    });
+    lobule_voxel_study(&study, &scene, 5.0).unwrap();
+}
+
+#[test]
+fn a_voxels_scene_refuses_voxel_um() {
+    let (mut study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    study
+        .voxel
+        .get_or_insert_with(VoxelOptions::default)
+        .voxel_um = Some(10.0);
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(
+        error.ends_with("voxel.voxel_um: a voxels scene sets its voxel edge in mesh.voxel_um"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_lobules_scene_on_voxels_needs_voxel_um() {
+    let (study, scene) = lobule_study("spt_batched.study.json");
+    let mut mapped = lobule_voxel_study(&study, &scene, 5.0).unwrap().study;
+    check_voxels(&mapped, &scene).unwrap();
+    mapped.voxel.as_mut().unwrap().voxel_um = None;
+    let error = check_voxels(&mapped, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel.voxel_um"), "{error}");
+    mapped.voxel = None;
+    let error = check_voxels(&mapped, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel.voxel_um"), "{error}");
+    // As it loads: a voxel edge is finite and above 0.
+    for bad in ["0", "-1"] {
+        let mut value =
+            serde_json::to_value(lobule_voxel_study(&study, &scene, 5.0).unwrap().study).unwrap();
+        value["voxel"]["voxel_um"] = serde_json::from_str(bad).unwrap();
+        let error = Study::from_value(value, &lobules_dir().join("x.study.json"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("voxel.voxel_um"), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn a_lobules_scene_on_voxels_has_no_bile_and_an_isotropic_tissue() {
+    let (study, scene) = lobule_study("spt_batched.study.json");
+    let mapped = lobule_voxel_study(&study, &scene, 5.0).unwrap().study;
+    let mut bile = mapped.clone();
+    bile.bile = Some(
+        serde_json::from_value(serde_json::json!({
+            "fraction": 0.02, "secretion_per_s": 1e-4, "viscosity": 0.001, "k": 1.0,
+            "root_pressure_pa": 0.0
+        }))
+        .unwrap(),
+    );
+    let error = check_voxels(&bile, &scene).unwrap_err().to_string();
+    assert!(
+        error.contains("bile: a lobules scene has no biliary tree"),
+        "{error}"
+    );
+    // `check_voxels` refuses the anisotropic tissue the mapping makes isotropic.
+    let mut anisotropic = mapped.clone();
+    anisotropic.perfusion = study.perfusion.clone();
+    let error = check_voxels(&anisotropic, &scene).unwrap_err().to_string();
+    assert!(error.contains("perfusion.direction"), "{error}");
 }
 
 /// `check_voxels` of the voxel study `name` with its perfusion changed by `change`: the error.
@@ -3602,13 +3964,22 @@ fn voxel_cells_take_no_areas() {
     );
 }
 
+/// `check_voxels` of the beads study of [`voxel_cells_study`] after `change`: the error.
+fn voxel_cells_scene_err(change: impl FnOnce(&mut contracts::CellsSpec)) -> String {
+    let mut study = voxel_cells_study();
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    change(study.cells.as_mut().unwrap());
+    check_voxels(&study, &scene).unwrap_err().to_string()
+}
+
 #[test]
-fn voxel_cell_parameters_are_numbers() {
+fn voxel_cell_parameters_are_numbers_on_a_voxels_scene() {
     let table = Coefficient::Table(Table {
         map: "m".into(),
         points: vec![[0.0, 0.0], [1.0, 1.0]],
     });
-    let error = voxel_cells_err(|c| {
+    let error = voxel_cells_scene_err(|c| {
         c.parameters.push(contracts::CellParameter {
             id: "p".into(),
             value: table.clone(),
@@ -3619,7 +3990,7 @@ fn voxel_cell_parameters_are_numbers() {
         error.contains("cells.parameters[1] 'p': the voxel engine takes a number"),
         "{error}"
     );
-    let error = voxel_cells_err(|c| {
+    let error = voxel_cells_scene_err(|c| {
         c.parameters[0].replace = Some(contracts::Replace {
             map: "m".into(),
             above: 0.5,
@@ -4566,7 +4937,7 @@ fn sample_provenance() -> contracts::Provenance {
         simulation: contracts::SimulationRecord {
             study: input_file("study.json", Some("inputs/study.json")),
             scene: input_file("scene.json", None),
-            vessels: input_file("vessels.h5", None),
+            vessels: Some(input_file("vessels.h5", None)),
             cell_model: None,
         },
         engine: contracts::EngineRecord {
@@ -4667,6 +5038,37 @@ fn a_result3_meta_with_provenance_round_trips() {
     meta.check().unwrap();
     let json = serde_json::to_value(&meta).unwrap();
     assert!(json["provenance"]["run"]["ended_utc"].is_null(), "{json}");
+    assert!(validator.is_valid(&json), "{json}");
+    let back: contracts::Result3Meta = serde_json::from_value(json).unwrap();
+    assert_eq!(back, meta);
+}
+
+/// The record of a run on a scene without a vessel set (a lobule) has no vessels input: it round
+/// trips with `vessels` null and validates against the schema.
+#[test]
+fn a_provenance_without_vessels_round_trips() {
+    let mut provenance = sample_provenance();
+    provenance.simulation.vessels = None;
+    let meta = contracts::Result3Meta {
+        contract: contracts::RESULT_3_CONTRACT.into(),
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 20.0,
+            dims: [250, 250, 50],
+        },
+        times: vec![0.0, 60.0],
+        fields: vec!["ged".into()],
+        properties: vec!["pressure".into()],
+        mri_level: None,
+        provenance: Some(provenance),
+    };
+    meta.check().unwrap();
+    let json = serde_json::to_value(&meta).unwrap();
+    assert!(
+        json["provenance"]["simulation"]["vessels"].is_null(),
+        "{json}"
+    );
+    let validator = jsonschema::validator_for(&contracts::schema_result3()).unwrap();
     assert!(validator.is_valid(&json), "{json}");
     let back: contracts::Result3Meta = serde_json::from_value(json).unwrap();
     assert_eq!(back, meta);

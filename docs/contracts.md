@@ -390,10 +390,14 @@ terminal pressures, which already give the liver's flows.
 
 ### The voxel engine
 
-A study of a `voxels` scene runs on the voxel engine, on one process without PETSc
-([Usage](usage.md)). Before it reads the vessel set or touches the outputs of an earlier run, the
-study is checked against its scene (`contracts::check_voxels`):
+A study of a `voxels` scene, or a study with a `voxel` section, runs on the voxel engine, on one
+process without PETSc ([Usage](usage.md), `contracts::runs_on_voxels`); a study of a `lobules`
+scene runs there with a `voxel` section ([Lobules on the voxel
+engine](#lobules-on-the-voxel-engine)). Before it reads the vessel set or touches the outputs of
+an earlier run, the study is checked against its scene (`contracts::check_voxels`); of a `voxels`
+scene:
 
+- `voxel.voxel_um` is refused: a voxels scene sets its voxel edge in `mesh.voxel_um`.
 - `perfusion` is required. Its `boundaries` name only the tags of the scene's terminal mode
   (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees).
   With beads all three pressures are required, the beads having no other source of one; with
@@ -435,6 +439,7 @@ The options of the engine, `voxel`, all optional:
 
 | Key | Meaning |
 | --- | --- |
+| `voxel_um` | the edge in um of the voxels of a `lobules` scene's grid, finite and > 0: required with a lobules scene, refused with a voxels scene, which sets it in `mesh.voxel_um` |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `images` | the images of the result written at each output time and the level each is written from, `[{"images", "times", "level"}]`: `images` a list of at least one of the run's images (a field id, `mri` where `mri` is given, `ct` where `ct` is, `cells.<state>` with `cells`, the state one the cells store; absent, every image), `times` at least one output time, each one of `time.outputs`, strictly increasing (absent, every output time), `level` the finest level written (default 0, at most the coarsest level of the grid). Image `i` at output time `t` is written from the least `level` of the entries that hold both to the coarsest level; no entry holds them, it is not written at `t` (NaN, its ranges `null`). `mri` and `ct` from at most `mri.level`. Empty (default): every image at every output time from level 0 |
@@ -477,8 +482,9 @@ blood phase it links share one `porosity` (the cells' blood compartment is one s
 below 1 (the cells hold the rest of the tissue, `1 - porosity`, with bile `1 - porosity -
 bile.fraction`); the species of a link to a field of the bile phase lives in `cells.volumes.bile`
 (required with such a link, refused without the study's `bile`), no `areas` (a
-voxel grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
-table over a map, no `replace`), a `split_step` of `2 k time.dt` for an integer k >= 1 (the cells
+voxel grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers on a
+`voxels` scene (no table over a map, no `replace`; on a `lobules` scene tables over its zonation),
+a `split_step` of `2 k time.dt` for an integer k >= 1 (the cells
 run between two halves of whole transport steps), a curve step (`voxel.curve_dt`, by default the
 split step) of a whole multiple of the split step; `rtol` and `atol` are above 0. Where the cells
 run in single precision, on a CUDA device with `voxel.precision` single, `rtol` is at least 1e-4,
@@ -494,6 +500,53 @@ states per voxel at every output time (the images `cells.<state>`); the model's 
 come. So `cells.solver` where it is `engine` and a non-empty `cells.outputs` are not run, as are
 `result.raster` and the finite elements' `solver` and `mesh` options: a run lists those its study
 names in one line on stderr.
+
+### Lobules on the voxel engine
+
+A study of a `lobules` scene runs on the voxel engine with a `voxel` section, whose `voxel_um`
+gives the edge of the grid the lobules are voxelized on. `contracts::check_voxels` checks it with
+the rules of every voxel study (the fields, the cells, the curve step, as above) and these of the
+lobules (`contracts::check_voxel_lobules`):
+
+- `voxel.voxel_um` is required.
+- `perfusion` is required, with the pressures of the portal walls (`corner.tag`) and of the
+  central walls (`centre.tag`) and of no other tag, the portal pressure above the central one:
+  the blood enters a lobule at its portal veins and leaves at its central vein.
+- The tissue is isotropic and uniform: `k_across` a number, no `k_along`, no `direction` and no
+  `terminal_conductance_total_um3_per_s_pa` (no vessel trees).
+- A field's boundaries are `dirichlet` concentrations on `corner.tag` alone, as are the tables of
+  `voxel.inflow`: a concentration elsewhere is refused with `field '<id>': boundary '<tag>': the
+  voxel engine takes a concentration where the blood enters a lobule, at '<corner.tag>'`.
+- No `bile`: the voxel engine's bile drains through a biliary tree, which lobules lack.
+- `cells.parameters` are numbers or tables over the lobules' zonation map (`zonation.map`), as is
+  a `replace` (its `map` and its `value`): the engine takes each at the zonation of the voxel's
+  centre. A table over any other map is refused.
+- `voxel.regions`, `voxel.images` and `voxel.mri.level` need the grid: the run checks them once it
+  has voxelized the lobules (`contracts::check_observation_grid`).
+
+**One study, two engines.** A lobule study of the finite elements is not copied by hand into a
+voxel study: `contracts::lobule_voxel_study(study, scene, voxel_um)` maps it, the one source of
+the voxel study of a lobule. It refuses, naming the key and the reason, what has no voxel
+counterpart: `time.adaptive` (the voxel engine steps with `time.dt`), `cells.areas`, a `flux`
+boundary, a `decay` or a `source`, a coefficient table on a field, a concentration on the central
+walls, a study with a `voxel` section already, and whatever else `check_voxels` refuses of the
+mapped study. It drops what only the finite elements read (`mesh`, `solver`, `result`), makes the
+tissue isotropic and sets `voxel.voxel_um`. `contracts::isotropic_study` makes the same tissue
+isotropic for the finite elements (`k_along` and `direction` removed, `k_across` kept), so that the
+two engines run side by side on the same tissue; run alone, the finite elements keep the
+anisotropic study.
+
+Every difference in setup between the finite elements' run and the voxel engine's is listed with
+the mapping, never silent: each with its key, what each engine runs and why, in this order and each
+where it applies:
+
+| Key | The finite elements | The voxel engine |
+| --- | --- | --- |
+| `perfusion` | anisotropic, `k_along` along the gradient of `direction.map`, `k_across` across it (the demo's 0.0156 and 0.0175 um^2, 11 % apart) | isotropic, `k_across` in every direction: a tensor on a voxel grid needs a wider stencil, whose face flows no longer follow one pressure order, which the upwind sweep relies on |
+| `mesh` | triangles (tetrahedra in 3D) of `size.wall_um` at the vein walls to `size.interior_um` inside, `mesh.refinements` uniform refinements | a uniform grid of `voxel_um`, one voxel thick in 2D, each voxel with its tissue fraction |
+| `cells.solver` | `batched` (RODAS4 per cell in one kernel) or `engine` (sbmlsim-core per cell) | Rodas3 per tissue voxel |
+| `solver` | `linear_rtol` (and the PETSc options) | its own: the perfusion to a relative residual of 1e-10, each step's diffusion to 1e-12 in double and 1e-6 in single |
+| `result.raster` | a raster pyramid of the mesh's values | none: the voxel store holds the grid and its coarser levels |
 
 ### The bile phase
 
@@ -929,7 +982,7 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 
 | Section | Keys |
 | --- | --- |
-| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: the file's own name (any name but empty, `.`, `..` or one with `/` or a NUL), the SHA-256 in 64 lowercase hex digits and the size in bytes of the original file as the run read it (of the vessel set, a directory, the digest of the listing of `graphs/A.arrow`, `P`, `V`, `B` where the set has it, and `T` as `sha256sum` prints it in the set, the digest of `sha256sum graphs/*.arrow` for a set of exactly these files), and `stored` the path `inputs/<copy>` of the copy or `null`, `<copy>` a name of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and not `zarr.json`: the file's name with every other character and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies would share it |
+| `simulation` | `study`, `scene`, `vessels` (`null` for a scene without a vessel set, ideal lobules), `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: the file's own name (any name but empty, `.`, `..` or one with `/` or a NUL), the SHA-256 in 64 lowercase hex digits and the size in bytes of the original file as the run read it (of the vessel set, a directory, the digest of the listing of `graphs/A.arrow`, `P`, `V`, `B` where the set has it, and `T` as `sha256sum` prints it in the set, the digest of `sha256sum graphs/*.arrow` for a set of exactly these files), and `stored` the path `inputs/<copy>` of the copy or `null`, `<copy>` a name of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and not `zarr.json`: the file's name with every other character and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies would share it |
 | `engine` | `version`, `commit` and `dirty` (`null` where unknown), `profile`, `rustc`, `cuda` |
 | `voxels` | `min_um` (um), `voxel_um` (um), `dims`, `levels` (dims per level), `voxels` (count of level 0) |
 | `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots` (the trees the run simulates, none with beads), then `bead_voxels`, `secreting_voxels` (`null` without bile) |

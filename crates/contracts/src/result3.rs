@@ -159,7 +159,7 @@ impl Result3Meta {
             let files = [("study", Some(study)), ("scene", Some(scene))]
                 .into_iter()
                 .chain([
-                    ("vessels", Some(vessels)),
+                    ("vessels", vessels.as_ref()),
                     ("cell_model", cell_model.as_ref()),
                 ]);
             for (what, file) in files {
@@ -280,8 +280,8 @@ pub struct SimulationRecord {
     pub study: InputFile,
     /// The scene file.
     pub scene: InputFile,
-    /// The vessel network file.
-    pub vessels: InputFile,
+    /// The vessel network file; `null` for a scene without one (ideal lobules).
+    pub vessels: Option<InputFile>,
     /// The cell model file; `None` without cells.
     pub cell_model: Option<InputFile>,
 }
@@ -609,7 +609,7 @@ mod tests {
             simulation: SimulationRecord {
                 study: file("study.json", Some("inputs/study.json")),
                 scene: file("scene.json", None),
-                vessels: file("set", None),
+                vessels: Some(file("set", None)),
                 cell_model: Some(file("model.xml", None)),
             },
             engine: EngineRecord {
@@ -704,7 +704,7 @@ mod tests {
         let simulation = &mut m.provenance.as_mut().unwrap().simulation;
         simulation.study.name = "my plain.study.json".into();
         simulation.scene.name = ".scene (v2).json".into();
-        simulation.vessels.name = "Leber_\u{fc} set 10".into();
+        simulation.vessels.as_mut().unwrap().name = "Leber_\u{fc} set 10".into();
         simulation.cell_model.as_mut().unwrap().name = "zarr.json".into();
         m.check().unwrap();
         for name in ["", ".", "..", "a/b", "a\0b"] {
@@ -718,7 +718,9 @@ mod tests {
         let cases: [(&str, FileChange); 14] = [
             ("study.sha256", |s| s.study.sha256.truncate(63)),
             ("scene.sha256", |s| s.scene.sha256 = "0A".repeat(32)),
-            ("vessels.sha256", |s| s.vessels.sha256 = "g".repeat(64)),
+            ("vessels.sha256", |s| {
+                s.vessels.as_mut().unwrap().sha256 = "g".repeat(64)
+            }),
             ("cell_model.sha256", |s| {
                 s.cell_model.as_mut().unwrap().sha256.push('0')
             }),
@@ -732,7 +734,9 @@ mod tests {
             ("scene.stored", |s| {
                 s.scene.stored = Some("inputs/../zarr.json".into())
             }),
-            ("vessels.name", |s| s.vessels.name = "sets/set".into()),
+            ("vessels.name", |s| {
+                s.vessels.as_mut().unwrap().name = "sets/set".into()
+            }),
             ("study.name", |s| s.study.name = String::new()),
             ("scene.name", |s| s.scene.name = "..".into()),
             ("cell_model.name", |s| {

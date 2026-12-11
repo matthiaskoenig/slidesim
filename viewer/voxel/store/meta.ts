@@ -75,7 +75,8 @@ export interface Provenance {
 export interface SimulationRecord {
   study: InputFile
   scene: InputFile
-  vessels: InputFile
+  /** `null` for a scene without a vessel set (ideal lobules). */
+  vessels: InputFile | null
   cell_model: InputFile | null
 }
 

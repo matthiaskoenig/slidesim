@@ -145,7 +145,7 @@ describe('voxel store', () => {
         bytes: 1938,
         stored: 'inputs/voxel.study.json',
       })
-      expect(p?.simulation?.vessels.stored).toBeNull()
+      expect(p?.simulation?.vessels?.stored).toBeNull()
       expect(p?.engine?.commit).toBe('ede008a9dea0d6637c2647cf19f252d2aae97761')
       expect(p?.engine?.cuda).toBe(true)
       expect(p?.voxels?.dims).toEqual([70, 66, 40])

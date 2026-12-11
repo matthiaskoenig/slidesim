@@ -220,7 +220,7 @@ pub fn run_inputs(
         simulation: SimulationRecord {
             study: study_record,
             scene,
-            vessels,
+            vessels: Some(vessels),
             cell_model,
         },
         settings,

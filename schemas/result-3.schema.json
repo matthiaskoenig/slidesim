@@ -582,14 +582,20 @@
           "description": "The study file."
         },
         "vessels": {
-          "$ref": "#/$defs/InputFile",
-          "description": "The vessel network file."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The vessel network file; `null` for a scene without one (ideal lobules)."
         }
       },
       "required": [
         "study",
-        "scene",
-        "vessels"
+        "scene"
       ],
       "type": "object"
     },

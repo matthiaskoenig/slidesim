@@ -27,8 +27,9 @@ the cells by up to 1.4e-10, and a cell whose step control decides otherwise by i
 speed; how far their runs on different numbers of processes differ is not measured, but it is
 bounded by those errors. `slidesim run --help` describes the outputs.
 
-A study whose scene is a voxel grid (`mesh.format` `voxels`) runs on the voxel engine instead,
-see [The voxel engine](#the-voxel-engine); `--device` is for it alone.
+A study whose scene is a voxel grid (`mesh.format` `voxels`), or which has a `voxel` section,
+runs on the voxel engine instead, see [The voxel engine](#the-voxel-engine); `--device` is for
+it alone.
 
 ## What a run does
 

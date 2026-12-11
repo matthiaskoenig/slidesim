@@ -276,7 +276,11 @@ fn run_solving_to(
     let (scene, scene_bytes) = Scene::read(&study.scene)?;
     check_voxels(&study, &scene)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
-        unreachable!("check_voxels refuses a scene of another format");
+        return Err(VoxelError::Contract(ContractError::Invalid(format!(
+            "the voxel engine does not run a scene of mesh.format lobules yet: {} checks as a \
+             study of it, and its run is still to come",
+            study_path.display()
+        ))));
     };
     let Some(perfusion) = &study.perfusion else {
         unreachable!("check_voxels refuses a study without perfusion");
@@ -622,7 +626,11 @@ fn run_solving_to(
                     let source = if given {
                         images::the_study()
                     } else {
-                        images::vessel_set_root(&inputs.simulation.vessels.name)
+                        let set = inputs.simulation.vessels.as_ref();
+                        images::vessel_set_root(
+                            &set.expect("a run of a voxels scene records its vessel set")
+                                .name,
+                        )
                     };
                     images::RootPressure {
                         tag,
@@ -1374,5 +1382,34 @@ mod tests {
         cells.solver = contracts::CellSolverKind::Batched;
         cells.outputs.clear();
         assert!(parts_not_run(&study).is_empty());
+    }
+
+    /// The mapping of a lobule study states the voxel engine's tolerances in words: they are
+    /// those the engine solves to.
+    #[test]
+    fn the_lobule_mapping_states_the_engine_s_own_tolerances() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules");
+        let study = Study::load(dir.join("spt_batched.study.json")).unwrap();
+        let scene = contracts::Scene::load(&study.scene).unwrap();
+        let mapping = contracts::lobule_voxel_study(&study, &scene, 5.0).unwrap();
+        let solver = (mapping.differences.iter())
+            .find(|d| d.key == "solver")
+            .unwrap();
+        for (what, rtol) in [
+            ("perfusion", super::PERFUSION_RTOL),
+            (
+                "diffusion in double",
+                crate::transport::DIFFUSION_RTOL_DOUBLE,
+            ),
+            (
+                "diffusion in single",
+                crate::transport::DIFFUSION_RTOL_SINGLE,
+            ),
+        ] {
+            assert!(
+                solver.voxel.contains(&format!("{rtol:e}")),
+                "{what} {rtol:e}: {solver:?}"
+            );
+        }
     }
 }
