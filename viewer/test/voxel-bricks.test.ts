@@ -153,7 +153,8 @@ describe('sample bricks', () => {
       { store: 0, image: 'c', level: 3, time: 2, x: 0, y: 0, z: 0 },
     ])
     // not written at that time: nothing
-    expect(wantedForSample(meta((level, t) => !(level === 3 && t === 2)), 'c', 2)).toEqual([])
+    const gap = meta((level, t) => !(level === 3 && t === 2))
+    expect(wantedForSample(gap, 'c', 2)).toEqual([])
     // a property's bricks are of time 0, whatever the sample's time
     expect(wantedForSample(withProperty(), 'p', 2)).toEqual([
       { store: 0, image: 'p', level: 1, time: 0, x: 0, y: 0, z: 0 },
