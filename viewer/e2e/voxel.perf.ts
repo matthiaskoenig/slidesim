@@ -274,19 +274,37 @@ async function until(page: Page, what: Until, timeout: number): Promise<number> 
 }
 
 /**
- * A new time three times: from the step to every panel showing a brick of it (coarse), then to
- * every brick wanted arrived; the fetches and the decoding run on the CPU, so the best of three
- * is gated (another process's burst is not the viewer's).
+ * Each panel's bricks the atlas left out of the picture now (`cutOf`): a "full" time measured
+ * where one is above 0 is the picture the atlas holds, not every brick the view wants.
  */
-async function newTimes(page: Page): Promise<{ coarse: number[]; full: number[] }> {
+async function cuts(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const v = window.voxelEngine
+    const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+    const panels = root.querySelectorAll('.voxel-view canvas').length
+    return Array.from({ length: panels }, (_, i) => v?.cutOf(i) ?? 0)
+  })
+}
+
+/**
+ * A new time three times: from the step to every panel showing a brick of it (coarse), then to
+ * every brick wanted arrived (`cut`: what the atlas left out of each panel then); the fetches and
+ * the decoding run on the CPU, so the best of three is gated (another process's burst is not the
+ * viewer's).
+ */
+async function newTimes(
+  page: Page,
+): Promise<{ coarse: number[]; full: number[]; cut: number[][] }> {
   const coarse: number[] = []
   const full: number[] = []
+  const cut: number[][] = []
   for (const t of NEW_TIMES) {
     await page.evaluate((t) => window.voxelEngine?.setTime(t), t)
     coarse.push(await until(page, { shownAt: t }, 30_000))
     full.push(await until(page, 'loaded', 60_000))
+    cut.push(await cuts(page))
   }
-  return { coarse, full }
+  return { coarse, full, cut }
 }
 
 for (const [name, store] of [
@@ -338,11 +356,31 @@ for (const [name, store] of [
             `turning, 4 panels (median of ${String(turned.length)} frames)`,
           )
           await until(page, 'loaded', 60_000)
+          // the clip off: four whole volumes turning, after their own warm-up (the bricks the
+          // clip left out arrive meanwhile)
+          const viewer = page.locator('slidesim-viewer')
+          await viewer.evaluate((e) => {
+            e.setAttribute('clip', 'off')
+          })
+          await expect(page.getByRole('checkbox', { name: 'Clip' })).not.toBeChecked()
+          await until(page, 'loaded', 60_000)
+          await turnFrames(page, 'until loaded')
+          const whole = await turnFrames(page, 90)
+          gate(
+            scene.name,
+            median(whole),
+            TURN_MS,
+            `turning, 4 panels, clip off (median of ${String(whole.length)} frames)`,
+          )
+          await viewer.evaluate((e) => {
+            e.setAttribute('clip', 'on')
+          })
+          await until(page, 'loaded', 60_000)
         }
 
-        const { coarse, full } = await newTimes(page)
+        const { coarse, full, cut } = await newTimes(page)
         console.log(
-          `new times ${NEW_TIMES.join(', ')} (${scene.name}): coarse ${coarse.map((ms) => ms.toFixed(1)).join(', ')} ms, full ${full.map((ms) => ms.toFixed(1)).join(', ')} ms`,
+          `new times ${NEW_TIMES.join(', ')} (${scene.name}): coarse ${coarse.map((ms) => ms.toFixed(1)).join(', ')} ms, full ${full.map((ms) => ms.toFixed(1)).join(', ')} ms; bricks left out per panel ${cut.map((c) => c.join('/')).join(', ')}`,
         )
         gate(scene.name, Math.min(...coarse), NEW_TIME_COARSE_MS, 'new time, coarse (best of 3)')
         gate(scene.name, Math.min(...full), NEW_TIME_FULL_MS, 'new time, full (best of 3)')
@@ -373,6 +411,7 @@ for (const [name, store] of [
           )
           gate(scene.name, moved.first, SLICE_COARSE_MS, 'slice move, first frame')
           gate(scene.name, moved.full, SLICE_FULL_MS, 'slice move, full')
+          console.log(`slice move: bricks left out per panel ${(await cuts(page)).join('/')}`)
         }
 
         const stats = await page.evaluate(() => window.voxelEngine?.stats())
