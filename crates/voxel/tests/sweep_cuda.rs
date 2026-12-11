@@ -271,11 +271,18 @@ struct Diffused {
     start: Option<Vec<f64>>,
     /// The case's concentration in mM: the pulse's, or the inflow's at the bead face.
     concentration: f64,
+    /// The step in s: [`DIFFUSED_DT`] (the V-cycle) or [`JACOBI_DT`] (Jacobi).
+    dt: f64,
 }
 
 /// The step of the [`Diffused`] cases in s: at 5 um and the SPT's 700 um^2/s, `d dt / h^2 = 280`
 /// per face.
 const DIFFUSED_DT: f64 = 10.0;
+
+/// The step of the [`Diffused`] cases under Jacobi in s: a diffusion number of about 0.04 (the
+/// pulse's 1680 at [`DIFFUSED_DT`]), below [`voxel::transport::KAPPA_VCYCLE`], with a few
+/// iterations a step.
+const JACOBI_DT: f64 = 2.5e-4;
 
 impl Diffused {
     /// A pulse of 1 mM in the middle voxel of a block of 32^3 voxels of 5 um of tissue alone
@@ -284,6 +291,16 @@ impl Diffused {
     /// 12 x 9 x 7 voxels of 5 um between an arterial bead face whose links hold 5 mM and a venous
     /// one, at 0 at time 0 (the held links' diffusion booked at its boundary).
     fn cases() -> [Diffused; 3] {
+        Diffused::at(DIFFUSED_DT)
+    }
+
+    /// The cases of [`Diffused::cases`] at [`JACOBI_DT`], their diffusion by Jacobi.
+    fn jacobi_cases() -> [Diffused; 3] {
+        Diffused::at(JACOBI_DT)
+    }
+
+    /// The cases of [`Diffused::cases`] at the step `dt` s.
+    fn at(dt: f64) -> [Diffused; 3] {
         let pulse = |dims: [usize; 3], name| {
             let problem = block_of(dims, 5.0);
             let mut start = vec![0.0; problem.grid.len()];
@@ -295,6 +312,7 @@ impl Diffused {
                 field: still_field(D_SPT, 0.0, &[], 0.0),
                 start: Some(start),
                 concentration: 1.0,
+                dt,
             }
         };
         let bead_box = box_with_bead_faces([12, 9, 7], 5.0, 0.0, 0.0);
@@ -308,11 +326,12 @@ impl Diffused {
                 field: still_field(D_SPT, 0.0, &["A_terminal"], 5.0),
                 start: None,
                 concentration: 5.0,
+                dt,
             },
         ]
     }
 
-    /// The transport on the CPU's [`THREADS`] threads at [`DIFFUSED_DT`], at the start.
+    /// The transport on the CPU's [`THREADS`] threads at the case's step, at the start.
     fn cpu(&self) -> Transport {
         let plan = on_threads(THREADS, || {
             TransportPlan::new(
@@ -322,7 +341,7 @@ impl Diffused {
                 &VoxelOptions::default(),
             )
             .unwrap()
-            .with_step(DIFFUSED_DT)
+            .with_step(self.dt)
             .unwrap()
         });
         let mut transport = Transport::new(plan, THREADS).unwrap();
@@ -332,7 +351,7 @@ impl Diffused {
         transport
     }
 
-    /// The transport on `dev` in `precision` at [`DIFFUSED_DT`], at the start.
+    /// The transport on `dev` in `precision` at the case's step, at the start.
     fn gpu(&self, dev: &CudaDevice, precision: Precision) -> Transport {
         let options = VoxelOptions::default();
         let mut transport = on_threads(THREADS, || {
@@ -341,7 +360,7 @@ impl Diffused {
                 &self.flow,
                 &self.field,
                 &options,
-                DIFFUSED_DT,
+                self.dt,
                 dev,
                 precision,
             )
@@ -354,8 +373,13 @@ impl Diffused {
 }
 
 /// The snapshots of `transport` at each of [`TIMES`] with its diffusion's tally.
-fn diffused(mut transport: Transport) -> Vec<(Snapshot, DiffusionTally)> {
-    (TIMES.iter())
+fn diffused(transport: Transport) -> Vec<(Snapshot, DiffusionTally)> {
+    diffused_at(transport, &TIMES)
+}
+
+/// The snapshots of `transport` at each of `times` with its diffusion's tally.
+fn diffused_at(mut transport: Transport, times: &[f64]) -> Vec<(Snapshot, DiffusionTally)> {
+    (times.iter())
         .map(|&t| {
             transport.advance(t).unwrap();
             let tally = transport.diffusion().unwrap().expect("the field diffuses");
@@ -364,16 +388,28 @@ fn diffused(mut transport: Transport) -> Vec<(Snapshot, DiffusionTally)> {
         .collect()
 }
 
-/// Asserts that the device's snapshots and tallies `gpu` of the case `name` are the CPU's `cpu`
-/// bit for bit, the floor's amount within 1e-12 of it (a sum of the same terms in another
-/// order).
+/// Asserts that the device's snapshots and tallies `gpu` of the case `name` at [`TIMES`] are the
+/// CPU's `cpu` bit for bit, the floor's amount within 1e-12 of it (a sum of the same terms in
+/// another order).
 fn assert_diffused_alike(
     name: &str,
     gpu: &[(Snapshot, DiffusionTally)],
     cpu: &[(Snapshot, DiffusionTally)],
 ) {
+    assert_diffused_alike_at(name, &TIMES, gpu, cpu);
+}
+
+/// [`assert_diffused_alike`] of the snapshots at `times`.
+fn assert_diffused_alike_at(
+    name: &str,
+    times: &[f64],
+    gpu: &[(Snapshot, DiffusionTally)],
+    cpu: &[(Snapshot, DiffusionTally)],
+) {
+    assert_eq!(gpu.len(), times.len(), "{name}: the device's snapshots");
+    assert_eq!(cpu.len(), times.len(), "{name}: the CPU's snapshots");
     for (k, ((g, gt), (c, ct))) in gpu.iter().zip(cpu).enumerate() {
-        let t = TIMES[k];
+        let t = times[k];
         let differing = (g.state.iter().zip(&c.state))
             .filter(|(g, c)| g.to_bits() != c.to_bits())
             .count();
@@ -440,6 +476,52 @@ fn gpu_double_diffusion_equals_the_cpu_bit_for_bit() {
             case.name
         );
         assert_diffused_alike(case.name, &gpu, &cpu);
+    }
+}
+
+#[test]
+fn gpu_jacobi_diffusion_fused_and_iterated_equals_the_cpu_bit_for_bit() {
+    // Under Jacobi the device's first pass of a step fuses the true residual, the search direction
+    // and the first iteration's four sums (each neighbour's direction recomputed from its own row),
+    // and an iteration that does not converge runs the direction's and `p . A p`'s passes after
+    // it. The diffused cases at a diffusion number of about 0.04, a few iterations a step (in
+    // double with restarts from the true residual), the box's held links in every pass: in double
+    // the device's values, amounts, totals and tallies are the CPU's bit for bit after each of six
+    // steps and of a rest of half a step (a step whose coefficients are built anew), each step
+    // taking two iterations or more; in single its values and fixed-point amounts are its
+    // emulation's after each of six steps.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for case in Diffused::jacobi_cases() {
+        let times: Vec<f64> = (1..=6)
+            .map(|k| f64::from(k) * case.dt)
+            .chain([6.5 * case.dt])
+            .collect();
+        let cpu = diffused_at(case.cpu(), &times);
+        let gpu = diffused_at(case.gpu(&dev, Precision::Double), &times);
+        let tally = &gpu[gpu.len() - 1].1;
+        eprintln!("{}: {tally:?}", case.name);
+        assert_eq!(
+            tally.preconditioner,
+            Preconditioner::Jacobi,
+            "{}",
+            case.name
+        );
+        assert!(
+            tally.max_iterations >= 2 && tally.mean_iterations >= 2.0,
+            "{}: {tally:?}",
+            case.name
+        );
+        assert_diffused_alike_at(case.name, &times, &gpu, &cpu);
+        assert_diffused_as_emulated(&dev, &case);
+        let single = case.gpu(&dev, Precision::Single);
+        let tally = diffused_at(single, &times[..6]).pop().unwrap().1;
+        eprintln!("{} in single: {tally:?}", case.name);
+        assert!(
+            tally.max_iterations >= 2,
+            "{} in single: {tally:?}",
+            case.name
+        );
     }
 }
 
@@ -661,7 +743,7 @@ fn assert_diffused_as_emulated(dev: &CudaDevice, case: &Diffused) {
         let options = VoxelOptions::default();
         TransportPlan::new(&case.problem, &case.flow, &case.field, &options)
             .unwrap()
-            .with_step(DIFFUSED_DT)
+            .with_step(case.dt)
             .unwrap()
     });
     let whole = Partition::whole(case.problem.grid.dims);
@@ -674,11 +756,11 @@ fn assert_diffused_as_emulated(dev: &CudaDevice, case: &Diffused) {
     let (_, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
     assert!(amounts == state.amount, "{name}: the amounts at 0 s");
     for k in 0..6 {
-        let t = k as f64 * DIFFUSED_DT;
-        state = on_threads(THREADS, || emulation.step(&state, t, DIFFUSED_DT))
+        let t = k as f64 * case.dt;
+        state = on_threads(THREADS, || emulation.step(&state, t, case.dt))
             .unwrap()
             .0;
-        transport.advance(t + DIFFUSED_DT).unwrap();
+        transport.advance(t + case.dt).unwrap();
         let device = transport.state().unwrap();
         let differing = (device.iter().zip(&state.u))
             .filter(|(d, e)| d.to_bits() != e.to_bits())
@@ -1029,6 +1111,7 @@ fn the_single_step_kernels_have_no_double_instruction() {
     // double, as the CPU's), which run where the step changes.
     let diffusion = [
         "dif_samples",
+        "dif_gather",
         "dif_direction",
         "dif_apply",
         "dif_book",

@@ -52,6 +52,7 @@ use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{
     Buffer, Diffusing, Released, link_bit_words, stage_words, transport_bytes, transport_part,
+    transport_values,
 };
 use crate::cuda::wells::wells_source;
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, MULTIGRID, REDUCE, Real, cuda_error, linear};
@@ -1051,9 +1052,12 @@ impl<R: Real> Sweep<R> {
         let grid_bricks = brick_count(dims);
         let parts = grid_bricks + chunks(nodes);
         // The buffers in the order of `transport_buffers`.
+        // A field that diffuses holds its iterate in the values at a step's start, a value per
+        // voxel.
+        let values = transport_values(&flows.sizes, diffusing);
         let u = [
-            Buffer::from_host(&device, &vec![R::from_f64(initial); cells])?,
-            Buffer::zeros(&device, cells)?,
+            Buffer::from_host(&device, &vec![R::from_f64(initial); values])?,
+            Buffer::zeros(&device, values)?,
         ];
         let amount = Buffer::zeros(&device, if single { cells } else { 1 })?;
         let even = Buffer::zeros(&device, if single { nodes } else { 1 })?;
@@ -1208,7 +1212,7 @@ impl<R: Real> Sweep<R> {
             sweep.write_constants()?;
             sweep.start_amounts()?;
         }
-        let shape = (cells, bound_n, dims);
+        let shape = (bound_n, dims);
         sweep.diffusion = DeviceDiffusion::new(
             &device,
             &module,
@@ -1889,10 +1893,10 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         .map_err(|e| cuda_error("the graph of a step", e))?;
         self.current = 1 - self.current;
         if let Some(diffusion) = &mut self.diffusion {
-            // The values at the step's start, the sweep done with them, hold the iterate.
-            let x = address(&self.u[1 - self.current], &stream);
-            let u = address(&self.u[self.current], &stream);
-            diffusion.step(&self.arrays, x, u, h)?;
+            // The values at the step's start, the sweep done with them, hold the iterate, a value
+            // per voxel (the step's buffer's first address; the values after the sweep its
+            // second).
+            diffusion.step(&self.arrays, h)?;
         }
         Ok(())
     }

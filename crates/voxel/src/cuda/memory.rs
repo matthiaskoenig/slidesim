@@ -626,13 +626,14 @@ pub enum Diffusing {
 /// The bytes of each buffer of the implicit diffusion of a field (`diffusing`) on the device beside
 /// its sweep, on the flows of a plan of `sizes` in `precision`, in the order it allocates them
 /// (each at least one value): none where it does not diffuse. Per voxel its samples in the lumen, a
-/// byte, and the conjugate gradient's residual and search direction in `REAL`; the tables of a
-/// face's conductance per pair of samples and of a cell's storage over the step per samples; the
-/// bricks' sums of a pass (two per brick) and the pass's two sums; per boundary face in double the
+/// byte, and the conjugate gradient's residual and search direction in `REAL` (its iterate lives
+/// in the sweep's values at a step's start, [`transport_values`]); the tables of a face's
+/// conductance per pair of samples and of a cell's storage over the step per samples; the bricks'
+/// sums of a pass (four per brick) and the pass's four sums; per boundary face in double the
 /// amounts that entered and left through it as a held link, compensated sums (a value each in
-/// single, whose amounts join the sweep's); the floor's cells per block, in double its amounts per
-/// block (a value in single), and its tally. Where its step takes the V-cycle the V-cycle's
-/// ([`vcycle_buffers`]) after them.
+/// single, whose amounts join the sweep's); the floor's cells per block of the solution's
+/// application (a warp per brick), in double its amounts per block (a value in single), and its
+/// tally. Where its step takes the V-cycle the V-cycle's ([`vcycle_buffers`]) after them.
 pub fn diffusion_buffers(
     sizes: &PlanSizes,
     diffusing: Diffusing,
@@ -649,15 +650,16 @@ pub fn diffusion_buffers(
         true => 1,
         false => sizes.boundary_faces.saturating_mul(2),
     };
-    let blocks = super::EXTREMUM_BLOCKS as u64;
+    let bricks = grid_bricks(sizes.dims);
+    let blocks = crate::transport::diffusion_gpu::apply_blocks(bricks as usize) as u64;
     let mut buffers = vec![
         bytes(sizes.voxels, 1),
         bytes(samples * samples, real),
         bytes(samples, real),
         bytes(sizes.voxels, real),
         bytes(sizes.voxels, real),
-        bytes(grid_bricks(sizes.dims).saturating_mul(2), 8),
-        bytes(2, 8),
+        bytes(bricks.saturating_mul(4), 8),
+        bytes(4, 8),
         bytes(held, 8),
         bytes(held, 8),
         bytes(blocks, 8),
@@ -692,12 +694,25 @@ pub fn vcycle_bytes(dims: [usize; 3], precision: Precision) -> u64 {
     granule_bytes(&vcycle_buffers(dims, precision))
 }
 
+/// The values of each of a transport's two buffers of the values at a step's start and at its end
+/// (which swap at each step) on the flows of a plan of `sizes`: a value per cell, and where its
+/// field diffuses (`diffusing`) at least one per voxel, since the buffer of the values at a step's
+/// start, which the sweep is done with, holds the diffusion's iterate per voxel.
+pub fn transport_values(sizes: &PlanSizes, diffusing: Diffusing) -> usize {
+    let values = match diffusing {
+        Diffusing::No => sizes.cells,
+        Diffusing::Jacobi | Diffusing::VCycle => sizes.cells.max(sizes.voxels),
+    };
+    values.max(1) as usize
+}
+
 /// The bytes of each buffer of the transport of one field (its implicit diffusion `diffusing`) on
 /// the flows of a plan of `sizes` in `precision` ([`crate::transport::Transport::on_device`]), in
 /// the order it allocates them (each at least one value), saturating at `u64::MAX`.
 ///
-/// Per cell the values at a step's start and at its end in `REAL` and its amount in fixed point, an
-/// i64 (single precision alone): 16 bytes per cell in single and in double. In single per node its
+/// The values at a step's start and at its end in `REAL` ([`transport_values`]: per cell, and per
+/// voxel where the field diffuses) and per cell its amount in fixed point, an i64 (single precision
+/// alone): 16 bytes per cell in single and in double. In single per node its
 /// even amount, an i64 (`sweep.cu`'s `node_even`). In the trees mode in double per task of the
 /// nodes' balls its two sums, per well a node's counter and in double its ball's two in-flows into
 /// its node (`balls_after`), and with the trees apart 16 bytes per tissue cell whose in-flows from
@@ -735,9 +750,10 @@ pub fn transport_buffers(
             1,
         ),
     };
+    let values = transport_values(s, diffusing) as u64;
     let mut buffers = vec![
-        bytes(s.cells, real),
-        bytes(s.cells, real),
+        bytes(values, real),
+        bytes(values, real),
         bytes(amount, 8),
         bytes(even, 8),
     ];
