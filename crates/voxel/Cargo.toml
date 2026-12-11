@@ -16,6 +16,9 @@ cudarc = { version = "0.19.10", default-features = false, features = ["std", "dr
 # The Arrow reader and the geometry of the trees, without the mesher's domain (the feature `mesh`),
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }
+# The geometry of the ideal lobules, which a lobules scene is voxelized from, free of PETSc as
+# the mesher is not.
+lobules = { path = "../lobules" }
 # The voxels' volume fractions on the threads of the pool the caller runs them in.
 rayon.workspace = true
 # The cell model of a run: sbmlsim-core's CUDA target, a Rodas3 per voxel, its source compiled on

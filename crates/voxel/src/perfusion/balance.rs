@@ -1,16 +1,16 @@
-//! The flows across the domain's boundary and their balance: the beads' flows from the free
-//! voxels beside their faces alone, the roots' flows from the nodes, the volume source's total
-//! (a constant of the problem, [`super::Tissue::source`]), and the imbalance
-//! `|inflow - outflow| / inflow` in compensated sums.
+//! The flows across the domain's boundary and their balance: the held voxels' flows (the beads', a
+//! lobule's veins') from the free voxels beside their faces alone, the roots' flows from the nodes,
+//! the volume source's total (a constant of the problem, [`super::Tissue::source`]), and the
+//! imbalance `|inflow - outflow| / inflow` in compensated sums.
 //!
 //! The solve checks the imbalance where its residual has converged, every iteration until it
-//! holds too: the check reads the pressures of the voxels on a bead face only ([`BeadFaces`]),
+//! holds too: the check reads the pressures of the voxels on a held face only ([`HeldFaces`]),
 //! which the GPU gathers on the device, so a check costs those voxels and not the grid.
 //!
 //! Every sum is a Neumaier sum ([`Neumaier`]) in a fixed order, the faces in blocks of
 //! [`BLOCK`] whose sums are added in their order: the result does not depend on the threads, and
 //! its rounding error stays near `eps` times the sum of the flows' magnitudes over the inflow
-//! however many faces the beads have, where a plain sum's grows with their number.
+//! however many faces the held voxels have, where a plain sum's grows with their number.
 
 use rayon::prelude::*;
 
@@ -18,17 +18,17 @@ use super::BLOCK;
 use crate::PerfusionProblem;
 use crate::reduce::{Accumulator, Neumaier};
 
-/// The pressure on one side of a bead face.
+/// The pressure on one side of a held face.
 #[derive(Debug, Clone, Copy)]
 enum Side {
-    /// A bead voxel's: its bead's pressure.
+    /// A held voxel's: its boundary's pressure.
     Held(f64),
     /// A free voxel's: its position in the grid while the faces are found, then in
-    /// [`BeadFaces::voxels`].
+    /// [`HeldFaces::voxels`].
     Free(u64),
 }
 
-/// A face between a bead voxel and a voxel of another tag (a free voxel or another bead's).
+/// A face between a held voxel and a voxel of another tag (a free voxel or another boundary's).
 #[derive(Debug, Clone, Copy)]
 struct Face {
     /// The conductance.
@@ -39,30 +39,29 @@ struct Face {
     sides: [Side; 2],
 }
 
-/// The faces of a problem's beads to the voxels of other tags: the flows out of the beads from
-/// the pressures of the free voxels beside them alone.
+/// The faces of a problem's held voxels to the voxels of other tags: the flows out of the held
+/// voxels from the pressures of the free voxels beside them alone.
 ///
-/// A face of conductance `g > 0` beside a bead voxel has a free voxel (whose diagonal holds `g`)
-/// or another bead's voxel on its other side, never a voxel without a pressure.
+/// A face of conductance `g > 0` beside a held voxel has a free voxel (whose diagonal holds `g`)
+/// or another boundary's held voxel on its other side, never a voxel without a pressure.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct BeadFaces {
-    /// The free voxels on a bead face by their linear index in the whole grid (64-bit), each
-    /// once, ascending: the
-    /// pressures the flows read, in this order.
+pub(crate) struct HeldFaces {
+    /// The free voxels on a held face by their linear index in the whole grid (64-bit), each
+    /// once, ascending: the pressures the flows read, in this order.
     pub(crate) voxels: Vec<u64>,
     /// The faces in the order of the voxel below them and then of the axis.
     faces: Vec<Face>,
-    /// Whether the problem has beads (its voxels' tags), even without a face.
-    beads: bool,
+    /// The problem's held boundaries ([`PerfusionProblem::held`]), even without a face.
+    boundaries: usize,
 }
 
-impl BeadFaces {
-    /// The bead faces of `problem`, one layer of voxels at a time on the threads of the rayon
-    /// pool; empty without beads.
-    pub(crate) fn new(problem: &PerfusionProblem) -> BeadFaces {
-        let tags = &problem.bead_tag;
+impl HeldFaces {
+    /// The held faces of `problem`, one layer of voxels at a time on the threads of the rayon
+    /// pool; empty without held voxels.
+    pub(crate) fn new(problem: &PerfusionProblem) -> HeldFaces {
+        let tags = &problem.held_tag;
         if tags.is_empty() {
-            return BeadFaces::default();
+            return HeldFaces::default();
         }
         let grid = &problem.grid;
         let [nx, ny, nz] = grid.dims;
@@ -71,7 +70,7 @@ impl BeadFaces {
         let index = |i: usize| i as u64;
         let side = |i: usize| match tags[i] {
             0 => Side::Free(index(i)),
-            tag => Side::Held(problem.bead_pa[tag as usize]),
+            tag => Side::Held(problem.held_pa(tag)),
         };
         let layers: Vec<Vec<Face>> = (0..nz)
             .into_par_iter()
@@ -113,42 +112,42 @@ impl BeadFaces {
         voxels.dedup();
         for side in faces.iter_mut().flat_map(|face| &mut face.sides) {
             if let Side::Free(v) = side {
-                *v = voxels.binary_search(v).expect("a voxel of a bead face") as u64;
+                *v = voxels.binary_search(v).expect("a voxel of a held face") as u64;
             }
         }
-        BeadFaces {
+        HeldFaces {
             voxels,
             faces,
-            beads: true,
+            boundaries: problem.held.len(),
         }
     }
 
-    /// The pressures of [`BeadFaces::voxels`] from the free voxels' `x_t`, a value per voxel of
+    /// The pressures of [`HeldFaces::voxels`] from the free voxels' `x_t`, a value per voxel of
     /// the grid.
     pub(crate) fn gather(&self, x_t: &[f64]) -> Vec<f64> {
         self.voxels.iter().map(|&v| x_t[v as usize]).collect()
     }
 
-    /// The flow out of the beads of each tag 1, 2 and 3 into the voxels around them
-    /// ([`super::PerfusionSolution::bead_flow`]) with `pressures` those of
-    /// [`BeadFaces::voxels`]; empty without beads. Each tag's flow a Neumaier sum over the faces
-    /// in their order, on the threads of the rayon pool in blocks of [`BLOCK`] faces.
+    /// The flow out of the held voxels of each tag into the voxels around them
+    /// ([`super::PerfusionSolution::held_flow`]) with `pressures` those of
+    /// [`HeldFaces::voxels`]; empty without held voxels. Each tag's flow a Neumaier sum over the
+    /// faces in their order, on the threads of the rayon pool in blocks of [`BLOCK`] faces.
     pub(crate) fn flows(&self, pressures: &[f64]) -> Vec<f64> {
         assert_eq!(
             pressures.len(),
             self.voxels.len(),
-            "a pressure per voxel of a bead face"
+            "a pressure per voxel of a held face"
         );
-        if !self.beads {
+        if self.boundaries == 0 {
             return Vec::new();
         }
         let pressure = |side: Side| match side {
             Side::Held(p) => p,
             Side::Free(m) => pressures[m as usize],
         };
-        let blocks: Vec<[Neumaier; 3]> = (self.faces.par_chunks(BLOCK))
+        let blocks: Vec<Vec<Neumaier>> = (self.faces.par_chunks(BLOCK))
             .map(|faces| {
-                let mut sums = [Neumaier::default(); 3];
+                let mut sums = vec![Neumaier::default(); self.boundaries];
                 for face in faces {
                     let flux = face.g * (pressure(face.sides[0]) - pressure(face.sides[1]));
                     let [a, b] = face.tags;
@@ -162,7 +161,7 @@ impl BeadFaces {
                 sums
             })
             .collect();
-        let mut total = [Neumaier::default(); 3];
+        let mut total = vec![Neumaier::default(); self.boundaries];
         for sums in blocks {
             for (total, sum) in total.iter_mut().zip(sums) {
                 total.merge(sum);
@@ -210,23 +209,23 @@ pub(crate) fn balance_of(flows: impl Iterator<Item = f64>) -> Balance {
     Balance { imbalance, inflow }
 }
 
-/// The balance of the roots' flows with the nodes at `x_n`, the beads' with `pressures`, those
-/// of the bead faces' voxels ([`BeadFaces::voxels`]), and the volume source's flow `source` into
-/// the domain ([`super::Tissue::source`]).
+/// The balance of the roots' flows with the nodes at `x_n`, the held voxels' with `pressures`,
+/// those of the held faces' voxels ([`HeldFaces::voxels`]), and the volume source's flow `source`
+/// into the domain ([`super::Tissue::source`]).
 pub(crate) fn balance(
     problem: &PerfusionProblem,
-    faces: &BeadFaces,
+    faces: &HeldFaces,
     source: f64,
     x_n: &[f64],
     pressures: &[f64],
 ) -> Balance {
     let roots = root_flows(problem, x_n);
-    let beads = faces.flows(pressures);
-    balance_of(boundary(roots.iter().chain(&beads).copied(), source))
+    let held = faces.flows(pressures);
+    balance_of(boundary(roots.iter().chain(&held).copied(), source))
 }
 
-/// The flows across the domain's boundary: `flows` (the roots' and the beads') and, where it is
-/// not 0, the volume source's flow `source` after them.
+/// The flows across the domain's boundary: `flows` (the roots' and the held voxels') and, where it
+/// is not 0, the volume source's flow `source` after them.
 pub(crate) fn boundary(flows: impl Iterator<Item = f64>, source: f64) -> impl Iterator<Item = f64> {
     flows.chain((source != 0.0).then_some(source))
 }
@@ -249,7 +248,7 @@ mod tests {
         };
         let grid = Grid::new([[0.0; 3], [240.0, 200.0, 180.0]], 10.0).unwrap();
         let n = grid.len();
-        let bead_tag: Vec<u8> = (0..n)
+        let held_tag: Vec<u8> = (0..n)
             .map(|_| match next() {
                 u if u < 0.5 => 0,
                 u => (1.0 + (u - 0.5) * 6.0) as u8,
@@ -267,8 +266,19 @@ mod tests {
         let problem = PerfusionProblem {
             grid,
             face_g,
-            bead_pa: [f64::NAN, 2000.0, 1500.0, 100.0],
-            bead_tag,
+            held_tag,
+            held: [
+                ("A_terminal", 2000.0, true),
+                ("P_terminal", 1500.0, true),
+                ("V_terminal", 100.0, false),
+            ]
+            .map(|(tag, pressure_pa, inflow)| crate::problem::HeldBoundary {
+                tag: tag.into(),
+                pressure_pa,
+                inflow,
+            })
+            .to_vec(),
+            wall_faces: Vec::new(),
             wells: std::sync::Arc::new(crate::Wells::default()),
             graph: VesselGraph {
                 nodes: Vec::new(),
@@ -286,13 +296,13 @@ mod tests {
     }
 
     #[test]
-    fn bead_faces_find_the_flows_of_a_scan_of_all_faces() {
+    fn held_faces_find_the_flows_of_a_scan_of_all_faces() {
         let (problem, x_t) = random_box();
         let grid = &problem.grid;
-        let tags = &problem.bead_tag;
+        let tags = &problem.held_tag;
         let pressure = |i: usize| match tags[i] {
             0 => x_t[i],
-            tag => problem.bead_pa[tag as usize],
+            tag => problem.held_pa(tag),
         };
         // Every face of the grid: the flows out of each tag, the free voxels beside a bead and
         // the faces of each kind on each axis.
@@ -340,7 +350,7 @@ mod tests {
             .num_threads(1)
             .build()
             .unwrap();
-        let faces = pool.install(|| BeadFaces::new(&problem));
+        let faces = pool.install(|| HeldFaces::new(&problem));
         assert!(faces.faces.len() > 2 * BLOCK, "{} faces", faces.faces.len());
         assert_eq!(faces.voxels, voxels);
         let found = pool.install(|| faces.flows(&faces.gather(&x_t)));

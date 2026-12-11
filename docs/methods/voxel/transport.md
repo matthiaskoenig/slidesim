@@ -71,9 +71,11 @@ concentration of its cell. A venous root or bead into which blood flows back car
 gives a venous tag a concentration. The bead links of A and P beads also diffuse towards the inflow
 concentration, with the conductance \(D_f\) of a tissue face (a Dirichlet boundary, as the finite
 elements' beads); those of V beads do not (an outflow, the natural condition of the finite
-elements), nor do the roots. Each boundary face's amount of a step counts as inflow where it is
-positive and as outflow where it is negative, so a field that diffuses back into an arterial bead
-leaves through it.
+elements), nor do the roots. A lobule's veins are held voxels alike, its portal veins an inflow and
+its central veins an outflow; a held link across a wall diffuses with \(D\, \phi\, h\, \theta_c /
+\vartheta\), from its cell's centre to the wall ([Lobules](geometry.md#lobules)). Each boundary
+face's amount of a step counts as inflow where it is positive and as outflow where it is
+negative, so a field that diffuses back into an arterial bead leaves through it.
 
 **Continuity compensation.** The flows \(Q_f\) of the perfusion conserve volume per cell only to its
 residual: the net outflow of a cell, its continuity residual \(d_c = \sum_{f \ni c} \pm Q_f\), is

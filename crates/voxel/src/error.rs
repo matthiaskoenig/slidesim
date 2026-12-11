@@ -10,6 +10,10 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
+    /// The lobules of a lobules scene cannot be built ([`lobules::Lobules::new`],
+    /// [`lobules::Lobules3d::new`]): the message names what of the spec is wrong.
+    #[error(transparent)]
+    Lobules(#[from] lobules::LobuleError),
     /// A count past what the engine holds: past its 32-bit indices (the voxels of a card's slab
     /// with its halo, the vessel pieces of the graph, the cells and faces of the transport).
     #[error("at least {count} {what}, more than the {limit} {within}")]

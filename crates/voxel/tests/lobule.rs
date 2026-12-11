@@ -1,10 +1,263 @@
-//! The ideal lobules on the voxel engine.
+//! The ideal lobules on the voxel engine: the voxelized lobule ([`LobuleVoxels`]), its veins held
+//! at their walls, and its perfusion.
 
 use std::path::Path;
 
-use contracts::{Scene, Study, lobule_voxel_study};
-use voxel::VoxelError;
+use contracts::{LobuleSpec, MeshSource, Precision, Scene, Study, lobule_voxel_study};
+use lobules::{Lobules, Lobules3d, Vessel};
+use voxel::lobule::LobuleVoxels;
+use voxel::perfusion::solve;
 use voxel::run::{DeviceChoice, RunOptions, run};
+use voxel::{Device, VoxelError};
+
+mod common;
+
+use common::lobule::{lobules_dir, spt_lobule, voxelize};
+
+/// The 2D lobule's tissue in um^2: the hexagon of circumradius 300 less the central disc of
+/// radius 30 and six thirds of the portal discs of radius 25 at its corners.
+const TISSUE_UM2: f64 = 227_072.43;
+
+/// The lobule spec and the dimension of the scene file `path`.
+fn scene(path: &Path) -> (LobuleSpec, u8) {
+    let scene = Scene::load(path).unwrap();
+    let MeshSource::Lobules(spec) = scene.mesh else {
+        panic!("{} is no lobules scene", path.display());
+    };
+    (spec, scene.dimension)
+}
+
+/// The 2D lobule of rings 0 (`lobules/scene.json`).
+fn flat() -> LobuleSpec {
+    scene(&lobules_dir().join("scene.json")).0
+}
+
+/// The 3D slab of 75 um (`lobules3d/slab_h75.scene.json`).
+fn slab() -> LobuleSpec {
+    let (spec, dimension) = scene(&lobules_dir().join("../lobules3d/slab_h75.scene.json"));
+    assert_eq!(dimension, 3);
+    spec
+}
+
+/// The centre of voxel `v` of `voxels` in um.
+fn centre(voxels: &LobuleVoxels, v: usize) -> [f64; 3] {
+    voxels.grid.centre_um(voxels.grid.ijk(v))
+}
+
+/// Whether voxel `v` is free: some tissue and held by no vein.
+fn free(voxels: &LobuleVoxels, v: usize) -> bool {
+    voxels.held_tag[v] == 0 && voxels.fractions.tissue(v) > 0.0
+}
+
+#[test]
+fn the_2d_lobule_s_tissue_is_its_area_within_half_a_percent() {
+    let voxels = voxelize(&flat(), 2, 5.0).unwrap();
+    let h = voxels.grid.voxel_um;
+    let area: f64 = (0..voxels.grid.len())
+        .map(|v| f64::from(voxels.fractions.tissue(v)) * h.powi(3) / h)
+        .sum();
+    assert!(
+        (area / TISSUE_UM2 - 1.0).abs() < 0.005,
+        "tissue {area} um^2 against {TISSUE_UM2} um^2"
+    );
+}
+
+#[test]
+fn a_2d_lobule_is_one_voxel_thick() {
+    let spec = flat();
+    let voxels = voxelize(&spec, 2, 5.0).unwrap();
+    let [lo, hi] = Lobules::new(&spec).unwrap().bounds();
+    let grid = voxels.grid;
+    assert_eq!(grid.min_um, [lo[0], lo[1], 0.0]);
+    assert_eq!(grid.voxel_um, 5.0);
+    assert_eq!(
+        grid.dims,
+        [
+            ((hi[0] - lo[0]) / 5.0).ceil() as usize,
+            ((hi[1] - lo[1]) / 5.0).ceil() as usize,
+            1
+        ]
+    );
+    for array in [voxels.held_tag.len(), voxels.zonation.len()] {
+        assert_eq!(array, grid.len());
+    }
+    assert_eq!(voxels.fractions.len(), grid.len());
+}
+
+#[test]
+fn the_slab_s_top_voxels_are_partial() {
+    let voxels = voxelize(&slab(), 3, 10.0).unwrap();
+    let grid = voxels.grid;
+    assert_eq!(grid.dims[2], 8, "75 um in layers of 10 um");
+    assert_eq!(grid.min_um[2], 0.0);
+    let voxels = &voxels;
+    let layer = |k: usize| {
+        (0..grid.len())
+            .filter(|&v| grid.ijk(v)[2] == k && free(voxels, v))
+            .map(|v| voxels.fractions.tissue(v))
+            .collect::<Vec<f32>>()
+    };
+    let top = layer(7);
+    assert!(!top.is_empty());
+    assert!(
+        top.iter().all(|&t| t <= 0.5),
+        "a top voxel above half tissue"
+    );
+    let halves = top.iter().filter(|&&t| t == 0.5).count();
+    assert!(
+        halves * 10 > top.len() * 9,
+        "{halves} of {} top voxels at tissue 0.5",
+        top.len()
+    );
+    assert!(layer(6).contains(&1.0), "no whole voxel below the top");
+}
+
+#[test]
+fn every_vein_holds_voxels_of_its_tag() {
+    let spec = flat();
+    let lobules = Lobules::new(&spec).unwrap();
+    let voxels = voxelize(&spec, 2, 5.0).unwrap();
+    assert_eq!(lobules.veins().len(), 1);
+    assert_eq!(lobules.corners().len(), 6);
+    let holds = |at: [f64; 2], r: f64, tag: u8| {
+        (0..voxels.grid.len()).any(|v| {
+            let c = centre(&voxels, v);
+            voxels.held_tag[v] == tag && (c[0] - at[0]).hypot(c[1] - at[1]) < r
+        })
+    };
+    for &vein in lobules.veins() {
+        assert!(
+            holds(vein, spec.centre.radius_um, 2),
+            "central vein {vein:?}"
+        );
+    }
+    for &corner in lobules.corners() {
+        assert!(
+            holds(corner, spec.corner.radius_um, 1),
+            "portal vein {corner:?}"
+        );
+    }
+    // Each held voxel's centre lies in a vein of its tag, each other voxel's in none.
+    for v in 0..voxels.grid.len() {
+        let c = centre(&voxels, v);
+        let (d, vessel) = lobules.vessel_distance([c[0], c[1]]);
+        let tag = match vessel {
+            _ if d >= 0.0 => 0,
+            Vessel::Portal(_) => 1,
+            Vessel::Central(_) => 2,
+        };
+        assert_eq!(voxels.held_tag[v], tag, "voxel {v} at {c:?}");
+    }
+}
+
+#[test]
+fn a_vein_without_a_voxel_centre_is_refused_naming_it() {
+    let spec = flat();
+    let lobules = Lobules::new(&spec).unwrap();
+    let error = voxelize(&spec, 2, 60.0).unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, VoxelError::Contract(_)), "{message}");
+    assert!(message.contains("portal"), "{message}");
+    assert!(message.contains("voxel_um 60"), "{message}");
+    let named = (lobules.corners().iter())
+        .any(|c| message.contains(&format!("({:.1}, {:.1})", c[0], c[1])));
+    assert!(named, "no portal vein's centre in: {message}");
+}
+
+#[test]
+fn a_wall_face_carries_the_distance_to_the_wall() {
+    // The central vein's radius set so that its wall crosses the row of voxel centres nearest
+    // the vein's centre 2 um to the -x side of a voxel's centre: the voxel is free, its -x
+    // neighbour held.
+    let mut spec = flat();
+    let h = 5.0;
+    let grid = voxelize(&spec, 2, h).unwrap().grid;
+    let vein = Lobules::new(&spec).unwrap().veins()[0];
+    let j = ((vein[1] - grid.min_um[1]) / h).floor() as usize;
+    let dy = grid.centre_um([0, j, 0])[1] - vein[1];
+    let i = ((vein[0] + 35.0 - grid.min_um[0]) / h).ceil() as usize;
+    let x = grid.centre_um([i, j, 0])[0] - vein[0];
+    spec.centre.radius_um = (x - 2.0).hypot(dy);
+
+    let voxels = voxelize(&spec, 2, h).unwrap();
+    let v = voxels.grid.index([i, j, 0]);
+    assert!(free(&voxels, v));
+    assert_eq!(voxels.held_tag[v - 1], 2);
+    // The direction -x is 2 in the order of a row (-z, -y, -x, +x, +y, +z).
+    let key = 6 * v as u64 + 2;
+    let face = (voxels.wall_faces.iter()).find(|f| f.key == key).unwrap();
+    assert!((face.theta - 0.4).abs() < 1e-6, "theta {}", face.theta);
+    // Sorted by key, each once, every one between a free voxel and a held one, theta in
+    // [1/8, 1].
+    assert!(voxels.wall_faces.windows(2).all(|w| w[0].key < w[1].key));
+    let dims = voxels.grid.dims;
+    let stride = [1, dims[0], dims[0] * dims[1]];
+    for face in &voxels.wall_faces {
+        let (v, k) = ((face.key / 6) as usize, (face.key % 6) as usize);
+        let w = if k < 3 {
+            v - stride[2 - k]
+        } else {
+            v + stride[k - 3]
+        };
+        assert!(free(&voxels, v) && voxels.held_tag[w] != 0, "{face:?}");
+        assert!((0.125..=1.0).contains(&face.theta), "{face:?}");
+    }
+}
+
+#[test]
+fn the_zonation_of_a_voxel_is_the_position_at_its_centre() {
+    let spec = flat();
+    let lobules = Lobules::new(&spec).unwrap();
+    let voxels = voxelize(&spec, 2, 5.0).unwrap();
+    for v in 0..voxels.grid.len() {
+        let c = centre(&voxels, v);
+        assert_eq!(
+            voxels.zonation[v].to_bits(),
+            (lobules.position([c[0], c[1]]) as f32).to_bits(),
+            "voxel {v}"
+        );
+    }
+    let spec = slab();
+    let lobules = Lobules3d::new(&spec).unwrap();
+    let voxels = voxelize(&spec, 3, 10.0).unwrap();
+    for v in (0..voxels.grid.len()).step_by(37) {
+        let c = centre(&voxels, v);
+        assert_eq!(
+            voxels.zonation[v].to_bits(),
+            (lobules.position(c) as f32).to_bits(),
+            "voxel {v}"
+        );
+    }
+}
+
+#[test]
+fn the_lobule_perfusion_conserves_its_flow() {
+    let (_, _, problem, _) = spt_lobule(5.0);
+    assert_eq!(problem.held.len(), 2);
+    assert_eq!(
+        (problem.held[0].tag.as_str(), problem.held[0].inflow),
+        ("portal_wall", true)
+    );
+    assert_eq!(
+        (problem.held[1].tag.as_str(), problem.held[1].inflow),
+        ("central_wall", false)
+    );
+    let solution = solve(
+        &problem,
+        &Device::Cpu { threads: 1 },
+        Precision::Double,
+        1e-10,
+    )
+    .unwrap();
+    let [portal, central] = solution.held_flow[..] else {
+        panic!("{:?}", solution.held_flow);
+    };
+    assert!(portal > 0.0 && central < 0.0, "{portal} {central}");
+    assert!(
+        (portal + central).abs() <= 1e-9 * portal,
+        "portal {portal} um^3/s, central {central} um^3/s"
+    );
+}
 
 /// Until the voxel engine voxelizes the lobules, a lobule study with a `voxel` section passes the
 /// contract's checks and is refused before the run reads or writes anything, naming the scene's
@@ -16,7 +269,7 @@ fn a_lobule_study_is_refused_until_the_engine_runs_lobules() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     std::fs::create_dir_all(&dir).unwrap();
-    let lobules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules");
+    let lobules = lobules_dir();
     let study = Study::load(lobules.join("spt_batched.study.json")).unwrap();
     let scene = Scene::load(&study.scene).unwrap();
     let mut mapped = lobule_voxel_study(&study, &scene, 10.0).unwrap().study;

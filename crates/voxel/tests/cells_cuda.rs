@@ -563,9 +563,7 @@ fn no_concentration_goes_negative_on_the_gpu() {
             let blood = blood.iter().fold(f64::INFINITY, |m, &u| m.min(u));
             // A tissue voxel off the beads has a cell, its states finite; the others NaN.
             let problem = &perfused.problem;
-            let cell = |v: usize| {
-                problem.fractions.tissue(v) > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
-            };
+            let cell = |v: usize| problem.fractions.tissue(v) > 0.0 && problem.held_at(v) == 0;
             let mut states = f64::INFINITY;
             for values in cells.stored().unwrap() {
                 for (v, &y) in values.iter().enumerate() {

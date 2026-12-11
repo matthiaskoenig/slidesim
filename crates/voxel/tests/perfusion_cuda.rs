@@ -172,7 +172,7 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    all.extend(bits(&solution.bead_flow));
+    all.extend(bits(&solution.held_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));
     all.extend(bits(&[solution.residual, solution.imbalance]));
@@ -381,8 +381,9 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let problem = PerfusionProblem {
         grid,
         face_g: [Vec::new(), Vec::new(), Vec::new()],
-        bead_pa: [f64::NAN, 1.0, f64::NAN, 0.0],
-        bead_tag: Vec::new(),
+        held_tag: Vec::new(),
+        held: common::bead_boundaries([1.0, f64::NAN, 0.0]),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
@@ -552,7 +553,7 @@ fn the_table_in_single_keeps_the_bits_of_the_bins_and_peaks_at_its_estimate() {
         .build()
         .unwrap();
     let problem = pool.install(|| set_10_problem_here("trees", 200.0));
-    assert!(problem.bead_tag.is_empty(), "trees have no beads");
+    assert!(problem.held_tag.is_empty(), "trees have no beads");
     let voxels = problem.grid.len() as f64;
     let mut solved = Vec::new();
     for links in [WellLinks::Bins, WellLinks::Table] {
@@ -664,6 +665,38 @@ fn a_grid_of_one_level_solves_on_the_gpu_as_on_the_cpu() {
         let what = format!("7x5x4 box, {precision:?}");
         let on_gpu = solve(&what, &problem, &gpu, precision);
         assert_matches(&on_gpu, &cpu, rel, &what);
+    }
+}
+
+#[test]
+fn a_2d_lobule_s_perfusion_on_the_gpu_matches_the_cpu() {
+    // The 2D lobule at 5 um, one voxel thick (the multigrid coarsens x and y alone): its veins'
+    // voxels held at the walls' pressures (a pressure per held tag on the device), its wall
+    // faces' conductances from the distance to the wall. Both precisions match the CPU, and the
+    // portal inflow leaves at the central vein.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let gpu = Device::Cuda(dev);
+    let (_, _, problem, _) = on_one_thread(|| common::lobule::spt_lobule(5.0));
+    assert_eq!(problem.grid.dims[2], 1);
+    let cpu = solve(
+        "the 2D lobule at 5 um, CPU",
+        &problem,
+        &ONE,
+        Precision::Double,
+    );
+    for (precision, rel) in [(Precision::Double, 1e-10), (Precision::Single, 1e-8)] {
+        let what = format!("the 2D lobule at 5 um, {precision:?}");
+        let on_gpu = solve(&what, &problem, &gpu, precision);
+        assert_matches(&on_gpu, &cpu, rel, &what);
+        let [portal, central] = on_gpu.held_flow[..] else {
+            panic!("{what}: {:?}", on_gpu.held_flow);
+        };
+        assert!(portal > 0.0, "{what}: portal {portal}");
+        assert!(
+            (portal + central).abs() <= 1e-9 * portal,
+            "{what}: portal {portal}, central {central}"
+        );
     }
 }
 

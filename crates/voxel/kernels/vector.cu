@@ -214,17 +214,18 @@ extern "C" __global__ void add_at(u32 m, const u32* cells, const double* values,
 }
 
 // The pressures of the voxels of a grid of nx by ny by nz voxels from the unknowns' `x`, in
-// place: a bead voxel's its bead's (`op`'s tags its tag, 0 for a free voxel; `bead` the pressures
-// by tag), an unknown's (a voxel of positive diagonal) its value, NaN at any other voxel.
-extern "C" __global__ void pressures(u32 nx, u32 ny, u32 nz, Fine op, double bead1, double bead2,
-                                     double bead3, double* x) {
+// place: a held voxel's its boundary's (`op`'s tags its tag, 0 for a free voxel; `held` the
+// pressures by tag less 1), an unknown's (a voxel of positive diagonal) its value, NaN at any
+// other voxel.
+extern "C" __global__ void pressures(u32 nx, u32 ny, u32 nz, Fine op, const double* held,
+                                     double* x) {
     const u64 i = row_thread();
     if (i >= nx) return;
     const u64 j = blockIdx.y, k = blockIdx.z;
     const u64 at = cell(i, j, k, nx, ny);
     const unsigned char tag = op.tags != nullptr ? op.tags[at] : 0;
     if (tag != 0) {
-        x[at] = tag == 1 ? bead1 : tag == 2 ? bead2 : bead3;
+        x[at] = held[tag - 1];
     } else if (!fine_unknown<double>(op, i, j, k, at, nx, ny, nz)) {
         x[at] = __longlong_as_double(0x7ff8000000000000ll);
     }

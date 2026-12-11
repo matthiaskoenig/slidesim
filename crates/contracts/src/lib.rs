@@ -24,7 +24,8 @@ mod voxel_summary;
 
 pub use error::ContractError;
 pub use lobule_voxels::{
-    LobuleMapping, SetupDifference, check_voxel_lobules, isotropic_study, lobule_voxel_study,
+    LobuleMapping, SetupDifference, check_lobule_perfusion, check_voxel_lobules, isotropic_study,
+    lobule_voxel_study,
 };
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};

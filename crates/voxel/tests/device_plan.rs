@@ -456,7 +456,8 @@ fn set_10000_sizes() -> PlanSizes {
         boundary_faces: 3,
         boundaries: 3,
         source: true,
-        beads: false,
+        held: 0,
+        wall_faces: 0,
     }
 }
 
@@ -745,6 +746,71 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
         );
         assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
     }
+}
+
+#[test]
+fn a_2d_lobule_on_the_device_plan_steps_as_the_cpu_bit_for_bit() {
+    // The 2D lobule at 5 um with the SPT study's S (700 um^2/s, 5 mM at the portal walls), 60 s
+    // at its step of 10 s in double: the device's held links read the wall faces (the
+    // diffusion from a cell's centre to a wall, none into a central vein, an outflow), so their
+    // order, every flow into each cell, and the run's concentrations, amounts and boundaries'
+    // totals are the CPU's bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dt = 10.0;
+    let (problem, flow, field, options) = on_threads(THREADS, || {
+        let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
+        let cpu = Device::Cpu { threads: THREADS };
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        let field = study.fields[0].clone();
+        (problem, flow, field, VoxelOptions::default())
+    });
+    assert!(!problem.wall_faces.is_empty());
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options)
+            .unwrap()
+            .with_step(dt)
+            .unwrap()
+    });
+    let flows = flows_of(&problem, &flow, &dev).unwrap();
+    assert_eq!(
+        device_boundary_order(&flows),
+        plan_boundary_order(&plan),
+        "the held links' order"
+    );
+    let view = flows.view().unwrap();
+    let host = on_threads(THREADS, || plan.upwind_flows_in(Precision::Double));
+    for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
+        assert_eq!(
+            rounded(device, |q| q),
+            rounded(host, |q| q),
+            "the flows into cell {c}"
+        );
+    }
+    drop(flows);
+    let mut cpu = Transport::new(plan, THREADS).unwrap();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            dt,
+            &dev,
+            Precision::Double,
+        )
+    });
+    assert_eq!(gpu.depth(), cpu.depth(), "the depth");
+    for t in [10.0, 20.0, 60.0] {
+        cpu.advance(t).unwrap();
+        gpu.advance(t).unwrap();
+        let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
+        let differing = (0..c.len()).filter(|&i| g[i].to_bits() != c[i].to_bits());
+        assert_eq!(differing.count(), 0, "at {t} s: the concentrations");
+        assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
+    }
+    let totals = cpu.boundary().unwrap();
+    assert!(totals.inflow[0] > 0.0, "S enters at the portal walls");
 }
 
 #[test]
@@ -1078,7 +1144,7 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
     let (problem, flow, _, _) = perfused("beads", 400.0);
     let sizes = PlanSizes::of(&problem);
     assert!(
-        sizes.beads && sizes.boundary_faces > 0,
+        sizes.held == 3 && sizes.boundary_faces > 0,
         "the case has bead links"
     );
     for precision in [Precision::Double, Precision::Single] {

@@ -43,7 +43,7 @@ pub(crate) const REACH_OVER_VOXEL: f64 = 0.75 * 0.866_025_403_784_438_6;
 /// The margin, over the voxel edge, by which a voxel's centre must lie farther than its samples
 /// reach outside or inside a capsule for the voxel to be decided without its samples: far above
 /// the rounding of a distance, so the decision is always the one the samples would give.
-const MARGIN_OVER_VOXEL: f64 = 1e-6;
+pub(crate) const MARGIN_OVER_VOXEL: f64 = 1e-6;
 
 /// The lumen fraction of a voxel of which `samples` of the [`SAMPLES`] lie in the lumen:
 /// `samples / SAMPLES` as `f32`.
@@ -120,6 +120,26 @@ impl Fractions {
                 "voxel {v} has {} lumen samples, more than the {SAMPLES} of a voxel",
                 lumen[v]
             )))),
+        }
+    }
+
+    /// The fractions of the voxels of which `tissue` samples each lie in the tissue, the rest of
+    /// the [`SAMPLES`] in the lumen, none of them in the lumen of B: a lobules scene's
+    /// ([`crate::lobule::LobuleVoxels`]), whose veins and outside are its lumen.
+    ///
+    /// # Panics
+    ///
+    /// Where a voxel has more than [`SAMPLES`] samples in the tissue.
+    pub(crate) fn from_tissue_samples(tissue: &[u8]) -> Fractions {
+        let lumen: Vec<u8> = (tissue.par_iter())
+            .map(|&t| {
+                assert!(usize::from(t) <= SAMPLES, "{t} of {SAMPLES} samples");
+                SAMPLES as u8 - t
+            })
+            .collect();
+        Fractions {
+            lumen: lumen.into(),
+            bile_lumen: Arc::new([]),
         }
     }
 

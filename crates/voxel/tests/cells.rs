@@ -372,13 +372,13 @@ fn voxels_without_tissue_hold_no_cell() {
             let ijk = grid.ijk(v);
             (0..3).any(|d| {
                 (ijk[d] > 0
-                    && problem.bead_tag[v - [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]] == 1)
+                    && problem.held_tag[v - [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]] == 1)
                     || (ijk[d] + 1 < grid.dims[d]
-                        && problem.bead_tag[v + [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]]
+                        && problem.held_tag[v + [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]]
                             == 1)
             })
         };
-        let tissue = |v: usize| problem.bead_tag[v] == 0 && problem.fractions.tissue(v) > 0.0;
+        let tissue = |v: usize| problem.held_tag[v] == 0 && problem.fractions.tissue(v) > 0.0;
         thin = (0..grid.len())
             .find(|&v| tissue(v) && beside_artery(v))
             .unwrap();
@@ -387,7 +387,7 @@ fn voxels_without_tissue_hold_no_cell() {
         voxel::testing::set_lumen_samples(&mut problem.fractions, thin, 63);
         voxel::testing::set_lumen_samples(&mut problem.fractions, lumen, 64);
     });
-    let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
+    let beads = problem.held_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);
     let (model, _) = gadoxetate();
     let mut cells = Cells::new(
@@ -410,7 +410,7 @@ fn voxels_without_tissue_hold_no_cell() {
         let states = cells.states().unwrap();
         for values in &states {
             for (v, &y) in values.iter().enumerate() {
-                let cell = problem.bead_tag[v] == 0 && problem.fractions.tissue(v) > 0.0;
+                let cell = problem.held_tag[v] == 0 && problem.fractions.tissue(v) > 0.0;
                 assert_eq!(y.is_nan(), !cell, "split step {s}, voxel {v}");
             }
             assert!(values[thin] >= 0.0, "split step {s}: {}", values[thin]);

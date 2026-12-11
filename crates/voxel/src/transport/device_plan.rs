@@ -31,7 +31,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use contracts::{ContractError, Precision, VoxelTerminals, VoxelWellLinks};
+use contracts::{ContractError, Precision, VoxelWellLinks};
 use cudarc::driver::{
     CudaFunction, CudaStream, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg,
 };
@@ -195,7 +195,7 @@ struct PlanArg {
     p: u64,
     g: [u64; 3],
     lumen: u64,
-    bead: u64,
+    held: u64,
     node_p: u64,
     well_p: u64,
     edge_start: u64,
@@ -225,11 +225,15 @@ struct PlanArg {
     source_voxels: u64,
     p2: u64,
     well_p2: u64,
+    wall_key: u64,
+    wall_theta: u64,
+    walls: u64,
+    outflow: u64,
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 42 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 42 * 8 + 72);
+// The kernels' `Plan`: 46 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 46 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -1077,6 +1081,22 @@ fn invalid(message: String) -> VoxelError {
     VoxelError::Contract(ContractError::Invalid(message))
 }
 
+/// The held tags of `problem` that are outflows ([`crate::problem::HeldBoundary::inflow`]), bit
+/// `tag - 1` each: the held links whose diffusion the build sets to 0.
+///
+/// Errors: [`VoxelError::Contract`] for more held boundaries than the 64 bits hold.
+fn outflow_bits(problem: &PerfusionProblem) -> Result<u64, VoxelError> {
+    if problem.held.len() > 64 {
+        return Err(invalid(format!(
+            "{} held boundaries: the device's plan takes at most 64",
+            problem.held.len()
+        )));
+    }
+    Ok((problem.held.iter().enumerate())
+        .filter(|(_, held)| !held.inflow)
+        .fold(0, |bits, (n, _)| bits | 1 << n))
+}
+
 /// The checks of `problem` and `perfusion` before a build ([`DeviceFlows::build`]): the sizes of
 /// its plan, with the perfusion's source.
 ///
@@ -1086,10 +1106,11 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
     let graph = &problem.graph;
     let voxels = grid.len();
     let nodes = graph.nodes.len();
-    let beads = !problem.bead_tag.is_empty();
+    let beads = !problem.held_tag.is_empty();
     if !problem.wells.is_empty() && beads {
         return Err(invalid(
-            "a problem with both wells and beads: the transport takes the one or the other".into(),
+            "a problem with both wells and held voxels: the transport takes the one or the other"
+                .into(),
         ));
     }
     let alike = perfusion.voxels == voxels
@@ -1245,7 +1266,11 @@ impl<'a> Builder<'a> {
 struct Inputs {
     /// The samples in the lumen of each voxel, of which its tissue fraction follows.
     lumen: Buffer<u8>,
-    bead: Option<Buffer<u8>>,
+    /// The held tag of each voxel, where the problem has held voxels.
+    held: Option<Buffer<u8>>,
+    /// The keys and distances of a lobule's wall faces, where it has some
+    /// ([`PerfusionProblem::wall_faces`]).
+    walls: Option<(Buffer<u64>, Buffer<f32>)>,
     wells: Option<DeviceWells>,
     well_p: Buffer<f64>,
     node_p: Buffer<f64>,
@@ -1356,10 +1381,20 @@ impl Builder<'_> {
     ) -> Result<Inputs, VoxelError> {
         let (device, s) = (self.device, self.stream());
         let nodes = problem.graph.nodes.len();
-        let bead = if problem.bead_tag.is_empty() {
+        let held = if problem.held_tag.is_empty() {
             None
         } else {
-            Some(Buffer::from_host(device, &problem.bead_tag)?)
+            Some(Buffer::from_host(device, &problem.held_tag)?)
+        };
+        let walls = if problem.wall_faces.is_empty() {
+            None
+        } else {
+            let keys: Vec<u64> = problem.wall_faces.iter().map(|w| w.key).collect();
+            let theta: Vec<f32> = problem.wall_faces.iter().map(|w| w.theta).collect();
+            Some((
+                Buffer::from_host(device, &keys)?,
+                Buffer::from_host(device, &theta)?,
+            ))
         };
         let well_p: Vec<f64> = (problem.wells.wells().iter())
             .map(|w| node_pa[w.node as usize])
@@ -1375,7 +1410,8 @@ impl Builder<'_> {
         };
         let inputs = Inputs {
             lumen: Buffer::from_host(device, problem.fractions.lumen_samples())?,
-            bead,
+            held,
+            walls,
             wells: DeviceWells::new(device, &problem.wells)?,
             well_p: Buffer::from_host(device, &well_p)?,
             node_p: Buffer::from_host(device, node_pa)?,
@@ -1389,7 +1425,13 @@ impl Builder<'_> {
         };
         let opt = |buffer: &Option<Buffer<u32>>| buffer.as_ref().map_or(0, |b| address(b, s));
         a.lumen = address(&inputs.lumen, s);
-        a.bead = inputs.bead.as_ref().map_or(0, |b| address(b, s));
+        a.held = inputs.held.as_ref().map_or(0, |b| address(b, s));
+        if let Some((keys, theta)) = &inputs.walls {
+            a.wall_key = address(keys, s);
+            a.wall_theta = address(theta, s);
+            a.walls = problem.wall_faces.len() as u64;
+        }
+        a.outflow = outflow_bits(problem)?;
         a.node_p = address(&inputs.node_p, s);
         a.well_p = address(&inputs.well_p, s);
         a.edge_start = address(&inputs.edge_start, s);
@@ -1689,7 +1731,7 @@ impl Builder<'_> {
     ) -> Result<Faces<R>, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let voxels = a.voxels as usize;
-        let beads = !problem.bead_tag.is_empty();
+        let beads = !problem.held_tag.is_empty();
         let mut bead_links = None;
         let mut links = 0;
         if beads {
@@ -1705,11 +1747,7 @@ impl Builder<'_> {
             links = self.read(&counts, groups, "the bead links")? as usize;
             bead_links = Some(records);
         }
-        let first_root = if beads {
-            VoxelTerminals::Beads.tags().len()
-        } else {
-            0
-        };
+        let first_root = if beads { problem.held.len() } else { 0 };
         let roots = problem.graph.roots.len();
         let count = links + roots;
         let mut faces = Faces {
@@ -2099,7 +2137,8 @@ impl<R: Real> Flows<R> {
         // the well links with.
         let Inputs {
             lumen,
-            bead,
+            held,
+            walls,
             wells: device_wells,
             well_p,
             node_p,
@@ -2112,7 +2151,8 @@ impl<R: Real> Flows<R> {
             node_wells,
         } = inputs;
         drop((
-            bead,
+            held,
+            walls,
             node_p,
             edge_start,
             edge_other,

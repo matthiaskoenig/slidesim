@@ -344,7 +344,7 @@ pub fn composition(
 ) -> CompositionRecord {
     let grid = &problem.grid;
     let fractions = &problem.fractions;
-    let beads = &problem.bead_tag;
+    let beads = &problem.held_tag;
     let in_bead = |v: usize| beads.get(v).is_some_and(|&tag| tag != 0);
     let tissue = |v: usize| {
         (!in_bead(v))

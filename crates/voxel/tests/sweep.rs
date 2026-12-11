@@ -399,12 +399,12 @@ fn boundaries_take_their_value_by_the_sign_of_their_flow() {
     // the venous bead, bringing 0 (a venous tag takes no inflow), and leaves into the portal
     // bead, its amount all outflow of `P_terminal` (advected and diffused away alike).
     let mut problem = box_with_bead_faces([12, 4, 4], 100.0, 0.0, 1.0);
-    for tag in &mut problem.bead_tag {
+    for tag in &mut problem.held_tag {
         if *tag == 1 {
             *tag = 2;
         }
     }
-    problem.bead_pa = [f64::NAN, f64::NAN, 0.0, 1.0];
+    problem.held = common::bead_boundaries([f64::NAN, 0.0, 1.0]);
     let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let field = field(0.5, true, &[], 0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());

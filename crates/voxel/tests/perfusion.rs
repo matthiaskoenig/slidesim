@@ -74,20 +74,20 @@ fn darcy_box_with_two_bead_faces_is_linear() {
         assert!(largest <= 1e-10 * q, "axis {d}: {largest}");
     }
     let total = q * (dims[1] * dims[2]) as f64;
-    assert_eq!(solution.bead_flow.len(), 3);
+    assert_eq!(solution.held_flow.len(), 3);
     assert_close(
-        solution.bead_flow[0],
+        solution.held_flow[0],
         total,
         1e-10,
         "the flow out of bead 1",
     );
     assert_close(
-        solution.bead_flow[2],
+        solution.held_flow[2],
         -total,
         1e-10,
         "the flow out of bead 3",
     );
-    assert_eq!(solution.bead_flow[1], 0.0);
+    assert_eq!(solution.held_flow[1], 0.0);
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
     assert!(solution.residual <= 1e-12, "{}", solution.residual);
 }
@@ -145,7 +145,7 @@ fn vcycle_contracts_by_at_least_five() {
             let mut multigrid = Multigrid::new(&problem);
             let rhs = vec![0.0; problem.grid.len()];
             let mut x = noise(problem.grid.len());
-            for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+            for (x, &tag) in x.iter_mut().zip(&problem.held_tag) {
                 if tag != 0 {
                     *x = 0.0;
                 }
@@ -183,7 +183,7 @@ fn a_flat_grid_vcycle_contracts_by_at_least_five() {
         let mut multigrid = Multigrid::new(&problem);
         let rhs = vec![0.0; problem.grid.len()];
         let mut x = noise(problem.grid.len());
-        for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+        for (x, &tag) in x.iter_mut().zip(&problem.held_tag) {
             if tag != 0 {
                 *x = 0.0;
             }
@@ -283,8 +283,9 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
+        held_tag: Vec::new(),
+        held: Vec::new(),
+        wall_faces: Vec::new(),
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
@@ -351,7 +352,7 @@ fn peak_rss_mb() -> f64 {
 fn solve_and_report(what: &str, problem: &PerfusionProblem, device: &Device) -> PerfusionSolution {
     let start = Instant::now();
     let solution = perfusion::solve(problem, device, Precision::Double, 1e-10).unwrap();
-    let inflow: f64 = (solution.root_flow.iter().chain(&solution.bead_flow))
+    let inflow: f64 = (solution.root_flow.iter().chain(&solution.held_flow))
         .filter(|q| **q > 0.0)
         .sum();
     eprintln!(
@@ -722,7 +723,7 @@ fn beads_mode_set_10_flows_like_the_fem_in_total() {
     let problem = set_10_problem("beads", 400.0);
     let solution = solve_and_report("set 10 beads at 400 um", &problem, &ONE);
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
-    let inflow = solution.bead_flow[0] + solution.bead_flow[1];
+    let inflow = solution.held_flow[0] + solution.held_flow[1];
     eprintln!(
         "set 10 beads at 400 um: total flow {inflow:.4e} um^3/s, {:+.2} % against the finite \
          elements' {FEM_TOTAL_FLOW:.3e}",
@@ -751,7 +752,7 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    all.extend(bits(&solution.bead_flow));
+    all.extend(bits(&solution.held_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));
     all.extend(bits(&[solution.residual, solution.imbalance]));
@@ -1113,7 +1114,7 @@ fn imbalance_floor_on_set_10_beads() {
         // Every bead face's flow out of its bead (tags 1 and 2 in, 3 out of the domain), in the
         // order of the faces.
         let grid = &problem.grid;
-        let tags = &problem.bead_tag;
+        let tags = &problem.held_tag;
         let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
         let mut flows: Vec<f64> = Vec::new();
         // `|A| |x|` of each free voxel's row: the magnitude the rounding of `A x` scales with.

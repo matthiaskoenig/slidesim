@@ -16,7 +16,7 @@
 //!   budget has room for it (`keeps_diagonal`), as walking each voxel's links at every sweep
 //!   cost the solve more than any other step;
 //! - with beads their tags, a byte per voxel; the right-hand side is 0 but at the free voxels
-//!   beside the beads' faces, which alone hold it (with an index and a pressure gathered for the
+//!   beside the held faces, which alone hold it (with an index and a pressure gathered for the
 //!   imbalance each, 20 bytes); with a volume source (the bile's secretion, or the blood's loss
 //!   of it, [`crate::perfusion::VolumeSource`]) the whole right-hand side in double, 8 bytes per
 //!   voxel;
@@ -144,7 +144,7 @@ use super::wells::wells_buffers;
 use super::{CudaDevice, cuda_error, fits};
 use crate::cells::CellModel;
 use crate::multigrid::level_dims;
-use crate::perfusion::balance::BeadFaces;
+use crate::perfusion::balance::HeldFaces;
 use crate::reduce;
 use crate::transport::PlanSizes;
 use crate::transport::device_plan::BALL_TASK_BYTES;
@@ -196,7 +196,7 @@ pub const OBSERVE_PROGRAM_BYTES: u64 = GRANULE;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
 /// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
-/// links from the balls alone), with the beads `beads` (the free voxels beside the beads' faces;
+/// links from the balls alone), with the beads `beads` (the free voxels beside the held faces;
 /// `None` without beads) and, with `source`, a volume source
 /// ([`crate::perfusion::VolumeSource`]), in `precision`, in the order the solve allocates them,
 /// the finest level's diagonal in `REAL` where the solve keeps it ([`keeps_diagonal`]); saturating
@@ -236,7 +236,7 @@ fn perfusion_buffers_with(
     ];
     // The operator's faces in double.
     buffers.extend([voxels.saturating_mul(8); 3]);
-    // The voxels' bead tags.
+    // The voxels' held tags.
     if beads.is_some() {
         buffers.push(voxels);
     }
@@ -260,7 +260,7 @@ fn perfusion_buffers_with(
     if wells.links > 0 {
         buffers.extend(compact_link_buffers(voxels, wells.links, true));
     }
-    // The bead faces' voxels: an index, the right-hand side and a pressure each.
+    // The held faces' voxels: an index, the right-hand side and a pressure each.
     if let Some(m) = beads.filter(|&m| m > 0) {
         let m = m as u64;
         buffers.extend([
@@ -354,9 +354,9 @@ pub(crate) fn compact_link_buffers(rows: u64, links: u64, scan: bool) -> Vec<u64
 }
 
 /// The beads of `problem` as [`perfusion_bytes`] counts them: the free voxels beside the beads'
-/// faces ([`BeadFaces`]), `None` without beads.
-pub(crate) fn perfusion_beads(problem: &PerfusionProblem) -> Option<usize> {
-    (!problem.bead_tag.is_empty()).then(|| BeadFaces::new(problem).voxels.len())
+/// faces ([`HeldFaces`]), `None` without beads.
+pub(crate) fn perfusion_held(problem: &PerfusionProblem) -> Option<usize> {
+    (!problem.held_tag.is_empty()).then(|| HeldFaces::new(problem).voxels.len())
 }
 
 /// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
@@ -571,7 +571,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
             bytes(counts.tasks, BALL_TASK_BYTES),
         ]);
     }
-    if s.beads {
+    if s.held > 0 {
         buffers.push(bead_records_bytes(s));
     }
     let entries = counts.in_flows;
@@ -947,13 +947,16 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     let c = s.cells.max(1);
     let ids = s.voxels.saturating_add(s.nodes);
     let wells = s.wells.wells > 0;
-    let bead_tags = if s.beads { 3 } else { 0 };
-    let roots = s.boundaries.saturating_sub(bead_tags);
+    let roots = s.boundaries.saturating_sub(s.held);
     let entries = s.edges.saturating_mul(2);
-    // The problem's arrays (`Inputs`), held to the rows.
+    // The problem's arrays (`Inputs`), held to the rows: with held voxels their tags, with a
+    // lobule's wall faces their keys and distances.
     let mut inputs = vec![v];
-    if s.beads {
+    if s.held > 0 {
         inputs.push(v);
+    }
+    if s.wall_faces > 0 {
+        inputs.extend([bytes(s.wall_faces, 8), bytes(s.wall_faces, 4)]);
     }
     if wells {
         inputs.extend(wells_buffers(&s.wells));
@@ -1010,7 +1013,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     // The faces' flows.
     let groups = s.voxels.div_ceil(BEAD_GROUP).max(1);
     let mut beads = Vec::new();
-    if s.beads {
+    if s.held > 0 {
         beads.push(bead_records_bytes(s));
     }
     let bound = [
@@ -1021,7 +1024,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     ];
     let flow = bytes(c.saturating_mul(3), real);
     let mut group_counts = Vec::new();
-    if s.beads {
+    if s.held > 0 {
         group_counts.push(bytes(groups.saturating_add(1), 4));
         group_counts.extend(scan_bytes(groups.saturating_add(1), 4));
     }
@@ -1413,13 +1416,13 @@ pub fn solve_bytes(
     precision: Precision,
 ) -> Result<u64, VoxelError> {
     crate::partition::one_card_slab(problem.grid.dims)?;
-    let beads = perfusion_beads(problem);
+    let beads = perfusion_held(problem);
     let table = links && super::wells::table_holds(problem.wells.sizes().wells);
     Ok(solve_bytes_with(problem, beads, table, precision))
 }
 
 /// [`perfusion_bytes`] of the solve of `problem` whose beads' faces have the free voxels `beads`
-/// beside them ([`perfusion_beads`], counted by the solve, which has them), with `links` the
+/// beside them ([`perfusion_held`], counted by the solve, which has them), with `links` the
 /// compact table of its wells' links.
 pub(crate) fn solve_bytes_with(
     problem: &PerfusionProblem,

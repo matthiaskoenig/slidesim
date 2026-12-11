@@ -53,15 +53,7 @@ pub fn check_voxel_lobules(study: &Study, spec: &LobuleSpec) -> Result<(), Contr
              with the pressures of ['{corner}', '{centre}']"
         )));
     };
-    check_lobule_pressures(perfusion, corner, centre)?;
-    check_isotropic(perfusion)?;
-    if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
-        return Err(invalid(
-            "perfusion.terminal_conductance_total_um3_per_s_pa: a lobules scene has no vessel \
-             trees, whose terminals it is for"
-                .into(),
-        ));
-    }
+    check_lobule_perfusion(perfusion, spec)?;
     if study.bile.is_some() {
         return Err(invalid(
             "bile: a lobules scene has no biliary tree, which the voxel engine's bile drains \
@@ -101,6 +93,29 @@ pub fn check_voxel_lobules(study: &Study, spec: &LobuleSpec) -> Result<(), Contr
                 p.id
             )));
         }
+    }
+    Ok(())
+}
+
+/// Checks the perfusion of a lobules scene `spec` on the voxel engine: the pressures of the
+/// portal walls (`corner.tag`) and of the central walls (`centre.tag`) and of no other tag, the
+/// portal pressure above the central one; an isotropic and uniform tissue (a constant
+/// `k_across`, no `k_along` and no `direction`, the permeability and the viscosity finite and
+/// positive); no `terminal_conductance_total_um3_per_s_pa` (no vessel trees).
+/// [`check_voxel_lobules`] checks it with the rest of the study, and the voxel engine before it
+/// assembles the lobules' perfusion.
+pub fn check_lobule_perfusion(
+    perfusion: &Perfusion,
+    spec: &LobuleSpec,
+) -> Result<(), ContractError> {
+    check_lobule_pressures(perfusion, &spec.corner.tag, &spec.centre.tag)?;
+    check_isotropic(perfusion)?;
+    if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
+        return Err(invalid(
+            "perfusion.terminal_conductance_total_um3_per_s_pa: a lobules scene has no vessel \
+             trees, whose terminals it is for"
+                .into(),
+        ));
     }
     Ok(())
 }

@@ -366,7 +366,7 @@ fn bead_voxels_fill_the_bead_volume() {
     let problem = assemble(&spec, &bead_pressures(), &raw).unwrap();
 
     let beads: Vec<usize> = (0..problem.grid.len())
-        .filter(|&i| problem.bead_tag[i] != 0)
+        .filter(|&i| problem.held_tag[i] != 0)
         .collect();
     let volume = beads.len() as f64 * problem.grid.voxel_volume_um3();
     let sphere = 4.0 / 3.0 * PI * bead_um.powi(3);
@@ -374,16 +374,13 @@ fn bead_voxels_fill_the_bead_volume() {
         (volume / sphere - 1.0).abs() < 0.05,
         "{volume} against {sphere}"
     );
-    assert_eq!(problem.bead_tag.len(), problem.grid.len());
-    assert_eq!(
-        bits(&problem.bead_pa),
-        bits(&[f64::NAN, 939.7, 1113.9, 540.4])
-    );
+    assert_eq!(problem.held_tag.len(), problem.grid.len());
+    assert_eq!(bits(&held_pa(&problem)), bits(&[939.7, 1113.9, 540.4]));
     for i in 0..problem.grid.len() {
         let centre = problem.grid.centre_um(problem.grid.ijk(i));
         let d2: f64 = (0..3).map(|a| (centre[a] - terminal[a]).powi(2)).sum();
         let expected = if d2.sqrt() <= bead_um { 1 } else { 0 };
-        assert_eq!(problem.bead_tag[i], expected, "voxel {i}");
+        assert_eq!(problem.held_tag[i], expected, "voxel {i}");
     }
     // Beads do not simulate the trees, nor carve their lumen.
     assert!(problem.graph.nodes.is_empty() && problem.graph.terminals.is_empty());
@@ -449,13 +446,15 @@ fn a_voxel_in_beads_of_two_trees_takes_the_nearer_bead() {
             (false, true) => (3, 540.4),
             (false, false) => (0, f64::NAN),
         };
-        let tag = problem.bead_tag[i];
+        let tag = problem.held_tag[i];
         assert_eq!(tag, expected, "voxel {i}");
-        assert_eq!(
-            problem.bead_pa[usize::from(tag)].to_bits(),
-            f64::to_bits(pa),
-            "voxel {i}"
-        );
+        if tag != 0 {
+            assert_eq!(
+                problem.held_pa(tag).to_bits(),
+                f64::to_bits(pa),
+                "voxel {i}"
+            );
+        }
     }
     assert!(both > 0);
 }
@@ -819,12 +818,9 @@ fn set_10_assembles_in_both_modes() {
     let bead_um = spec.bead_um.unwrap();
     let beads = assemble(&spec, &perfusion, &raw).unwrap();
     let terminals = raw.terminals.iter().filter(|t| t.tree != TreeId::B).count();
-    assert_eq!(
-        bits(&beads.bead_pa),
-        bits(&[f64::NAN, 939.7, 1113.9, 540.4])
-    );
+    assert_eq!(bits(&held_pa(&beads)), bits(&[939.7, 1113.9, 540.4]));
     for tag in 1..=3 {
-        assert!(beads.bead_tag.contains(&tag), "tag {tag}");
+        assert!(beads.held_tag.contains(&tag), "tag {tag}");
     }
 
     let (spec, perfusion, raw) = set_10("trees", 1000.0);
@@ -832,8 +828,8 @@ fn set_10_assembles_in_both_modes() {
     let trees = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(trees.wells.len(), terminals);
     assert_eq!(trees.graph.terminals.len(), terminals);
-    assert!(trees.bead_pa.iter().all(|p| p.is_nan()));
-    assert!(trees.bead_tag.is_empty());
+    assert!(trees.held.is_empty());
+    assert!(trees.held_tag.is_empty());
     assert_eq!(trees.root_pa.len(), 3);
     for (root, &pa) in trees.graph.roots.iter().zip(&trees.root_pa) {
         match root.tree {
@@ -873,7 +869,7 @@ fn set_10_assembles_in_both_modes() {
     // The beads lie at the graph's terminals with the graph's vessel radii: each voxel takes the
     // deepest bead holding its centre, the first of equals.
     let grid = &beads.grid;
-    for (i, &tag) in beads.bead_tag.iter().enumerate() {
+    for (i, &tag) in beads.held_tag.iter().enumerate() {
         let centre = grid.centre_um(grid.ijk(i));
         let mut expected = (0u8, f64::INFINITY);
         for terminal in &trees.graph.terminals {
@@ -916,9 +912,14 @@ fn the_trees_testdata_scene_assembles() {
     }
 }
 
-/// The bits of each value, to compare arrays that hold NaN (`bead_pa`).
+/// The bits of each value, to compare arrays that hold NaN.
 fn bits(values: &[f64]) -> Vec<u64> {
     values.iter().map(|x| x.to_bits()).collect()
+}
+
+/// The pressures of the problem's held boundaries, in their order.
+fn held_pa(problem: &PerfusionProblem) -> Vec<f64> {
+    problem.held.iter().map(|held| held.pressure_pa).collect()
 }
 
 #[test]
@@ -930,8 +931,8 @@ fn assemble_is_bitwise_alike_on_one_and_three_threads() {
         for d in 0..3 {
             assert_eq!(bits(&one.face_g[d]), bits(&three.face_g[d]), "{mode}");
         }
-        assert_eq!(bits(&one.bead_pa), bits(&three.bead_pa), "{mode}");
-        assert_eq!(one.bead_tag, three.bead_tag, "{mode}");
+        assert_eq!(one.held, three.held, "{mode}");
+        assert_eq!(one.held_tag, three.held_tag, "{mode}");
         // Wells and root pressures hold no NaN, so equal values are equal bits.
         assert_eq!(one.wells, three.wells, "{mode}");
         assert_eq!(bits(&one.root_pa), bits(&three.root_pa), "{mode}");
@@ -1035,4 +1036,57 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     // The carved lumen exceeds the blood's by B's sampled volume less the samples inside both.
     assert!(shared > 0);
     assert!(total - blood_um3 <= bile_um3);
+}
+
+/// The FNV-1a hash of the problem's face conductances, held voxels, held pressures and lumen
+/// samples, in this order.
+fn problem_hash(problem: &PerfusionProblem) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut eat = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for faces in &problem.face_g {
+        for g in faces {
+            eat(&g.to_le_bytes());
+        }
+    }
+    eat(&problem.held_tag);
+    for held in &problem.held {
+        eat(&held.pressure_pa.to_le_bytes());
+    }
+    eat(problem.fractions.lumen_samples());
+    hash
+}
+
+/// The beads mode keeps its bits as its beads became held voxels: set 10's problem at 400 um
+/// hashes as before, its beads the three held boundaries of the terminals' tags (the arterial
+/// and portal ones inflows, the venous one an outflow), and it has no wall faces.
+#[test]
+fn the_beads_problem_hashes_unchanged() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    let study = Study::load(dir.join("vessels_10_ged_beads.study.json")).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    let MeshSource::Voxels(mut spec) = scene.mesh else {
+        panic!("not a voxels scene");
+    };
+    spec.voxel_um = 400.0;
+    let raw = VesselTrees::load(&spec.path).unwrap();
+    let problem = assemble(&spec, study.perfusion.as_ref().unwrap(), &raw).unwrap();
+    assert_eq!(problem.grid.dims, [250, 250, 50]);
+    let held: Vec<(&str, bool)> = (problem.held.iter())
+        .map(|h| (h.tag.as_str(), h.inflow))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("A_terminal", true),
+            ("P_terminal", true),
+            ("V_terminal", false)
+        ]
+    );
+    assert!(problem.wall_faces.is_empty());
+    assert_eq!(problem_hash(&problem), 0xf857_67eb_be04_618b);
 }

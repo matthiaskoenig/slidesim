@@ -5,22 +5,23 @@
 //! A field is planned on the problem of its phase and its flows ([`field_coefficients`]): a field
 //! of the blood phase on the blood's perfusion, one of the bile phase on the bile's solve, whose
 //! graph is the biliary tree B and whose one boundary is B's root. The cells are the free tissue
-//! voxels (no bead, some tissue), whose storage is their volume of the phase `phi * tissue * h^3`
+//! voxels (not held, some tissue), whose storage is their volume of the phase `phi * tissue * h^3`
 //! (`phi` the blood field's porosity, or the bile's fraction `bile.fraction`), and then the nodes
 //! of the phase's graph, whose storage is their lumen `volume_um3`. The faces are the tissue faces
 //! between two free voxels and the edges of the graph, and the well links from a terminal node to
 //! each voxel of its ball are found from the wells' balls ([`PlanWells`]), their flows computed
-//! where they are used; the boundary faces are the bead links (a bead voxel to a free neighbour)
-//! and the roots of the trees. Bead voxels are no cells: an arterial or portal bead holds the
-//! inflow concentration of its tag, a venous bead absorbs what reaches it.
+//! where they are used; the boundary faces are the held links (a held voxel to a free neighbour:
+//! a bead link, a lobule's wall face) and the roots of the trees. Held voxels are no cells: those
+//! of an inflow (an arterial or portal bead, a lobule's portal vein) hold the inflow
+//! concentration of its tag, those of an outflow (a venous bead, a central vein) absorb what
+//! reaches them.
 //!
 //! The step of the implicit sweep is set by [`TransportPlan::with_step`]: any step, but one at
 //! which a cell's sink exceeds what its in-flow carries. The diffusion is implicit too and takes
 //! any step ([`super::Diffusion`]).
 
 use contracts::{
-    Condition, ContractError, FieldSpec, Precision, VoxelField, VoxelOptions, VoxelTerminals,
-    voxel_field,
+    Condition, ContractError, FieldSpec, Precision, VoxelField, VoxelOptions, voxel_field,
 };
 use rayon::prelude::*;
 use vessels::TreeId;
@@ -29,7 +30,7 @@ use super::device_plan::Upwind;
 use super::order::{SweepOrder, TreesApart};
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::{PerfusionSolution, VolumeSource};
-use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
+use crate::problem::harmonic_mean;
 use crate::wells::BallSum;
 use crate::{Fractions, Grid, PerfusionProblem, VoxelError, WellSizes};
 
@@ -107,11 +108,13 @@ impl InflowTable {
     }
 }
 
-/// Where the phase crosses the domain's boundary: the beads of one tag, or one root of a tree.
+/// Where the phase crosses the domain's boundary: the held voxels of one tag (the beads of a
+/// tree's terminals, a lobule's portal or central veins), or one root of a tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boundary {
-    /// The tag: `A_terminal`, `P_terminal` or `V_terminal` for the beads, `A_root`, `P_root` or
-    /// `V_root` for a root of the blood's trees, `B_root` for the biliary tree's.
+    /// The tag: `A_terminal`, `P_terminal` or `V_terminal` for the beads, a lobule's
+    /// `corner.tag` or `centre.tag` for its veins, `A_root`, `P_root` or `V_root` for a root of
+    /// the blood's trees, `B_root` for the biliary tree's.
     pub tag: String,
     /// The concentration of the fluid that enters here (0 at `B_root`, where nothing enters).
     pub inflow: InflowTable,
@@ -163,19 +166,22 @@ pub(crate) struct BoundaryFace {
     pub(crate) boundary: u32,
     /// The volumetric flow into the cell in um^3/s, negative where blood leaves.
     pub(crate) flow: f64,
-    /// The diffusive conductance to the outside's concentration in um^3/s: that of the tissue
-    /// face for an arterial or portal bead link, 0 for a venous bead link (an outflow) and a
-    /// root.
+    /// The diffusive conductance to the outside's concentration in um^3/s: on a held link of an
+    /// inflow ([`crate::problem::HeldBoundary::inflow`]) that of the tissue face, or of its wall
+    /// face ([`TissueCoefficients::wall`]); 0 on a held link of an outflow (a venous bead, a
+    /// lobule's central vein) and on a root.
     pub(crate) diffusive: f64,
-    /// The voxel on the other side of a bead link, the bead's (its position in the whole grid,
+    /// The voxel on the other side of a held link, the held one (its position in the whole grid,
     /// 64-bit); [`NO_VOXEL`] for a root.
     pub(crate) outside: u64,
 }
 
-/// The key of a bead link whose cell is the voxel of global index `voxel` and whose bead lies in
-/// the `direction` of it, in the order of a cell's row (0 to 5: `-z, -y, -x, +x, +y, +z`):
-/// `6 voxel + direction`. A boundary's totals sum its bead links in the order of their keys
-/// ([`TransportPlan::boundary_order`]; `kernels/plan.cu`'s `tissue_flows` writes the same).
+/// The key of a held link (a bead link, a lobule's wall face) whose cell is the voxel of global
+/// index `voxel` and whose held voxel lies in the `direction` of it, in the order of a cell's row
+/// (0 to 5: `-z, -y, -x, +x, +y, +z`): `6 voxel + direction`, the key of its wall face
+/// ([`crate::problem::WallFace::key`]). A boundary's totals sum its held links in the order of
+/// their keys ([`TransportPlan::boundary_order`]; `kernels/plan.cu`'s `tissue_flows` writes the
+/// same).
 pub(crate) fn bead_link_key(voxel: u64, direction: u64) -> u64 {
     6 * voxel + direction
 }
@@ -228,6 +234,20 @@ impl TissueCoefficients {
     pub(crate) fn diffusive(&self, below: f32, above: f32) -> f64 {
         self.open * hmean(below, above)
     }
+
+    /// The diffusive conductance in um^3/s of a wall face ([`crate::problem::WallFace`]) of a
+    /// cell of the tissue fraction `t`, the wall `theta h` from its centre: `open * (t /
+    /// theta)`, `d phi h t / theta`, the quotient in double as the device computes it.
+    pub(crate) fn wall(&self, t: f32, theta: f32) -> f64 {
+        self.open * wall_weight(t, theta)
+    }
+}
+
+/// The weight of a wall face's diffusive conductance over [`TissueCoefficients::open`]: `t /
+/// theta` in double for the cell's tissue fraction `t` and the wall face's `theta`
+/// (`kernels/plan.cu`'s `bound_hmean` of a wall face).
+pub(crate) fn wall_weight(t: f32, theta: f32) -> f64 {
+    f64::from(t) / f64::from(theta)
 }
 
 /// The finite volumes of a transport ([`crate::transport::Transport`]), the order of its sweep
@@ -261,10 +281,15 @@ pub struct TransportPlan {
     /// The number of tissue faces, the first faces, in the order of the voxel below each face
     /// and then of its axis.
     pub(crate) tissue_faces: usize,
-    /// The boundary faces: the bead links, then the roots.
+    /// The boundary faces: the held links, then the roots.
     pub(crate) boundary_faces: Vec<BoundaryFace>,
-    /// The boundaries: the beads of each tag where the problem has beads, then the roots.
+    /// The boundaries: the held voxels of each tag where the problem has held voxels
+    /// ([`PerfusionProblem::held`]), then the roots.
     pub(crate) boundaries: Vec<Boundary>,
+    /// The boundaries of held voxels, the first [`TransportPlan::boundaries`].
+    pub(crate) held: usize,
+    /// The wall faces of the problem ([`PerfusionProblem::wall_faces`]).
+    pub(crate) wall_faces: u64,
     /// The well links of the trees mode, `None` without wells.
     pub(crate) wells: Option<PlanWells>,
     /// The tree of each node, in the order of the nodes.
@@ -323,17 +348,21 @@ pub struct PlanSizes {
     pub well_links: u64,
     /// The counts of the wells' arrays.
     pub wells: WellSizes,
-    /// The boundary faces: the bead links and the roots.
+    /// The boundary faces: the held links and the roots.
     pub boundary_faces: u64,
-    /// The boundaries: the bead tags where the problem has beads, and the roots.
+    /// The boundaries: the held tags where the problem has held voxels, and the roots.
     pub boundaries: u64,
     /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
     /// perfusion's [`VolumeSource`]): the flows on a device hold its voxels' bits.
     /// [`PlanSizes::of`] takes the problem's ([`PerfusionProblem::volume_source`]), which its
     /// solve carries into the solution.
     pub source: bool,
-    /// Whether the problem has beads (the beads mode, [`contracts::VoxelTerminals::Beads`]).
-    pub beads: bool,
+    /// The boundaries of held voxels ([`PerfusionProblem::held`]): 3 in the beads mode
+    /// ([`contracts::VoxelTerminals::Beads`]), 2 in a lobules scene, 0 in the trees mode.
+    pub held: u64,
+    /// The wall faces of a lobules scene ([`PerfusionProblem::wall_faces`]), whose keys and
+    /// distances the device's plan reads; 0 for a vessel set.
+    pub wall_faces: u64,
 }
 
 impl PlanSizes {
@@ -344,7 +373,7 @@ impl PlanSizes {
         let [nx, ny, nz] = grid.dims;
         let layer = nx * ny;
         let stride = [1, nx, layer];
-        let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
+        let held = |v: usize| problem.held_at(v);
         let (cells, faces, links) = (0..nz)
             .into_par_iter()
             .map(|k| {
@@ -360,8 +389,8 @@ impl PlanSizes {
                         let w = v + stride[d];
                         match (free_v, free(problem, w)) {
                             (true, true) => faces += 1,
-                            (true, false) => links += u64::from(bead(w) != 0),
-                            (false, true) => links += u64::from(bead(v) != 0),
+                            (true, false) => links += u64::from(held(w) != 0),
+                            (false, true) => links += u64::from(held(v) != 0),
                             (false, false) => {}
                         }
                     }
@@ -371,10 +400,10 @@ impl PlanSizes {
             .reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
         let graph = &problem.graph;
         let count = |n: usize| n as u64;
-        let beads = if problem.bead_tag.is_empty() {
+        let held = if problem.held_tag.is_empty() {
             0
         } else {
-            count(VoxelTerminals::Beads.tags().len())
+            count(problem.held.len())
         };
         let nodes = count(graph.nodes.len());
         let edges = count(graph.edges.len());
@@ -386,11 +415,12 @@ impl PlanSizes {
             faces: faces + edges,
             edges,
             boundary_faces: links + count(graph.roots.len()),
-            boundaries: beads + count(graph.roots.len()),
+            boundaries: held + count(graph.roots.len()),
             well_links: problem.wells.links_total(&problem.fractions),
             wells: problem.wells.sizes(),
             source: problem.volume_source.is_some(),
-            beads: !problem.bead_tag.is_empty(),
+            held,
+            wall_faces: count(problem.wall_faces.len()),
         }
     }
 }
@@ -421,8 +451,8 @@ fn inflow(field: &FieldSpec, options: &VoxelOptions, tag: &str) -> Result<Inflow
 }
 
 /// The boundaries of the transport of `field` through `problem` with `options`
-/// ([`TransportPlan::boundaries`]): the beads of each tag where the problem has beads, then the
-/// roots, each with its inflow table.
+/// ([`TransportPlan::boundaries`]): the held voxels of each tag where the problem has held voxels
+/// ([`PerfusionProblem::held`]), then the roots, each with its inflow table.
 ///
 /// Errors: [`VoxelError::Contract`] for an inflow table that is no table and a dirichlet value
 /// that is not finite and `>= 0`.
@@ -432,11 +462,11 @@ pub(crate) fn boundaries_of(
     options: &VoxelOptions,
 ) -> Result<Vec<Boundary>, VoxelError> {
     let mut boundaries = Vec::new();
-    if !problem.bead_tag.is_empty() {
-        for tag in VoxelTerminals::Beads.tags() {
+    if !problem.held_tag.is_empty() {
+        for held in &problem.held {
             boundaries.push(Boundary {
-                tag: tag.into(),
-                inflow: inflow(field, options, tag)?,
+                tag: held.tag.clone(),
+                inflow: inflow(field, options, &held.tag)?,
             });
         }
     }
@@ -486,12 +516,11 @@ fn hmean(a: f32, b: f32) -> f64 {
     harmonic_mean(f64::from(a), f64::from(b))
 }
 
-/// The boundary of the beads of `tag` (a value of [`PerfusionProblem::bead_tag`] above 0) in
-/// [`TransportPlan::boundaries`]: the bead tags come first, in the order of
-/// [`VoxelTerminals::Beads`]' tags, arterial, portal, venous, as the tags count from
-/// [`ARTERIAL_BEAD`].
-fn bead_boundary(tag: u8) -> u32 {
-    u32::from(tag - ARTERIAL_BEAD)
+/// The boundary of the held voxels of `tag` (a value of [`PerfusionProblem::held_tag`] above 0)
+/// in [`TransportPlan::boundaries`]: the held tags come first, in the order of
+/// [`PerfusionProblem::held`], as the tags count from 1.
+fn held_boundary(tag: u8) -> u32 {
+    u32::from(tag - 1)
 }
 
 impl TransportPlan {
@@ -501,24 +530,25 @@ impl TransportPlan {
     /// step a transport takes. Its last pass builds the order of the sweep from the pressures of
     /// `flow` ([`TransportPlan::order`]).
     ///
-    /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
-    /// conductance and the pressures, an edge's and a root's), as do the well links (each
-    /// `g (p_node - p_voxel)` from its conductance and the pressures, `PlanWells`), and none
-    /// where the field is not advected. A tissue face (and an arterial or portal bead link)
-    /// diffuses with the conductance `d * phi * A / h * hmean(tissue)` for the field's diffusion
-    /// coefficient `d` and porosity `phi` (of a field of the bile phase the bile's fraction
-    /// `beta`), the face's area `A = h^2` and the voxel size `h`; the edges and the wells do not
-    /// diffuse. The inflow concentration of each boundary is the table of its tag and the field
-    /// in `options.inflow`, else the field's `dirichlet` boundary on the tag, else 0 (a field of
-    /// the bile phase has neither: nothing enters at `B_root`).
+    /// The faces carry the flows of `flow` as it defines them (a tissue face's from its conductance
+    /// and the pressures, an edge's and a root's), as do the well links (each `g (p_node -
+    /// p_voxel)` from its conductance and the pressures, `PlanWells`), and none where the field is
+    /// not advected. A tissue face (and a held link of an inflow) diffuses with the conductance `d
+    /// * phi * A / h * hmean(tissue)` for the field's diffusion coefficient `d` and porosity `phi`
+    /// (of a field of the bile phase the bile's fraction `beta`), the face's area `A = h^2` and the
+    /// voxel size `h`, a lobule's wall face with `d * phi * h * t / theta` of its cell's tissue
+    /// fraction `t` ([`crate::problem::WallFace`]); the edges, the wells and the held links of an
+    /// outflow do not diffuse. The inflow concentration of each boundary is the table of its tag
+    /// and the field in `options.inflow`, else the field's `dirichlet` boundary on the tag, else 0
+    /// (a field of the bile phase has neither: nothing enters at `B_root`).
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
-    /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`) or
-    /// of another phase than `problem`'s ([`PerfusionProblem::phase`]), an inflow table that is
-    /// no table, a `flow` that is not the solution of `problem` (its arrays'
-    /// lengths), wells beside beads or a node without storage; [`VoxelError::Capacity`] for more
-    /// cells or faces than a 32-bit index holds; [`VoxelError::Cycle`] for a flow against the
-    /// pressures of `flow` ([`SweepOrder`]).
+    /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`) or of
+    /// another phase than `problem`'s ([`PerfusionProblem::phase`]), an inflow table that is no
+    /// table, a `flow` that is not the solution of `problem` (its arrays' lengths), wells beside
+    /// held voxels or a node without storage; [`VoxelError::Capacity`] for more cells or faces than
+    /// a 32-bit index holds; [`VoxelError::Cycle`] for a flow against the pressures of `flow`
+    /// ([`SweepOrder`]).
     pub fn new(
         problem: &PerfusionProblem,
         flow: &PerfusionSolution,
@@ -557,9 +587,10 @@ impl TransportPlan {
             tissue_faces(problem, flow, field.advection, &voxel_cell, &tissue);
         let tissue_face_count = faces.len();
         faces.extend(edge_faces(problem, flow, field.advection, node_cell));
-        if !problem.wells.is_empty() && !problem.bead_tag.is_empty() {
+        if !problem.wells.is_empty() && !problem.held_tag.is_empty() {
             return Err(invalid(
-                "a problem with both wells and beads: the transport takes the one or the other"
+                "a problem with both wells and held voxels: the transport takes the one or the \
+                 other"
                     .into(),
             ));
         }
@@ -616,6 +647,8 @@ impl TransportPlan {
             tissue_faces: tissue_face_count,
             boundary_faces,
             boundaries,
+            held: first_root,
+            wall_faces: problem.wall_faces.len() as u64,
             wells,
             node_tree: problem.graph.nodes.iter().map(|n| n.tree).collect(),
             offsets,
@@ -738,7 +771,7 @@ impl TransportPlan {
     }
 
     /// The sum of the diffusive conductances of each cell in um^3/s over its tissue faces and
-    /// its arterial and portal bead links, in the order of the cell's row (0 for a node: the
+    /// its held links of an inflow, in the order of the cell's row (0 for a node: the
     /// edges, the wells and the roots do not diffuse).
     pub fn diffusive_conductances(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
@@ -761,7 +794,7 @@ impl TransportPlan {
     /// The flows into each cell above 0 in um^3/s, each with the cell or the boundary it comes
     /// from, in the order of the cell's row, as the device's flows have them
     /// ([`crate::transport::FlowsView::in_flows`]): a tissue cell's tissue faces towards -z, -y,
-    /// -x, +x, +y, +z, its well links, its bead links; a node's edges, its wells' links, its
+    /// -x, +x, +y, +z, its well links, its held links; a node's edges, its wells' links, its
     /// roots.
     pub fn upwind_flows(&self) -> Vec<Vec<(Upwind, f64)>> {
         self.upwind_flows_in(Precision::Double)
@@ -912,9 +945,8 @@ impl TransportPlan {
             well_links,
             wells,
             source: !self.source.is_empty(),
-            // The beads' boundaries come first where the problem has beads (`boundaries_of`).
-            beads: (self.boundaries.first())
-                .is_some_and(|b| VoxelTerminals::Beads.tags().contains(&b.tag.as_str())),
+            held: count(self.held),
+            wall_faces: self.wall_faces,
         }
     }
 
@@ -1012,9 +1044,10 @@ impl TransportPlan {
         &self.storage
     }
 
-    /// The boundaries, in the order of [`crate::transport::BoundaryTotals`]: the beads of the
-    /// tags `A_terminal`, `P_terminal` and `V_terminal` where the problem has beads, then the
-    /// roots of the trees in their order.
+    /// The boundaries, in the order of [`crate::transport::BoundaryTotals`]: the held voxels of
+    /// each tag where the problem has held voxels ([`PerfusionProblem::held`]: the beads of the
+    /// tags `A_terminal`, `P_terminal` and `V_terminal`, a lobule's portal and central veins),
+    /// then the roots of the trees in their order.
     pub fn boundaries(&self) -> &[Boundary] {
         &self.boundaries
     }
@@ -1154,12 +1187,12 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
     }
 }
 
-/// Whether the voxel `v` of `problem` is a cell: free, some tissue and no bead.
+/// Whether the voxel `v` of `problem` is a cell: free, some tissue and not held.
 pub(crate) fn free(problem: &PerfusionProblem, v: usize) -> bool {
-    problem.fractions.tissue(v) > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
+    problem.fractions.tissue(v) > 0.0 && problem.held_at(v) == 0
 }
 
-/// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
+/// The cell of each voxel of `problem` ([`NONE`] for a held voxel or a voxel without tissue)
 /// and the number of tissue cells, counted one layer of voxels at a time on the threads of the
 /// rayon pool.
 pub(crate) fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
@@ -1261,7 +1294,7 @@ fn oriented(kind: FaceKind, (a, b): (u32, u32), q: f64, diffusive: f64) -> Face 
     }
 }
 
-/// The tissue faces between two cells and the bead links of `problem`, in the order of the
+/// The tissue faces between two cells and the held links of `problem`, in the order of the
 /// voxel below each face and then of its axis, one layer of voxels at a time on the threads of
 /// the rayon pool.
 fn tissue_faces(
@@ -1276,7 +1309,6 @@ fn tissue_faces(
     let layer = nx * ny;
     let stride = [1, nx, layer];
     let tissue = &problem.fractions;
-    let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
     let layers: Vec<(Vec<Face>, Vec<BoundaryFace>)> = (0..nz)
         .into_par_iter()
         .map(|k| {
@@ -1295,26 +1327,31 @@ fn tissue_faces(
                         faces.push(oriented(FaceKind::tissue(d), (cv, cw), q, diffusive));
                         continue;
                     }
-                    // A bead link: a bead voxel beside a cell, the flow into the cell.
-                    let (cell, tag, into, outside) = match (cv, cw) {
+                    // A held link: a held voxel beside a cell, the flow into the cell; its key
+                    // the cell's voxel and the direction to the held voxel.
+                    let (cell, voxel, tag, into, outside, direction) = match (cv, cw) {
                         (NONE, NONE) => continue,
-                        (NONE, cw) => (cw, bead(v), q, v),
-                        (cv, _) => (cv, bead(w), -q, w),
+                        (NONE, cw) => (cw, w, problem.held_at(v), q, v, 2 - d),
+                        (cv, _) => (cv, v, problem.held_at(w), -q, w, 3 + d),
                     };
                     if tag == 0 {
                         // A cell beside a voxel without tissue: a closed face.
                         continue;
                     }
-                    // A venous bead is an outflow: no diffusion, as the finite elements'
-                    // natural condition there.
-                    let diffusive = if tag == VENOUS_BEAD {
+                    // An outflow (a venous bead, a central vein) takes no diffusion, as the
+                    // finite elements' natural condition there; an inflow's diffuses through
+                    // the tissue face or, across a wall, from the cell's centre to the wall.
+                    let key = bead_link_key(voxel as u64, direction as u64);
+                    let diffusive = if !problem.held[usize::from(tag) - 1].inflow {
                         0.0
+                    } else if let Some(wall) = problem.wall_face(key) {
+                        coefficients.wall(tissue.tissue(voxel), wall.theta)
                     } else {
                         coefficients.diffusive(tissue.tissue(v), tissue.tissue(w))
                     };
                     links.push(BoundaryFace {
                         cell,
-                        boundary: bead_boundary(tag),
+                        boundary: held_boundary(tag),
                         flow: into,
                         diffusive,
                         outside: outside as u64,
@@ -1419,8 +1456,9 @@ pub(crate) mod tests {
         let problem = PerfusionProblem {
             grid,
             face_g: std::array::from_fn(|_| vec![0.0; n]),
-            bead_pa: [f64::NAN; 4],
-            bead_tag: Vec::new(),
+            held_tag: Vec::new(),
+            held: Vec::new(),
+            wall_faces: Vec::new(),
             wells: Arc::new(Wells::default()),
             graph: VesselGraph {
                 nodes: Vec::new(),
@@ -1439,7 +1477,7 @@ pub(crate) mod tests {
             node_pa: Vec::new(),
             face_flux: [flux(0), flux(1), flux(2)],
             edge_flow: Vec::new(),
-            bead_flow: Vec::new(),
+            held_flow: Vec::new(),
             root_flow: Vec::new(),
             terminal_flow: Vec::new(),
             iterations: 0,
@@ -1496,8 +1534,9 @@ pub(crate) mod tests {
         let problem = PerfusionProblem {
             grid,
             face_g: std::array::from_fn(|_| vec![0.0; n]),
-            bead_pa: [f64::NAN; 4],
-            bead_tag: Vec::new(),
+            held_tag: Vec::new(),
+            held: Vec::new(),
+            wall_faces: Vec::new(),
             wells: Arc::new(wells),
             graph,
             root_pa: vec![0.0],
@@ -1519,7 +1558,7 @@ pub(crate) mod tests {
             ],
             face_flux: [face_x, vec![0.0; n], vec![0.0; n]],
             edge_flow: vec![e; 4],
-            bead_flow: Vec::new(),
+            held_flow: Vec::new(),
             root_flow: vec![e],
             terminal_flow: vec![e; 2],
             iterations: 0,
@@ -1600,7 +1639,14 @@ pub(crate) mod tests {
         let mut tags = vec![0; n];
         tags[1 + nx * (1 + ny)] = crate::problem::ARTERIAL_BEAD;
         tags[n - 1] = crate::problem::VENOUS_BEAD;
-        problem.bead_tag = tags;
+        problem.held_tag = tags;
+        problem.held = ["A_terminal", "P_terminal", "V_terminal"]
+            .map(|tag| crate::problem::HeldBoundary {
+                tag: tag.into(),
+                pressure_pa: f64::NAN,
+                inflow: tag != "V_terminal",
+            })
+            .to_vec();
         let field: FieldSpec = serde_json::from_str(
             r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": false}"#,
         )

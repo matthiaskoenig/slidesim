@@ -37,8 +37,6 @@ constexpr u32 NODE = 0x80000000u;
 constexpr u32 BALL = 0x40000000u;
 constexpr u32 NONE = 0xffffffffu;
 constexpr unsigned FULL = 0xffffffffu;
-// The venous beads' tag (`problem::VENOUS_BEAD`): an outflow, no diffusion.
-constexpr unsigned char VENOUS_BEAD = 3;
 
 static_assert(THREADS == SCAN_THREADS, "the scans' blocks are the build's");
 #ifndef RADIX_ITEMS
@@ -60,7 +58,7 @@ struct Plan {
     const double* g1;   // ... +y
     const double* g2;   // ... +z
     const unsigned char* lumen;  // per voxel: its samples in the lumen (its tissue fraction)
-    const unsigned char* bead;   // per voxel: its bead's tag, 0 none; 0 without beads
+    const unsigned char* held;   // per voxel: its held tag, 0 none; 0 without held voxels
     const double* node_p;        // per node: its pressure
     const double* well_p;        // per well: its node's pressure
     const u32* edge_start;       // per node and one more: its edges' start, in its row's order
@@ -74,16 +72,16 @@ struct Plan {
     u32* level;        // per id: its depth plus one once known, 0 before
     u32* cycle;        // the first sorted position of a flow against the pressures, NONE for none
     u32* node_slot;    // per node: its slot
-    u32* bead_links;   // per group of BEAD_GROUP voxels: the record of its bead links (beads.cuh)
+    u32* bead_links;   // per group of BEAD_GROUP voxels: the record of its held links (beads.cuh)
     u32* word;         // per slot: a tissue cell's fraction's bits, a node's NODE | n (| BALL)
     u32* voxel;        // per slot: a tissue cell's voxel, NONE for a node
     REAL* flow;        // per axis and slot: the signed flow of its face towards +axis
     REAL* residual;    // per slot: the continuity residual
-    u32* bound_cell;   // per bead link: its cell's slot
-    u32* bound_of;     // per bead link: its boundary
-    REAL* bound_flow;  // per bead link: the flow into the cell
-    double* bound_hmean;  // per bead link: the harmonic mean of its voxels' tissue fractions
-    u64* bound_key;    // per bead link: its key, 6 v + k of its cell's voxel v and direction k
+    u32* bound_cell;   // per held link: its cell's slot
+    u32* bound_of;     // per held link: its boundary
+    REAL* bound_flow;  // per held link: the flow into the cell
+    double* bound_hmean;  // per held link: its diffusive conductance over `open` (`held_weight`)
+    u64* bound_key;    // per held link: its key, 6 v + k of its cell's voxel v and direction k
     u32* into_node;    // per well: its flags, INTO_NODE and OUT_OF_NODE (`row_counts`)
     double rate;       // the volume source per s and um^3 of tissue
     double volume;     // the volume of a voxel in um^3
@@ -92,9 +90,14 @@ struct Plan {
     const float2* p2;       // in single precision where `p` is 0: per voxel its pressure as a
                             // pair of floats (`split_pressure`), as the sweep's walk holds it
     const float2* well_p2;  // ... per well its node's pressure, where `well_p` is 0
+    const u64* wall_key;       // a lobule's wall faces' keys (`problem::WallFace`), ascending;
+                               // 0 without wall faces
+    const float* wall_theta;   // per wall face: the distance to the wall over the voxel edge
+    u64 walls;                 // the wall faces
+    u64 outflow;               // bit `tag - 1` set for each held tag of an outflow
     Wells wells;
 };
-static_assert(sizeof(Plan) == 42 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 46 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -115,14 +118,37 @@ __device__ __forceinline__ LumenSamples tissue(const Plan& a) { return LumenSamp
 // The tissue fraction of the voxel `v`.
 __device__ __forceinline__ float tissue_of(const Plan& a, u64 v) { return fraction(tissue(a), v); }
 
-// Whether the voxel `v` is a cell: some tissue and no bead.
+// Whether the voxel `v` is a cell: some tissue and not held.
 __device__ __forceinline__ bool is_free(const Plan& a, u64 v) {
-    return tissue_of(a, v) > 0.0f && (a.bead == nullptr || a.bead[v] == 0);
+    return tissue_of(a, v) > 0.0f && (a.held == nullptr || a.held[v] == 0);
 }
 
-// The bead tag of the voxel `v`, 0 without beads.
-__device__ __forceinline__ unsigned char bead_of(const Plan& a, u64 v) {
-    return a.bead == nullptr ? 0 : a.bead[v];
+// The held tag of the voxel `v`, 0 without held voxels.
+__device__ __forceinline__ unsigned char held_of(const Plan& a, u64 v) {
+    return a.held == nullptr ? 0 : a.held[v];
+}
+
+// The diffusive conductance over `open` of the held link of the key `key` from the cell's voxel
+// to the held voxel of the tag `tag`, the face between the voxels `lower` and `lower + stride`
+// (the host's `tissue_faces`): 0 for an outflow's; for an inflow's `t / theta` in double of the
+// cell's tissue fraction `t` where the key is a wall face's (a binary search of the ascending
+// keys, `wall_weight`), else the harmonic mean of the two voxels' tissue fractions.
+__device__ __forceinline__ double held_weight(const Plan& a, unsigned char tag, u64 key, u64 cell,
+                                              u64 lower, u64 stride) {
+    if (a.outflow >> (tag - 1) & 1u) return 0.0;
+    u64 lo = 0, hi = a.walls;
+    while (lo < hi) {
+        const u64 mid = lo + (hi - lo) / 2;
+        if (a.wall_key[mid] < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo < a.walls && a.wall_key[lo] == key) {
+        return (double)tissue_of(a, cell) / (double)a.wall_theta[lo];
+    }
+    return hmean(tissue_of(a, lower), tissue_of(a, lower + stride));
 }
 
 // The voxel's (i, j, k).
@@ -642,9 +668,9 @@ extern "C" __global__ void __launch_bounds__(THREADS)
 
 // --- The arrays of the slots. ---
 
-// Whether the voxel `w` beside the cell `v` is a bead's voxel, joined to it by a bead link.
+// Whether the voxel `w` beside the cell `v` is a held voxel, joined to it by a held link.
 __device__ __forceinline__ bool bead_beside(const Plan& a, u64 w) {
-    return !is_free(a, w) && bead_of(a, w) != 0;
+    return !is_free(a, w) && held_of(a, w) != 0;
 }
 
 // The record of each group of BEAD_GROUP voxels of the bead links (beads.cuh) but its first
@@ -687,10 +713,10 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     if (g < groups) a.bead_links[8 * g] = counts[g];
 }
 
-// Per voxel that is a cell: the flows of its tissue faces towards +x, +y, +z at its slot (the
-// faces to a cell; 0 at the others), and its bead links in the order of their directions: their
-// cell's slot, boundary, flow into the cell, the harmonic mean of the tissue fractions (0 for a
-// venous bead) and the key the totals sum them in, `6 v + k` of the cell's voxel `v` and the
+// Per voxel that is a cell: the flows of its tissue faces towards +x, +y, +z at its slot (the faces
+// to a cell; 0 at the others), and its held links in the order of their directions: their cell's
+// slot, boundary, flow into the cell, the diffusive conductance over `open` (`held_weight`: 0 for
+// an outflow's) and the key the totals sum them in, `6 v + k` of the cell's voxel `v` and the
 // direction `k` from it to the bead in the order of a row (-z, -y, -x, +x, +y, +z). The host's
 // `tissue_faces`, `Slots::faces` and `bead_link_key`.
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a) {
@@ -718,13 +744,13 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a)
         const bool below = k < 3;
         const u64 lower = below ? w : v;
         const double q = flux(a, axis, lower, stride);
-        const unsigned char tag = a.bead[w];
+        const unsigned char tag = a.held[w];
+        const u64 key = 6 * v + k;
         a.bound_cell[f] = s;
         a.bound_of[f] = tag - 1;
         a.bound_flow[f] = (REAL)(below ? q : -q);
-        a.bound_hmean[f] =
-            tag == VENOUS_BEAD ? 0.0 : hmean(tissue_of(a, lower), tissue_of(a, lower + stride));
-        a.bound_key[f] = 6 * v + k;
+        a.bound_hmean[f] = held_weight(a, tag, key, v, lower, stride);
+        a.bound_key[f] = key;
         ++f;
     }
 }

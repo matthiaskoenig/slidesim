@@ -44,10 +44,10 @@ pub fn tissue_fractions() -> Vec<f64> {
         .collect()
 }
 
-/// The inner voxels of `problem`, which are no bead, in the order of their index.
+/// The inner voxels of `problem`, which are not held, in the order of their index.
 pub fn inner(problem: &PerfusionProblem) -> Vec<usize> {
     (0..problem.grid.len())
-        .filter(|&v| problem.bead_tag[v] == 0)
+        .filter(|&v| problem.held_tag[v] == 0)
         .collect()
 }
 

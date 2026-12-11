@@ -282,7 +282,8 @@ pub struct Observation {
     grid: Grid,
     /// The voxels' fractions, the problem's.
     fractions: Fractions,
-    /// The bead tag of each voxel with beads; empty in the trees mode.
+    /// The held tag of each voxel (a bead, a lobule's vein) with held voxels; empty in the trees
+    /// mode.
     beads: Vec<u8>,
     /// The study's fields.
     fields: Vec<ObservedField>,
@@ -488,7 +489,7 @@ impl Observation {
         let mut observation = Observation {
             grid,
             fractions: fractions.clone(),
-            beads: problem.bead_tag.clone(),
+            beads: problem.held_tag.clone(),
             fields,
             bile_share,
             lumen,

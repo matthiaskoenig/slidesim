@@ -644,7 +644,7 @@ fn bead_voxels_have_no_signal() {
     let mut observed = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
     observed.randomize(3);
     let (signal, hu) = observed.signals();
-    let beads = &observed.problem.bead_tag;
+    let beads = &observed.problem.held_tag;
     assert!(beads.iter().any(|&b| b != 0));
     for (v, &bead) in beads.iter().enumerate() {
         let bead = bead != 0;
@@ -1306,7 +1306,7 @@ fn assert_bile_signal(protocol: MriProtocol, r1_bile: f64) {
     let c = MriConstants::of(&protocol);
     let (signal, _) = with_bile.signals();
     let tissue = &with_bile.problem.fractions.tissue_values();
-    let beads = &with_bile.problem.bead_tag;
+    let beads = &with_bile.problem.held_tag;
     let mut inner = 0;
     for v in 0..signal.len() {
         if beads[v] != 0 {

@@ -684,7 +684,7 @@ fn run_solving_to(
         if beads {
             property(
                 "bead_tag",
-                problem.bead_tag.iter().map(|&t| f32::from(t)).collect(),
+                problem.held_tag.iter().map(|&t| f32::from(t)).collect(),
             )?;
         }
         if let Some(solved) = &bile_solution {
@@ -1190,15 +1190,14 @@ fn perfusion_summary(
     solution: &PerfusionSolution,
     bile: Option<&BilePhase<'_>>,
 ) -> VoxelPerfusionSummary {
-    let tags = terminals.tags();
     let mut roots = root_flows(problem, solution);
     if let Some(bile) = bile {
         roots.extend(root_flows(bile.problem, bile.solution));
     }
-    let beads = (solution.bead_flow.iter().enumerate())
-        .map(|(n, &flow_um3_per_s)| TagFlow {
-            tag: tags[n].to_string(),
-            pressure_pa: problem.bead_pa[n + 1],
+    let beads = (solution.held_flow.iter().zip(&problem.held))
+        .map(|(&flow_um3_per_s, held)| TagFlow {
+            tag: held.tag.clone(),
+            pressure_pa: held.pressure_pa,
             flow_um3_per_s,
         })
         .collect();

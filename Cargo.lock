@@ -2551,6 +2551,7 @@ dependencies = [
  "contracts",
  "cudarc",
  "jsonschema",
+ "lobules",
  "log",
  "rayon",
  "roxmltree",
