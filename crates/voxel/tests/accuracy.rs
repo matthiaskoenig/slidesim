@@ -31,6 +31,33 @@ const TIME_END_1000_S: f64 = 60.0;
 /// The end of the runs of the time error at 400 um in s ([`TIME_END_1000_S`]).
 const TIME_END_400_S: f64 = 60.0;
 
+/// The gate of the time error of a mode's bolus at 1000 um at the default step, against the run
+/// at a 16th of the step to [`TIME_END_1000_S`]: its value measured with the implicit diffusion
+/// (2026-12-11, docs/methods/voxel/transport.md) plus 10 %, the trees' 1.6715 % and the beads'
+/// 1.8056 % (the explicit diffusion's 1.6715 % and 1.8055 %).
+fn time_gate_1000(case: &Case) -> f64 {
+    match case.mode {
+        "trees" => 0.0184,
+        "beads" => 0.0199,
+        mode => panic!("no time gate of the mode {mode}"),
+    }
+}
+
+/// The gate of the time error of a case at 400 um at the default step, against the run at a 16th
+/// of the step to [`TIME_END_400_S`], within the design's limit ([`Gates::LIMITS`]): its value
+/// measured with the implicit diffusion (2026-12-11, docs/methods/voxel/transport.md) plus 10 %,
+/// the trees' bolus 2.257 % and infusion 1.947 %, the beads' 1.441 % and 0.744 % (the explicit
+/// diffusion's the same to the fourth digit).
+fn time_gate_400(case: &Case) -> f64 {
+    match (case.mode, case.bolus) {
+        ("trees", true) => 0.0248,
+        ("trees", false) => 0.0214,
+        ("beads", true) => 0.0159,
+        ("beads", false) => 0.0082,
+        (mode, _) => panic!("no time gate of the mode {mode}"),
+    }
+}
+
 /// `f` on a rayon pool of `threads` threads.
 fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
     let pool = ThreadPoolBuilder::new()
@@ -127,14 +154,13 @@ fn assert_pinned(run: &Extract, pin: &Extract) {
 #[test]
 fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
     // The four cases at 1000 um with the shipped studies at the default step to 300 s, their
-    // amounts pinned to 1e-12 relative against the sweep's extracts (testdata/voxels/sweep,
-    // written by write_the_sweep_extracts_at_the_default_step). The time error against the run
-    // at a 16th of the step to TIME_END_1000_S within its gate on the bolus of each mode, the
-    // largest of its mode at 1000 um (trees 1.67 %, beads 1.81 %; the infusions, measured before
-    // the calibration of the trees study, 1.88 % and 0.68 %): the runs at a 16th of all four
-    // would take the test past 2 min. The agreement with the frozen explicit extracts, which no
-    // gate holds at 1000 um, is the ignored test's below, so that this one runs only what it
-    // asserts.
+    // amounts pinned to 1e-12 relative against the sweep's extracts (testdata/voxels/sweep, written
+    // by write_the_sweep_extracts_at_the_default_step). The time error against the run at a 16th of
+    // the step to TIME_END_1000_S within its mode's gate (`time_gate_1000`, the measured value plus
+    // 10 %) on the bolus of each mode, the largest of its mode at 1000 um (trees 1.67 %, beads
+    // 1.81 %; the infusions 1.61 % and 0.68 %): the runs at a 16th of all four would take the test
+    // past 2 min. The agreement with the frozen explicit extracts, which no gate holds at 1000 um,
+    // is the ignored test's below, so that this one runs only what it asserts.
     let cases = Case::ALL.into_iter().filter(|c| c.voxel_um == 1000.0);
     for case in cases {
         let name = case.name();
@@ -160,10 +186,11 @@ fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
             start.elapsed().as_secs_f64()
         );
         if let Some(time) = time {
+            let gate = time_gate_1000(&case);
             assert!(
-                time.amounts <= Gates::LIMITS.time,
+                time.amounts <= gate,
                 "{name}: the time error {:.3e} at {DEFAULT_DT} s against {} s to {TIME_END_1000_S} \
-                 s",
+                 s, above its gate {gate:e}",
                 time.amounts,
                 DEFAULT_DT / 16.0
             );
@@ -212,7 +239,8 @@ fn row(gates: &Gates) -> String {
 fn the_default_step_meets_the_accuracy_gates_at_400_um() {
     // Each candidate step on each case at 400 um: the time error against the run at a 16th of the
     // step to TIME_END_400_S, and the agreement with the frozen explicit extract to 300 s. Prints
-    // the table; the default step meets every gate on every case. The 16 pairs of a case and a
+    // the table; the default step meets every gate on every case, and its time error its case's
+    // gate (`time_gate_400`, the measured value plus 10 %). The 16 pairs of a case and a
     // step run at once, each on JOB_THREADS threads. On hu-gpu, with cargo test rather than
     // nextest, whose default profile ends a test after 10 min:
     //
@@ -229,7 +257,7 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
         jobs.into_iter().map(|job| job.join().unwrap()).collect()
     });
     eprintln!("setup {:.1} s", start.elapsed().as_secs_f64());
-    let table: Vec<(f64, String, Gates, String)> = std::thread::scope(|scope| {
+    let table: Vec<(f64, Case, Gates, String)> = std::thread::scope(|scope| {
         let jobs: Vec<_> = (perfused.iter())
             .flat_map(|perfused| CANDIDATES.map(|dt| (perfused, dt)))
             .map(|(perfused, dt)| {
@@ -251,7 +279,7 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
                         gates.misses()
                     );
                     eprintln!("{line}");
-                    (dt, name, gates, line)
+                    (dt, perfused.case, gates, line)
                 })
             })
             .collect();
@@ -264,13 +292,21 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
     for (_, _, _, line) in &table {
         eprintln!("{line}");
     }
-    for (dt, name, gates, _) in &table {
+    for (dt, case, gates, _) in &table {
         if *dt == DEFAULT_DT {
+            let name = case.name();
             assert!(
                 gates.misses().is_empty(),
                 "{name}: the default step {DEFAULT_DT} s misses {:?}: {}",
                 gates.misses(),
                 row(gates)
+            );
+            let gate = time_gate_400(case);
+            assert!(
+                gates.time <= gate,
+                "{name}: the time error {:.4} % at the default step is above its gate {:.4} %",
+                100.0 * gates.time,
+                100.0 * gate
             );
         }
     }

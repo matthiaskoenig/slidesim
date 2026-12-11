@@ -277,7 +277,7 @@ voxel` makes a missing device an error.
   the block Gauss-Seidel preconditioner with the exact tree solve and the multigrid, precision
   and determinism.
 - [Transport](transport.md): conservative finite volumes, the implicit upwind sweep in the order of
-  the flows' acyclic graph, the diffusion bound, accuracy and the GPU's wavefronts.
+  the flows' acyclic graph, the implicit diffusion after it, accuracy and the GPU's wavefronts.
 - [Cell models](cells.md): the per-voxel ODE with Rodas3 on the GPU, the sparse LU, Strang
   splitting with the transport, the closed voxel and the projection onto the conservation laws.
 - [The gadoxetate model](gadoxetate.md): the liver model of gadoxetate and its variant, the
