@@ -805,6 +805,14 @@ impl FlowsIn {
         }
     }
 
+    /// The number of voxels of the grid ([`Flows::voxel_slot`]).
+    pub(crate) fn voxels(&self) -> usize {
+        match self {
+            FlowsIn::Single(f) => f.voxel_slot.len(),
+            FlowsIn::Double(f) => f.voxel_slot.len(),
+        }
+    }
+
     /// The device of the flows.
     pub(crate) fn device(&self) -> &CudaDevice {
         match self {

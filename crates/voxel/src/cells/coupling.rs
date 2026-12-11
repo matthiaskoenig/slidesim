@@ -196,7 +196,7 @@ impl<R: CellReal> HostIntegrator<R> {
 
 /// What the coupling of a voxel reads of the voxel.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Voxel {
+pub struct Voxel<'a> {
     /// The voxel's tissue fraction.
     pub tissue: f32,
     /// The shares of the tissue's phases: the blood's the porosity of the fields of the blood
@@ -209,6 +209,9 @@ pub struct Voxel {
     /// volume `shares.blood * tissue * volume` and its bile volume `shares.bile * tissue *
     /// volume` (0 where the cells link no field of the bile phase).
     pub storage: [f64; 2],
+    /// The values of the mapped parameters in the voxel ([`CellModel::mapped_at`] of its map),
+    /// one per mapped parameter; none where the model has none.
+    pub mapped: &'a [f64],
 }
 
 /// What the coupling of a voxel changes of a linked field: its concentration and register.
@@ -292,7 +295,7 @@ pub struct Coupled {
 /// ```text
 /// t     = the voxel's tissue fraction (f32 to f64); S_phase = its storage in a field of the
 ///         phase (the transport's)
-/// p     = CellModel::point(shares, t, volume)                      each to REAL
+/// p     = CellModel::point(shares, t, volume, mapped)              each to REAL
 /// atol  = CellModel::integration_atol(shares)                      double
 /// per link l:  A_l = S_phase(l) * u_l + register_l (double);  y[state_l] = REAL(A_l / volume)
 /// y     = [stored states] with the linked states above
@@ -340,7 +343,7 @@ pub fn couple<R: CellReal>(
     integrator: &HostIntegrator<R>,
     t0: f64,
     t1: f64,
-    voxel: Voxel,
+    voxel: Voxel<'_>,
     cell: CellState<'_, R>,
     scratch: &mut CellScratch<R>,
 ) -> Coupled {
@@ -356,7 +359,8 @@ pub fn couple<R: CellReal>(
     } = scratch;
     let t = f64::from(voxel.tissue);
     let storage = |l: usize| voxel.storage[phase_index(model.links[l].phase)];
-    for (slot, value) in p.iter_mut().zip(model.point(voxel.shares, t, voxel.volume)) {
+    let point = model.point(voxel.shares, t, voxel.volume, voxel.mapped);
+    for (slot, value) in p.iter_mut().zip(point) {
         *slot = R::of(value);
     }
     let atol = model.integration_atol(voxel.shares);

@@ -844,6 +844,7 @@ fn run_solving_to(
                     study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
+                    None,
                 )?;
                 let setup = generated + building.elapsed().as_secs_f64();
                 Some(CellRun::new(

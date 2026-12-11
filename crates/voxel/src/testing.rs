@@ -578,7 +578,7 @@ pub fn device_cells_of(
         bile,
     };
     let checked = crate::cells::DeviceCells::check(&model, &fields)?;
-    crate::cells::DeviceCells::new(model, &fields, shares, checked)
+    crate::cells::DeviceCells::new(model, &fields, shares, None, checked)
 }
 
 /// On a CUDA device the value of the first tissue cell of `transport` set to NaN, its amount

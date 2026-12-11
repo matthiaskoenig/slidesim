@@ -3502,6 +3502,25 @@ fn a_parameter_table_over_another_map_is_refused() {
 }
 
 #[test]
+fn a_zonated_parameter_on_a_lobule_scene_is_accepted() {
+    // The SPT study's tables over the zonation (position, protein_ext), and a replace over it,
+    // pass the mapping and the voxel checks unchanged: the voxel engine takes each at the
+    // zonation of the voxel's centre.
+    let (mut study, scene) = lobule_study("spt_batched.study.json");
+    let parameters = &mut study.cells.as_mut().unwrap().parameters;
+    parameters[2].replace = Some(contracts::Replace {
+        map: "zonation".into(),
+        above: 0.5,
+        value: Coefficient::Constant(0.75),
+    });
+    let expected = parameters.clone();
+    assert!(matches!(expected[1].value, Coefficient::Table(_)));
+    let mapped = lobule_voxel_study(&study, &scene, 10.0).unwrap().study;
+    assert_eq!(mapped.cells.as_ref().unwrap().parameters, expected);
+    check_voxels(&mapped, &scene).unwrap();
+}
+
+#[test]
 fn a_voxels_scene_refuses_voxel_um() {
     let (mut study, scene) = voxel_study("vessels_10_ged_beads.study.json");
     check_voxels(&study, &scene).unwrap();
@@ -4049,7 +4068,9 @@ fn voxel_cells_scene_err(change: impl FnOnce(&mut contracts::CellsSpec)) -> Stri
 }
 
 #[test]
-fn voxel_cell_parameters_are_numbers_on_a_voxels_scene() {
+fn a_parameter_table_on_a_voxels_scene_is_refused() {
+    // A voxels scene has no map: a table, and a replace over any map, are refused, naming the
+    // parameter.
     let table = Coefficient::Table(Table {
         map: "m".into(),
         points: vec![[0.0, 0.0], [1.0, 1.0]],

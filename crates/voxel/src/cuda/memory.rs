@@ -1217,7 +1217,9 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// bile phase, whose fields share the bile's flows, the bile's slot of each slot (`u32`), 4
 /// bytes per cell more; and with links in no law ([`crate::cells::CellLink::law`]) per such
 /// link what each cell gave its field in a split step (`f64`), 8 bytes per cell, and its
-/// compensated sum per fixed brick.
+/// compensated sum per fixed brick; with mapped parameters ([`CellModel::mapped_count`], the
+/// tables over the lobules' zonation) each cell's value of each in `REAL`, 4 bytes per cell and
+/// mapped parameter in single, 8 in double.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -1238,6 +1240,10 @@ pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision)
     if unlawed > 0 {
         buffers.push(bytes(sizes.cells.saturating_mul(unlawed), 8));
         buffers.push(bytes(bricks.saturating_mul(unlawed).saturating_mul(2), 8));
+    }
+    let mapped = model.mapped_count() as u64;
+    if mapped > 0 {
+        buffers.push(bytes(sizes.cells.saturating_mul(mapped), real));
     }
     buffers
 }

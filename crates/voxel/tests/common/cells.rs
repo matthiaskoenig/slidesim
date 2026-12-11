@@ -621,7 +621,7 @@ pub fn engine_states(
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
     for &t in tissue {
         let changes: Vec<(String, f64)> = (model.source.parameter_ids.iter().cloned())
-            .zip(model.point(SHARES, t, VOXEL_UM.powi(3)))
+            .zip(model.point(SHARES, t, VOXEL_UM.powi(3), &[]))
             .chain([(format!("[{linked}]"), blood)])
             .collect();
         let mut stepper = Stepper::new(

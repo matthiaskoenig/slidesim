@@ -2,7 +2,9 @@
 //! every tissue voxel, coupled to the voxel's blood by Strang splitting. A closed voxel follows
 //! sbmlsim-core's engine; the step conserves each voxel's total; no state goes negative, a voxel
 //! without agent stays without it, voxels without tissue hold no cell; a failing cell model
-//! names its voxel; and the step is the same bit for bit on any number of threads.
+//! names its voxel; and the step is the same bit for bit on any number of threads. On the 2D
+//! lobule the cell parameters of tables over the zonation, and their replaces, take a value per
+//! voxel at its zonation.
 
 mod common;
 
@@ -16,16 +18,20 @@ use common::cells::{
 use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
-use contracts::{Precision, VoxelOptions};
+use contracts::{
+    CellParameter, Coefficient, PERFUSION_RTOL, Precision, Replace, Table, VoxelOptions,
+};
 use voxel::cells::coupling::{
     CellReal, CellScratch, CellState, HostIntegrator, LinkState, Voxel, couple,
 };
 use voxel::cells::{
-    CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, Cells, PhaseShares, physical,
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, CellParameterValue, Cells,
+    PhaseShares, physical,
 };
-use voxel::perfusion::PerfusionSolution;
+use voxel::lobule::LobuleVoxels;
+use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::Transport;
-use voxel::{PerfusionProblem, VoxelError};
+use voxel::{Device, PerfusionProblem, VoxelError};
 
 /// The split step in s of the shipped studies.
 const SPLIT: f64 = 5.0;
@@ -109,6 +115,7 @@ fn a_closed_voxel_follows_the_cell_model() {
         0.0,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     for s in 0..360 {
@@ -173,6 +180,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
             shares: SHARES,
             volume,
             storage: [POROSITY * f64::from(t as f32) * volume, 0.0],
+            mapped: &[],
         };
         let cell = CellState {
             links: vec![LinkState {
@@ -201,6 +209,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
         0.0,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     let total = |transport: &Transport, cells: &Cells| {
@@ -244,6 +253,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
             shares: SHARES,
             volume,
             storage: [POROSITY * f64::from(t as f32) * volume, 0.0],
+            mapped: &[],
         };
         let in_cell = |stored: &[f32]| {
             let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
@@ -293,6 +303,7 @@ fn no_state_goes_negative() {
         0.0,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     for s in 0..12 {
@@ -336,6 +347,7 @@ fn a_voxel_without_agent_stays_without_agent() {
         0.0,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     for s in 0..5 {
@@ -396,6 +408,7 @@ fn voxels_without_tissue_hold_no_cell() {
         0.0,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     let mut largest = 0.0f32;
@@ -440,6 +453,7 @@ fn first_split_step(model: &Arc<CellModel>, failing: &[[usize; 3]], threads: usi
         0.0,
         threads,
         Precision::Double,
+        None,
     )
     .unwrap();
     split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap_err()
@@ -493,6 +507,7 @@ fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
             0.0,
             threads,
             Precision::Double,
+            None,
         )
         .unwrap();
         for s in 0..12 {
@@ -571,6 +586,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
         shares: SHARES,
         volume,
         storage: [POROSITY * volume, 0.0],
+        mapped: &[],
     };
     let (mut u, mut register, mut h) = (0.0, 0.0, 0.0);
     let mut stored = vec![0.0; model.stored.len()];
@@ -624,6 +640,7 @@ fn split_step_from<R: CellReal>(model: &CellModel, h: f64) -> (i32, u64) {
         shares: SHARES,
         volume,
         storage: [POROSITY * volume, 0.0],
+        mapped: &[],
     };
     let (mut u, mut register, mut h) = (R::of(0.5), 0.0, R::of(h));
     let mut stored = vec![R::default(); model.stored.len()];
@@ -697,6 +714,7 @@ fn one_voxel<R: CellReal>(model: &CellModel, shares: PhaseShares, h: f64) -> One
         shares,
         volume,
         storage: [shares.blood * t * volume, 0.0],
+        mapped: &[],
     };
     let size = |k: usize| voxel::cells::size(model, shares, k, t, volume);
     let mut stored: Vec<R> = (model.stored.iter())
@@ -835,6 +853,7 @@ fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
             bile,
             1,
             Precision::Double,
+            None,
         )
         .unwrap_err();
         let message = error.to_string();
@@ -851,6 +870,7 @@ fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
         0.005,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap();
@@ -909,7 +929,9 @@ fn two_links_keep_every_voxel_closed() {
         }
         y[blood_link] = storage * u / volume;
         y[bile_link] = bile_storage * ub / volume;
-        let p: Vec<f64> = model.point(BILE_SHARES, f64::from(t32), volume).collect();
+        let p: Vec<f64> = model
+            .point(BILE_SHARES, f64::from(t32), volume, &[])
+            .collect();
         let law_of = |y: &[f64]| -> f64 {
             (model.laws[law].states.iter())
                 .map(|&(k, w)| w * y[k])
@@ -952,6 +974,7 @@ fn two_links_keep_every_voxel_closed() {
             shares: BILE_SHARES,
             volume,
             storage: [storage, bile_storage],
+            mapped: &[],
         };
         let cell = CellState {
             links: vec![
@@ -1007,6 +1030,7 @@ fn two_links_keep_every_voxel_closed() {
         BILE,
         1,
         Precision::Double,
+        None,
     )
     .unwrap();
     let all = |blood: &Transport, bile: &Transport, cells: &Cells| {
@@ -1081,7 +1105,8 @@ fn projected(
     let totals: Vec<f64> = (model.laws.iter())
         .map(|law| law.states.iter().map(|&(k, w)| w * y[k]).sum())
         .collect();
-    let p: Vec<f64> = (model.point(voxel.shares, f64::from(voxel.tissue), volume)).collect();
+    let p: Vec<f64> =
+        (model.point(voxel.shares, f64::from(voxel.tissue), volume, voxel.mapped)).collect();
     let mut h = 0.0;
     let run = integrator.integrate(
         [0.0, span_s / model.time_unit_s],
@@ -1124,7 +1149,7 @@ fn spt_voxel(
     s: f64,
     p: f64,
     span_s: f64,
-) -> ([f64; 2], Vec<f64>, Projected, Voxel) {
+) -> ([f64; 2], Vec<f64>, Projected, Voxel<'_>) {
     let integrator = HostIntegrator::<f64>::new(model).unwrap();
     let mut scratch = CellScratch::new(model);
     let volume = VOXEL_UM.powi(3);
@@ -1135,6 +1160,7 @@ fn spt_voxel(
         shares: SHARES,
         volume,
         storage: [storage, 0.0],
+        mapped: &[],
     };
     let mut stored = started(model, voxel);
     let reference = projected(
@@ -1299,4 +1325,186 @@ fn a_closing_link_drained_below_0_keeps_the_law() {
         assert!(after[0] >= 0.0 && after[1] >= 0.0, "{after:?}");
         assert!(relative <= 1e-15, "S {s:e} mM: {relative:e}");
     }
+}
+
+/// The SPT study mapped to the 2D lobule at 10 um, its cell parameters as `change` leaves them:
+/// the voxels, the cell model, and the transports of `S` and `P` (the study's fields at its step,
+/// the lobule's perfusion in double) on one thread.
+fn spt_lobule_at_10_um(
+    change: impl FnOnce(&mut Vec<CellParameter>),
+) -> (LobuleVoxels, Arc<CellModel>, Vec<Transport>) {
+    let (_, voxels, problem, mut study) = common::lobule::spt_lobule(10.0);
+    let cells = study.cells.as_mut().unwrap();
+    change(&mut cells.parameters);
+    let model = CellModel::load(cells, &study.fields, &common::lobule::lobules_dir()).unwrap();
+    let cpu = Device::Cpu { threads: 1 };
+    let flow = common::lobule::on_one_thread(|| {
+        perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap()
+    });
+    let transports = (study.fields.iter())
+        .map(|f| {
+            let plan = plan_at(&problem, &flow, f, &VoxelOptions::default(), study.time.dt);
+            Transport::new(plan, 1).unwrap()
+        })
+        .collect();
+    (voxels, Arc::new(model), transports)
+}
+
+/// The CPU cells of [`spt_lobule_at_10_um`] on one thread, over the voxels' zonation.
+fn zonated_cells(change: impl FnOnce(&mut Vec<CellParameter>)) -> (LobuleVoxels, Cells) {
+    let (voxels, model, mut transports) = spt_lobule_at_10_um(change);
+    let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+    let cells = Cells::new(
+        model,
+        &mut linked,
+        0.0,
+        1,
+        Precision::Double,
+        Some(&voxels.zonation),
+    )
+    .unwrap();
+    (voxels, cells)
+}
+
+/// The zonations of the voxels holding a cell, each with its voxel, checking that the values of
+/// the mapped parameters `mapped` are NaN together in every other voxel.
+fn zonation_of_cells(voxels: &LobuleVoxels, mapped: &[Vec<f64>]) -> Vec<(usize, f64)> {
+    let mut held = Vec::new();
+    for (v, &z) in voxels.zonation.iter().enumerate() {
+        let nan = mapped.iter().filter(|m| m[v].is_nan()).count();
+        assert!(nan == 0 || nan == mapped.len(), "voxel {v}: {nan} NaN");
+        let free = voxels.held_tag[v] == 0 && voxels.fractions.tissue(v) > 0.0;
+        assert_eq!(nan == 0, free, "voxel {v}: a cell where it is free tissue");
+        if nan == 0 {
+            held.push((v, f64::from(z)));
+        }
+    }
+    held
+}
+
+#[test]
+fn a_zonated_parameter_takes_its_table_at_each_voxel() {
+    // The SPT study on the 2D lobule at 10 um: `pattern` 7, `position` the table [[0, 0], [1, 1]]
+    // over the zonation and `protein_ext` [[0, 0.1], [1, 1]]. Each cell takes the tables at its
+    // voxel's zonation (the lobules' position at its centre, the finite elements' element mean
+    // taken at the voxel's own value): `position` the zonation itself, `protein_ext` 0.1 + 0.9 z;
+    // a voxel without a cell (a vein's, or no tissue) holds none. The point of a voxel puts each
+    // value in its parameter's place, beside the constant `pattern`.
+    let (voxels, cells) = zonated_cells(|_| {});
+    let model = cells.model();
+    assert_eq!(model.parameters[0], CellParameterValue::Constant(7.0));
+    assert!(matches!(
+        model.parameters[1],
+        CellParameterValue::Mapped { .. }
+    ));
+    let mapped = cells.mapped_values().unwrap();
+    assert_eq!(mapped.len(), 2, "position and protein_ext");
+    let held = zonation_of_cells(&voxels, &mapped);
+    let (low, high) = held
+        .iter()
+        .fold((1.0f64, 0.0f64), |(lo, hi), &(_, z)| (lo.min(z), hi.max(z)));
+    eprintln!("{} cells, zonation from {low} to {high}", held.len());
+    assert!(held.len() > 1000 && low < 0.1 && high > 0.9, "{low} {high}");
+    for &(v, z) in &held {
+        assert_eq!(mapped[0][v].to_bits(), z.to_bits(), "position at voxel {v}");
+        let protein = 0.1 + 0.9 * z;
+        assert!(
+            (mapped[1][v] - protein).abs() <= 1e-15,
+            "protein_ext at voxel {v}: {} against {protein}",
+            mapped[1][v]
+        );
+    }
+    let shares = PhaseShares {
+        blood: 0.15,
+        bile: 0.0,
+    };
+    let point: Vec<f64> = model.point(shares, 1.0, 1e3, &[0.25, 0.75]).collect();
+    let ids = &model.source.parameter_ids;
+    let at = |id: &str| point[ids.iter().position(|p| p == id).unwrap()];
+    assert_eq!(
+        (at("pattern"), at("position"), at("protein_ext")),
+        (7.0, 0.25, 0.75)
+    );
+}
+
+#[test]
+fn replace_takes_its_value_above_the_threshold_per_voxel() {
+    // `protein_ext` replaced above the zonation 0.5 by the table [[0, 2], [1, 3]], and `pattern`,
+    // a number, replaced above 0.75 by 9: a number with a replace is mapped too. Each cell takes
+    // the replace where its voxel's zonation is above the threshold (the finite elements' `mean
+    // > above`), the value elsewhere.
+    let replace = |above: f64, value: Coefficient| {
+        Some(Replace {
+            map: "zonation".into(),
+            above,
+            value,
+        })
+    };
+    let (voxels, cells) = zonated_cells(|parameters| {
+        parameters[0].replace = replace(0.75, Coefficient::Constant(9.0));
+        parameters[2].replace = replace(
+            0.5,
+            Coefficient::Table(Table {
+                map: "zonation".into(),
+                points: vec![[0.0, 2.0], [1.0, 3.0]],
+            }),
+        );
+    });
+    let mapped = cells.mapped_values().unwrap();
+    assert_eq!(mapped.len(), 3, "pattern, position and protein_ext");
+    let held = zonation_of_cells(&voxels, &mapped);
+    let above = |a: f64| held.iter().filter(|&&(_, z)| z > a).count();
+    eprintln!(
+        "{} cells, {} above 0.5, {} above 0.75",
+        held.len(),
+        above(0.5),
+        above(0.75)
+    );
+    assert!(above(0.75) > 0 && above(0.5) > above(0.75) && above(0.5) < held.len());
+    for &(v, z) in &held {
+        let pattern = if z > 0.75 { 9.0 } else { 7.0 };
+        assert_eq!(mapped[0][v], pattern, "pattern at voxel {v}, zonation {z}");
+        let protein = if z > 0.5 { 2.0 + z } else { 0.1 + 0.9 * z };
+        assert!(
+            (mapped[2][v] - protein).abs() <= 1e-15,
+            "protein_ext at voxel {v}, zonation {z}: {} against {protein}",
+            mapped[2][v]
+        );
+    }
+}
+
+#[test]
+fn mapped_parameters_need_a_map_value_of_every_voxel() {
+    // Cells of a model with tables over the zonation take its value per voxel of the grid: none,
+    // or the values of another grid, are refused naming the parameters. A model without tables
+    // takes none.
+    let (voxels, model, mut transports) = spt_lobule_at_10_um(|_| {});
+    let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+    let new = |linked: &mut [&mut Transport], map: Option<&[f32]>| {
+        let double = Precision::Double;
+        Cells::new(Arc::clone(&model), linked, 0.0, 1, double, map).unwrap_err()
+    };
+    let error = new(&mut linked, None).to_string();
+    assert!(
+        error.contains(
+            "the cells' parameters 'position', 'protein_ext' are tables over a map: the cells \
+             take its value in every voxel of the grid, got none"
+        ),
+        "{error}"
+    );
+    let short = &voxels.zonation[1..];
+    let error = new(&mut linked, Some(short)).to_string();
+    assert!(
+        error.contains(&format!(
+            "got {} values for {} voxels",
+            short.len(),
+            voxels.zonation.len()
+        )),
+        "{error}"
+    );
+    let (_, plain, _) = spt_lobule_at_10_um(|parameters| {
+        parameters.retain(|p| matches!(p.value, Coefficient::Constant(_)));
+    });
+    let cells = Cells::new(plain, &mut linked, 0.0, 1, Precision::Double, None).unwrap();
+    assert!(cells.mapped_values().unwrap().is_empty());
 }

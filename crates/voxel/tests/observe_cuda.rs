@@ -571,6 +571,7 @@ fn with_cells(
         0.0,
         THREADS,
         precision,
+        None,
     )
     .unwrap();
     let mut t = 0.0;
@@ -622,7 +623,8 @@ fn gpu_region_curves_of_every_closing_field_follow_the_cpu() {
     });
     let stepped = |mut transports: Vec<Transport>| -> (Vec<Transport>, Cells) {
         let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
-        let mut cells = Cells::new(Arc::clone(&model), &mut linked, 0.0, THREADS, double).unwrap();
+        let mut cells =
+            Cells::new(Arc::clone(&model), &mut linked, 0.0, THREADS, double, None).unwrap();
         for s in 0..10 {
             let t = SPLIT * s as f64;
             for transport in linked.iter_mut() {
@@ -1308,6 +1310,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
         0.0,
         THREADS,
         Precision::Double,
+        None,
     )
     .unwrap();
     let on_gpu = Cells::new(
@@ -1316,6 +1319,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
         0.0,
         THREADS,
         Precision::Double,
+        None,
     )
     .unwrap();
     let observation = perfused.observation(&dev, Some(&model), Precision::Double);
@@ -1605,7 +1609,15 @@ fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
         let (blood, bile) = (&mut both.blood[on], &mut both.bile[on]);
         let model = Arc::clone(&model);
         on_threads(THREADS, || {
-            Cells::new(model, &mut [blood, bile], BILE, THREADS, Precision::Double).unwrap()
+            Cells::new(
+                model,
+                &mut [blood, bile],
+                BILE,
+                THREADS,
+                Precision::Double,
+                None,
+            )
+            .unwrap()
         })
     });
     for on in 0..2 {

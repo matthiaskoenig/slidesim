@@ -90,6 +90,7 @@ impl Observed {
                 0.0,
                 1,
                 Precision::Double,
+                None,
             )
             .unwrap()
         });
@@ -931,7 +932,15 @@ fn every_closing_field_of_the_blood_has_its_amount_in_the_cells_per_region() {
         .map(|f| Transport::new(plan_at(&problem, &flow, f, &options, DT), 1).unwrap())
         .collect();
     let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
-    let mut cells = Cells::new(Arc::clone(&model), &mut linked, 0.0, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut linked,
+        0.0,
+        1,
+        Precision::Double,
+        None,
+    )
+    .unwrap();
     // Sc at 1 + c and Qc at 3 + c' mM in each voxel's hepatocytes, `(1 - porosity) t` of it.
     let voxels = problem.grid.len();
     let (c, d) = (random_state(voxels, 41), random_state(voxels, 42));
@@ -1213,6 +1222,7 @@ impl WithBile {
                 BILE,
                 1,
                 Precision::Double,
+                None,
             )
             .unwrap()
         });

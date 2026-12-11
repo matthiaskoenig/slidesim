@@ -940,6 +940,14 @@ impl Transport {
         self.cells
     }
 
+    /// The number of voxels of the grid.
+    pub(crate) fn voxels(&self) -> usize {
+        match &self.backend {
+            Backend::Cpu { plan, .. } => plan.voxel_cell.len(),
+            Backend::Cuda { flows, .. } => flows.voxels(),
+        }
+    }
+
     /// The boundaries, in the order of [`BoundaryTotals`] ([`TransportPlan::boundaries`]).
     pub fn boundaries(&self) -> &[Boundary] {
         &self.boundaries

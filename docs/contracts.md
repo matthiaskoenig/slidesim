@@ -520,7 +520,10 @@ lobules (`contracts::check_voxel_lobules`):
 - No `bile`: the voxel engine's bile drains through a biliary tree, which lobules lack.
 - `cells.parameters` are numbers or tables over the lobules' zonation map (`zonation.map`), as is
   a `replace` (its `map` and its `value`): the engine takes each at the zonation of the voxel's
-  centre. A table over any other map is refused.
+  centre, `replace.value` where that zonation is above `replace.above` (the element mean of the
+  finite elements is the voxel's own value). A table over any other map is refused, and so is a
+  model whose start reads a parameter of a table (every voxel starts from one start;
+  [cells](methods/voxel/cells.md)).
 - `voxel.regions`, `voxel.images` and `voxel.mri.level` need the grid: the run checks them once it
   has voxelized the lobules (`contracts::check_observation_grid`).
 

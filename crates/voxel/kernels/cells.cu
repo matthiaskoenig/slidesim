@@ -35,7 +35,10 @@
 // The model's point parameters are its compartments in units of the voxel's volume (the CPU's
 // `CellModel::point`): the blood `blood t`, the hepatocytes `(1 - blood - bile) t`, the bile
 // `bile t` (CELL_BILE), each fixed compartment its litres over the voxel's, `litres / (volume
-// CELL_LITRES_PER_UM3)`, then the study's parameters; the integrator's absolute tolerance is the
+// CELL_LITRES_PER_UM3)`, then the study's parameters: a number CELL_PARAMETER[q], or where
+// CELL_PARAMETER_MAPPED[q] = m >= 0 (a table over the lobules' zonation) the slot's own value
+// `mapped[m * slots + s]`, which the host computed in double from the voxel's zonation
+// (`CellModel::mapped_at`) and rounded to REAL; the integrator's absolute tolerance is the
 // argument `atol` (`CellModel::integration_atol`).
 //
 // A split step of the cells (`couple`): per tissue cell and link its field's amount `A_l` in
@@ -110,8 +113,10 @@ struct Cells {
     REAL* y;                // per stored state and slot: the stored states
     REAL* h;                // per slot: the cell's step in the model's time, 0 for an estimate
     u64* counts;            // the counts of the split step (above)
+    const REAL* mapped;     // per mapped parameter and slot: its value in the slot's voxel; null
+                            // without mapped parameters
 };
-static_assert(sizeof(Cells) == 12 * 8, "the Rust CellsArg");
+static_assert(sizeof(Cells) == 13 * 8, "the Rust CellsArg");
 
 // The units of the amount `x` mM um^3 at the scale `scale`, `rint(x scale)`, the word `overflow`
 // set where they are not within 2^62 in magnitude (`sweep.cu`'s `FIXED_RANGE`: the cells fed the
@@ -232,7 +237,10 @@ __device__ __forceinline__ Counted couple_cell(const Cells& a, u64 s, float t32)
     for (int f = 0; f < CELL_FIXED_N; f++) {
         p[next++] = (REAL)(CELL_FIXED_LITRES[f] / (a.volume * CELL_LITRES_PER_UM3));
     }
-    for (int q = 0; next < CELL_P; next++, q++) p[next] = (REAL)CELL_PARAMETER[q];
+    for (int q = 0; next < CELL_P; next++, q++) {
+        const int m = CELL_PARAMETER_MAPPED[q];
+        p[next] = m >= 0 ? a.mapped[(u64)m * a.slots + s] : (REAL)CELL_PARAMETER[q];
+    }
     // Each field's amount in double. In single precision the fixed-point amount, which the
     // rounding of the transport's amounts may leave a few units below 0 where the value is 0:
     // taken as 0, so no law's total is below 0 (its projection would turn the cell's states
