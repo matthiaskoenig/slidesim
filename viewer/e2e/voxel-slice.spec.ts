@@ -4,8 +4,15 @@
 // (harness/voxel-slice.ts), as the FEM viewer's picture (y downwards across z, z upwards across x
 // and y; the harness's row 0 is the picture's bottom): at level 0 every pixel centre on a voxel
 // centre reads the stored value exactly, a coarse slice its coarse values, NaN the background, a
-// log range decades evenly.
+// log range decades evenly; and a flat store (a 2D lobule's) in the viewer's page: it opens in a
+// slice which draws its values, its volume and iso views say they need more than one layer.
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import { PNG } from 'pngjs'
+import { fixtureVoxel, flatFixture, flatValue } from '../scripts/fixture-voxel'
+import { serve, type Served } from '../scripts/serve'
 
 type Vec3 = [number, number, number]
 const linear = (p: Vec3): number => 1 + 0.5 * p[0] + 0.25 * p[1] + 0.125 * p[2]
@@ -149,4 +156,100 @@ test('pressure_lines_on_a_slice_lie_on_the_level_set', async ({ page }) => {
       if (px > 3) expect(a, `pixel ${String(x)}, ${String(y)}`).toBe(0)
     }
   for (const [level, n] of hits) expect(n, `level ${String(level)}`).toBeGreaterThan(50)
+})
+
+// A flat store, as the voxel engine writes for a 2D lobule (scripts/fixture-voxel.ts, flatFixture:
+// 100 x 80 x 1 voxels of 10 um), opened in the viewer's page over HTTP.
+test.describe('a flat store', () => {
+  let dir: string
+  let server: Served
+  test.beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-flat-'))
+    await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture())
+    server = await serve(dir)
+  })
+  test.afterAll(async () => {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  test('a_flat_store_opens_in_the_slice_view', async ({ page }) => {
+    await page.goto(
+      `/voxel.html?${new URLSearchParams({ store: `${server.url}flat.zarr` }).toString()}`,
+    )
+    await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 30_000 })
+    await page.waitForFunction(
+      () => {
+        const s = window.voxelViewer?.stats()
+        return s?.loading === 0 && s.resident > 0 && s.frames > 0
+      },
+      null,
+      { timeout: 30_000 },
+    )
+    // a slice across z, its one plane through the voxels' centres; no note of what it cannot draw
+    const state = await page.evaluate(() => window.voxelViewer?.state())
+    expect(state?.panels.map((p) => [p.image, p.view, p.axis])).toEqual([['S', 'slice', 2]])
+    expect(state?.slice[2]).toBe(5)
+    const viewer = page.locator('slidesim-voxel-viewer')
+    await expect(viewer.locator('input[aria-label="plane position"]')).toBeDisabled()
+    await expect(viewer.locator('.panel-note')).not.toContainText('layer')
+    // the slice's values at voxel centres are the stored ones, at level 0
+    const time = state?.time ?? 0
+    for (const [x, y] of [
+      [50, 40],
+      [30, 25],
+      [70, 60],
+    ] as const) {
+      const got = await page.evaluate((p) => window.voxelViewer?.probeAt(0, p), [
+        10 * x + 5,
+        10 * y + 5,
+        5,
+      ] as [number, number, number])
+      // within the rounding of the probe's position (the value grows by 0.5 per voxel along x)
+      expect(got?.level).toBe(0)
+      expect(got?.value).toBeCloseTo(flatValue(0, time, x, y), 4)
+    }
+    // drawn: a grey slice over the values' range, each pixel at a voxel's centre its value's grey
+    const [lo, hi] = [20, 80]
+    await page.evaluate(
+      (r) => {
+        window.voxelViewer?.setPanel(0, { colormap: 'grey', range: { range: r, log: false } })
+      },
+      [lo, hi] as [number, number],
+    )
+    await page.waitForFunction(() => window.voxelViewer?.drawnLog(0) === false)
+    await page.waitForTimeout(300)
+    const png = PNG.sync.read(await viewer.locator('canvas').first().screenshot())
+    for (const [x, y] of [
+      [50, 40],
+      [40, 30],
+      [65, 50],
+    ] as const) {
+      const at = await page.evaluate((p) => window.voxelViewer?.screenOf(0, p), [
+        10 * x + 5,
+        10 * y + 5,
+        5,
+      ] as [number, number, number])
+      if (!at) throw new Error('the voxel is not on the canvas')
+      const i = (Math.floor(at[1]) * png.width + Math.floor(at[0])) * 4
+      const grey = (255 * (flatValue(0, time, x, y) - lo)) / (hi - lo)
+      expect(Math.abs((png.data[i] ?? 0) - grey), `voxel ${String(x)}, ${String(y)}`).toBeLessThan(
+        2,
+      )
+      expect(png.data[i + 3]).toBe(255)
+    }
+    // the volume and the iso-surfaces say why they draw nothing
+    for (const [view, says] of [
+      ['volume', 'the volume view needs more than one layer'],
+      ['iso', 'iso-surfaces need more than one layer'],
+    ] as const) {
+      await page.evaluate((v) => window.voxelViewer?.setPanel(0, { view: v }), view)
+      await expect(viewer.locator('.panel-note')).toHaveText(
+        `${says}, and this store is one voxel thick along z: the slice view shows it`,
+      )
+    }
+    // a lobule's store has no vessels: the browser logs the 404 of their group, which the viewer
+    // reads as none
+    errors = errors.filter((e) => !/404|Failed to load resource/.test(e))
+  })
 })

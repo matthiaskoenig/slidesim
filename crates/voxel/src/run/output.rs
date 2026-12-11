@@ -29,6 +29,9 @@ pub enum OutputJob {
         /// The weight per voxel of its coarse levels' means (shared, not counted against the
         /// queue: the run holds it anyway), or `None` for the plain mean.
         weight: Option<Arc<[f32]>>,
+        /// The names of the tags of a property of tags ([`Store::write_tags_property`]), its
+        /// weight `None`; `None` for any other property.
+        tags: Option<Vec<String>>,
     },
     /// The levels of an image of `fields` at an output time ([`Store::write_field_levels`]): a
     /// field's, a cell state's or a signal's, once they have come ([`PendingLevels::wait`]).
@@ -123,7 +126,11 @@ impl OutputJob {
                 info,
                 values,
                 weight,
-            } => store.write_property(&name, &info, &values, weight.as_deref()),
+                tags,
+            } => match tags {
+                Some(tags) => store.write_tags_property(&name, &info, &values, &tags),
+                None => store.write_property(&name, &info, &values, weight.as_deref()),
+            },
             OutputJob::Image { name, time, levels } => {
                 let first = levels.first();
                 let levels = levels.wait()?;
@@ -410,6 +417,7 @@ mod tests {
             info: crate::testing::image_info("p"),
             values: vec![1.0; 24],
             weight: None,
+            tags: None,
         }
     }
 

@@ -1106,6 +1106,68 @@ fn a_cuda_spt_run_equals_the_cpu_run_in_double_and_closes_its_balance_in_single(
 }
 
 #[test]
+fn a_2d_lobule_runs_on_cuda_as_on_the_cpu() {
+    // The SPT study of the 2D lobule mapped to the voxel engine at 10 um (`--voxel-um 10`) over
+    // 600 s, its cells taking `position` and `protein_ext` at their voxel's zonation. In double
+    // (the mapping's choice for the study's cells.rtol 1e-6) every total on the device within
+    // 1e-10 of the CPU run's, each run solving its own perfusion to CELLS_PERFUSION_RTOL, with the
+    // same split steps and step attempts. The fields' bits are the CPU's on the same flows (the
+    // device plan's lobule test); here each run has its own perfusion and the device's libm
+    // differs from the host's in the cells. In single (cells.rtol 1e-4, the mapping's choice
+    // then) the law of S and P closes to the rounding of its double sums at every curve time.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dir = scratch("lobule-spt");
+    let study = |rtol: f64| {
+        common::lobule::lobule_study(&dir, "spt_batched.study.json", |study| {
+            study["time"]["end"] = Value::from(600.0);
+            study["time"]["outputs"] = json!([0.0, 300.0, 600.0]);
+            study["cells"]["rtol"] = Value::from(rtol);
+        })
+    };
+    let mapped = |on: DeviceChoice| RunOptions {
+        voxel_um: Some(10.0),
+        ..RunOptions::new(on, Some(THREADS))
+    };
+    let double = study(1e-6);
+    let runs = [("cuda", DeviceChoice::Cuda), ("cpu", DeviceChoice::Cpu)].map(|(name, on)| {
+        let out = dir.join(name);
+        let summary =
+            run_with_perfusion_rtol(&double, &out, &mapped(on), CELLS_PERFUSION_RTOL).unwrap();
+        (summary, totals(&out))
+    });
+    let [(gpu, on_gpu), (cpu, on_cpu)] = &runs;
+    assert_eq!(gpu.device.precision, Precision::Double);
+    assert_eq!(gpu.perfusion.iterations, cpu.perfusion.iterations);
+    let (g, c) = (gpu.cells.as_ref().unwrap(), cpu.cells.as_ref().unwrap());
+    assert_eq!(
+        (g.split_steps, g.steps_accepted, g.steps_rejected),
+        (c.split_steps, c.steps_accepted, c.steps_rejected),
+        "the split steps and the step attempts accepted and rejected"
+    );
+    assert!(
+        on_cpu.contains_key("S.inflow.portal_wall")
+            && on_cpu.contains_key("P.outflow.central_wall")
+    );
+    let worst = worst_total(on_gpu, on_cpu);
+    eprintln!(
+        "the lobule in double: the largest relative difference of a total {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
+    let single = study(1e-4);
+    let out = dir.join("single");
+    let summary = run(&single, &out, &mapped(DeviceChoice::Cuda)).unwrap();
+    assert_eq!(summary.device.precision, Precision::Single);
+    let totals = totals(&out);
+    let worst = (totals["S.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+    let made = *totals["P.outflow.central_wall"].last().unwrap();
+    eprintln!("the lobule in single: the worst balance residual {worst:.3e}; P out {made:.6e}");
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(made > 0.0, "no P left at the central walls");
+}
+
+#[test]
 fn a_cuda_spt_run_in_the_trees_mode_builds_one_flows_per_phase_for_its_two_fields() {
     // Set 10 trees at 1000 um with the SPT model's two fields of the blood, S and P, on the device
     // in single over 60 s: the run builds one flows for the phase, which both fields' transports

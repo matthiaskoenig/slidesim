@@ -442,7 +442,7 @@ export function exampleProvenance(grid: VoxelFixture['grid']): Provenance {
       pieces: { A: 332, B: 394, P: 391, V: 396 },
       terminals: { A: 11, B: 11, P: 11, V: 11 },
       roots: { A: 1, B: 1, P: 1, V: 1 },
-      bead_voxels: 0,
+      held_voxels: 0,
       secreting_voxels: 192910,
     },
     settings: {
@@ -503,7 +503,7 @@ export const GED_INFO: ImageInfo = {
     'perfusion and diffusing in the tissue.',
   derivation: {
     method:
-      "Finite volumes over the voxels of tissue and the vessel pieces of A, P and V: the advection by the steady flows of the blood's Darcy solve, first-order upwind and implicit at the end of each step, the diffusion explicit at its start (docs/methods/voxel/transport.md).",
+      "Finite volumes over the voxels of tissue and the vessel pieces of A, P and V, each step split in two: the advection by the steady flows of the blood's Darcy solve, first-order upwind and backward Euler, solved exactly by one sweep over the cells in the order of their upwind graph, then the diffusion, backward Euler, solved by the conjugate gradient (docs/methods/voxel/transport.md).",
     inputs: [
       {
         name: 'pressure',
@@ -569,4 +569,65 @@ export const MRI_INFO: ImageInfo = {
     ],
     level: 1,
   },
+}
+
+/** The value of the flat fixture's voxel (`x`, `y`) of `level` at output time `t`. */
+export function flatValue(level: number, t: number, x: number, y: number): number {
+  return 1 + 100 * level + 10 * t + 0.5 * x + 0.25 * y
+}
+
+/**
+ * A flat store, as the voxel engine writes for a 2D lobule: 100 x 80 x 1 voxels of 10 um, every
+ * level one voxel thick (100 x 80 x 1, 50 x 40 x 1); the field `S` (mM) of [`flatValue`] at the
+ * times 0 and 60 s, NaN outside a hexagon around the grid's centre as the tissue of a lobule,
+ * the properties `zonation` and `held_tag`, the totals of S at its portal walls and no vessels.
+ */
+export function flatFixture(): VoxelFixture {
+  const dims: Vec3 = [100, 80, 1]
+  const inside = (level: number, x: number, y: number): boolean => {
+    const f = 2 ** level
+    const [u, v] = [(x + 0.5) * f - 50, (y + 0.5) * f - 40]
+    // a hexagon of circumradius 40 voxels, its corners on the x axis
+    const [a, b] = [Math.abs(u), Math.abs(v)]
+    return b <= 40 * (Math.sqrt(3) / 2) && Math.sqrt(3) * a + b <= 40 * Math.sqrt(3)
+  }
+  return {
+    grid: { minUm: [0, 0, 0], voxelUm: 10, dims },
+    times: [0, 60],
+    fields: [
+      {
+        name: 'S',
+        levels: 2,
+        value: (level, t, x, y) => (inside(level, x, y) ? flatValue(level, t, x, y) : NaN),
+        units: 'mM',
+      },
+    ],
+    properties: [
+      {
+        name: 'zonation',
+        levels: 2,
+        value: (level, x, y) => {
+          if (!inside(level, x, y)) return NaN
+          const f = 2 ** level
+          return Math.min(1, Math.hypot((x + 0.5) * f - 50, (y + 0.5) * f - 40) / 40)
+        },
+      },
+      {
+        name: 'held_tag',
+        levels: 2,
+        value: (level, x, y) => {
+          const f = 2 ** level
+          return Math.hypot((x + 0.5) * f - 50, (y + 0.5) * f - 40) < 4 ? 2 : 0
+        },
+      },
+    ],
+    totals: {
+      time: [0, 30, 60],
+      series: {
+        'S.inflow.portal_wall': [0, 4e7, 8e7],
+        'S.residual': [0, 0, 0],
+      },
+      units: { 'S.inflow.portal_wall': 'mM um^3', 'S.residual': '1' },
+    },
+  }
 }

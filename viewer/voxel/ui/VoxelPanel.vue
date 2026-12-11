@@ -4,7 +4,7 @@
 // another grid).
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { COLORMAP_NAMES, type ColormapName } from '../../src/gpu/colormap'
-import type { VoxelEngine } from '../render/engine'
+import { flatNote, type VoxelEngine } from '../render/engine'
 import type { VoxelMeta } from '../store/meta'
 import { heldAt, imageOf } from '../store/meta'
 import { displayUnits } from '../../src/ui/format'
@@ -61,16 +61,24 @@ const image = computed(() => {
 /** The image's units as shown: its description's, else its arrays' (stores before them). */
 const units = computed(() => displayUnits(image.value?.info?.units ?? image.value?.units ?? ''))
 
-/** The extent of the grid along the panel's axis, and a voxel's step, um. */
+/**
+ * The extent of the grid along the panel's axis, and a voxel's step, um; `one`: the grid is one
+ * voxel thick along it, a plane with one place.
+ */
 const axisRange = computed(() => {
   const m = meta.value
-  if (!m) return { min: 0, max: 1, step: 1 }
+  if (!m) return { min: 0, max: 1, step: 1, one: false }
   const a = props.panel.axis
   const lo = m.grid.minUm[a]
-  return { min: lo, max: lo + m.grid.dims[a] * m.grid.voxelUm, step: m.grid.voxelUm }
+  const step = m.grid.voxelUm
+  return { min: lo, max: lo + m.grid.dims[a] * step, step, one: m.grid.dims[a] === 1 }
 })
 
+/** Why the panel's view draws nothing: a volume or iso-surfaces of a store of one layer. */
+const flat = computed(() => flatNote(props.panel, meta.value))
+
 const note = computed(() => {
+  if (flat.value) return [flat.value, ...(props.otherGrid ? [OTHER_GRID] : [])].join('; ')
   const parts: string[] = []
   const img = image.value
   if (img?.kind === 'field' && !img.levels.some((l) => heldAt(img, l.level, props.time))) {
@@ -81,11 +89,11 @@ const note = computed(() => {
     parts.push('flow: no velocity in this store (runs before the velocities were stored)')
   }
   if (props.engineNote) parts.push(props.engineNote)
-  if (props.otherGrid) {
-    parts.push('another grid: the time, the camera and the slice positions (um) are shared')
-  }
+  if (props.otherGrid) parts.push(OTHER_GRID)
   return parts.join('; ')
 })
+
+const OTHER_GRID = 'another grid: the time, the camera and the slice positions (um) are shared'
 
 function change(patch: Partial<PanelState>): void {
   emit('change', { ...props.panel, ...patch })
@@ -230,7 +238,12 @@ onBeforeUnmount(() => {
               class="plane"
               type="range"
               aria-label="plane position"
-              :title="`the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`"
+              :title="
+                axisRange.one
+                  ? `the grid is one voxel thick along ${['x', 'y', 'z'][panel.axis]}: one plane`
+                  : `the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`
+              "
+              :disabled="axisRange.one"
               :min="axisRange.min"
               :max="axisRange.max"
               :step="axisRange.step"

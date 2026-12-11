@@ -362,8 +362,9 @@ pub struct CompositionRecord {
     /// The number of roots of each tree the run simulates, by the letter of the tree; empty with
     /// beads.
     pub roots: BTreeMap<String, u64>,
-    /// The number of voxels in the beads of the terminals; 0 with trees.
-    pub bead_voxels: u64,
+    /// The number of voxels held at a tag's pressure: in the beads of the terminals, or in a
+    /// lobule's veins; 0 with trees.
+    pub held_voxels: u64,
     /// The number of voxels that secrete into the bile; `None` without bile.
     pub secreting_voxels: Option<u64>,
 }
@@ -636,7 +637,7 @@ mod tests {
                 pieces: BTreeMap::new(),
                 terminals: BTreeMap::new(),
                 roots: BTreeMap::new(),
-                bead_voxels: 0,
+                held_voxels: 0,
                 secreting_voxels: None,
             },
             settings: serde_json::json!({}),

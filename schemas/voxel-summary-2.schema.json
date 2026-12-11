@@ -672,13 +672,6 @@
       "additionalProperties": false,
       "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
       "properties": {
-        "beads": {
-          "description": "The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,\n`V_terminal`: their pressure and the flow out of them into the tissue around (negative\nfor the draining beads).",
-          "items": {
-            "$ref": "#/$defs/TagFlow"
-          },
-          "type": "array"
-        },
         "bile": {
           "anyOf": [
             {
@@ -701,8 +694,15 @@
           ],
           "description": "The balance of the fluid of a study with the bile phase, `A + P = V + B`; `None` (`null`)\nwithout it."
         },
+        "held": {
+          "description": "The voxels held at a tag's pressure, per tag (none with trees): the beads `A_terminal`,\n`P_terminal`, `V_terminal`, or a lobule's veins, its portal and its central walls\n(`corner.tag`, `centre.tag`); their pressure and the flow out of them into the tissue\naround (negative where the blood drains into them).",
+          "items": {
+            "$ref": "#/$defs/TagFlow"
+          },
+          "type": "array"
+        },
         "imbalance": {
-          "description": "`|inflow - outflow| / inflow` over the roots and the beads.",
+          "description": "`|inflow - outflow| / inflow` over the roots and the held voxels.",
           "format": "double",
           "type": "number"
         },
@@ -718,7 +718,7 @@
           "type": "integer"
         },
         "nodes": {
-          "description": "The vessel pieces of the trees' graph (trees mode); 0 with beads.",
+          "description": "The vessel pieces of the trees' graph (trees mode); 0 with beads and for lobules.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -729,22 +729,29 @@
           "type": "number"
         },
         "roots": {
-          "description": "Each root of the trees (trees mode; none with beads), in the order of the graph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree. With\nthe bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow\nnegative: the bile leaves there.",
+          "description": "Each root of the trees (trees mode; none with beads and for lobules), in the order of the\ngraph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree. With\nthe bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow\nnegative: the bile leaves there.",
           "items": {
             "$ref": "#/$defs/TagFlow"
           },
           "type": "array"
         },
         "terminal_flows": {
-          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:\nrow by row, the trees of a row in the order of its columns.",
+          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads and for lobules), in the order of the vessel\nset's `T.arrow`: row by row, the trees of a row in the order of its columns.",
           "items": {
             "$ref": "#/$defs/TerminalFlow"
           },
           "type": "array"
         },
         "terminals": {
-          "$ref": "#/$defs/VoxelTerminals",
-          "description": "How the terminals meet the tissue."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelTerminals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the terminals of a voxels scene's trees meet the tissue; `None` (`null`) for a\nlobules scene, whose blood enters and leaves at its veins' walls."
         },
         "well_links": {
           "anyOf": [
@@ -759,10 +766,9 @@
         }
       },
       "required": [
-        "terminals",
         "nodes",
         "roots",
-        "beads",
+        "held",
         "terminal_flows",
         "iterations",
         "residual",

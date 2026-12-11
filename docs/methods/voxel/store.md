@@ -3,12 +3,13 @@
 !!! success "Implemented"
 
     `result/3` is written with the properties of a run (pressure, lumen and tissue fractions,
-    bead tags, the tissue's Darcy velocities, with the bile phase the bile's pressure and
-    velocities), each field's concentration in the blood at every output time, with cells the
-    concentration of each species state the cells store, with MRI and CT their images, the
-    vessel pieces with their flows and the fields' lumen concentrations, and the totals at every
-    curve time, the regions' among them (`crates/voxel/src/store/`). The voxel viewer reads the
-    pyramids ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by key, is on the page
+    the held voxels' tags, for a lobule its zonation, the tissue's Darcy velocities, with the bile
+    phase the bile's pressure and velocities), each field's concentration in the blood at every
+    output time, with cells the concentration of each species state the cells store, with MRI
+    and CT their images, the vessel pieces with their flows and the fields' lumen concentrations
+    (none for a lobule), and the totals at every curve time, the regions' among them
+    (`crates/voxel/src/store/`). The voxel viewer reads the pyramids, a flat store of a 2D lobule
+    in its slice view ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by key, is on the page
     [Contracts](../../contracts.md#result3).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
@@ -42,9 +43,18 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
 - the fields are the study's by their ids, then with cells `cells.<state>` per species state the
   cells store, then with `voxel.mri` the image `mri` and with `voxel.ct` the image `ct`
   ([Observation](observation.md));
+- the properties are `pressure`, `lumen_fraction` and `tissue_fraction`; with beads and for a
+  lobule `held_tag`, the tag of the held voxels, 0 none and \(k\) the \(k\)-th name of its group's
+  attribute `tags` (`A_terminal`, `P_terminal`, `V_terminal` of the beads; `portal_wall`,
+  `central_wall` of a lobule's veins); for a lobule `zonation`, its position from 0 at the portal
+  field to 1 at the central vein (NaN without tissue), the map of the cells' tables
+  ([Geometry](geometry.md#lobules)); then the velocities and, with the bile, its pressure and
+  velocities;
+- a 2D lobule is one voxel thick, and so is every level of its images (their `z` extent 1);
 - `vessels/` holds the pieces of the trees' graph (end points, radius, tree, flow) for a viewer's
   tubes and, per field, `vessels/<field>`: the concentration in each piece's lumen at every
-  output time (`[T, n]`, NaN in the beads mode, which does not transport the trees);
+  output time (`[T, n]`, NaN in the beads mode, which does not transport the trees); a lobule,
+  which has no trees, has no `vessels/`;
 - `totals/` holds the time courses at the curve times `totals/time` (every `voxel.curve_dt`
   and `time.end`): per field the amounts in the blood and in the lumen, the amount that entered
   and left through each tag, the continuity amount and the balance residual
@@ -91,7 +101,8 @@ record with it.
   blood's volume, the tissue's times the porosity of the study's first field of the blood phase,
   and the bile's, the tissue's times the bile's fraction; per tree the run simulates (none with
   beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces, terminals and
-  roots; the voxels in the beads, and with the bile those that secrete.
+  roots; the held voxels (in the beads or in a lobule's veins), and with the bile those that
+  secrete.
 - **The run** (`run`, `runtimes`): its start and end (UTC), the command line, each argument with a
   `/` cut to what follows its last `/`, the threads and the processes, the device asked for and
   the one used, and the precision the study asks for and the one the run computed in (double on
@@ -138,7 +149,8 @@ makes the image, so the description cannot drift from the computation:
 - a property: the pressures from their Darcy solves (the viscosity, the permeability, the
   boundaries' pressures; the bile's secretion and B's root; the relative residual the run solved
   them to), the velocities from the pressures,
-  the fractions from the 64 samples of a voxel against the vessels' capsules, the bead tags.
+  the fractions from the 64 samples of a voxel against the vessels' capsules (a lobule's against
+  its veins and its boundary), the held voxels' tags, a lobule's zonation from its geometry.
 
 A value the study's file gives cites `the study`; a value it leaves out cites `the default of
 slidesim's study contract` and what that default is (the gadoxetate model's protocol for TR, TE,

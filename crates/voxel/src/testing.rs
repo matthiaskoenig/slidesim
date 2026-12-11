@@ -553,6 +553,10 @@ pub fn bound_concentrations(transport: &mut Transport, c_max: f64) -> Result<(),
 /// the flows of the second, as [`crate::cells::Cells::new`] never takes them (it takes each
 /// transport's field on its own flows): a field on other flows than its own is refused.
 ///
+/// Their mapped parameters at the value of `map` in each cell's voxel (one per voxel of the
+/// grid), passed to the cells as it is: no check of [`crate::cells::Cells::new`] stands before
+/// theirs.
+///
 /// Errors: those of [`crate::cells::Cells::new`] on a CUDA device.
 ///
 /// # Panics
@@ -562,6 +566,7 @@ pub fn device_cells_of(
     model: std::sync::Arc<crate::cells::CellModel>,
     fields: &[(&Transport, &Transport)],
     bile: f64,
+    map: Option<&[f32]>,
 ) -> Result<crate::cells::DeviceCells, VoxelError> {
     let fields: Vec<_> = (fields.iter())
         .map(|(field, flows)| {
@@ -578,7 +583,32 @@ pub fn device_cells_of(
         bile,
     };
     let checked = crate::cells::DeviceCells::check(&model, &fields)?;
-    crate::cells::DeviceCells::new(model, &fields, shares, None, checked)
+    crate::cells::DeviceCells::new(model, &fields, shares, map, checked)
+}
+
+/// The cells of `model` on the CPU over the transports `transports` (one per link, in their
+/// order, each on the CPU) with no bile, on one thread, their mapped parameters at the value of
+/// `map` in each cell's voxel, passed to the cells as it is: no check of
+/// [`crate::cells::Cells::new`] stands before theirs.
+///
+/// Errors: those of [`crate::cells::Cells::new`] on the CPU.
+///
+/// # Panics
+///
+/// Where a transport is not on the CPU, or the first link is not of the blood.
+pub fn cpu_cells_of(
+    model: std::sync::Arc<crate::cells::CellModel>,
+    transports: &[&Transport],
+    map: Option<&[f32]>,
+) -> Result<(), VoxelError> {
+    let plans: Vec<_> = (transports.iter())
+        .map(|t| std::sync::Arc::clone(t.cpu_plan().expect("a transport on the CPU")))
+        .collect();
+    let shares = crate::cells::PhaseShares {
+        blood: plans[0].porosity,
+        bile: 0.0,
+    };
+    crate::cells::CpuCells::new(model, plans, shares, 1, map).map(|_| ())
 }
 
 /// On a CUDA device the value of the first tissue cell of `transport` set to NaN, its amount

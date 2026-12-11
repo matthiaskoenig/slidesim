@@ -1508,3 +1508,141 @@ fn mapped_parameters_need_a_map_value_of_every_voxel() {
     let cells = Cells::new(plain, &mut linked, 0.0, 1, Precision::Double, None).unwrap();
     assert!(cells.mapped_values().unwrap().is_empty());
 }
+
+/// The SPT study mapped to the 2D lobule at 10 um with its cell parameters as `change` leaves
+/// them, its cell model and its fields `S` at 5 mM and `P` at 0 mM, neither flowing nor
+/// diffusing, on one thread: each cell exchanges with its own voxel alone.
+fn closed_spt_lobule(
+    change: impl FnOnce(&mut Vec<CellParameter>),
+) -> (LobuleVoxels, Arc<CellModel>, Vec<Transport>) {
+    let (_, voxels, problem, mut study) = common::lobule::spt_lobule(10.0);
+    let cells = study.cells.as_mut().unwrap();
+    change(&mut cells.parameters);
+    let model = CellModel::load(cells, &study.fields, &common::lobule::lobules_dir()).unwrap();
+    let cpu = Device::Cpu { threads: 1 };
+    let flow = common::lobule::on_one_thread(|| {
+        perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap()
+    });
+    let transports = [("S", 5.0), ("P", 0.0)]
+        .map(|(id, initial)| {
+            let still = contracts::FieldSpec {
+                id: id.into(),
+                ..still_field(initial)
+            };
+            let plan = plan_at(&problem, &flow, &still, &VoxelOptions::default(), SPLIT);
+            Transport::new(plan, 1).unwrap()
+        })
+        .into();
+    (voxels, Arc::new(model), transports)
+}
+
+/// The stored states per voxel of the cells of `model` over `transports` after three split steps
+/// of the study's 120 s, their mapped parameters at the value of `map` in each cell's voxel.
+fn stepped_states(
+    model: &Arc<CellModel>,
+    transports: &mut [Transport],
+    map: Option<&[f32]>,
+) -> Vec<Vec<f64>> {
+    let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+    let mut cells = Cells::new(
+        Arc::clone(model),
+        &mut linked,
+        0.0,
+        1,
+        Precision::Double,
+        map,
+    )
+    .unwrap();
+    for s in 0..3 {
+        let t = 120.0 * f64::from(s);
+        for transport in linked.iter_mut() {
+            transport.advance(t + 60.0).unwrap();
+        }
+        cells.step(&mut linked, t, t + 120.0).unwrap();
+        for transport in linked.iter_mut() {
+            transport.advance(t + 120.0).unwrap();
+        }
+    }
+    cells.stored().unwrap()
+}
+
+#[test]
+fn a_cell_steps_with_the_values_of_its_own_voxel() {
+    // The SPT study on the 2D lobule at 10 um, its fields closed (no flow, no diffusion): each
+    // cell steps with its own voxel's values of `position` and `protein_ext`. The cells of the
+    // voxel of the lowest and of the highest zonation are each the bits of a cell whose two
+    // parameters are the numbers of that voxel's values, after three split steps of 120 s; the two
+    // voxels' cells differ. So the cells on the CPU read the values of their own voxel, not of
+    // another cell's.
+    let (voxels, mapped_model, mut transports) = closed_spt_lobule(|_| {});
+    let mapped = {
+        let mut linked: Vec<&mut Transport> = transports.iter_mut().collect();
+        let map = Some(voxels.zonation.as_slice());
+        let cells = Cells::new(
+            Arc::clone(&mapped_model),
+            &mut linked,
+            0.0,
+            1,
+            Precision::Double,
+            map,
+        )
+        .unwrap();
+        cells.mapped_values().unwrap()
+    };
+    let states = stepped_states(&mapped_model, &mut transports, Some(&voxels.zonation));
+    let cells = zonation_of_cells(&voxels, &mapped);
+    let lowest = cells.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+    let highest = cells.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+    let at = |v: usize| -> Vec<u64> { states.iter().map(|s| s[v].to_bits()).collect() };
+    for v in [lowest, highest] {
+        let (position, protein) = (mapped[0][v], mapped[1][v]);
+        let (_, constant_model, mut constant) = closed_spt_lobule(|parameters| {
+            for parameter in parameters.iter_mut() {
+                let value = match parameter.id.as_str() {
+                    "position" => position,
+                    "protein_ext" => protein,
+                    _ => continue,
+                };
+                parameter.value = Coefficient::Constant(value);
+            }
+        });
+        assert_eq!(constant_model.mapped_count(), 0, "numbers alone");
+        let theirs = stepped_states(&constant_model, &mut constant, None);
+        let bits: Vec<u64> = theirs.iter().map(|s| s[v].to_bits()).collect();
+        eprintln!(
+            "voxel {v}: zonation {}, position {position}, protein_ext {protein}: {:?}",
+            voxels.zonation[v],
+            states.iter().map(|s| s[v]).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            at(v),
+            bits,
+            "the cell of voxel {v} and the numbers of its voxel"
+        );
+    }
+    assert_ne!(
+        at(lowest),
+        at(highest),
+        "the lowest and the highest zonation"
+    );
+}
+
+#[test]
+fn the_cells_on_the_cpu_refuse_a_mapped_model_without_a_map() {
+    // The CPU cells themselves, with no check of Cells::new before theirs: a model with tables
+    // over the zonation and no map, or a map of another grid, is refused naming the parameters,
+    // not a slice read past its end.
+    let (voxels, model, transports) = closed_spt_lobule(|_| {});
+    let linked: Vec<&Transport> = transports.iter().collect();
+    let error = voxel::testing::cpu_cells_of(Arc::clone(&model), &linked, None).unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("'position', 'protein_ext' are tables over a map"),
+        "{error}"
+    );
+    let short = &voxels.zonation[1..];
+    let error = voxel::testing::cpu_cells_of(model, &linked, Some(short)).unwrap_err();
+    assert!(error.to_string().contains("values for"), "{error}");
+}

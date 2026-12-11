@@ -189,9 +189,62 @@ fn tag_of(d: f64, vessel: Vessel) -> u8 {
     }
 }
 
+/// The grid of the lobules of `spec` in `dimension` (2 or 3) at the voxel edge `voxel_um`
+/// ([`LobuleVoxels::grid`], see the module), without the voxels: a run checks its observation
+/// and its outputs against it before it voxelizes.
+///
+/// Errors: those of [`LobuleVoxels::new`] but the veins' refusal.
+pub fn lobule_grid(spec: &LobuleSpec, dimension: u8, voxel_um: f64) -> Result<Grid, VoxelError> {
+    Ok(geometry_and_grid(spec, dimension, voxel_um)?.1)
+}
+
+/// The geometry of the lobules of `spec` in `dimension` and their grid at `voxel_um`
+/// ([`lobule_grid`]).
+fn geometry_and_grid(
+    spec: &LobuleSpec,
+    dimension: u8,
+    voxel_um: f64,
+) -> Result<(Geometry, Grid), VoxelError> {
+    if !(voxel_um.is_finite() && voxel_um > 0.0) {
+        return Err(VoxelError::Grid(format!(
+            "the voxel edge must be finite and > 0, got {voxel_um} um"
+        )));
+    }
+    let geometry = match dimension {
+        2 => Geometry::Flat(Lobules::new(spec)?),
+        3 => Geometry::Slab {
+            lobules: Lobules3d::new(spec)?,
+            height: spec.axial().height_um,
+        },
+        other => {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "lobules of dimension {other}: the voxel engine voxelizes lobules in 2D and 3D"
+            ))));
+        }
+    };
+    let h = voxel_um;
+    let [lo, hi] = geometry.bounds(h);
+    let dims: [usize; 3] = std::array::from_fn(|a| (((hi[a] - lo[a]) / h).ceil() as usize).max(1));
+    let count = dims.iter().map(|&n| n as u64).product::<u64>();
+    if count >= u64::from(u32::MAX) {
+        return Err(VoxelError::Capacity {
+            what: "voxels of the lobules' grid".into(),
+            count,
+            limit: u64::from(u32::MAX) - 1,
+            within: "a 32-bit index holds",
+        });
+    }
+    let grid = Grid {
+        min_um: lo,
+        voxel_um: h,
+        dims,
+    };
+    Ok((geometry, grid))
+}
+
 impl LobuleVoxels {
     /// The lobules of `spec` in `dimension` (2 or 3) on a grid of voxels of the edge `voxel_um`
-    /// (see the module).
+    /// (see the module), the grid [`lobule_grid`]'s.
     ///
     /// Errors: [`VoxelError::Grid`] for a `voxel_um` that is not finite and > 0;
     /// [`VoxelError::Contract`] for a dimension other than 2 and 3, and for veins whose walls
@@ -203,42 +256,8 @@ impl LobuleVoxels {
         dimension: u8,
         voxel_um: f64,
     ) -> Result<LobuleVoxels, VoxelError> {
-        if !(voxel_um.is_finite() && voxel_um > 0.0) {
-            return Err(VoxelError::Grid(format!(
-                "the voxel edge must be finite and > 0, got {voxel_um} um"
-            )));
-        }
-        let geometry = match dimension {
-            2 => Geometry::Flat(Lobules::new(spec)?),
-            3 => Geometry::Slab {
-                lobules: Lobules3d::new(spec)?,
-                height: spec.axial().height_um,
-            },
-            other => {
-                return Err(VoxelError::Contract(ContractError::Invalid(format!(
-                    "lobules of dimension {other}: the voxel engine voxelizes lobules in 2D and \
-                     3D"
-                ))));
-            }
-        };
-        let h = voxel_um;
-        let [lo, hi] = geometry.bounds(h);
-        let dims: [usize; 3] =
-            std::array::from_fn(|a| (((hi[a] - lo[a]) / h).ceil() as usize).max(1));
-        let count = dims.iter().map(|&n| n as u64).product::<u64>();
-        if count >= u64::from(u32::MAX) {
-            return Err(VoxelError::Capacity {
-                what: "voxels of the lobules' grid".into(),
-                count,
-                limit: u64::from(u32::MAX) - 1,
-                within: "a 32-bit index holds",
-            });
-        }
-        let grid = Grid {
-            min_um: lo,
-            voxel_um: h,
-            dims,
-        };
+        let (geometry, grid) = geometry_and_grid(spec, dimension, voxel_um)?;
+        let dims = grid.dims;
         let layer = dims[0] * dims[1];
         let n = grid.len();
 

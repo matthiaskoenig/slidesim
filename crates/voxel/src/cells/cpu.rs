@@ -74,11 +74,12 @@ impl CpuCells {
     /// `model`, in their order) with the cell model `model` and the tissue's phases `shares`, on
     /// a pool of `threads` threads, each cell's stored states from [`CellModel::initial`] in its
     /// voxel, its step 0, its values of the mapped parameters at the value of `map` (one per
-    /// voxel of the grid, checked by [`super::Cells::new`]; `None` for a model without mapped
-    /// parameters) in its voxel.
+    /// voxel of the grid; `None` for a model without mapped parameters) in its voxel.
     ///
-    /// Errors: [`VoxelError::Contract`] for other than a plan per link and for plans whose tissue
-    /// cells are not the first's; [`VoxelError::Cells`] where the host build of the model fails;
+    /// Errors: [`VoxelError::Contract`] for other than a plan per link, for plans whose tissue
+    /// cells are not the first's, and for a model with mapped parameters without a map or a map
+    /// of another number of values than the grid's voxels; [`VoxelError::Cells`] where the host
+    /// build of the model fails;
     /// [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
@@ -107,6 +108,9 @@ impl CpuCells {
                 ));
             }
         }
+        // The map again here, the cells' own: a mapped parameter read without one would read past
+        // the cells' values.
+        let map = super::check_map(&model, map, plan.voxel_cell.len())?;
         let integrator = HostIntegrator::new(&model)?;
         let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
             .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
@@ -130,10 +134,10 @@ impl CpuCells {
             }
         }
         let mapped: Vec<f64> = match map {
-            Some(map) if model.mapped_count() > 0 => (voxels.iter())
+            Some(map) => (voxels.iter())
                 .flat_map(|&v| model.mapped_at(f64::from(map[v as usize])))
                 .collect(),
-            _ => Vec::new(),
+            None => Vec::new(),
         };
         let unlawed: Vec<usize> = (model.links.iter().enumerate())
             .filter(|(_, l)| l.law.is_none())

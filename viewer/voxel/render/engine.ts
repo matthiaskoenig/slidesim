@@ -32,7 +32,7 @@ import { VesselTubes } from '../gpu/vessel-tubes'
 import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
-import { heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
+import { flatAxis, heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
 import type { VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
@@ -316,6 +316,17 @@ export function gridBox(meta: VoxelMeta): Box3 {
     min: [...minUm],
     max: [minUm[0] + dims[0] * voxelUm, minUm[1] + dims[1] * voxelUm, minUm[2] + dims[2] * voxelUm],
   }
+}
+
+/**
+ * Why panel view `v` draws nothing of the store of `meta`: a volume or iso-surfaces of a store one
+ * voxel thick (a 2D lobule's), which only a slice shows; '' where it draws.
+ */
+export function flatNote(v: Pick<PanelView, 'view'>, meta: VoxelMeta | undefined): string {
+  const axis = meta ? flatAxis(meta.grid) : undefined
+  if (v.view === 'slice' || axis === undefined) return ''
+  const what = v.view === 'iso' ? 'iso-surfaces need' : 'the volume view needs'
+  return `${what} more than one layer, and this store is one voxel thick along ${'xyz'[axis] ?? ''}: the slice view shows it`
 }
 
 /** The images panel view `v` draws over its own: the flow's velocity, the lines' image. */
@@ -1408,6 +1419,26 @@ export class VoxelEngine {
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean, playing: boolean): void {
     this.#release(p, view)
     p.drawn = { pieces: 0, tubes: 0, resolved: false }
+    if (flatNote(view, this.stores[view.store]?.meta) !== '') {
+      // a volume or iso-surfaces of one layer would show a faint sheet: nothing (the panel says
+      // why)
+      this.#dropTargets(p)
+      const encoder = this.device.createCommandEncoder({ label: 'voxel flat store' })
+      encoder
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: p.context.getCurrentTexture().createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: [0, 0, 0, 0],
+            },
+          ],
+        })
+        .end()
+      this.device.queue.submit([encoder.finish()])
+      return
+    }
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     if (view.view === 'iso') {

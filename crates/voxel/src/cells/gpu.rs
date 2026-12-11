@@ -250,9 +250,9 @@ impl DeviceCells {
     /// program compiled (or the module of the same program and defines found), the bile's slot
     /// of each of the cells' slots where the model links fields of the bile, each cell's stored
     /// states from [`CellModel::initial`] in its voxel, its step 0, its values of the mapped
-    /// parameters at the value of `map` in its voxel (one per voxel of the grid, checked by
-    /// [`super::Cells::new`]; `None` for a model without mapped parameters) in `REAL`; the
-    /// tissue's phases `shares`, the blood's the porosity of the fields of the blood phase.
+    /// parameters at the value of `map` in its voxel (one per voxel of the grid; `None` for a
+    /// model without mapped parameters) in `REAL`; the tissue's phases `shares`, the blood's the
+    /// porosity of the fields of the blood phase.
     ///
     /// The cells checked by [`DeviceCells::check`] (`checked`, of the same model and of the
     /// fields of the same transports), which neither checks the device's free memory nor looks
@@ -261,8 +261,10 @@ impl DeviceCells {
     ///
     /// Errors: [`VoxelError::Contract`] for fields on flows of another precision, a field of the
     /// blood phase on other flows than the first's, fields of the bile phase on more than one
-    /// flows or on flows of other tissue cells, and fields on another device
-    /// ([`super::other_device`]); [`VoxelError::Cuda`] where the driver fails.
+    /// flows or on flows of other tissue cells, fields on another device
+    /// ([`super::other_device`]), and a model with mapped parameters without a map or a map of
+    /// another number of values than the grid's voxels; [`VoxelError::Cuda`] where the driver
+    /// fails.
     ///
     /// # Panics
     ///
@@ -676,6 +678,9 @@ impl<R: CellsReal> GpuCells<R> {
         map: Option<&[f32]>,
         module: Arc<Module>,
     ) -> Result<GpuCells<R>, VoxelError> {
+        // The map again here, the cells' own: a mapped parameter read without one would read an
+        // address of no buffer on the device.
+        let map = super::check_map(&model, map, flows.voxel_slot.len())?;
         let device = flows.device.clone();
         let (links, others) = GpuCells::<R>::links_of(&model, &flows, fields)?;
         let blood = &fields[(model.phase_links(Phase::Blood).next())
@@ -710,8 +715,9 @@ impl<R: CellsReal> GpuCells<R> {
                 since: vec![Neumaier::default(); n],
             }),
         };
-        let mapped = match (map, model.mapped_count()) {
-            (Some(map), n) if n > 0 => {
+        let mapped = match map {
+            Some(map) => {
+                let n = model.mapped_count();
                 let mut values = vec![R::from_f64(0.0); n * slots];
                 for (v, &s) in flows.voxel_slot.iter().enumerate() {
                     if s != NONE {
@@ -723,7 +729,7 @@ impl<R: CellsReal> GpuCells<R> {
                 }
                 Some(Buffer::from_host(&device, &values)?)
             }
-            _ => None,
+            None => None,
         };
         let cells = GpuCells {
             device: device.clone(),

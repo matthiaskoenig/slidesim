@@ -2394,7 +2394,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     assert_eq!(parsed.grid.dims, [100, 100, 20]);
     assert_eq!(parsed.threads.count, 1);
     // Three bead tags, flow in by the inflow beads and out by the venous one, balanced.
-    let beads = &parsed.perfusion.beads;
+    let beads = &parsed.perfusion.held;
     let tags: Vec<&str> = beads.iter().map(|b| b.tag.as_str()).collect();
     assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
     assert!(beads[0].flow_um3_per_s > 0.0 && beads[1].flow_um3_per_s > 0.0);
@@ -2425,7 +2425,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
             "pressure",
             "lumen_fraction",
             "tissue_fraction",
-            "bead_tag",
+            "held_tag",
             "velocity_x",
             "velocity_y",
             "velocity_z"
@@ -2435,7 +2435,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         "pressure",
         "lumen_fraction",
         "tissue_fraction",
-        "bead_tag",
+        "held_tag",
         "velocity_x",
         "velocity_y",
         "velocity_z",
@@ -2635,7 +2635,7 @@ fn terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there() {
     assert_success(&run);
     assert!(!run.stderr.contains("no vessels"), "{}", run.stderr);
     let store = out.join("result.zarr");
-    assert!(store.join("properties/bead_tag/0/zarr.json").is_file());
+    assert!(store.join("properties/held_tag/0/zarr.json").is_file());
     // Each tree's one segment of about 22 mm, in pieces of at most a voxel (2 mm), the last
     // ending at the terminal on the box's lower corner in y and z; no piece lies in the box.
     let (shape, start) = zarr_array::<f64>(&out, "/vessels/start");
@@ -2652,7 +2652,7 @@ fn terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there() {
     // The portal beads, at the highest pressure, feed the venous ones.
     let summary = summary_json(&out);
     let flow = |n: usize| {
-        summary["perfusion"]["beads"][n]["flow_um3_per_s"]
+        summary["perfusion"]["held"][n]["flow_um3_per_s"]
             .as_f64()
             .unwrap()
     };
@@ -2713,12 +2713,12 @@ fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
         run.stderr
     );
     let store = out.join("result.zarr");
-    assert!(store.join("properties/bead_tag/0/zarr.json").is_file());
+    assert!(store.join("properties/held_tag/0/zarr.json").is_file());
     assert!(!store.join("vessels").exists());
     // The portal beads, at the highest pressure, feed the venous ones.
     let summary = summary_json(&out);
     let flow = |n: usize| {
-        summary["perfusion"]["beads"][n]["flow_um3_per_s"]
+        summary["perfusion"]["held"][n]["flow_um3_per_s"]
             .as_f64()
             .unwrap()
     };
@@ -2812,7 +2812,7 @@ fn voxel_run_writes_fields_at_every_output_time() {
 
     let (shape, values) = zarr_array::<f32>(&out, "/fields/ged/0");
     assert_eq!(shape, [3, 20, 100, 100]);
-    let (_, bead) = zarr_array::<f32>(&out, "/properties/bead_tag/0");
+    let (_, bead) = zarr_array::<f32>(&out, "/properties/held_tag/0");
     let voxels = bead.len();
     for (t, at) in values.chunks(voxels).enumerate() {
         for (n, (&u, &tag)) in at.iter().zip(&bead).enumerate() {
@@ -3410,7 +3410,7 @@ fn a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion() {
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
-/// a beads run leaves no `bead_tag`; a run refused for its study or scene alone leaves them in
+/// a beads run leaves no `held_tag`; a run refused for its study or scene alone leaves them in
 /// place; and a run that fails later leaves neither behind, nor a partial store of its own.
 #[test]
 fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
@@ -3422,14 +3422,14 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
         &out,
         &[],
     )));
-    assert!(store.join("properties/bead_tag/zarr.json").is_file());
+    assert!(store.join("properties/held_tag/zarr.json").is_file());
 
     assert_success(&slidesim(&args(
         &voxel_study(&dir, "trees", 1000.0),
         &out,
         &[],
     )));
-    assert!(!store.join("properties/bead_tag").exists());
+    assert!(!store.join("properties/held_tag").exists());
     assert!(store.join("properties/pressure/0/zarr.json").is_file());
     let summary = summary_json(&out);
     assert_eq!(summary["perfusion"]["terminals"], "trees");
@@ -3524,4 +3524,146 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     assert!(run.stderr.contains("terminal of tree"), "{}", run.stderr);
     assert!(!out.join("summary.json").exists());
     assert!(!store.exists());
+}
+
+/// The SPT study of the 2D lobule (`lobules/spt_batched.study.json`) over one split step of
+/// 120 s, written into `dir` with its scene and cell model by their absolute paths.
+fn spt_lobule_study(dir: &Path) -> PathBuf {
+    let lobules = lobules("");
+    let mut study: Value = serde_json::from_str(
+        &std::fs::read_to_string(lobules.join("spt_batched.study.json")).unwrap(),
+    )
+    .unwrap();
+    let absolute = |relative: &Value| {
+        let path = lobules
+            .join(relative.as_str().unwrap())
+            .canonicalize()
+            .unwrap();
+        Value::from(path.display().to_string())
+    };
+    study["scene"] = absolute(&study["scene"]);
+    study["cells"]["model"] = absolute(&study["cells"]["model"]);
+    study["time"]["end"] = Value::from(120.0);
+    study["time"]["outputs"] = Value::from(vec![0.0, 120.0]);
+    let path = dir.join("spt_batched.study.json");
+    std::fs::write(&path, study.to_string()).unwrap();
+    path
+}
+
+/// `slidesim run --engine voxel --voxel-um 10` of a lobule study of the finite elements: the
+/// mapping's differences printed before the run, each with its key, what either engine runs and
+/// why (the SPT study's five: the perfusion made isotropic, the mesh, the cell solvers, the
+/// model's outputs and the linear solver), then the voxel run, which writes its summary and its
+/// store, the zonation among the properties and no vessels.
+#[test]
+fn slidesim_run_engine_voxel_maps_a_lobule_study() {
+    let dir = scratch("slidesim_run_engine_voxel_maps_a_lobule_study");
+    let study = spt_lobule_study(&dir);
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--engine", "voxel", "--voxel-um", "10", "--device", "cpu"].map(String::from));
+    let run = slidesim(&run_args);
+    assert_eq!(run.status.unwrap().code(), Some(0), "{}", run.stderr);
+    let stdout = &run.stdout;
+    let head = stdout
+        .find("the voxel engine runs the study mapped to voxels of 10 um, 5 differences")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    for key in [
+        "perfusion",
+        "mesh",
+        "cells.solver",
+        "cells.outputs",
+        "solver",
+    ] {
+        let line = format!("\n  {key}: the finite elements ");
+        let at = stdout
+            .find(&line)
+            .unwrap_or_else(|| panic!("{key}: {stdout}"));
+        assert!(at > head, "{key}: {stdout}");
+    }
+    assert_eq!(stdout.matches("\n    why: ").count(), 5, "{stdout}");
+    let perfusion = stdout.find("\n  perfusion: the finite elements ").unwrap();
+    let solved = stdout
+        .find("\nperfusion: ")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(
+        perfusion < solved,
+        "the differences come before the run: {stdout}"
+    );
+    let summary: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["version"], "voxel-summary/2");
+    assert!(summary["perfusion"]["terminals"].is_null(), "{summary}");
+    let held: Vec<&str> = (summary["perfusion"]["held"].as_array().unwrap().iter())
+        .map(|h| h["tag"].as_str().unwrap())
+        .collect();
+    assert_eq!(held, ["portal_wall", "central_wall"]);
+    let root = zarr_metadata(&out, "");
+    let properties = &root["attributes"]["slidesim"]["properties"];
+    assert!(
+        properties
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("zonation")),
+        "{properties}"
+    );
+    assert!(!out.join("result.zarr/vessels").exists());
+    let (_, inflow) = zarr_array::<f64>(&out, "/totals/S.inflow.portal_wall");
+    assert!(*inflow.last().unwrap() > 0.0, "{inflow:?}");
+}
+
+/// The engine of a run: `--engine fem` of a voxel study, `--engine voxel` of a lobule study
+/// without `--voxel-um`, `--voxel-um` without `--engine voxel` or of a voxel study, and the
+/// mapping of a scene of no lobules are refused, each with its reason, before anything is written.
+#[test]
+fn slidesim_run_refuses_an_engine_it_cannot_give() {
+    let dir = scratch("slidesim_run_refuses_an_engine_it_cannot_give");
+    let lobule = spt_lobule_study(&dir);
+    let voxels = voxel_beads_study(&dir, 1000.0);
+    let out = dir.join("out");
+    let cases: [(&Path, &[&str], &str); 6] = [
+        (
+            &voxels,
+            &["--engine", "fem"],
+            "--engine fem: this study runs on the voxel engine",
+        ),
+        (
+            &lobule,
+            &["--engine", "voxel"],
+            "give its voxel edge with --voxel-um UM",
+        ),
+        (
+            &lobule,
+            &["--voxel-um", "10"],
+            "give it with --engine voxel",
+        ),
+        (
+            &lobule,
+            &["--engine", "fem", "--voxel-um", "10"],
+            "give it with --engine voxel",
+        ),
+        (
+            &voxels,
+            &["--engine", "voxel", "--voxel-um", "10"],
+            "leave --voxel-um out",
+        ),
+        (
+            &lobule_study(),
+            &["--engine", "voxel", "--voxel-um", "10"],
+            "takes a study of a lobules scene, and this scene is",
+        ),
+    ];
+    for (study, flags, reason) in cases {
+        let mut run_args = args(study, &out, &[]);
+        run_args.extend(flags.iter().map(|f| f.to_string()));
+        let run = slidesim(&run_args);
+        assert_eq!(
+            run.status.unwrap().code(),
+            Some(1),
+            "{flags:?}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(reason), "{flags:?}: {}", run.stderr);
+        assert!(!out.exists(), "{flags:?}: a refused run writes nothing");
+    }
 }

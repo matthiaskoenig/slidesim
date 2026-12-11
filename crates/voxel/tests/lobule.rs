@@ -1,19 +1,28 @@
 //! The ideal lobules on the voxel engine: the voxelized lobule ([`LobuleVoxels`]), its veins held
-//! at their walls, and its perfusion.
+//! at their walls, its perfusion, and its run end to end ([`run`]) in 2D and 3D.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use contracts::{LobuleSpec, MeshSource, Precision, Scene, Study, lobule_voxel_study};
+use contracts::{
+    LobuleSpec, MeshSource, Precision, Scene, Study, VoxelSummary, lobule_voxel_study,
+};
 use lobules::{Lobules, Lobules3d, Vessel};
+use serde_json::{Value, json};
 use voxel::lobule::LobuleVoxels;
 use voxel::perfusion::solve;
 use voxel::problem::WallFace;
 use voxel::run::{DeviceChoice, RunOptions, run};
+use voxel::store::RESULT_STORE;
 use voxel::{Device, PerfusionProblem, VoxelError};
+use zarrs::array::Array;
+use zarrs::filesystem::FilesystemStore;
 
 mod common;
 
-use common::lobule::{lobules_dir, spt_lobule, voxelize};
+use common::lobule::{lobule_study, lobules_dir, slab_h75, spt_lobule, voxelize};
+use common::studies;
 
 /// The 2D lobule's tissue in um^2: the hexagon of circumradius 300 less the central disc of
 /// radius 30 and six thirds of the portal discs of radius 25 at its corners.
@@ -447,33 +456,217 @@ fn the_lobule_perfusion_conserves_its_flow() {
     );
 }
 
-/// Until the voxel engine voxelizes the lobules, a lobule study with a `voxel` section passes the
-/// contract's checks and is refused before the run reads or writes anything, naming the scene's
-/// format.
-#[test]
-fn a_lobule_study_is_refused_until_the_engine_runs_lobules() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lobule-refused");
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-    std::fs::create_dir_all(&dir).unwrap();
-    let lobules = lobules_dir();
-    let study = Study::load(lobules.join("spt_batched.study.json")).unwrap();
-    let scene = Scene::load(&study.scene).unwrap();
-    let mut mapped = lobule_voxel_study(&study, &scene, 10.0).unwrap().study;
-    // The cell model's path, relative to the study, as the copy's directory sees it.
-    mapped.cells.as_mut().unwrap().model = lobules.join(&study.cells.as_ref().unwrap().model);
-    let path = dir.join("mapped.study.json");
-    std::fs::write(&path, serde_json::to_string(&mapped).unwrap()).unwrap();
-    let out = dir.join("out");
-    let error = run(&path, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
-    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("does not run a scene of mesh.format lobules yet"),
-        "{error}"
+/// The totals of the store in `out` by their names.
+fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
+    let store = out.join(RESULT_STORE);
+    let storage = Arc::new(FilesystemStore::new(&store).unwrap());
+    (std::fs::read_dir(store.join("totals")).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let array = Array::open(storage.clone(), &format!("/totals/{name}")).unwrap();
+            let values: Vec<f64> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+            (name, values)
+        })
+        .collect()
+}
+
+/// The JSON of the file `path`.
+fn json(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The SPT lobule study over `end` s, its output times 0, `end / 2` and `end`, written into `dir`
+/// with its scene that of `scene` where given ([`common::lobule::lobule_study`]).
+fn spt_over(dir: &Path, end: f64, scene: Option<&Path>) -> PathBuf {
+    lobule_study(dir, "spt_batched.study.json", |study| {
+        study["time"]["end"] = Value::from(end);
+        study["time"]["outputs"] = json!([0.0, end / 2.0, end]);
+        if let Some(scene) = scene {
+            study["scene"] = Value::from(scene.display().to_string());
+        }
+    })
+}
+
+/// The run of the lobule study `study` mapped to the voxel engine at 10 um on the CPU on one
+/// thread into `out`, as `slidesim run --engine voxel --voxel-um 10` runs it; asserts that every
+/// balance closes to rounding, that S enters at the portal walls and P leaves at the central
+/// walls by the end, and the parts of a lobule's store and summary. Returns the summary and the
+/// totals.
+fn run_mapped_lobule(study: &Path, out: &Path) -> (VoxelSummary, BTreeMap<String, Vec<f64>>) {
+    let options = RunOptions {
+        voxel_um: Some(10.0),
+        ..RunOptions::new(DeviceChoice::Cpu, Some(1))
+    };
+    let summary = run(study, out, &options).unwrap();
+    let totals = totals(out);
+    let residuals: Vec<(&String, f64)> = (totals.iter())
+        .filter(|(name, _)| name.ends_with(".residual"))
+        .map(|(name, values)| (name, values.iter().fold(0.0f64, |m, r| m.max(r.abs()))))
+        .collect();
+    let last = |name: &str| *totals[name].last().unwrap();
+    eprintln!(
+        "{:?}: residuals {residuals:?}; S in {:.6e}, P out {:.6e} mM um^3",
+        summary.grid.dims,
+        last("S.inflow.portal_wall"),
+        last("P.outflow.central_wall")
     );
-    assert!(!out.exists(), "{error}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(residuals.len(), 1, "S's law closes S and P: {residuals:?}");
+    assert!(residuals.iter().all(|&(_, r)| r <= 1e-12), "{residuals:?}");
+    assert!(last("S.inflow.portal_wall") > 0.0);
+    assert!(last("P.outflow.central_wall") > 0.0);
+    for tag in ["portal_wall", "central_wall"] {
+        for (field, way) in [("S", "inflow"), ("S", "outflow"), ("P", "inflow")] {
+            assert!(totals.contains_key(&format!("{field}.{way}.{tag}")));
+        }
+    }
+    // The lobule's perfusion: no terminals, the blood held at its two walls, in at the portal
+    // walls and out at the central ones.
+    let perfusion = &summary.perfusion;
+    assert_eq!(perfusion.terminals, None);
+    let held: Vec<&str> = perfusion.held.iter().map(|h| h.tag.as_str()).collect();
+    assert_eq!(held, ["portal_wall", "central_wall"]);
+    let (portal, central) = (
+        perfusion.held[0].flow_um3_per_s,
+        perfusion.held[1].flow_um3_per_s,
+    );
+    assert!(portal > 0.0 && central < 0.0, "{portal} {central}");
+    // The store: the zonation and the veins beside the properties of every run, no vessels.
+    let store = out.join(RESULT_STORE);
+    let root = json(&store.join("zarr.json"));
+    let meta = &root["attributes"]["slidesim"];
+    assert_eq!(
+        meta["properties"],
+        json!([
+            "pressure",
+            "lumen_fraction",
+            "tissue_fraction",
+            "held_tag",
+            "zonation",
+            "velocity_x",
+            "velocity_y",
+            "velocity_z"
+        ])
+    );
+    assert!(store.join("properties/zonation/0/zarr.json").is_file());
+    let held = json(&store.join("properties/held_tag/zarr.json"));
+    assert_eq!(
+        held["attributes"]["tags"],
+        json!(["portal_wall", "central_wall"])
+    );
+    assert!(!store.join("vessels").exists());
+    // The record: the study's file as given, the mapped study resolved, no vessel set.
+    let record = &meta["provenance"];
+    assert!(record["simulation"]["vessels"].is_null(), "{record}");
+    assert_eq!(
+        record["simulation"]["study"]["name"],
+        study.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(record["settings"]["voxel"]["voxel_um"], 10.0);
+    assert!(record["settings"]["perfusion"].get("k_along").is_none());
+    (summary, totals)
+}
+
+#[test]
+fn a_2d_spt_lobule_runs_and_balances() {
+    // The SPT study of the 2D lobule mapped to the voxel engine at 10 um, over 600 s on the CPU:
+    // S held at 5 mM at the portal walls enters there, the cells make P, which leaves at the
+    // central walls; the law of S and P closes to rounding at every curve time; the store has the
+    // zonation and the veins and no vessels.
+    let dir = studies::scratch("lobule", "spt-2d");
+    let study = spt_over(&dir, 600.0, None);
+    let (summary, totals) = run_mapped_lobule(&study, &dir.join("out"));
+    assert_eq!(summary.grid.dims[2], 1, "one voxel thick");
+    assert_eq!(*totals["time"].last().unwrap(), 600.0);
+    let cells = summary.cells.as_ref().unwrap();
+    // The split steps of 120 s, the output time 300 s splitting the third in two: six.
+    assert_eq!(cells.split_steps, 6, "{cells:?}");
+    // The zonation stored where the voxel holds tissue, from 0 to 1.
+    let (_, zonation) = zarr_level(&dir.join("out"), "properties/zonation/0");
+    let (low, high) = (zonation.iter())
+        .filter(|z| !z.is_nan())
+        .fold((1.0f32, 0.0f32), |(lo, hi), &z| (lo.min(z), hi.max(z)));
+    assert!(low < 0.1 && high > 0.9, "{low} {high}");
+}
+
+#[test]
+fn a_slab_runs_and_balances() {
+    // The SPT study on the 3D slab of 75 um mapped at 10 um, over 300 s on the CPU: eight layers,
+    // the top one partial; the same balance, inflow and outflow as the 2D lobule's.
+    let dir = studies::scratch("lobule", "spt-slab");
+    let study = spt_over(&dir, 300.0, Some(&slab_h75()));
+    let (summary, _) = run_mapped_lobule(&study, &dir.join("out"));
+    assert_eq!(summary.grid.dims[2], 8);
+}
+
+/// The shape and the values of the array `path` of the store in `out`.
+fn zarr_level(out: &Path, path: &str) -> (Vec<u64>, Vec<f32>) {
+    let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
+    let array = Array::open(storage, &format!("/{path}")).unwrap();
+    let values: Vec<f32> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+    (array.shape().to_vec(), values)
+}
+
+#[test]
+fn a_flat_grid_s_levels_stay_one_voxel_thick() {
+    // Review Focus 3: the 2D lobule at 2.5 um (228 x 260 x 1 voxels, four levels) mapped without
+    // its cells, its images written from level 2 and its MRI at level 1: every level of every
+    // image the store holds is one voxel thick, and the MRI is written at its level.
+    let dir = studies::scratch("lobule", "flat-levels");
+    let source = lobule_study(&dir, "spt_batched.study.json", |study| {
+        study.as_object_mut().unwrap().remove("cells");
+        study["time"]["end"] = Value::from(20.0);
+        study["time"]["outputs"] = json!([0.0, 20.0]);
+    });
+    let study = Study::load(&source).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    let mapped = lobule_voxel_study(&study, &scene, 2.5).unwrap().study;
+    let mut mapped = serde_json::to_value(&mapped).unwrap();
+    mapped["voxel"]["images"] = json!([{"level": 2}]);
+    mapped["voxel"]["mri"] = json!({"level": 1, "field_t": 3.0, "agents": [{"field": "S"}]});
+    let path = dir.join("mapped.study.json");
+    std::fs::write(&path, mapped.to_string()).unwrap();
+    let out = dir.join("out");
+    let summary = run(&path, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
+    assert_eq!(summary.grid.dims, [228, 260, 1]);
+    let levels = contracts::level_dims(summary.grid.dims);
+    assert_eq!(levels.len(), 4, "{levels:?}");
+    let store = out.join(RESULT_STORE);
+    let meta = json(&store.join("zarr.json"))["attributes"]["slidesim"].clone();
+    assert_eq!(meta["mri_level"], 1);
+    let mut seen = 0;
+    for group in ["properties", "fields"] {
+        for entry in std::fs::read_dir(store.join(group)).unwrap() {
+            let image = entry.unwrap().path();
+            if !image.is_dir() {
+                continue;
+            }
+            for (k, dims) in levels.iter().enumerate() {
+                let level = image.join(k.to_string()).join("zarr.json");
+                let shape = json(&level)["shape"].clone();
+                let shape: Vec<u64> = serde_json::from_value(shape).unwrap();
+                let space = &shape[shape.len() - 3..];
+                assert_eq!(
+                    space,
+                    [1, dims[1] as u64, dims[0] as u64],
+                    "{}",
+                    level.display()
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen >= 4 * 9, "{seen} levels");
+    // The MRI at its level, written from there at both output times; the fields from level 2.
+    let (shape, mri) = zarr_level(&out, "fields/mri/1");
+    assert_eq!(shape, [2, 1, 130, 114]);
+    assert!(mri.iter().any(|v| v.is_finite()), "the MRI is written");
+    let (_, s) = zarr_level(&out, "fields/S/2");
+    assert!(s.iter().any(|v| v.is_finite()), "S is written from level 2");
+    let (_, finest) = zarr_level(&out, "fields/S/0");
+    assert!(
+        finest.iter().all(|v| v.is_nan()),
+        "S is not written at level 0"
+    );
 }

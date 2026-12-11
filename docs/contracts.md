@@ -538,7 +538,9 @@ mapped study. It drops what only the finite elements read (`mesh`, `solver`, `re
 `double` where `cells.rtol` is below 1e-4, which the cells in single cannot hold, else `single`. `contracts::isotropic_study` makes the same tissue
 isotropic for the finite elements (`k_along` and `direction` removed, `k_across` kept), so that the
 two engines run side by side on the same tissue; run alone, the finite elements keep the
-anisotropic study.
+anisotropic study. `slidesim run STUDY --engine voxel --voxel-um UM` runs a lobule study of the
+finite elements so, mapped at `UM`, its differences printed first ([Usage](usage.md)); the run
+keeps the study's file as its input and records the mapped study as the one it resolved.
 
 Every difference in setup between the finite elements' run and the voxel engine's is listed with
 the mapping, never silent: each with its key, what each engine runs and why, in this order and each
@@ -990,7 +992,7 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 | `simulation` | `study`, `scene`, `vessels` (`null` for a scene without a vessel set, ideal lobules), `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: the file's own name (any name but empty, `.`, `..` or one with `/` or a NUL), the SHA-256 in 64 lowercase hex digits and the size in bytes of the original file as the run read it (of the vessel set, a directory, the digest of the listing of `graphs/A.arrow`, `P`, `V`, `B` where the set has it, and `T` as `sha256sum` prints it in the set, the digest of `sha256sum graphs/*.arrow` for a set of exactly these files), and `stored` the path `inputs/<copy>` of the copy or `null`, `<copy>` a name of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and not `zarr.json`: the file's name with every other character and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies would share it |
 | `engine` | `version`, `commit` and `dirty` (`null` where unknown), `profile`, `rustc`, `cuda` |
 | `voxels` | `min_um` (um), `voxel_um` (um), `dims`, `levels` (dims per level), `voxels` (count of level 0) |
-| `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots` (the trees the run simulates, none with beads), then `bead_voxels`, `secreting_voxels` (`null` without bile) |
+| `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots` (the trees the run simulates, none with beads or for lobules), then `held_voxels` (in the beads or in a lobule's veins), `secreting_voxels` (`null` without bile) |
 | `settings` | the study as the run loaded it, written back by its contract, which leaves out what it writes no default of (a field's `porosity` 1, a missing `voxel` section, an MRI agent's absent `r1`), its paths cut to their file names and its scene and cell model named by their copies in `inputs/`, as `inputs/study.resolved.json` holds it; what the run resolved beyond the study is in `run` (the device and the precision) and in the images' descriptions (each value with its source) |
 | `run` | `started_utc`, `ended_utc` (`null` until the end), `command` (each argument with a `/` cut to what follows its last `/`), `threads`, `ranks`, `device_requested` (`auto`, `cpu` or `cuda`) and `device_used` (`cpu` or `cuda`), `precision_requested` (the study's `voxel.precision`) and `precision_used` (`double` on the CPU, the study's on a GPU) |
 | `runtimes` | `null` until the run ends, else `phases` (s per phase), `fields` (`{field, plan_s, steps_s, output_s}` in s), `host_peak_bytes` (`null` if not measured), `device_peak_bytes` per device |
@@ -1050,8 +1052,12 @@ written.
 
 The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN in a voxel that
 holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
-the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
-lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
+the vessels' lumen and the tissue fill; in the beads mode and for lobules `held_tag`, the tag of
+the voxels held at a pressure, 0 none and `k` the `k`-th name of the group's attribute `tags`
+(the beads' `A_terminal`, `P_terminal`, `V_terminal`; a lobule's `portal_wall`, `central_wall`);
+for lobules `zonation`, a voxel's position from 0 at the portal field to 1 at the central vein
+(NaN without tissue), the map of the cells' tables. Each coarse level of these is the plain mean.
+A 2D lobule's store is one voxel thick at every level; a lobule's has no `vessels`.
 Then `velocity_x`, `velocity_y` and `velocity_z`, the tissue's Darcy velocity along each axis at
 the voxel's centre (um/s, positive along the axis: the mean of the flows through the voxel's two
 faces along the axis over a face's area `h^2`; NaN outside the tissue and in a voxel a bead
@@ -1188,10 +1194,12 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
   on it, its timings do.
 - `grid`: the voxel grid, as the root attributes of `result/3`.
-- `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
-  beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per bead
-  tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative for the
-  draining `V_terminal`; with `bile` `B_root` after the blood's roots, its pressure
+- `perfusion`: the terminal mode (`terminals`, `null` for lobules), the vessel pieces of the graph
+  (`nodes`, 0 with beads and for lobules), per root (trees) its tag, root point pressure and flow
+  into the tree (`roots`), per tag of held voxels (the beads' tags, a lobule's `portal_wall` and
+  `central_wall`) its pressure and the flow out of its voxels into the tissue (`held`, negative
+  where it drains the tissue, as `V_terminal` and `central_wall`; with `bile` `B_root` after the
+  blood's roots, its pressure
   `bile.root_pressure_pa` and its flow negative, the bile leaving), per terminal of the A, P and V
   trees (`terminal_flows`, trees; in the order of `T.arrow`, row by row) its `tree`, its `row` of
   `T.arrow` (its terminal unit, from 0; with the tree it names the terminal), its point `at_um` and

@@ -331,7 +331,7 @@ impl Store {
         store.group("/fields", Map::new())?;
         store.group("/properties", Map::new())?;
         for name in &meta.fields {
-            let image = store.image(&format!("/fields/{name}"), name, true, &fields[name])?;
+            let image = store.image(&format!("/fields/{name}"), name, true, &fields[name], None)?;
             let times = meta.times.len();
             let field = Field {
                 name: name.clone(),
@@ -362,6 +362,46 @@ impl Store {
         values: &[f32],
         weight: Option<&[f32]>,
     ) -> Result<(), VoxelError> {
+        self.write_property_tagged(name, info, values, weight, None)
+    }
+
+    /// Writes the property `name` of tags from its value per voxel `values` as
+    /// [`Store::write_property`] writes a property without a weight, its group's attribute `tags`
+    /// the tags' names: a voxel's value 0 is none, `k` the tag `tags[k - 1]`.
+    ///
+    /// Errors: those of [`Store::write_property`]; [`VoxelError::Store`] for no tags, and for a
+    /// value of level 0 that is not one of `0..=tags.len()`.
+    pub fn write_tags_property(
+        &mut self,
+        name: &str,
+        info: &ImageInfo,
+        values: &[f32],
+        tags: &[String],
+    ) -> Result<(), VoxelError> {
+        let path = format!("/properties/{name}");
+        if tags.is_empty() {
+            return Err(error(&path, "a property of tags names at least one"));
+        }
+        if let Some(value) =
+            (values.iter()).find(|&&v| !(v >= 0.0 && v <= tags.len() as f32 && v.fract() == 0.0))
+        {
+            return Err(error(
+                &path,
+                format!("a voxel's value {value} is no tag of {tags:?} and not 0"),
+            ));
+        }
+        self.write_property_tagged(name, info, values, None, Some(tags))
+    }
+
+    /// [`Store::write_property`], the group's attribute `tags` the names `tags` where given.
+    fn write_property_tagged(
+        &mut self,
+        name: &str,
+        info: &ImageInfo,
+        values: &[f32],
+        weight: Option<&[f32]>,
+        tags: Option<&[String]>,
+    ) -> Result<(), VoxelError> {
         let path = format!("/properties/{name}");
         let Some(index) = self.meta.properties.iter().position(|p| p == name) else {
             return Err(VoxelError::Store(format!(
@@ -373,7 +413,7 @@ impl Store {
             return Err(error(&path, "the property is written twice"));
         }
         self.check_values(&path, values, weight)?;
-        let mut image = self.image(&path, name, false, info)?;
+        let mut image = self.image(&path, name, false, info, tags)?;
         let coarse = multiscale::coarse_levels(&image.dims, values, weight, 1);
         let levels: Vec<&[f32]> = (std::iter::once(values))
             .chain(coarse.iter().map(Vec::as_slice))
@@ -777,6 +817,7 @@ impl Store {
         name: &str,
         time: bool,
         info: &ImageInfo,
+        tags: Option<&[String]>,
     ) -> Result<Image, VoxelError> {
         let dims = contracts::level_dims(self.grid.dims);
         let space = [("z", 2), ("y", 1), ("x", 0)];
@@ -826,6 +867,9 @@ impl Store {
             }]}),
         );
         attributes.insert("slidesim".into(), json!(info));
+        if let Some(tags) = tags {
+            attributes.insert("tags".into(), json!(tags));
+        }
         self.group(path, attributes)?;
 
         let times = self.meta.times.len() as u64;

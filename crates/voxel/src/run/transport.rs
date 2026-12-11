@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals, VoxelWellLinks};
+use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelWellLinks};
 
 use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{FieldNeed, ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
@@ -46,12 +46,12 @@ pub(super) fn check_steps(
     Ok(())
 }
 
-/// The tags of the boundaries of a field of `phase` in the terminal mode `terminals`, whose totals
-/// it takes: the mode's tags for the blood ([`VoxelTerminals::tags`]), B's root `B_root` for the
-/// bile.
-pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String> {
+/// The tags of the boundaries of a field of `phase`, whose totals it takes: the blood's tags
+/// `blood` for the blood (a voxels scene's terminal mode's, [`contracts::VoxelTerminals::tags`],
+/// or a lobule's walls), B's root `B_root` for the bile.
+pub(super) fn phase_tags(blood: &[String], phase: Phase) -> Vec<String> {
     match phase {
-        Phase::Blood => terminals.tags().map(String::from).into(),
+        Phase::Blood => blood.to_vec(),
         Phase::Bile => vec!["B_root".into()],
     }
 }
@@ -361,15 +361,14 @@ pub(super) struct Curves {
 }
 
 impl Curves {
-    /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
+    /// No values yet, of a field of `phase` with the boundaries' tags `tags` ([`phase_tags`]),
     /// with the curves of the cells `cells` where the field is linked, closing `balance`.
     pub(super) fn new(
-        terminals: VoxelTerminals,
+        tags: Vec<String>,
         phase: Phase,
         cells: Option<CellCurves>,
         balance: Balance,
     ) -> Curves {
-        let tags = phase_tags(terminals, phase);
         Curves {
             phase,
             balance,

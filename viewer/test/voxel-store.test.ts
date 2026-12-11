@@ -217,6 +217,21 @@ describe('voxel store', () => {
     expect(provenanceOf('a record')).toBeUndefined()
   })
 
+  test('a_lobule_s_record_without_a_vessel_set_reads_its_simulation', () => {
+    // a run of ideal lobules has no vessel set: its simulation reads with vessels null, and
+    // its held voxels (the veins') as its composition holds them
+    const example = exampleProvenance(FIXTURE.grid)
+    const record = {
+      ...example,
+      simulation: { ...example.simulation, vessels: null },
+      composition: { ...example.composition, held_voxels: 296 },
+    }
+    const p = provenanceOf(record)
+    expect(p?.simulation?.vessels).toBeNull()
+    expect(p?.simulation?.study.name).toBe(example.simulation.study.name)
+    expect(p?.composition?.held_voxels).toBe(296)
+  })
+
   test('an_input_s_url_keeps_the_store_s_query_and_resolves_against_the_page', () => {
     expect(inputUrlOf('https://h/a/result.zarr?sig=1', 'inputs/s s.json')).toBe(
       'https://h/a/result.zarr/inputs/s%20s.json?sig=1',

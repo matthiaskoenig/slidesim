@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use contracts::{
     CellsSpec, FieldSpec, Phase, VoxelCellLink, VoxelCellsSummary, VoxelCellsTimings,
-    VoxelDiffusionSummary, VoxelPreconditioner, VoxelTerminals, VoxelTransportSummary,
-    VoxelTransportTimings,
+    VoxelDiffusionSummary, VoxelPreconditioner, VoxelTransportSummary, VoxelTransportTimings,
 };
 
 use super::output::{OutputJob, Writer};
 use super::transport::{
-    Balance, CellCurves, Curves, Held, PROGRESS_EVERY, Stop, cells_progress, field_totals, progress,
+    Balance, CellCurves, Curves, Held, PROGRESS_EVERY, Stop, cells_progress, field_totals,
+    phase_tags, progress,
 };
 use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
@@ -165,8 +165,9 @@ pub(super) struct Steps<'a> {
     pub(super) end: f64,
     /// The times the run stops at ([`super::transport::stops`]).
     pub(super) stops: &'a [Stop],
-    /// The terminal mode, whose tags the totals of a field of the blood phase have columns of.
-    pub(super) terminals: VoxelTerminals,
+    /// The tags the totals of a field of the blood phase have columns of: those of the terminal
+    /// mode of a voxels scene, or a lobule's walls ([`phase_tags`]).
+    pub(super) blood_tags: &'a [String],
     /// The store's vessel pieces where they are the transports' nodes (trees), whose lumen
     /// concentrations it writes ([`VesselRows`]); `None` with beads, whose vessels stay NaN.
     pub(super) vessels: Option<VesselRows>,
@@ -291,7 +292,12 @@ pub(super) fn steps(
                 _ => (None, Balance::Own),
             };
             Field {
-                curves: Curves::new(run.terminals, run_of.spec.phase, of_cells, balance),
+                curves: Curves::new(
+                    phase_tags(run.blood_tags, run_of.spec.phase),
+                    run_of.spec.phase,
+                    of_cells,
+                    balance,
+                ),
                 run: run_of,
                 steps: Duration::ZERO,
                 output: 0.0,

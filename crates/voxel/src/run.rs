@@ -11,14 +11,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
+    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo, LobuleSpec,
     MeshOptions, MeshSource, PERFUSION_RTOL, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
     RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
-    VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
+    VoxelSpec, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision,
+    check_observation_grid, check_voxels, lobule_voxel_study,
 };
 use rayon::ThreadPoolBuilder;
+use rayon::prelude::*;
 use vessels::{TreeId, VesselTrees};
 
 use self::output::{OutputJob, Writer};
@@ -27,13 +29,14 @@ use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
 use crate::bile::Secreting;
 use crate::cells::{CellModel, Cells};
 use crate::host::HostRun;
+use crate::lobule::{LobuleVoxels, lobule_grid};
 use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::provenance::{self, images};
 use crate::store::{OutputPlan, RESULT_STORE, Store, Total};
 use crate::transport::{DeviceFlows, Transport};
-use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
+use crate::{CudaDevice, Device, Grid, PerfusionProblem, VesselGraph, VoxelError, host};
 
 pub use contracts::DeviceChoice;
 
@@ -43,9 +46,17 @@ pub const THREADS_ENV: &str = "SLIDESIM_THREADS";
 /// The name of the summary in the output directory.
 pub const SUMMARY_FILE: &str = "summary.json";
 
-/// The properties of a run's store, in their order; `bead_tag` only with beads; then the
-/// tissue's Darcy velocities ([`VELOCITIES`]) and, with the bile phase, [`BILE_PROPERTIES`].
-const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"];
+/// The properties of every run's store, in their order; then [`HELD_TAG`] with beads and for a
+/// lobule, [`ZONATION`] for a lobule, the tissue's Darcy velocities ([`VELOCITIES`]) and, with
+/// the bile phase, [`BILE_PROPERTIES`].
+const PROPERTIES: [&str; 3] = ["pressure", "lumen_fraction", "tissue_fraction"];
+
+/// The property of the held boundary each voxel lies in: 0 none, `k` the `k`-th of the group's
+/// attribute `tags` (the beads' or the lobule's walls' tags, [`crate::PerfusionProblem::held`]).
+pub const HELD_TAG: &str = "held_tag";
+
+/// The property of a lobule's zonation at each voxel ([`LobuleVoxels::zonation`]).
+pub const ZONATION: &str = "zonation";
 
 /// The properties of the tissue's Darcy velocity along x, y and z, um/s
 /// ([`perfusion::velocity`]).
@@ -62,14 +73,19 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
 /// `<out>/summary.json` (`voxel-summary/2`, also returned), `out` created if missing and the
 /// store and the summary of an earlier run there removed once the study, its scene and the
-/// vessel set are read and checked (a run that fails before leaves them in place; one that
-/// fails after removes what it wrote of its own store).
+/// vessel set or the lobule are read and checked (a run that fails before leaves them in place;
+/// one that fails after removes what it wrote of its own store).
 ///
-/// The run takes the study and its scene (`format: "voxels"`, checked against the study by
-/// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever device
-/// `options` ask for; with them the cell model of the study's `cells` ([`CellModel::load`]), built
-/// for the device once it is known (on the CPU on the host, [`CellModel::host_library`]; on a CUDA
-/// device by NVRTC); then the vessel set. It assembles the perfusion problem and solves it on the
+/// The run takes the study and its scene first, before it opens a device, so their errors are
+/// the run's whatever device `options` ask for: a scene of `format: "voxels"`, or of `format:
+/// "lobules"` with a study that gives `voxel.voxel_um` or of the finite elements mapped by
+/// [`lobule_voxel_study`] at [`RunOptions::voxel_um`], the study checked against its scene by
+/// [`check_voxels`] (and a lobule's observation against its grid, [`check_observation_grid`]);
+/// with them the cell model of the study's `cells` ([`CellModel::load`]), built for the device
+/// once it is known (on the CPU on the host, [`CellModel::host_library`]; on a CUDA device by
+/// NVRTC); then the vessel set, or the lobule voxelized ([`LobuleVoxels`]), its veins held at
+/// their walls and its zonation the map of the cells' parameters over it ([`Cells::new`]). It
+/// assembles the perfusion problem and solves it on the
 /// device of `options` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device
 /// where it opens and else the CPU, with a line on stderr saying why) with their threads as host
 /// threads (else [`THREADS_ENV`], else the CPUs the process may use), in the study's
@@ -90,8 +106,11 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// from stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
-///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
-///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
+///   and `tissue_fraction` (each voxel's share, 1), with beads and for a lobule `held_tag` (the
+///   held voxels' tag, 0 none and k the k-th of the group's attribute `tags`: a bead's
+///   `A_terminal`, `P_terminal`, `V_terminal`, a lobule's `portal_wall`, `central_wall`), for a
+///   lobule `zonation` (0 at the portal field to 1 at the central vein, NaN without tissue),
+///   every coarse level the plain mean;
 /// - each field's concentration in its phase at the output times (mM, NaN in a voxel outside it:
 ///   a bead, no tissue), every coarse level the mean weighted by the phase's volume, `porosity *
 ///   tissue_fraction` (a field of the bile phase's porosity the bile's fraction);
@@ -105,23 +124,23 @@ const BILE_PROPERTIES: [&str; 4] = [
 ///   ([`OutputPlan`]), by default every image at every output time from level 0;
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
 ///   um^3/s, negative where the fluid flows towards the root, as in the venous and the biliary
-///   tree) and each field's concentration in their lumen at every output time: the blood's
-///   pieces and then, with the bile phase, B's, a field's concentration NaN in the trees of the
-///   other phase; with beads, which do not
-///   simulate the trees, the pieces of the same graph with the flow and the concentrations NaN,
-///   rasterized as the store is written, and none where the trees do not rasterize as that
-///   graph (a line on stderr says why; the beads need only the terminals);
+///   tree) and each field's concentration in their lumen at every output time: the blood's pieces
+///   and then, with the bile phase, B's, a field's concentration NaN in the trees of the other
+///   phase; for a lobule, which has no trees, none; with beads, which do not simulate the trees,
+///   the pieces of the same graph with the flow and the concentrations NaN, rasterized as the store
+///   is written, and none where the trees do not rasterize as that graph (a line on stderr says
+///   why; the beads need only the terminals);
 /// - the totals at every output time and every curve time (`voxel.curve_dt` from 0, and
 ///   `time.end`), merged in one ascending time course: per field the amounts in its phase (the
-///   blood or the bile) and in the lumen, the amounts that entered and left through each tag of
-///   its phase (of the blood the tags of the terminal mode, the beads of a tag or the roots of a
-///   tree, 0 for a tree that does not enter the box; of the bile `B_root`, whose outflow is the
-///   excreted amount), the amount the compensation of the flows' continuity residual added, and
-///   the balance residual `amount - amount(0) - inflow + outflow - continuity` relative to
-///   `amount(0) + inflow`, the amount being that in the phase, the lumen and the cells; with
-///   cells, after their field's, the field's amount in the
-///   cells and the amount of each species state the cells store; and with `voxel.regions`,
-///   `voxel.mri` or `voxel.ct` the curves of the regions ([`Observation::names`]);
+///   blood or the bile) and in the lumen, the amounts that entered and left through each tag of its
+///   phase (of the blood the tags of the terminal mode, the beads of a tag or the roots of a tree,
+///   0 for a tree that does not enter the box, or a lobule's walls; of the bile `B_root`, whose
+///   outflow is the excreted amount), the amount the compensation of the flows' continuity residual
+///   added, and the balance residual `amount - amount(0) - inflow + outflow - continuity` relative
+///   to `amount(0) + inflow`, the amount being that in the phase, the lumen and the cells; with
+///   cells, after their field's, the field's amount in the cells and the amount of each species
+///   state the cells store; and with `voxel.regions`, `voxel.mri` or `voxel.ct` the curves of the
+///   regions ([`Observation::names`]);
 /// - the run's record ([`crate::provenance`]) in the root attributes, its fixed parts as the
 ///   store is created and its runtimes and end as the run finishes ([`Store::finish_with`]), and
 ///   the input files under `inputs/` ([`provenance::run_inputs`]), the command line of `options`
@@ -177,12 +196,17 @@ pub fn run(
 }
 
 /// How a voxel run runs, and how it was started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunOptions {
     /// The device asked for.
     pub device: DeviceChoice,
     /// The host threads asked for: `None` for [`THREADS_ENV`], else the CPUs the process may use.
     pub threads: Option<usize>,
+    /// The voxel edge in um a lobule study of the finite elements is mapped to the voxel engine
+    /// at before it runs ([`lobule_voxel_study`]): the run is the mapped study's, its record
+    /// holds the study's file as given and the mapped study as the resolved one. `None` runs the
+    /// study as it is.
+    pub voxel_um: Option<f64>,
     /// The command line that started the run, the program first, for the run's record
     /// ([`crate::provenance::command_line`] cuts its directories); empty for a run started by
     /// other code than a command.
@@ -195,6 +219,7 @@ impl RunOptions {
         RunOptions {
             device,
             threads,
+            voxel_um: None,
             command: Vec::new(),
         }
     }
@@ -270,18 +295,34 @@ fn run_solving_to(
     // images' descriptions.
     let study_keys = images::StudyKeys::of(&study_bytes);
     let (scene, scene_bytes) = Scene::read(&study.scene)?;
-    check_voxels(&study, &scene)?;
-    let MeshSource::Voxels(spec) = &scene.mesh else {
-        return Err(VoxelError::Contract(ContractError::Invalid(format!(
-            "the voxel engine does not run a scene of mesh.format lobules yet: {} checks as a \
-             study of it, and its run is still to come",
-            study_path.display()
-        ))));
+    // A lobule study of the finite elements mapped to the voxel engine at the edge asked for:
+    // the run is the mapped study's, its input files the study's as given.
+    let study = match options.voxel_um {
+        Some(voxel_um) => lobule_voxel_study(&study, &scene, voxel_um)?.study,
+        None => study,
     };
+    check_voxels(&study, &scene)?;
     let Some(perfusion) = &study.perfusion else {
         unreachable!("check_voxels refuses a study without perfusion");
     };
     let options = study.voxel.clone().unwrap_or_default();
+    let geometry = match &scene.mesh {
+        MeshSource::Voxels(spec) => RunScene::Vessels(spec),
+        MeshSource::Lobules(spec) => {
+            let voxel_um = (options.voxel_um).expect("check_voxels requires voxel.voxel_um");
+            let grid = lobule_grid(spec, scene.dimension, voxel_um)?;
+            // The observation's boxes against the grid the lobules make, which check_voxels
+            // cannot know.
+            check_observation_grid(&options, grid.min_um, grid.voxel_um, grid.dims)?;
+            RunScene::Lobules {
+                spec,
+                dimension: scene.dimension,
+                grid,
+            }
+        }
+        _ => unreachable!("check_voxels refuses a scene of another format"),
+    };
+    let dims = geometry.dims()?;
     let precision = options.precision;
     let not_run = parts_not_run(&study);
     if !not_run.is_empty() {
@@ -311,7 +352,7 @@ fn run_solving_to(
         &options,
         &study.time.outputs,
         &images,
-        contracts::level_dims(spec.dims()?).len(),
+        contracts::level_dims(dims).len(),
         options.mri.as_ref().map(|m| m.level),
     )?;
     let mut generated = generating.elapsed().as_secs_f64();
@@ -348,13 +389,12 @@ fn run_solving_to(
         generated += building.elapsed().as_secs_f64();
     }
     // The host memory the run takes at least, before it reads or allocates anything large.
-    let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
-    let dims = spec.dims()?;
+    let voxels = dims.iter().map(|&n| n as u64).product();
+    let voxel_um = geometry.voxel_um();
     // The fields whose diffusion may take the V-cycle, counted as a device counts them.
     let vcycle = (study.fields.iter())
         .filter(|field| {
-            let diffusing =
-                crate::transport::diffusing_of(field, spec.voxel_um, dims, study.time.dt);
+            let diffusing = crate::transport::diffusing_of(field, voxel_um, dims, study.time.dt);
             diffusing == crate::cuda::memory::Diffusing::VCycle
         })
         .count();
@@ -367,32 +407,60 @@ fn run_solving_to(
         vcycle,
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
-    let mut raw = Some(VesselTrees::load(&spec.path)?);
+    let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
+        .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
+    // The vessel set of a voxels scene, or the lobules of a lobules scene on their grid: a vein
+    // no voxel of the grid holds is refused here, before the outputs of an earlier run go.
+    let mut raw = None;
+    let mut lobule = None;
+    match &geometry {
+        RunScene::Vessels(spec) => raw = Some(VesselTrees::load(&spec.path)?),
+        RunScene::Lobules {
+            spec, dimension, ..
+        } => {
+            let voxels = pool.install(|| LobuleVoxels::new(spec, *dimension, voxel_um))?;
+            lobule = Some(voxels);
+        }
+    }
     // The input files of the run's record and its store, read once the vessel set is.
     let model_bytes = cell_model.as_ref().map(|model| model.sbml.as_bytes());
+    let vessel_set = match &geometry {
+        RunScene::Vessels(spec) => Some(spec.path.as_path()),
+        RunScene::Lobules { .. } => None,
+    };
     let inputs = provenance::run_inputs(
         study_path,
         &study,
         &study_bytes,
         &scene_bytes,
         model_bytes,
-        &spec.path,
+        vessel_set,
     )?;
     drop((study_bytes, scene_bytes));
     prepare_out(out)?;
-    let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
-        .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     let ran = pool.install(|| {
-        let trees = raw.as_ref().expect("the trees are read");
-        let problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
+        let problem = match (&geometry, &lobule) {
+            (RunScene::Vessels(spec), _) => {
+                let trees = raw.as_ref().expect("the trees are read");
+                PerfusionProblem::assemble(spec, perfusion, trees)?
+            }
+            (RunScene::Lobules { spec, .. }, Some(voxels)) => {
+                PerfusionProblem::assemble_lobule(voxels, spec, perfusion)?
+            }
+            (RunScene::Lobules { .. }, None) => unreachable!("the lobules are voxelized"),
+        };
         // In a study with the bile phase the bile's problem beside the blood's, both with the
         // secretion: the bile's source, the blood's sink.
-        let (mut problem, bile) = match &study.bile {
-            Some(bile) => {
+        let (mut problem, bile) = match (&study.bile, &geometry) {
+            (Some(bile), RunScene::Vessels(spec)) => {
+                let trees = raw.as_ref().expect("the trees are read");
                 let phases = crate::bile::beside(spec, bile, trees, problem)?;
                 (phases.blood, Some((phases.bile, phases.secreting)))
             }
-            None => (problem, None),
+            (Some(_), RunScene::Lobules { .. }) => {
+                unreachable!("check_voxels refuses the bile of a lobules scene")
+            }
+            (None, _) => (problem, None),
         };
         let (mut bile_problem, secreting) = bile.unzip();
         // Every field on the problem of its phase at the step: a field the transport does not
@@ -404,7 +472,11 @@ fn run_solving_to(
             study.time.dt,
         )?;
         let grid = problem.grid;
-        let beads = spec.terminals == VoxelTerminals::Beads;
+        let terminals = geometry.terminals();
+        let beads = terminals == Some(VoxelTerminals::Beads);
+        // The tags of the blood's held voxels, of its totals and its store's `held_tag`: the
+        // beads' or the lobule's walls; the trees' roots are their own.
+        let held_tags: Vec<String> = problem.held.iter().map(|h| h.tag.clone()).collect();
         // The observation of the regions, the MRI and the CT, and the images of the cells, of the
         // fields of both phases, from the blood's problem's grid and tissue and each phase's
         // vessel pieces.
@@ -551,7 +623,11 @@ fn run_solving_to(
             Some(_) => &BILE_PROPERTIES[..],
             None => &[],
         };
-        let properties: Vec<String> = (PROPERTIES[..if beads { 4 } else { 3 }].iter())
+        let held_property = (!held_tags.is_empty()).then_some(HELD_TAG);
+        let zonation_property = lobule.as_ref().map(|_| ZONATION);
+        let properties: Vec<String> = (PROPERTIES.iter())
+            .chain(&held_property)
+            .chain(&zonation_property)
             .chain(&VELOCITIES)
             .chain(bile_properties)
             .map(|p| p.to_string())
@@ -611,6 +687,11 @@ fn run_solving_to(
             .collect();
         let context = images::RunContext {
             study: &study,
+            geometry: match terminals {
+                Some(VoxelTerminals::Trees) => images::Geometry::Trees,
+                Some(VoxelTerminals::Beads) => images::Geometry::Beads,
+                None => images::Geometry::Lobules,
+            },
             keys: &study_keys,
             blood_trees: images::trees(&problem),
             bile_trees: bile_problem.as_ref().map_or(Vec::new(), images::trees),
@@ -649,6 +730,7 @@ fn run_solving_to(
                 info: info(name)?,
                 values,
                 weight: None,
+                tags: None,
             })
         };
         // A velocity's coarse levels are its means weighted by the tissue's volume: the tissue
@@ -661,6 +743,7 @@ fn run_solving_to(
                 info: info(name)?,
                 values,
                 weight: Some(Arc::clone(&tissue)),
+                tags: None,
             })
         };
         // The velocities first: made with the solves, they are held anyway, and written first
@@ -681,11 +764,27 @@ fn run_solving_to(
         )?;
         property("lumen_fraction", problem.fractions.lumen_values())?;
         property("tissue_fraction", problem.fractions.tissue_values())?;
-        if beads {
-            property(
-                "bead_tag",
-                problem.held_tag.iter().map(|&t| f32::from(t)).collect(),
-            )?;
+        if !held_tags.is_empty() {
+            writer.submit(OutputJob::Property {
+                name: HELD_TAG.into(),
+                info: info(HELD_TAG)?,
+                values: problem.held_tag.iter().map(|&t| f32::from(t)).collect(),
+                weight: None,
+                tags: Some(held_tags.clone()),
+            })?;
+        }
+        if let Some(voxels) = &lobule {
+            // The zonation where the voxel holds tissue, as the cells read it; NaN outside.
+            let zonation = (voxels.zonation.par_iter().enumerate())
+                .map(|(v, &z)| {
+                    if problem.fractions.tissue(v) > 0.0 {
+                        z
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .collect();
+            property(ZONATION, zonation)?;
         }
         if let Some(solved) = &bile_solution {
             property(
@@ -697,7 +796,7 @@ fn run_solving_to(
             writer.submit(OutputJob::Vessels { graph, flows })
         };
         let mut vessel_rows = None;
-        if beads {
+        if let Some(trees) = raw.as_ref().filter(|_| beads) {
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
@@ -711,7 +810,7 @@ fn run_solving_to(
                      as a graph: {e}"
                 ),
             }
-        } else {
+        } else if raw.is_some() {
             // The blood's pieces and then, with the bile phase, B's, each with its phase's
             // flows.
             let mut flows = node_flows(&problem.graph, &solution);
@@ -739,9 +838,14 @@ fn run_solving_to(
             _ => None,
         };
         let perfusion_summary =
-            perfusion_summary(spec.terminals, &problem, &solution, bile_phase.as_ref());
+            perfusion_summary(terminals, &problem, &solution, bile_phase.as_ref());
 
         let stops = stops(&study.time.outputs, study.time.end, study.curve_dt());
+        // The tags of the blood's totals: the terminal mode's of a voxels scene, a lobule's walls.
+        let blood_tags: Vec<String> = match terminals {
+            Some(terminals) => terminals.tags().map(String::from).into(),
+            None => held_tags.clone(),
+        };
         let mut totals = vec![Total {
             name: "time".into(),
             units: "s".into(),
@@ -844,7 +948,7 @@ fn run_solving_to(
                     study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
-                    None,
+                    lobule.as_ref().map(|voxels| voxels.zonation.as_slice()),
                 )?;
                 let setup = generated + building.elapsed().as_secs_f64();
                 Some(CellRun::new(
@@ -862,7 +966,7 @@ fn run_solving_to(
             plan: &plan,
             end: study.time.end,
             stops: &stops,
-            terminals: spec.terminals,
+            blood_tags: &blood_tags,
             vessels: vessel_rows,
             observation: observation.as_ref(),
         };
@@ -969,6 +1073,51 @@ fn runtimes(
             Device::Cuda(_) => vec![device_peak],
             Device::Cpu { .. } => Vec::new(),
         },
+    }
+}
+
+/// The geometry a run voxelizes: the grid and the vessel set of a voxels scene, or the lobules of
+/// a lobules scene on the grid [`lobule_grid`] makes of them.
+enum RunScene<'a> {
+    /// A voxels scene.
+    Vessels(&'a VoxelSpec),
+    /// A lobules scene of the dimension `dimension` (2 or 3) on `grid`.
+    Lobules {
+        /// The lobules.
+        spec: &'a LobuleSpec,
+        /// The scene's dimension.
+        dimension: u8,
+        /// Their grid at the study's `voxel.voxel_um`.
+        grid: Grid,
+    },
+}
+
+impl RunScene<'_> {
+    /// The voxels along x, y and z.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a voxels scene's grid that has none
+    /// ([`VoxelSpec::dims`]).
+    fn dims(&self) -> Result<[usize; 3], VoxelError> {
+        match self {
+            RunScene::Vessels(spec) => Ok(spec.dims()?),
+            RunScene::Lobules { grid, .. } => Ok(grid.dims),
+        }
+    }
+
+    /// The voxel edge in um.
+    fn voxel_um(&self) -> f64 {
+        match self {
+            RunScene::Vessels(spec) => spec.voxel_um,
+            RunScene::Lobules { grid, .. } => grid.voxel_um,
+        }
+    }
+
+    /// How the terminals of a voxels scene meet the tissue; `None` for lobules.
+    fn terminals(&self) -> Option<VoxelTerminals> {
+        match self {
+            RunScene::Vessels(spec) => Some(spec.terminals),
+            RunScene::Lobules { .. } => None,
+        }
     }
 }
 
@@ -1181,12 +1330,13 @@ fn tree_tag(tree: TreeId) -> &'static str {
     }
 }
 
-/// The perfusion of the summary: the roots and their flows (trees), the beads of each tag and
-/// theirs (beads), the terminals' flows, and the solve; with the bile phase `bile`, B's root
-/// after the blood's, the bile's solve ([`bile_summary`]) and the fluid balance
+/// The perfusion of the summary: the terminals of a voxels scene (`terminals`, `None` for a
+/// lobule), the roots and their flows (trees), the held voxels of each tag and theirs (the beads
+/// or a lobule's walls), the terminals' flows, and the solve; with the bile phase `bile`, B's
+/// root after the blood's, the bile's solve ([`bile_summary`]) and the fluid balance
 /// ([`fluid_balance`]).
 fn perfusion_summary(
-    terminals: VoxelTerminals,
+    terminals: Option<VoxelTerminals>,
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
     bile: Option<&BilePhase<'_>>,
@@ -1195,7 +1345,7 @@ fn perfusion_summary(
     if let Some(bile) = bile {
         roots.extend(root_flows(bile.problem, bile.solution));
     }
-    let beads = (solution.held_flow.iter().zip(&problem.held))
+    let held = (solution.held_flow.iter().zip(&problem.held))
         .map(|(&flow_um3_per_s, held)| TagFlow {
             tag: held.tag.clone(),
             pressure_pa: held.pressure_pa,
@@ -1209,7 +1359,7 @@ fn perfusion_summary(
         terminals,
         nodes: problem.graph.nodes.len(),
         roots,
-        beads,
+        held,
         terminal_flows: (problem.graph.terminals.iter())
             .zip(&solution.terminal_flow)
             .map(|(terminal, &flow_um3_per_s)| TerminalFlow {

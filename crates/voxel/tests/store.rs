@@ -1153,6 +1153,7 @@ fn an_output_error_in_the_background_fails_the_run() {
         info: image_info("p"),
         values: values.clone(),
         weight: None,
+        tags: None,
     };
     let after = writer.submit(job).unwrap_err();
     let finished = writer.finish().unwrap_err();
@@ -1197,4 +1198,53 @@ fn an_output_error_in_the_background_fails_a_run() {
     assert!(matches!(error, VoxelError::Store(_)), "{error}");
     assert!(error.to_string().contains("fields/ged"), "{error}");
     eprintln!("{error}");
+}
+
+#[test]
+fn a_property_of_tags_carries_their_names() {
+    // A property of tags (a run's held_tag) is a property whose group names its tags in the
+    // attribute `tags`, a voxel's value 0 none and k the k-th; a value of no tag, and no tags at
+    // all, are refused before anything is written. A plain property has no attribute `tags`.
+    let out = scratch("tags");
+    let grid = grid([4, 3, 1]);
+    let values = per_voxel(&grid, |[i, _, _]| [0.0, 1.0, 2.0, 0.0][i]);
+    let tags = ["portal_wall".to_string(), "central_wall".to_string()];
+    on_threads(1, || {
+        let meta = meta(&grid, &[], &[], &["held_tag", "p"]);
+        let mut store = create(&out, &grid, &meta, &[]).unwrap();
+        let info = image_info("held_tag");
+        let mut beyond = values.clone();
+        beyond[1] = 3.0;
+        let error = store
+            .write_tags_property("held_tag", &info, &beyond, &tags)
+            .unwrap_err();
+        assert!(error.to_string().contains("value 3 is no tag"), "{error}");
+        let error = store
+            .write_tags_property("held_tag", &info, &values, &[])
+            .unwrap_err();
+        assert!(error.to_string().contains("at least one"), "{error}");
+        store
+            .write_tags_property("held_tag", &info, &values, &tags)
+            .unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
+        store.finish().unwrap();
+    });
+    let group = |name: &str| -> serde_json::Value {
+        let path = out
+            .join(RESULT_STORE)
+            .join("properties")
+            .join(name)
+            .join("zarr.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    assert_eq!(
+        group("held_tag")["attributes"]["tags"],
+        serde_json::json!(["portal_wall", "central_wall"])
+    );
+    assert!(group("p")["attributes"].get("tags").is_none());
+    let array = open(&out, "/properties/held_tag/0");
+    let stored: Vec<f32> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+    assert_eq!(stored, values);
 }

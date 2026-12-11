@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use voxel::VoxelError;
 use voxel::cells::ModelInfo;
-use voxel::provenance::images::{RunContext, StudyKeys, cell_state_info, property_info};
+use voxel::provenance::images::{Geometry, RunContext, StudyKeys, cell_state_info, property_info};
 use voxel::provenance::{
     RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs,
     stored_name, vessel_set,
@@ -337,7 +337,7 @@ fn a_run_s_store_holds_its_record_and_inputs() {
     assert!(close(composition.blood_um3, porosity * tissue_um3, 1e-9));
     assert_eq!(composition.bile_um3, None);
     assert_eq!(composition.secreting_voxels, None);
-    assert_eq!(composition.bead_voxels, 0);
+    assert_eq!(composition.held_voxels, 0);
     let pieces = store_pieces(&out);
     assert_eq!(composition.pieces, pieces);
     assert_eq!(pieces.keys().collect::<Vec<_>>(), ["A", "P", "V"]);
@@ -484,7 +484,7 @@ fn a_study_with_cells_is_stored_without_directories() {
         &study_bytes,
         &scene_bytes,
         Some(&model_bytes),
-        &spec.path,
+        Some(&spec.path),
     )
     .unwrap();
     let model_name = model.file_name().unwrap().to_str().unwrap().to_string();
@@ -842,7 +842,7 @@ fn every_image_of_a_store_has_its_description() {
                 "mri" => (ImageKind::Observation, ""),
                 "ct" => (ImageKind::Observation, "HU"),
                 "pressure" | "pressure_bile" => (ImageKind::Property, "Pa"),
-                "lumen_fraction" | "tissue_fraction" | "bead_tag" => (ImageKind::Property, ""),
+                "lumen_fraction" | "tissue_fraction" | "held_tag" => (ImageKind::Property, ""),
                 name if name.starts_with("velocity") => (ImageKind::Property, "um/s"),
                 name if name.starts_with("cells.") => (ImageKind::CellState, "mM"),
                 name => panic!("an image {name} the test does not know"),
@@ -923,7 +923,7 @@ fn every_image_of_a_store_has_its_description() {
         "pressure_bile",
         "velocity_bile_z",
         "tissue_fraction",
-        "bead_tag",
+        "held_tag",
     ] {
         assert!(seen.iter().any(|s| s == name), "{name} not among {seen:?}");
     }
@@ -985,14 +985,15 @@ fn a_shipped_study_says_where_its_agent_enters_and_what_drives_its_blood() {
 
 #[test]
 fn a_property_of_no_description_is_an_error() {
-    // A name of no property of a run's store, or a property of the bile of a study without it:
-    // an error, not a panic.
+    // A name of no property of a run's store, a property of the bile of a study without it, or
+    // one of beads or lobules of a trees run: an error, not a panic.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies/voxels/vessels_10_ged_trees.study.json");
     let study = Study::load(path).unwrap();
     let keys = StudyKeys::default();
     let context = RunContext {
         study: &study,
+        geometry: Geometry::Trees,
         keys: &keys,
         blood_trees: Vec::new(),
         bile_trees: Vec::new(),
@@ -1000,7 +1001,8 @@ fn a_property_of_no_description_is_an_error() {
         blood_roots: Vec::new(),
     };
     property_info("pressure", &context).unwrap();
-    for name in ["velocity_w", "pressure_bile"] {
+    // The trees hold no voxel and have no zonation.
+    for name in ["velocity_w", "pressure_bile", "held_tag", "zonation"] {
         let error = property_info(name, &context).unwrap_err();
         assert!(matches!(error, VoxelError::Store(_)), "{error}");
         assert!(error.to_string().contains(name), "{error}");

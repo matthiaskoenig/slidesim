@@ -118,22 +118,25 @@ pub struct DeviceSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelPerfusionSummary {
-    /// How the terminals meet the tissue.
-    pub terminals: VoxelTerminals,
-    /// The vessel pieces of the trees' graph (trees mode); 0 with beads.
+    /// How the terminals of a voxels scene's trees meet the tissue; `None` (`null`) for a
+    /// lobules scene, whose blood enters and leaves at its veins' walls.
+    pub terminals: Option<VoxelTerminals>,
+    /// The vessel pieces of the trees' graph (trees mode); 0 with beads and for lobules.
     pub nodes: usize,
-    /// Each root of the trees (trees mode; none with beads), in the order of the graph: the
+    /// Each root of the trees (trees mode; none with beads and for lobules), in the order of the
+    /// graph: the
     /// tree's root tag, the pressure at the root point and the flow from it into the tree. With
     /// the bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow
     /// negative: the bile leaves there.
     pub roots: Vec<TagFlow>,
-    /// The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,
-    /// `V_terminal`: their pressure and the flow out of them into the tissue around (negative
-    /// for the draining beads).
-    pub beads: Vec<TagFlow>,
+    /// The voxels held at a tag's pressure, per tag (none with trees): the beads `A_terminal`,
+    /// `P_terminal`, `V_terminal`, or a lobule's veins, its portal and its central walls
+    /// (`corner.tag`, `centre.tag`); their pressure and the flow out of them into the tissue
+    /// around (negative where the blood drains into them).
+    pub held: Vec<TagFlow>,
     /// Each terminal of the arterial, portal and venous trees and the flow from its vessel into
-    /// the tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:
-    /// row by row, the trees of a row in the order of its columns.
+    /// the tissue (trees mode; empty with beads and for lobules), in the order of the vessel
+    /// set's `T.arrow`: row by row, the trees of a row in the order of its columns.
     pub terminal_flows: Vec<TerminalFlow>,
     /// The conjugate gradient's iterations.
     pub iterations: u32,
@@ -145,7 +148,7 @@ pub struct VoxelPerfusionSummary {
     pub well_links: Option<VoxelWellLinks>,
     /// The relative residual `|b - A x| / |b|` of the pressure solution.
     pub residual: f64,
-    /// `|inflow - outflow| / inflow` over the roots and the beads.
+    /// `|inflow - outflow| / inflow` over the roots and the held voxels.
     pub imbalance: f64,
     /// The tolerance the imbalance was held to: `max(rtol, eps * S / inflow)`, `S` the sum over
     /// the unknowns of `|A| |x| + |b|` (the magnitudes the residual is computed from, whose

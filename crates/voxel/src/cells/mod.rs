@@ -498,7 +498,7 @@ pub(crate) fn build(
 ///
 /// Errors: [`VoxelError::Contract`] for a model with mapped parameters and no map, naming them,
 /// and for a map of another number of values than `voxels`.
-fn check_map<'a>(
+pub(super) fn check_map<'a>(
     model: &CellModel,
     map: Option<&'a [f32]>,
     voxels: usize,

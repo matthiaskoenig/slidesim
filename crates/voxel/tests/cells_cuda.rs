@@ -1711,7 +1711,8 @@ fn the_cells_refuse_a_field_on_other_flows_than_its_own() {
     let on = |field: &FieldSpec| on_cuda(&problem, &flow, field, &options, BOX_SPLIT, &dev, double);
     let (s, p) = (on(&still("S", 5.0)), on(&still("P", 0.0)));
     let bytes = dev.live_bytes();
-    let error = voxel::testing::device_cells_of(model, &[(&s, &p), (&p, &p)], 0.0).unwrap_err();
+    let error =
+        voxel::testing::device_cells_of(model, &[(&s, &p), (&p, &p)], 0.0, None).unwrap_err();
     assert_eq!(
         error.to_string(),
         "the cells link the field of a transport on its own flows, got the field 'S' of other flows"
@@ -2057,4 +2058,148 @@ fn gpu_double_zonated_cells_equal_the_cpu_to_1e_10() {
     );
     let all = [worst.blood, worst.stored, worst.amounts];
     assert!(all.iter().all(|&w| w <= 1e-10), "{worst:?}");
+}
+
+/// The SPT study mapped to the 2D lobule at 10 um, perfused in double on the CPU: its voxels,
+/// its cell model at `rtol`, its fields S and P on `dev` in `precision` at the study's step, and
+/// the study's split step.
+fn zonated_lobule_on(
+    dev: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+) -> (
+    voxel::lobule::LobuleVoxels,
+    Arc<CellModel>,
+    Vec<Transport>,
+    PlanSizes,
+    f64,
+) {
+    let (_, voxels, problem, study) = on_threads(THREADS, || common::lobule::spt_lobule(10.0));
+    let cells = study.cells.as_ref().unwrap();
+    let model = CellModel::load(cells, &study.fields, &common::lobule::lobules_dir()).unwrap();
+    let model = Arc::new(CellModel { rtol, ..model });
+    let flow = on_threads(THREADS, || {
+        let cpu = Device::Cpu { threads: THREADS };
+        perfusion::solve(&problem, &cpu, Precision::Double, PERFUSION_RTOL).unwrap()
+    });
+    let options = VoxelOptions::default();
+    let transports = on_threads(THREADS, || {
+        fields_on_cuda(
+            &problem,
+            &flow,
+            &study.fields,
+            &options,
+            study.time.dt,
+            dev,
+            precision,
+        )
+    });
+    (
+        voxels,
+        model,
+        transports,
+        PlanSizes::of(&problem),
+        cells.split_step,
+    )
+}
+
+#[test]
+fn the_device_cells_refuse_a_mapped_model_without_a_map() {
+    // The device's cells themselves, with no check of Cells::new before theirs: the SPT model's
+    // tables over the zonation without a map are refused naming the parameters, before anything
+    // reads a buffer the device does not have; the device then still makes the cells with the
+    // map.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (voxels, model, mut transports, _, _) = zonated_lobule_on(&dev, Precision::Double, 1e-6);
+    let (s, p) = (&transports[0], &transports[1]);
+    let error = voxel::testing::device_cells_of(Arc::clone(&model), &[(s, s), (p, s)], 0.0, None)
+        .unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("'position', 'protein_ext' are tables over a map"),
+        "{error}"
+    );
+    let map = Some(voxels.zonation.as_slice());
+    let cells = Cells::new(
+        model,
+        &mut each(&mut transports),
+        0.0,
+        1,
+        Precision::Double,
+        map,
+    );
+    assert!(matches!(cells, Ok(Cells::Cuda(_))));
+}
+
+#[test]
+fn the_zonated_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
+    // The SPT model's cells on the 2D lobule at 10 um with their two tables over the zonation, a
+    // value of each per slot in REAL: the bytes their buffers hold, the mapped values' among
+    // them, are those counted ([`cells_buffers`]) in both precisions, all given back when they
+    // are dropped.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    for precision in [Precision::Single, Precision::Double] {
+        let (voxels, model, mut transports, sizes, _) = zonated_lobule_on(&dev, precision, 1e-4);
+        assert_eq!(model.mapped_count(), 2, "position and protein_ext");
+        let before = dev.live_bytes();
+        let map = Some(voxels.zonation.as_slice());
+        let cells = Cells::new(
+            Arc::clone(&model),
+            &mut each(&mut transports),
+            0.0,
+            1,
+            precision,
+            map,
+        )
+        .unwrap();
+        let buffers = cells_buffers(&sizes, &model, precision);
+        let counted: u64 = buffers.iter().sum();
+        let mapped = (if precision == Precision::Single { 4 } else { 8 }) * 2 * sizes.cells;
+        eprintln!(
+            "{precision:?}: {} cells, the buffers {counted} bytes, the mapped values {mapped}",
+            sizes.cells
+        );
+        assert!(buffers.contains(&mapped), "{buffers:?}");
+        assert_eq!(dev.live_bytes() - before, counted, "{precision:?}");
+        drop(cells);
+        assert_eq!(
+            dev.live_bytes(),
+            before,
+            "{precision:?}: the cells freed all"
+        );
+    }
+}
+
+#[test]
+fn a_single_precision_zonated_run_balances_exactly() {
+    // The SPT study on the 2D lobule at 10 um in single precision at rtol 1e-4, its cells taking
+    // `position` and `protein_ext` at their voxel's zonation, S held at 5 mM at the portal walls:
+    // over ten split steps of the study's 120 s, each field's fixed-point balance is 0 after every
+    // split step and its values stay within their fixed point's range; the cells make P.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let single = Precision::Single;
+    let (voxels, model, mut transports, _, split) = zonated_lobule_on(&dev, single, 1e-4);
+    let map = Some(voxels.zonation.as_slice());
+    let mut cells =
+        Cells::new(model, &mut each(&mut transports), 0.0, THREADS, single, map).unwrap();
+    for s in 0..10 {
+        let t = split * s as f64;
+        split_step_of(&mut each(&mut transports), &mut cells, t, split).unwrap();
+        for (field, transport) in ["S", "P"].iter().zip(transports.iter_mut()) {
+            assert_eq!(
+                transport.fixed_balance().unwrap(),
+                Some(0),
+                "{field} after split step {s}"
+            );
+            transport.check_fixed_point().unwrap();
+        }
+    }
+    let made = transports[1].amounts().unwrap().tissue;
+    eprintln!("ten split steps, both fixed-point balances 0 after each; P {made:.6e} mM um^3");
+    assert!(made > 0.0, "the cells made no P");
 }
