@@ -1171,6 +1171,77 @@ mod tests {
     }
 
     #[test]
+    fn the_early_check_counts_the_diffusing_fields_values_per_voxel_on_a_sparse_grid() {
+        // The sparse grid of the test above (2^24 voxels, 2^16 cells) with three fields (as the
+        // SPT model's two and a third) that diffuse by Jacobi: each field's two buffers of values
+        // hold a value per voxel rather than per cell, and its diffusion's vectors one per voxel,
+        // so the arrays the run holds through the steps, the observation beside them, outweigh
+        // the build of the flows, which sets the need where the fields do not diffuse. Each
+        // transport's bytes grow by at least the two buffers' values of the voxels without a
+        // cell, and the run fits in exactly its need, not in one less.
+        let (problem, _) = block();
+        let sizes = PlanSizes {
+            voxels: 1 << 24,
+            dims: [256, 256, 256],
+            cells: 1 << 16,
+            ..PlanSizes::of(&problem)
+        };
+        let observed = ObserveSizes {
+            dims: sizes.dims,
+            phases: [LumenSizes::default(), LumenSizes::default()],
+            regions: 1,
+            quantities: 2,
+            beads: false,
+        };
+        let room = FlowCounts::room(&sizes);
+        for precision in [Precision::Single, Precision::Double] {
+            let real = match precision {
+                Precision::Single => 4,
+                Precision::Double => 8,
+            };
+            let transport = |diffusing| transport_bytes(&sizes, &room, 1, diffusing, precision);
+            let per_voxel = 2 * (sizes.voxels - sizes.cells) * real;
+            assert!(
+                transport(Diffusing::Jacobi) >= transport(Diffusing::No) + per_voxel,
+                "{precision:?}: {} against {}",
+                transport(Diffusing::Jacobi),
+                transport(Diffusing::No)
+            );
+            let need = |diffusing| {
+                let fields = ["S", "P", "Q"].map(|id| FieldNeed { id, diffusing });
+                let fit = |free| {
+                    ensure_run_fits(
+                        &blood(&sizes, &fields),
+                        None,
+                        None,
+                        Some(&observed),
+                        precision,
+                        free,
+                        free,
+                    )
+                };
+                let Err(VoxelError::Memory { needed, .. }) = fit(0) else {
+                    panic!("{precision:?}: {diffusing:?} fits in no memory");
+                };
+                assert!(fit(needed).is_ok(), "{precision:?}: {diffusing:?}");
+                assert!(fit(needed - 1).is_err(), "{precision:?}: {diffusing:?}");
+                needed
+            };
+            let build = plan_build_bytes(&sizes, &room, precision)
+                .saturating_add(observe_bytes(&observed))
+                .next_multiple_of(POOL_CHUNK);
+            assert_eq!(need(Diffusing::No), build, "{precision:?}");
+            let diffusing = need(Diffusing::Jacobi);
+            let transports = 3 * transport(Diffusing::Jacobi);
+            assert!(
+                diffusing > build && diffusing >= transports,
+                "{precision:?}: {diffusing} against the build's {build} and the transports' \
+                 {transports}"
+            );
+        }
+    }
+
+    #[test]
     fn a_wall_time_reads_in_seconds_minutes_or_hours() {
         assert_eq!(wall(0.04), "0.0 s");
         assert_eq!(wall(59.94), "59.9 s");
