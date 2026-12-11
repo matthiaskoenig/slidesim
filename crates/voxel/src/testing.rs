@@ -754,11 +754,11 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
     SweepOrder::of_part_in_plan(plan, &tissue_part, &spatial, part)
 }
 
-/// The sweep order of the nodes of the tree `tree` of `plan` alone, which `flow` drives
-/// ([`SweepOrder::of_tree`]): the reference of the trees' phases of an order with the trees
-/// apart.
+/// The sweep order of the nodes of the tree `tree` of `plan` alone, which `flow` drives: the
+/// reference of the trees' phases of an order with the trees apart.
 ///
-/// Errors: those of [`SweepOrder::of_tree`].
+/// Errors: [`VoxelError::Cycle`] for a flow against the pressures, [`VoxelError::Contract`] for
+/// pressures not of the plan's problem.
 pub fn tree_order(
     plan: &TransportPlan,
     flow: &PerfusionSolution,
@@ -767,11 +767,11 @@ pub fn tree_order(
     SweepOrder::of_tree(plan, flow, tree)
 }
 
-/// The sweep order of the tissue cells of `plan` alone, which `flow` drives
-/// ([`SweepOrder::of_tissue`]): the reference of the tissue's phase of an order with the trees
-/// apart.
+/// The sweep order of the tissue cells of `plan` alone, which `flow` drives: the reference of
+/// the tissue's phase of an order with the trees apart.
 ///
-/// Errors: those of [`SweepOrder::of_tissue`].
+/// Errors: [`VoxelError::Cycle`] for a flow against the pressures, [`VoxelError::Contract`] for
+/// pressures not of the plan's problem.
 pub fn tissue_order(
     plan: &TransportPlan,
     flow: &PerfusionSolution,

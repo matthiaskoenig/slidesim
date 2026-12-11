@@ -356,9 +356,9 @@ impl Partition {
     /// The partition with the trees swept apart from the tissue: in each pass the nodes of the
     /// inflow trees (A and P, [`swept_before`]) are swept before every part's tissue and the
     /// nodes of the draining trees (V, and B in the bile phase) after it, each tree in its own
-    /// pressure order ([`crate::transport::SweepOrder::of_tree`]), the tissue in its own
-    /// ([`crate::transport::SweepOrder::of_tissue`]); the slabs and blocks of the tissue are the
-    /// same. The trees are then parts of their own, of one copy each, whatever the cards: a link
+    /// pressure order ([`crate::testing::tree_order`]), the tissue in its own
+    /// ([`crate::testing::tissue_order`]); the slabs and blocks of the tissue are the same. The
+    /// trees are then parts of their own, of one copy each, whatever the cards: a link
     /// against the order (a ball voxel draining into an A or P node, a V node feeding a ball
     /// voxel) is read across a cut, as a tissue face between two parts is
     /// ([`passes::count_crossings`]). `Partition::whole(dims).trees_apart()` is the one-card
