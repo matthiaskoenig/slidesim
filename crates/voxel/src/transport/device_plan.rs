@@ -42,7 +42,7 @@ use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
     BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, TABLE_BALL_BYTES, WALK_BALL_BYTES,
-    WALK_BYTES, ball_tasks, output_bytes, plan_build_bytes, stage_stride,
+    WALK_BYTES, ball_tasks, output_bytes, plan_build_bytes, stage_stride, summed_slots,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{CompactLinks, DeviceWells, WellsArg, check_table, wells_source};
@@ -289,6 +289,8 @@ struct Kernels {
     cell_flags: CudaFunction,
     cell_ids: CudaFunction,
     depths: CudaFunction,
+    depths_apart: CudaFunction,
+    apart_levels: CudaFunction,
     cycle_of: CudaFunction,
     level_max: CudaFunction,
     no_slots: CudaFunction,
@@ -486,6 +488,10 @@ pub(crate) struct Flows<R: Real> {
     cell_slots: OnceLock<Vec<u32>>,
     /// The wavefronts.
     pub(crate) wavefronts: Vec<Wavefront>,
+    /// With the trees apart from the tissue (the host's [`super::TreesApart`]) the first of
+    /// `wavefronts` of the tissue and of the draining trees, the inflow trees' before them;
+    /// `None` for the one chain, the well links on it.
+    pub(crate) apart: Option<[usize; 2]>,
     /// The run's one pyramid: the multiscale images of every field, every cell state and the
     /// observation at the output times, one after the other.
     pub(crate) pyramid: Pyramid,
@@ -785,6 +791,15 @@ impl FlowsIn {
         }
     }
 
+    /// With the trees apart the first wavefront of the tissue and of the draining trees
+    /// ([`Flows::apart`]).
+    pub(crate) fn apart(&self) -> Option<[usize; 2]> {
+        match self {
+            FlowsIn::Single(f) => f.apart,
+            FlowsIn::Double(f) => f.apart,
+        }
+    }
+
     /// The device of the flows.
     pub(crate) fn device(&self) -> &CudaDevice {
         match self {
@@ -888,6 +903,13 @@ impl DeviceFlows {
         }
     }
 
+    /// With the trees apart from the tissue (the host's [`super::TreesApart`]) the first
+    /// wavefront of the tissue and of the draining trees, the inflow trees' before them; `None`
+    /// where the sweep keeps the trees in the one chain.
+    pub fn apart(&self) -> Option<[usize; 2]> {
+        self.inner.apart()
+    }
+
     /// The number of cells: the tissue cells, then the nodes.
     pub fn cells(&self) -> usize {
         match &self.inner {
@@ -982,6 +1004,59 @@ impl NodeRows {
             root_flow: flows,
             root_of,
         }
+    }
+}
+
+/// What decides whether the trees sweep apart from the tissue on the device (the host's
+/// [`super::TreesApart`]): the phase of each node, 0 for an inflow tree's (A, P), 2 for a draining
+/// tree's (V, B; [`super::order::phase_of`]), the node of each well, and whether an edge runs
+/// into a node from a node of a later phase.
+struct Phases {
+    /// The phase of each node.
+    phase: Vec<u8>,
+    /// The node of each well.
+    well_nodes: Vec<u32>,
+    /// Whether an edge's flow runs into a node from a node of a later phase.
+    edges_against: bool,
+}
+
+/// A well's flags (`plan.cu`'s `row_counts`): a link flows into its node, a link flows out of it.
+const INTO_NODE: u32 = 1;
+const OUT_OF_NODE: u32 = 2;
+
+impl Phases {
+    /// The phases of the nodes of `problem` with the nodes' rows `rows`.
+    fn of(problem: &PerfusionProblem, rows: &NodeRows) -> Phases {
+        let phase: Vec<u8> = (problem.graph.nodes.iter())
+            .map(|n| {
+                if crate::partition::swept_before(n.tree) {
+                    0
+                } else {
+                    2
+                }
+            })
+            .collect();
+        let edges_against = (0..phase.len()).any(|n| {
+            let edges = rows.edge_start[n] as usize..rows.edge_start[n + 1] as usize;
+            edges
+                .into_iter()
+                .any(|e| rows.edge_into[e] > 0.0 && phase[rows.edge_other[e] as usize] > phase[n])
+        });
+        Phases {
+            phase,
+            well_nodes: problem.wells.wells().iter().map(|w| w.node).collect(),
+            edges_against,
+        }
+    }
+
+    /// Whether the trees sweep apart with the wells' flags `flags`: no edge runs against the
+    /// phases, no link into an inflow tree's node and none out of a draining tree's.
+    fn apart(&self, flags: &[u32]) -> bool {
+        !self.edges_against
+            && (flags.iter().zip(&self.well_nodes)).all(|(&f, &n)| match self.phase[n as usize] {
+                0 => f & INTO_NODE == 0,
+                _ => f & OUT_OF_NODE == 0,
+            })
     }
 }
 
@@ -1131,6 +1206,8 @@ impl<'a> Builder<'a> {
             cell_flags: function("cell_flags")?,
             cell_ids: function("cell_ids")?,
             depths: function("depths")?,
+            depths_apart: function("depths_apart")?,
+            apart_levels: function("apart_levels")?,
             cycle_of: function("cycle_of")?,
             level_max: function("level_max")?,
             no_slots: function("no_slots")?,
@@ -1182,6 +1259,12 @@ struct Order {
     offsets: Vec<u32>,
     /// The cells.
     cells: usize,
+    /// With the trees apart the first wavefront of the tissue and of the draining trees
+    /// ([`Flows::apart`]); `None` for the one chain.
+    apart: Option<[usize; 2]>,
+    /// The flags of each well (`plan.cu`'s `row_counts`, INTO_NODE and OUT_OF_NODE), `None`
+    /// without wells.
+    into_node: Option<Buffer<u32>>,
 }
 
 /// The flows of the slots' faces and the boundary faces.
@@ -1315,6 +1398,13 @@ impl Builder<'_> {
     /// the grid's `dims` name the cells of a flow against the pressures; `wells` and `rows` are
     /// the problem's wells and their boxes' rows.
     ///
+    /// With the trees apart (the host's [`super::TreesApart`]) the inflow trees' nodes come
+    /// first, then the tissue, then the draining trees' nodes, each cell's depth within its phase
+    /// (`apart.phase`, per node); the order keeps the one chain where a flow runs against the
+    /// phases: an edge from a later phase's node (`apart.edges_against`), a link of an inflow
+    /// tree's well into its node or of a draining tree's well out of it (the wells' flags,
+    /// `row_counts`, of the wells' nodes `apart.well_nodes`).
+    ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures; [`VoxelError::Cuda`]
     /// where an allocation, a launch or a copy fails.
     fn order(
@@ -1324,6 +1414,7 @@ impl Builder<'_> {
         node_pa: &[f64],
         dims: [usize; 3],
         (wells, rows): (usize, usize),
+        apart: &Phases,
     ) -> Result<Order, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, nodes) = (a.voxels as usize, a.nodes as usize);
@@ -1364,36 +1455,57 @@ impl Builder<'_> {
         };
         let sort_time = ordering.elapsed().as_secs_f64();
 
-        // The depths, by ticket in the sorted order, after the voxels of each ball's links whose
-        // flow runs into its node.
+        // The wells' flags, which decide whether the trees sweep apart, and with the trees in the
+        // one chain the depths, by ticket in the sorted order, after the voxels of each ball's
+        // links whose flow runs into its node.
         let deepening = Instant::now();
         let level = Buffer::<u32>::zeros(device, ids)?;
         a.level = address(&level, s);
+        let into_node = match wells {
+            0 => None,
+            _ => Some(Buffer::<u32>::zeros(device, wells)?),
+        };
+        a.into_node = into_node.as_ref().map_or(0, |b| address(b, s));
         // Per row of the wells' boxes its links into the node counted, their 64-bit starts
         // scanned: the links grow with the balls past 32 bits (set 10000 trees at 100 um).
-        let (ball_start, ball_voxels) = if wells > 0 {
-            let start = Buffer::<u64>::zeros(device, rows + 1)?;
-            let cfg = LaunchConfig {
-                grid_dim: (wells as u32, 1, 1),
-                block_dim: (THREADS, 1, 1),
-                shared_mem_bytes: 0,
-            };
-            let st = address(&start, s);
+        let start = match wells {
+            0 => None,
+            _ => Some(Buffer::<u64>::zeros(device, rows + 1)?),
+        };
+        let cfg = LaunchConfig {
+            grid_dim: (wells as u32, 1, 1),
+            block_dim: (THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        if let Some(start) = &start {
+            let st = address(start, s);
             launch!(s, self.k.row_counts, cfg, &*a, &st)?;
-            self.k.scan.run_wide(device, st, rows as u64 + 1)?;
-            let what = "the links into the balls' nodes";
-            let links = download(device, &start, rows..rows + 1, what)?[0];
-            let links = usize::try_from(links).map_err(|_| {
-                VoxelError::Cuda(format!(
-                    "{links} links into the nodes pass the host's words"
-                ))
-            })?;
-            let voxels = Buffer::<u32>::zeros(device, links)?;
-            let vo = address(&voxels, s);
-            launch!(s, self.k.row_voxels, cfg, &*a, &st, &vo)?;
-            (Some(start), Some(voxels))
-        } else {
-            (None, None)
+        }
+        let flags = match &into_node {
+            Some(into) => download(device, into, 0..wells, "the flags of the wells")?,
+            None => Vec::new(),
+        };
+        let apart_d = match apart.apart(&flags) {
+            true => Some(Buffer::from_host(device, &apart.phase)?),
+            false => None,
+        };
+        let (ball_start, ball_voxels) = match (&apart_d, start) {
+            (None, Some(start)) => {
+                let st = address(&start, s);
+                self.k.scan.run_wide(device, st, rows as u64 + 1)?;
+                let what = "the links into the balls' nodes";
+                let links = download(device, &start, rows..rows + 1, what)?[0];
+                let links = usize::try_from(links).map_err(|_| {
+                    VoxelError::Cuda(format!(
+                        "{links} links into the nodes pass the host's words"
+                    ))
+                })?;
+                let voxels = Buffer::<u32>::zeros(device, links)?;
+                let vo = address(&voxels, s);
+                launch!(s, self.k.row_voxels, cfg, &*a, &st, &vo)?;
+                (Some(start), Some(voxels))
+            }
+            _ => (None, None),
         };
         let (bs, bv) = (
             ball_start.as_ref().map_or(0, |b| address(b, s)),
@@ -1405,7 +1517,13 @@ impl Builder<'_> {
         let by_pressure = address(&values, s);
         let (n, t) = (cells as u64, address(&ticket, s));
         let cfg = linear(cells, THREADS);
-        launch!(s, self.k.depths, cfg, &*a, &by_pressure, &n, &t, &bs, &bv)?;
+        match &apart_d {
+            Some(phase) => {
+                let ph = address(phase, s);
+                launch!(s, self.k.depths_apart, cfg, &*a, &by_pressure, &n, &t, &ph)?;
+            }
+            None => launch!(s, self.k.depths, cfg, &*a, &by_pressure, &n, &t, &bs, &bv)?,
+        }
         let first = self.read(&cycle, 0, "the first flow against the pressures")?;
         if first != NONE {
             let out = Buffer::<u64>::zeros(device, 2)?;
@@ -1446,16 +1564,46 @@ impl Builder<'_> {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let (l, all, pa) = (a.level, ids as u64, address(&partial, s));
+        // With the trees apart the voxels' deepest (the tissue's wavefronts), else every cell's.
+        let counted = if apart_d.is_some() { voxels } else { ids };
+        let (l, all, pa) = (a.level, counted as u64, address(&partial, s));
         launch!(s, self.k.level_max, cfg, &l, &all, &pa)?;
         // The depths' peak: the balls' voxels.
         device.synchronize()?;
         device.note_free_memory()?;
-        let depth = (download(device, &partial, 0..EXTREMUM_BLOCKS as usize, "the depth")?)
+        let deepest = (download(device, &partial, 0..EXTREMUM_BLOCKS as usize, "the depth")?)
             .into_iter()
             .max()
             .unwrap_or(0) as usize;
         drop((ball_start, ball_voxels, partial));
+        let (depth, apart_fronts) = match &apart_d {
+            Some(phase) => {
+                // Each phase's wavefronts: the inflow trees' and the draining trees' from their
+                // nodes' flags, the tissue's the voxels' deepest; then each phase's after the
+                // earlier phases'.
+                let what = "the depths of the nodes";
+                let node_levels = download(device, &level, voxels..voxels + nodes, what)?;
+                let mut fronts = [0usize, deepest, 0];
+                for (n, &l) in node_levels.iter().enumerate() {
+                    let p = usize::from(apart.phase[n]);
+                    fronts[p] = fronts[p].max(l as usize);
+                }
+                let first = [0, fronts[0], fronts[0] + fronts[1]];
+                let (ph, tissue, draining) = (address(phase, s), first[1] as u32, first[2] as u32);
+                launch!(
+                    s,
+                    self.k.apart_levels,
+                    linear(ids, THREADS),
+                    &*a,
+                    &ph,
+                    &tissue,
+                    &draining
+                )?;
+                (first[2] + fronts[2], Some([first[1], first[2]]))
+            }
+            None => (deepest, None),
+        };
+        drop(apart_d);
         let depth_time = deepening.elapsed().as_secs_f64();
 
         // The cells by depth, each wavefront's in the order of the cells: the slots.
@@ -1510,6 +1658,8 @@ impl Builder<'_> {
             node_slot,
             offsets,
             cells,
+            apart: apart_fronts,
+            into_node,
         })
     }
 
@@ -1664,24 +1814,6 @@ impl Builder<'_> {
         )?;
         a.source_voxels = 0;
         Ok(rows)
-    }
-
-    /// Whether some link of each of the `wells` wells of `a` flows into its node (phase 3): the
-    /// flags, which `a` points at for the nodes' rows (`row_counts` without its counts).
-    ///
-    /// Errors: [`VoxelError::Cuda`] where an allocation or a launch fails.
-    fn flags_into_nodes(&self, a: &mut PlanArg, wells: usize) -> Result<Buffer<u32>, VoxelError> {
-        let (device, s) = (self.device, &self.stream().clone());
-        let into_node = Buffer::<u32>::zeros(device, wells)?;
-        a.into_node = address(&into_node, s);
-        let cfg = LaunchConfig {
-            grid_dim: (wells as u32, 1, 1),
-            block_dim: (THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        let none = 0u64;
-        launch!(s, self.k.row_counts, cfg, &*a, &none)?;
-        Ok(into_node)
     }
 
     /// The sweep's compact table of the well links of the tissue cells of `a` with `wells` wells
@@ -1873,12 +2005,14 @@ impl<R: Real> Flows<R> {
         // 1. The order.
         let well_count = problem.wells.len();
         let well_rows = problem.wells.sizes().rows as usize;
+        let phases = Phases::of(problem, &node_rows);
         let order = b.order(
             &mut a,
             &pressure,
             &node_pa,
             grid.dims,
             (well_count, well_rows),
+            &phases,
         )?;
         let cells = order.cells;
 
@@ -1905,10 +2039,8 @@ impl<R: Real> Flows<R> {
         device.synchronize()?;
         let tissue_time = rowing.elapsed().as_secs_f64();
         let linking = Instant::now();
-        let into_node = match inputs.wells.is_some() {
-            true => Some(b.flags_into_nodes(&mut a, well_count)?),
-            false => None,
-        };
+        // The wells' flags, of the order's.
+        let into_node = order.into_node;
         // The compact table of the links by slot where the sweep reads it.
         let table = match inputs.wells.is_some() && table_links {
             true => Some(b.table(&a, cells, well_count)?),
@@ -1920,7 +2052,7 @@ impl<R: Real> Flows<R> {
         };
         let mut balls = vec![false; nodes];
         for (well, &into) in problem.wells.wells().iter().zip(&into) {
-            balls[well.node as usize] |= into != 0;
+            balls[well.node as usize] |= into & INTO_NODE != 0;
         }
         device.synchronize()?;
         let link_time = linking.elapsed().as_secs_f64();
@@ -2070,9 +2202,25 @@ impl<R: Real> Flows<R> {
 
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host. In single
         // precision the tissue cells book their links into the nodes, which have no tasks.
-        let (wavefronts, tasks) =
+        // With the trees apart the tasks run in the pass after the tissue (`balls_after`), all at
+        // once: no wavefront holds them.
+        let (mut wavefronts, tasks) =
             wavefronts(problem, &order.offsets, &balls, &order.node_slot, !single);
+        if order.apart.is_some() {
+            for w in &mut wavefronts {
+                (w.task_first, w.tasks) = (0, 0);
+            }
+        }
         let task_count = tasks.len() as u64;
+        let summed = match order.apart {
+            Some([tissue, draining]) if well_count > 0 => {
+                let fronts = &wavefronts[tissue..draining];
+                let largest = fronts.iter().map(|w| u64::from(w.cells)).max().unwrap_or(0);
+                let cells = u64::from(order.offsets[draining] - order.offsets[tissue]);
+                summed_slots(cells, largest, table_links)
+            }
+            _ => 0,
+        };
         let link_of = match found {
             Some(mut found) => {
                 let walk = WalkArg {
@@ -2124,10 +2272,17 @@ impl<R: Real> Flows<R> {
         };
         let (node_start, node_split, node_from, node_flow) =
             node_in_flows::<R>(&node_rows, &order.node_slot, faces.first_root);
+        let largest = wavefronts
+            .iter()
+            .map(|w| u64::from(w.cells))
+            .max()
+            .unwrap_or(1);
         let counts = FlowCounts {
             tasks: task_count,
             in_flows: node_from.len() as u64,
             table_links: table_links && wells.is_some(),
+            summed,
+            stage: stage_stride(&sizes).min(largest.max(1)),
         };
         let storage: Vec<f64> = problem.graph.nodes.iter().map(|n| n.volume_um3).collect();
         let node_storage_single = if single {
@@ -2181,6 +2336,7 @@ impl<R: Real> Flows<R> {
             node_slot: order.node_slot,
             cell_slots: OnceLock::new(),
             wavefronts,
+            apart: order.apart,
             pyramid,
             sizes,
             counts,

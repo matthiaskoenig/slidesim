@@ -837,13 +837,13 @@ impl Transport {
         self.depth
     }
 
-    /// How the sweep orders the trees' nodes and the tissue: on the CPU the trees apart where its
-    /// plan takes them apart ([`TransportPlan::trees_apart`]), else the one chain; on a CUDA
-    /// device the one chain.
+    /// How the sweep orders the trees' nodes and the tissue: the trees apart where its plan takes
+    /// them apart (on the CPU [`TransportPlan::trees_apart`], on a CUDA device
+    /// [`DeviceFlows::apart`], each from the same flows), else the one chain.
     pub fn sweep_order(&self) -> contracts::VoxelSweepOrder {
         let apart = match &self.backend {
             Backend::Cpu { state, .. } => state.is_apart(),
-            Backend::Cuda { .. } => false,
+            Backend::Cuda { flows, .. } => flows.apart().is_some(),
         };
         match apart {
             true => contracts::VoxelSweepOrder::TreesApart,

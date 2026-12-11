@@ -22,7 +22,7 @@ use voxel::testing::{
     BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
     sweep_rates,
 };
-use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
+use voxel::transport::{DeviceFlows, PlanSizes, SweepOrder, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -121,6 +121,21 @@ fn sums(transport: &Transport) -> Vec<u64> {
     bits(&sums)
 }
 
+/// The order of `plan` the device's `flows` take: the trees apart where the plan takes them
+/// apart, the device alike ([`DeviceFlows::apart`]), else the one chain.
+fn order_of<'a>(plan: &'a TransportPlan, flows: &DeviceFlows, name: &str) -> &'a SweepOrder {
+    let apart = plan.trees_apart();
+    assert_eq!(
+        flows.apart(),
+        apart.map(|a| [a.tissue_fronts().start, a.draining_fronts().start]),
+        "{name}: the trees apart on the device where on the host"
+    );
+    match apart {
+        Some(apart) => apart.order(),
+        None => plan.order(),
+    }
+}
+
 #[test]
 fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // Set 10 in its trees and its beads mode at 1000 and 400 um from a perfusion on the CPU
@@ -141,12 +156,12 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
             let plan = on_threads(THREADS, || {
                 TransportPlan::new(&problem, &flow, &field, &options).unwrap()
             });
-            let order = plan.order();
             for precision in [Precision::Double, Precision::Single] {
                 let name = format!("{name} in {precision:?}");
                 let host = on_threads(THREADS, || plan.upwind_flows_in(precision));
                 let segment_links = on_threads(THREADS, || plan.ball_segment_links_in(precision));
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
+                let order = order_of(&plan, &flows, &name);
                 let view = flows.view().unwrap();
                 // The boundary faces in the order of their totals: the bead links by the keys
                 // the device wrote (their cells' voxels, then the directions), then the roots.
@@ -267,8 +282,8 @@ fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
     let plan = on_threads(THREADS, || {
         TransportPlan::new(&problem, &flow, &field, &options).unwrap()
     });
-    let order = plan.order();
     let flows = flows_of(&problem, &flow, &dev).unwrap();
+    let order = order_of(&plan, &flows, name);
     let view = flows.view().unwrap();
     eprintln!("{name}: widest row {widest}, D {}", order.depth());
     assert_eq!(flows.depth(), order.depth(), "{name}: the depth");

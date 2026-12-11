@@ -30,6 +30,7 @@
 //! cells has the shape of [`crate::reduce`], through the voxels' slots ([`Flows::voxel_slots`])
 //! and the nodes': in double the CPU's bits in the values and in the amounts alike.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +47,7 @@ use super::sweep::boundary_totals;
 use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{
-    Buffer, Released, stage_stride, stage_words, transport_bytes, transport_part,
+    Buffer, Released, link_bit_words, stage_words, transport_bytes, transport_part,
 };
 use crate::cuda::wells::wells_source;
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
@@ -278,6 +279,7 @@ struct ArraysArg {
     tasks: u64,
     task_sums: u64,
     ball_done: u64,
+    ball_in: u64,
     node_start: u64,
     node_split: u64,
     node_from: u64,
@@ -292,8 +294,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 42 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 42 * 8);
+// The kernels' `Arrays` holds 43 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 43 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -638,8 +640,15 @@ fn words_of(x: i128) -> [f64; 2] {
 
 /// The kernels of the sweep.
 struct Kernels {
-    /// A wavefront's cells.
+    /// A wavefront's cells: `wavefront` with the trees apart and without wells, else the one
+    /// chain's, which walks the well links (`wavefront_chain`, `wavefront_walked`,
+    /// `wavefront_table`).
     wavefront: CudaFunction,
+    /// With the trees apart and wells, the passes before and after the tissue's wavefronts: the
+    /// tissue cells' in-flows from their links' nodes (`links_before_table`, `links_before_bins`),
+    /// and their links out (single, `links_after_table`, `links_after_bins`) or the draining
+    /// nodes' in-flows from their balls (double, `balls_after`).
+    passes: Option<[CudaFunction; 2]>,
     /// Every cell of a field that is not advected.
     still: CudaFunction,
     /// The boundary faces' amounts of a step.
@@ -684,6 +693,49 @@ struct BallBuffers {
     task_sums: Buffer<f64>,
     /// The tasks finished of each node whose balls flow into it, 0 between steps.
     ball_done: Buffer<u32>,
+    /// In double per well its ball's in-flows into its node and their advected amounts, two
+    /// values (`balls_after`, with the trees apart); a single value in single.
+    ball_in: Buffer<f64>,
+    /// With the trees apart the in-flows of the tissue cells of a part of the tissue's
+    /// wavefronts from their links' nodes ([`crate::cuda::memory::FlowCounts::summed`], 16
+    /// bytes each): two floats and an i64 of fixed point in single, two doubles in double; one
+    /// cell's else.
+    summed: Buffer<f64>,
+    /// With the trees apart the flags of the well links of each group of 32 slots, two bits a
+    /// group ([`link_bit_words`], `sweep.cu`'s `link_flags_*`), by which the passes and the
+    /// tissue's wavefronts skip the groups without links in or out; a single value else.
+    link_bits: Buffer<u32>,
+}
+
+/// A part of the tissue's wavefronts with the trees apart, whose cells' in-flows from their
+/// links' nodes the pass before it sums ([`crate::cuda::memory::SUMMED_PARTS`]).
+#[derive(Debug, Clone, Copy)]
+struct SummedPart {
+    /// Its first wavefront.
+    front: usize,
+    /// Its first slot.
+    first: u64,
+    /// Its slots.
+    count: u64,
+}
+
+/// The parts of the tissue's wavefronts `fronts` of `wavefronts`, in their order, each of whole
+/// wavefronts of at most `most` cells together (a wavefront of more alone).
+fn summed_parts(wavefronts: &[Wavefront], fronts: Range<usize>, most: u64) -> Vec<SummedPart> {
+    let mut parts: Vec<SummedPart> = Vec::new();
+    for d in fronts {
+        let w = &wavefronts[d];
+        let cells = u64::from(w.cells);
+        match parts.last_mut() {
+            Some(part) if part.count + cells <= most => part.count += cells,
+            _ => parts.push(SummedPart {
+                front: d,
+                first: u64::from(w.start),
+                count: cells,
+            }),
+        }
+    }
+    parts
 }
 
 /// The implicit sweep of one field on a CUDA device in the precision of `R`, on its flows.
@@ -718,6 +770,12 @@ pub(crate) struct Sweep<R: Real> {
     bound_diffusive: Buffer<R>,
     /// The balls' buffers in the trees mode.
     balls: Option<BallBuffers>,
+    /// Whether the wavefronts walk the well links in the one chain (`wavefront_chain`,
+    /// `wavefront_walked`, `wavefront_table`), with the tasks' arguments; else `wavefront`.
+    chain: bool,
+    /// With the trees apart and wells, the parts of the tissue's wavefronts whose cells' in-flows
+    /// from their links' nodes the pass before each sums ([`SummedPart`]); empty else.
+    summed_parts: Vec<SummedPart>,
     /// The amount that entered through each boundary face, a compensated sum (two doubles); in
     /// single precision an i128 of fixed point (two words, [`i128_of`]).
     inflow: Buffer<f64>,
@@ -798,7 +856,19 @@ impl<R: Real> Sweep<R> {
         field: &str,
     ) -> Result<Sweep<R>, VoxelError> {
         let device = flows.device.clone();
-        let launches = if advect { flows.wavefronts.len() } else { 1 } as u64;
+        // With the trees apart and wells a pass before each part of the tissue's wavefronts and
+        // one after them.
+        let apart_wells = flows.apart.filter(|_| flows.wells.is_some());
+        let summed_parts = match apart_wells {
+            Some([tissue, draining]) if advect => {
+                summed_parts(&flows.wavefronts, tissue..draining, flows.counts.summed)
+            }
+            _ => Vec::new(),
+        };
+        let launches = match advect {
+            true => flows.wavefronts.len() + summed_parts.len() + 1,
+            false => 1,
+        } as u64;
         device.ensure_fits(
             &transport_part(field),
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
@@ -806,16 +876,36 @@ impl<R: Real> Sweep<R> {
         let (source, options) = sweep_source();
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
-        // In single precision walking the wells' balls has its own kernel, and reading their
-        // compact table another.
+        // With the trees apart, and without wells, the wavefronts walk no well link; in the one
+        // chain they do, in single precision walking the wells' balls in a kernel of its own and
+        // reading their compact table in another.
         let table = flows.wells.as_ref().map(|w| w.links.table.is_some());
-        let wavefront = match (R::PRECISION, table) {
-            (contracts::Precision::Single, Some(true)) => "wavefront_table",
-            (contracts::Precision::Single, Some(false)) => "wavefront_walked",
-            _ => "wavefront",
+        let single = R::PRECISION == contracts::Precision::Single;
+        let wavefront = match (flows.apart.is_some(), single, table) {
+            (true, _, _) | (_, _, None) => "wavefront",
+            (false, true, Some(true)) => "wavefront_table",
+            (false, true, Some(false)) => "wavefront_walked",
+            (false, false, Some(_)) => "wavefront_chain",
+        };
+        let passes = match (apart_wells, single, table) {
+            (Some(_), true, Some(true)) => Some(["links_before_table", "links_after_table"]),
+            (Some(_), true, Some(false)) => Some(["links_before_bins", "links_after_bins"]),
+            (Some(_), false, Some(true)) => Some(["links_before_table", "balls_after"]),
+            (Some(_), false, Some(false)) => Some(["links_before_bins", "balls_after"]),
+            _ => None,
+        };
+        let passes = match passes {
+            Some([before, after]) => Some([module.function(before)?, module.function(after)?]),
+            None => None,
+        };
+        let link_flags = match table {
+            Some(true) if passes.is_some() => Some(module.function("link_flags_table")?),
+            Some(false) if passes.is_some() => Some(module.function("link_flags_bins")?),
+            _ => None,
         };
         let k = Kernels {
             wavefront: module.function(wavefront)?,
+            passes,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
             book_continuity: module.function("book_continuity")?,
@@ -829,7 +919,6 @@ impl<R: Real> Sweep<R> {
             sinks: module.function("sinks")?,
             sink_of: module.function("sink_of")?,
         };
-        let single = R::PRECISION == contracts::Precision::Single;
         let (cells, nodes) = (flows.cells, flows.nodes);
         let bound_n = flows.bound_of_host.len();
         let boundaries = flows.boundaries;
@@ -848,6 +937,15 @@ impl<R: Real> Sweep<R> {
             Some(w) => Some(BallBuffers {
                 task_sums: Buffer::zeros(&device, if single { 0 } else { 2 * w.task_count })?,
                 ball_done: Buffer::zeros(&device, w.count.max(1))?,
+                ball_in: Buffer::zeros(&device, if single { 1 } else { 2 * w.count })?,
+                summed: Buffer::zeros(&device, 2 * (flows.counts.summed as usize).max(1))?,
+                link_bits: Buffer::zeros(
+                    &device,
+                    match flows.counts.summed {
+                        0 => 1,
+                        _ => link_bit_words(cells as u64) as usize,
+                    },
+                )?,
             }),
             None => None,
         };
@@ -876,6 +974,8 @@ impl<R: Real> Sweep<R> {
             diffusive,
             bound_diffusive: Buffer::zeros(&device, bound_n)?,
             balls,
+            chain: wavefront != "wavefront",
+            summed_parts,
             inflow: Buffer::zeros(&device, 2 * bound_n)?,
             outflow: Buffer::zeros(&device, 2 * bound_n)?,
             continuity: Buffer::zeros(&device, continuity_words)?,
@@ -886,7 +986,7 @@ impl<R: Real> Sweep<R> {
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
             step: Buffer::zeros(&device, head + 2 * boundaries)?,
             step_host: vec![0; head + 2 * boundaries],
-            stage: stage_scratch(&device, stage_words(&flows.sizes) as usize, stage_guard)?,
+            stage: stage_scratch(&device, stage_words(&flows.counts) as usize, stage_guard)?,
             stage_guard,
             arrays: ArraysArg::default(),
             parts_arg: PartsArg::default(),
@@ -950,6 +1050,10 @@ impl<R: Real> Sweep<R> {
                 _ => 0,
             },
             ball_done: b.map_or(0, |b| address(&b.ball_done, stream)),
+            ball_in: match b {
+                Some(b) if !single => address(&b.ball_in, stream),
+                _ => 0,
+            },
             node_start: address(&f.node_start, stream),
             node_split: address(&f.node_split, stream),
             node_from: address(&f.node_from, stream),
@@ -974,6 +1078,9 @@ impl<R: Real> Sweep<R> {
             brick_first: address(&f.brick_first, stream),
         };
         sweep.coefficients()?;
+        if let Some(flags) = &link_flags {
+            sweep.flag_links(flags)?;
+        }
         if single {
             sweep.write_constants()?;
             sweep.start_amounts()?;
@@ -1309,12 +1416,32 @@ impl<R: Real> Sweep<R> {
         if self.advect {
             let fronts = &self.flows.wavefronts;
             // The halves of the staged neighbours, `stride` cells per word.
-            let stride = stage_stride(&self.flows.sizes);
+            let stride = self.flows.counts.stage;
             let stage_stride = stride as u32;
-            let half = stage_words(&self.flows.sizes) / 2;
+            let half = stage_words(&self.flows.counts) / 2;
             let stage = address(&self.stage, stream);
             let halves = [stage, stage + 4 * half];
+            // With the trees apart and wells: the pass after the tissue's wavefronts, before the
+            // draining trees'.
+            let after = (self.flows.apart)
+                .filter(|_| self.k.passes.is_some())
+                .map(|[_, draining]| draining);
+            let summed = self
+                .balls
+                .as_ref()
+                .map_or(0, |b| address(&b.summed, stream));
+            let bits = self.link_bits(stream);
+            let mut part = self.summed_parts.iter().peekable();
+            let mut summed_first: Option<u64> = None;
             for (d, w) in fronts.iter().enumerate() {
+                if after == Some(d) {
+                    self.record_after(stream)?;
+                    summed_first = None;
+                }
+                if let Some(p) = part.next_if(|p| p.front == d) {
+                    self.record_before(stream, p, summed)?;
+                    summed_first = Some(p.first);
+                }
                 let stage_in = if staged(fronts, d, stride) {
                     halves[d % 2]
                 } else {
@@ -1327,21 +1454,46 @@ impl<R: Real> Sweep<R> {
                     } else {
                         (0, 0, 0)
                     };
-                launch!(
-                    stream,
-                    self.k.wavefront,
-                    launch_of(w, next_cells),
-                    arrays,
-                    &w.start,
-                    &w.cells,
-                    &w.task_first,
-                    &w.tasks,
-                    &stage_in,
-                    &stage_out,
-                    &stage_stride,
-                    &next_start,
-                    &next_cells
-                )?;
+                let cfg = launch_of(w, next_cells);
+                if self.chain {
+                    launch!(
+                        stream,
+                        self.k.wavefront,
+                        cfg,
+                        arrays,
+                        &w.start,
+                        &w.cells,
+                        &w.task_first,
+                        &w.tasks,
+                        &stage_in,
+                        &stage_out,
+                        &stage_stride,
+                        &next_start,
+                        &next_cells
+                    )?;
+                } else {
+                    // A tissue wavefront's cells read the sums of their part's pass.
+                    let (sums, first) = summed_first.map_or((0, 0), |first| (summed, first));
+                    launch!(
+                        stream,
+                        self.k.wavefront,
+                        cfg,
+                        arrays,
+                        &w.start,
+                        &w.cells,
+                        &stage_in,
+                        &stage_out,
+                        &stage_stride,
+                        &next_start,
+                        &next_cells,
+                        &sums,
+                        &first,
+                        &bits
+                    )?;
+                }
+            }
+            if after == Some(fronts.len()) {
+                self.record_after(stream)?;
             }
         } else {
             launch!(
@@ -1385,9 +1537,108 @@ impl<R: Real> Sweep<R> {
         Ok(())
     }
 
-    /// The concentration of each slot.
+    /// Launches on `stream` the pass before the part `part` of the tissue's wavefronts with the
+    /// trees apart: its cells' in-flows from their links' nodes into `summed`.
     ///
-    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    /// Errors: [`VoxelError::Cuda`] where the launch fails.
+    fn record_before(
+        &self,
+        stream: &CudaStream,
+        part: &SummedPart,
+        summed: u64,
+    ) -> Result<(), VoxelError> {
+        let Some([before, _]) = &self.k.passes else {
+            return Ok(());
+        };
+        let bits = self.link_bits(stream);
+        launch!(
+            stream,
+            before,
+            linear(part.count as usize, SWEEP_THREADS),
+            &self.arrays,
+            &part.first,
+            &part.count,
+            &summed,
+            &bits
+        )
+    }
+
+    /// The address of the flags of the tissue cells' well links with the trees apart
+    /// ([`BallBuffers::link_bits`]), 0 without.
+    fn link_bits(&self, stream: &CudaStream) -> u64 {
+        match (&self.balls, self.summed_parts.is_empty()) {
+            (Some(b), false) => address(&b.link_bits, stream),
+            _ => 0,
+        }
+    }
+
+    /// Flags the well links of the tissue cells of every part of the tissue's wavefronts with
+    /// the trees apart (`flags`, `sweep.cu`'s `link_flags_*`), once before the first step: the
+    /// flows are the transport's for good.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch fails.
+    fn flag_links(&self, flags: &CudaFunction) -> Result<(), VoxelError> {
+        let stream = self.device.stream();
+        let bits = self.link_bits(stream);
+        for part in &self.summed_parts {
+            launch!(
+                stream,
+                flags,
+                linear(part.count as usize, SWEEP_THREADS),
+                &self.arrays,
+                &part.first,
+                &part.count,
+                &bits
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Launches on `stream` the pass after the tissue's wavefronts with the trees apart: in single
+    /// precision the tissue cells' links out booked into their nodes, a thread per tissue cell; in
+    /// double the draining nodes' in-flows from their balls, a warp per task.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch fails.
+    fn record_after(&self, stream: &CudaStream) -> Result<(), VoxelError> {
+        let (Some([_, after]), Some([tissue, draining])) = (&self.k.passes, self.flows.apart)
+        else {
+            return Ok(());
+        };
+        if self.fixed.is_some() {
+            let fronts = &self.flows.wavefronts;
+            let first = fronts.get(tissue).map_or(0, |w| u64::from(w.start));
+            let end = fronts
+                .get(draining)
+                .map_or(self.flows.cells as u64, |w| u64::from(w.start));
+            let count = end - first;
+            let bits = self.link_bits(stream);
+            if count > 0 {
+                launch!(
+                    stream,
+                    after,
+                    linear(count as usize, SWEEP_THREADS),
+                    &self.arrays,
+                    &first,
+                    &count,
+                    &bits
+                )?;
+            }
+            return Ok(());
+        }
+        let tasks = self.flows.wells.as_ref().map_or(0, |w| w.task_count);
+        if tasks > 0 {
+            let n = tasks as u64;
+            launch!(
+                stream,
+                after,
+                linear(32 * tasks, WAVEFRONT_THREADS),
+                &self.arrays,
+                &n
+            )?;
+        }
+        Ok(())
+    }
+
     /// Checks the guard past the staged neighbours' scratch ([`STAGE_GUARD`]), if any.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails or a kernel wrote into the guard.
@@ -1395,7 +1646,7 @@ impl<R: Real> Sweep<R> {
         if self.stage_guard == 0 {
             return Ok(());
         }
-        let words = stage_words(&self.flows.sizes) as usize;
+        let words = stage_words(&self.flows.counts) as usize;
         let what = "the guard of the staged neighbours from the device";
         let guard = download(
             &self.device,
