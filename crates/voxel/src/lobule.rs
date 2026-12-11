@@ -265,74 +265,8 @@ impl LobuleVoxels {
         let fractions = Fractions::from_tissue_samples(&tissue);
         drop(tissue);
 
-        let free = |v: usize| held_tag[v] == 0 && fractions.tissue(v) > 0.0;
-        let stride = [1, dims[0], layer];
-        // Per layer its wall faces in the order of their keys, and the veins they reach.
-        let layers: Vec<(Vec<WallFace>, Vec<Vessel>)> = (0..dims[2])
-            .into_par_iter()
-            .map(|k| {
-                let (mut faces, mut veins) = (Vec::new(), Vec::new());
-                for v in k * layer..(k + 1) * layer {
-                    if !free(v) {
-                        continue;
-                    }
-                    let ijk = grid.ijk(v);
-                    for direction in 0..6 {
-                        let (axis, below) = if direction < 3 {
-                            (2 - direction, true)
-                        } else {
-                            (direction - 3, false)
-                        };
-                        let w = if below {
-                            if ijk[axis] == 0 {
-                                continue;
-                            }
-                            v - stride[axis]
-                        } else {
-                            if ijk[axis] + 1 == dims[axis] {
-                                continue;
-                            }
-                            v + stride[axis]
-                        };
-                        if held_tag[w] == 0 {
-                            continue;
-                        }
-                        let from = grid.centre_um(ijk);
-                        let to = grid.centre_um(grid.ijk(w));
-                        faces.push(WallFace {
-                            key: 6 * v as u64 + direction as u64,
-                            theta: wall_theta(&geometry, from, to),
-                        });
-                        veins.push(geometry.vessel(to).1);
-                    }
-                }
-                (faces, veins)
-            })
-            .collect();
-        let mut wall_faces = Vec::new();
-        let mut reached = Vec::new();
-        for (faces, veins) in layers {
-            wall_faces.extend(faces);
-            reached.extend(veins);
-        }
-        reached.sort_unstable_by_key(|&vessel| vessel_order(vessel));
-        reached.dedup();
-
-        let missing: Vec<String> = (geometry.veins().into_iter())
-            .filter(|(vessel, _)| {
-                reached
-                    .binary_search_by_key(&vessel_order(*vessel), |&r| vessel_order(r))
-                    .is_err()
-            })
-            .map(|(vessel, at)| {
-                let kind = match vessel {
-                    Vessel::Portal(_) => "portal",
-                    Vessel::Central(_) => "central",
-                };
-                let at: Vec<String> = at.iter().map(|x| format!("{x:.1}")).collect();
-                format!("the {kind} vein at ({}) um", at.join(", "))
-            })
-            .collect();
+        let (wall_faces, reached) = walls(&geometry, &grid, &fractions, &held_tag);
+        let missing = unwalled(&geometry, &reached);
         if !missing.is_empty() {
             let wall = if missing.len() == 1 {
                 "its wall"
@@ -356,6 +290,92 @@ impl LobuleVoxels {
             zonation,
         })
     }
+}
+
+/// The wall faces of the free voxels of `grid` (some tissue of `fractions`, not held by
+/// `held_tag`) beside the held voxels of `geometry`'s veins, in the order of their keys, and the
+/// veins they reach, in [`vessel_order`]: one layer at a time on the threads of the rayon pool.
+fn walls(
+    geometry: &Geometry,
+    grid: &Grid,
+    fractions: &Fractions,
+    held_tag: &[u8],
+) -> (Vec<WallFace>, Vec<Vessel>) {
+    let dims = grid.dims;
+    let layer = dims[0] * dims[1];
+    let free = |v: usize| held_tag[v] == 0 && fractions.tissue(v) > 0.0;
+    let stride = [1, dims[0], layer];
+    // Per layer its wall faces in the order of their keys, and the veins they reach.
+    let layers: Vec<(Vec<WallFace>, Vec<Vessel>)> = (0..dims[2])
+        .into_par_iter()
+        .map(|k| {
+            let (mut faces, mut veins) = (Vec::new(), Vec::new());
+            for v in k * layer..(k + 1) * layer {
+                if !free(v) {
+                    continue;
+                }
+                let ijk = grid.ijk(v);
+                for direction in 0..6 {
+                    let (axis, below) = if direction < 3 {
+                        (2 - direction, true)
+                    } else {
+                        (direction - 3, false)
+                    };
+                    let w = if below {
+                        if ijk[axis] == 0 {
+                            continue;
+                        }
+                        v - stride[axis]
+                    } else {
+                        if ijk[axis] + 1 == dims[axis] {
+                            continue;
+                        }
+                        v + stride[axis]
+                    };
+                    if held_tag[w] == 0 {
+                        continue;
+                    }
+                    let from = grid.centre_um(ijk);
+                    let to = grid.centre_um(grid.ijk(w));
+                    faces.push(WallFace {
+                        key: 6 * v as u64 + direction as u64,
+                        theta: wall_theta(geometry, from, to),
+                    });
+                    veins.push(geometry.vessel(to).1);
+                }
+            }
+            (faces, veins)
+        })
+        .collect();
+    let mut wall_faces = Vec::new();
+    let mut reached = Vec::new();
+    for (faces, veins) in layers {
+        wall_faces.extend(faces);
+        reached.extend(veins);
+    }
+    reached.sort_unstable_by_key(|&vessel| vessel_order(vessel));
+    reached.dedup();
+    (wall_faces, reached)
+}
+
+/// Each vein of `geometry` that no wall face reaches (`reached`, in [`vessel_order`]), as the
+/// refusal names it: its kind and the point of [`Geometry::veins`].
+fn unwalled(geometry: &Geometry, reached: &[Vessel]) -> Vec<String> {
+    (geometry.veins().into_iter())
+        .filter(|(vessel, _)| {
+            reached
+                .binary_search_by_key(&vessel_order(*vessel), |&r| vessel_order(r))
+                .is_err()
+        })
+        .map(|(vessel, at)| {
+            let kind = match vessel {
+                Vessel::Portal(_) => "portal",
+                Vessel::Central(_) => "central",
+            };
+            let at: Vec<String> = at.iter().map(|x| format!("{x:.1}")).collect();
+            format!("the {kind} vein at ({}) um", at.join(", "))
+        })
+        .collect()
 }
 
 /// An order of the vessels: the central veins by their index, then the portal veins.
@@ -425,4 +445,67 @@ fn wall_theta(geometry: &Geometry, from: [f64; 3], to: [f64; 3]) -> f32 {
         }
     }
     ((0.5 * (outside + inside)) as f32).max(MIN_THETA)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use contracts::{MeshSource, Scene};
+
+    use super::*;
+
+    /// The 2D lobule of rings 0 (`testdata/studies/lobules/scene.json`).
+    fn flat() -> LobuleSpec {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/lobules/scene.json");
+        let MeshSource::Lobules(spec) = Scene::load(path).unwrap().mesh else {
+            panic!("no lobules scene");
+        };
+        spec
+    }
+
+    #[test]
+    fn a_vein_whose_held_voxels_lie_beside_no_tissue_reaches_no_wall_face() {
+        // The refusal's own case beyond a vein without a voxel centre: the first portal vein
+        // holds voxels, but every voxel around them is made lumen (as where the outer border
+        // cuts a corner's vein to a sliver), so no wall face reaches it and it is named, while
+        // the untouched lobule reaches every vein.
+        let spec = flat();
+        let h = 5.0;
+        let voxels = LobuleVoxels::new(&spec, 2, h).unwrap();
+        let lobules = Lobules::new(&spec).unwrap();
+        let corner = lobules.corners()[0];
+        let geometry = Geometry::Flat(lobules);
+        let grid = voxels.grid;
+        let centre = |v: usize| grid.centre_um(grid.ijk(v));
+        let holds = (0..grid.len()).any(|v| {
+            voxels.held_tag[v] == PORTAL_VEIN && geometry.vessel(centre(v)).1 == Vessel::Portal(0)
+        });
+        assert!(holds, "the first portal vein holds no voxel");
+        let (_, reached) = walls(&geometry, &grid, &voxels.fractions, &voxels.held_tag);
+        assert!(unwalled(&geometry, &reached).is_empty());
+
+        let reach = spec.corner.radius_um + 2.0 * h;
+        let tissue: Vec<u8> = (0..grid.len())
+            .map(|v| {
+                let c = centre(v);
+                let near = (c[0] - corner[0]).hypot(c[1] - corner[1]) < reach;
+                if near && voxels.held_tag[v] == 0 {
+                    0
+                } else {
+                    (voxels.fractions.tissue(v) * SAMPLES as f32).round() as u8
+                }
+            })
+            .collect();
+        let fractions = Fractions::from_tissue_samples(&tissue);
+        let (_, reached) = walls(&geometry, &grid, &fractions, &voxels.held_tag);
+        assert_eq!(
+            unwalled(&geometry, &reached),
+            vec![format!(
+                "the portal vein at ({:.1}, {:.1}) um",
+                corner[0], corner[1]
+            )]
+        );
+    }
 }

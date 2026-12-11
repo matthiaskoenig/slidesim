@@ -814,6 +814,43 @@ fn a_2d_lobule_on_the_device_plan_steps_as_the_cpu_bit_for_bit() {
 }
 
 #[test]
+fn a_2d_lobule_in_single_on_the_device_balances_exactly_each_step() {
+    // The 2D lobule at 5 um with the SPT study's S in single precision on the device, 60 s at
+    // its step of 10 s: its balance in fixed point (the amounts, the held links' and the
+    // continuity's) closes to 0 exactly at the start and after every step, the wall faces'
+    // diffusion booked as every held link's.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dt = 10.0;
+    let (problem, flow, field) = on_threads(THREADS, || {
+        let (_, _, problem, study) = common::lobule::spt_lobule(5.0);
+        let cpu = Device::Cpu { threads: THREADS };
+        let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+        (problem, flow, study.fields[0].clone())
+    });
+    let options = VoxelOptions::default();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            dt,
+            &dev,
+            Precision::Single,
+        )
+    });
+    assert_eq!(gpu.fixed_balance().unwrap(), Some(0), "at 0 s");
+    for k in 1..=6 {
+        let t = f64::from(k) * dt;
+        gpu.advance(t).unwrap();
+        assert_eq!(gpu.fixed_balance().unwrap(), Some(0), "after step {k}");
+    }
+    let totals = gpu.boundary().unwrap();
+    assert!(totals.inflow[0] > 0.0, "S enters at the portal walls");
+}
+
+#[test]
 fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
     // Set 10 beads at 1000 um with the bolus in double, its field not advected (diffusion alone,
     // the flows unread, every cell stepped in one launch), 60 s at the default step: the

@@ -342,7 +342,11 @@ impl PerfusionProblem {
     /// direction or `k_along`, a permeability or viscosity that is not finite and positive,
     /// terminal conductances, the pressure of a tag other than the two walls', a wall's missing,
     /// or the portal pressure not above the central one); [`VoxelError::Contract`] where `voxels`
-    /// holds another number of voxels than its grid.
+    /// holds another number of voxels than its grid, a held tag other than 0,
+    /// [`crate::lobule::PORTAL_VEIN`] and [`crate::lobule::CENTRAL_VEIN`], or wall faces that are
+    /// not as [`LobuleVoxels::new`] makes them: keys not strictly ascending, a key whose voxel or
+    /// neighbour lies outside the grid, a voxel that is not free or a neighbour that is not held,
+    /// a `theta` outside `[MIN_THETA, 1]` ([`crate::lobule::MIN_THETA`]).
     pub fn assemble_lobule(
         voxels: &LobuleVoxels,
         spec: &LobuleSpec,
@@ -358,6 +362,7 @@ impl PerfusionProblem {
                 voxels.held_tag.len()
             )));
         }
+        check_wall_faces(voxels)?;
         let sigma = conductivity(perfusion);
         let mut face_g = faces(&grid, &voxels.fractions, sigma);
         let [nx, ny, _] = grid.dims;
@@ -628,6 +633,74 @@ fn tag_pressure(perfusion: &Perfusion, tag: &str) -> Option<f64> {
     (perfusion.boundaries.iter())
         .find(|b| b.tag == tag)
         .map(|b| b.pressure)
+}
+
+/// Checks the held tags and the wall faces of `voxels` before the perfusion reads them: every
+/// held tag 0, [`crate::lobule::PORTAL_VEIN`] or [`crate::lobule::CENTRAL_VEIN`]; the faces'
+/// keys strictly ascending ([`PerfusionProblem::wall_face`] and the device's plan search them),
+/// each `6 v + k` of a voxel `v` of the grid towards a neighbour `w` in the grid along the
+/// direction `k` (-z, -y, -x, +x, +y, +z), `v` free (some tissue, not held) and `w` held; each
+/// `theta` in `[MIN_THETA, 1]` ([`crate::lobule::MIN_THETA`]).
+///
+/// Errors: [`VoxelError::Contract`] naming the first voxel or face that breaks a rule.
+fn check_wall_faces(voxels: &LobuleVoxels) -> Result<(), VoxelError> {
+    use crate::lobule::{CENTRAL_VEIN, MIN_THETA, PORTAL_VEIN};
+    let grid = voxels.grid;
+    let dims = grid.dims;
+    let stride = [1, dims[0], dims[0] * dims[1]];
+    let known = |t: u8| t == 0 || t == PORTAL_VEIN || t == CENTRAL_VEIN;
+    if let Some(v) = voxels.held_tag.iter().position(|&t| !known(t)) {
+        return Err(invalid(format!(
+            "the lobules' voxel {v} has the held tag {}: 0, {PORTAL_VEIN} (a portal vein) or \
+             {CENTRAL_VEIN} (a central vein)",
+            voxels.held_tag[v]
+        )));
+    }
+    let free = |v: usize| voxels.held_tag[v] == 0 && voxels.fractions.tissue(v) > 0.0;
+    for (f, face) in voxels.wall_faces.iter().enumerate() {
+        let what = || format!("the lobules' wall face {f} (key {})", face.key);
+        if f > 0 && face.key <= voxels.wall_faces[f - 1].key {
+            return Err(invalid(format!(
+                "{}: the wall faces are not sorted by their keys, each above the one before",
+                what()
+            )));
+        }
+        let (v, k) = ((face.key / 6) as usize, (face.key % 6) as usize);
+        let (axis, below) = if k < 3 { (2 - k, true) } else { (k - 3, false) };
+        let neighbour = (v < grid.len()).then(|| grid.ijk(v)[axis]).and_then(|at| {
+            if below {
+                (at > 0).then(|| v - stride[axis])
+            } else {
+                (at + 1 < dims[axis]).then(|| v + stride[axis])
+            }
+        });
+        let Some(w) = neighbour else {
+            return Err(invalid(format!(
+                "{}: its voxel or the neighbour it faces lies outside the grid of {dims:?} voxels",
+                what()
+            )));
+        };
+        if !free(v) {
+            return Err(invalid(format!(
+                "{}: its voxel {v} is not free (held, or without tissue)",
+                what()
+            )));
+        }
+        if voxels.held_tag[w] == 0 {
+            return Err(invalid(format!(
+                "{}: the voxel {w} it faces is not held",
+                what()
+            )));
+        }
+        if !(face.theta >= MIN_THETA && face.theta <= 1.0) {
+            return Err(invalid(format!(
+                "{}: theta {} outside [{MIN_THETA}, 1]",
+                what(),
+                face.theta
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The conductance in um^3/(s Pa) of a wall face ([`WallFace`]) of a free voxel of the tissue

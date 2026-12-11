@@ -7,8 +7,9 @@ use contracts::{LobuleSpec, MeshSource, Precision, Scene, Study, lobule_voxel_st
 use lobules::{Lobules, Lobules3d, Vessel};
 use voxel::lobule::LobuleVoxels;
 use voxel::perfusion::solve;
+use voxel::problem::WallFace;
 use voxel::run::{DeviceChoice, RunOptions, run};
-use voxel::{Device, VoxelError};
+use voxel::{Device, PerfusionProblem, VoxelError};
 
 mod common;
 
@@ -110,6 +111,54 @@ fn the_slab_s_top_voxels_are_partial() {
         top.len()
     );
     assert!(layer(6).contains(&1.0), "no whole voxel below the top");
+}
+
+#[test]
+fn a_top_layer_under_half_tissue_is_held_and_zoned_at_the_slab_s_height() {
+    // A slab of 72 um at 10 um: 8 layers, the top one's centres at 75 um, above the tissue's
+    // top (its samples at 71.25 um alone below it: a quarter of tissue). The top layer's
+    // centres are taken at the slab's height: each voxel is held as the veins at (x, y, H) hold
+    // it, so a vein holds its column to the top and no rounded cap above H thins it, and its
+    // zonation is the position at (x, y, H).
+    let mut spec = slab();
+    let height = 72.0;
+    spec.axial.as_mut().unwrap().height_um = height;
+    let lobules = Lobules3d::new(&spec).unwrap();
+    let voxels = voxelize(&spec, 3, 10.0).unwrap();
+    let grid = voxels.grid;
+    assert_eq!(grid.dims[2], 8);
+    let top: Vec<usize> = (0..grid.len()).filter(|&v| grid.ijk(v)[2] == 7).collect();
+    let mut tags = [0usize; 3];
+    for &v in &top {
+        let c = centre(&voxels, v);
+        assert_eq!(c[2], 75.0);
+        let at = [c[0], c[1], height];
+        let (d, vessel) = lobules.vessel_distance(at);
+        let expected = match vessel {
+            _ if d >= 0.0 => 0,
+            Vessel::Portal(_) => 1,
+            Vessel::Central(_) => 2,
+        };
+        assert_eq!(voxels.held_tag[v], expected, "voxel {v} at {c:?}");
+        tags[usize::from(expected)] += 1;
+        assert_eq!(
+            voxels.zonation[v].to_bits(),
+            (lobules.position(at) as f32).to_bits(),
+            "voxel {v} at {c:?}"
+        );
+        if free(&voxels, v) {
+            assert!(voxels.fractions.tissue(v) <= 0.25, "voxel {v} at {c:?}");
+        }
+    }
+    assert!(
+        tags[1] > 0 && tags[2] > 0,
+        "the top layer's held voxels: {tags:?}"
+    );
+    let quarters = top
+        .iter()
+        .filter(|&&v| free(&voxels, v) && voxels.fractions.tissue(v) == 0.25)
+        .count();
+    assert!(quarters > 0, "no top voxel at a quarter of tissue");
 }
 
 #[test]
@@ -226,6 +275,145 @@ fn the_zonation_of_a_voxel_is_the_position_at_its_centre() {
             voxels.zonation[v].to_bits(),
             (lobules.position(c) as f32).to_bits(),
             "voxel {v}"
+        );
+    }
+}
+
+/// A change of a lobule's voxels.
+type Change = Box<dyn Fn(&mut LobuleVoxels)>;
+
+#[test]
+fn assemble_lobule_refuses_unsorted_or_malformed_wall_faces() {
+    // The perfusion reads a wall face's `theta` by a binary search over the sorted keys
+    // (`PerfusionProblem::wall_face`, the device's `held_weight`), and finds the face from its
+    // key: faces out of order, of a voxel outside the grid or towards no neighbour, from a voxel
+    // that is not free or to one that is not held, or of a `theta` outside [1/8, 1] are refused
+    // before they are read.
+    let (spec, voxels, _, study) = spt_lobule(5.0);
+    let perfusion = study.perfusion.as_ref().unwrap();
+    let grid = voxels.grid;
+    let n = grid.len() as u64;
+    let first = voxels.wall_faces[0];
+    let interior = (0..grid.len())
+        .find(|&v| {
+            let [i, j, _] = grid.ijk(v);
+            i > 0
+                && j > 0
+                && (i + 1, j + 1) < (grid.dims[0], grid.dims[1])
+                && [v - 1, v + 1, v - grid.dims[0], v + grid.dims[0], v]
+                    .iter()
+                    .all(|&w| free(&voxels, w))
+        })
+        .unwrap() as u64;
+    let held = (0..grid.len()).find(|&v| voxels.held_tag[v] != 0).unwrap() as u64;
+    let cases: Vec<(&str, Change)> = vec![
+        ("not sorted", Box::new(|v| v.wall_faces.swap(0, 1))),
+        ("not sorted", Box::new(move |v| v.wall_faces.push(first))),
+        (
+            "outside the grid",
+            Box::new(move |v| {
+                v.wall_faces.push(WallFace {
+                    key: 6 * n,
+                    ..first
+                })
+            }),
+        ),
+        // Towards -z of a grid one voxel thick: no neighbour.
+        (
+            "outside the grid",
+            Box::new(move |v| {
+                v.wall_faces = vec![WallFace {
+                    key: 6 * interior,
+                    ..first
+                }]
+            }),
+        ),
+        (
+            "not free",
+            Box::new(move |v| {
+                v.wall_faces = vec![WallFace {
+                    key: 6 * held + 3,
+                    ..first
+                }]
+            }),
+        ),
+        (
+            "not held",
+            Box::new(move |v| {
+                v.wall_faces = vec![WallFace {
+                    key: 6 * interior + 3,
+                    ..first
+                }]
+            }),
+        ),
+        ("theta", Box::new(|v| v.wall_faces[0].theta = f32::NAN)),
+        ("theta", Box::new(|v| v.wall_faces[0].theta = 0.0)),
+        ("theta", Box::new(|v| v.wall_faces[0].theta = 1.5)),
+    ];
+    for (expected, change) in cases {
+        let mut broken = voxels.clone();
+        change(&mut broken);
+        let Err(error) = PerfusionProblem::assemble_lobule(&broken, &spec, perfusion) else {
+            panic!("accepted, expected {expected:?}");
+        };
+        let message = error.to_string();
+        assert!(matches!(error, VoxelError::Contract(_)), "{message}");
+        assert!(
+            message.contains(expected),
+            "expected {expected:?} in: {message}"
+        );
+    }
+    let mut untagged = voxels.clone();
+    untagged.held_tag[held as usize] = 3;
+    let Err(error) = PerfusionProblem::assemble_lobule(&untagged, &spec, perfusion) else {
+        panic!("a held tag 3 accepted");
+    };
+    let message = error.to_string();
+    assert!(message.contains("held tag 3"), "{message}");
+}
+
+/// Every value of the lobules' voxels and of their perfusion problem as bits, in a fixed order.
+fn lobule_bits(voxels: &LobuleVoxels, problem: &PerfusionProblem) -> Vec<u64> {
+    let grid = voxels.grid;
+    let mut bits: Vec<u64> = (grid.min_um.iter().map(|x| x.to_bits()))
+        .chain(grid.dims.iter().map(|&n| n as u64))
+        .collect();
+    for v in 0..grid.len() {
+        bits.push(u64::from(voxels.fractions.tissue(v).to_bits()));
+        bits.push(u64::from(voxels.held_tag[v]));
+        bits.push(u64::from(voxels.zonation[v].to_bits()));
+    }
+    for face in &voxels.wall_faces {
+        bits.extend([face.key, u64::from(face.theta.to_bits())]);
+    }
+    for axis in &problem.face_g {
+        bits.extend(axis.iter().map(|g| g.to_bits()));
+    }
+    bits
+}
+
+#[test]
+fn the_lobules_voxels_and_problem_are_the_same_on_one_and_four_threads() {
+    // The voxels run a layer at a time and the faces of the problem on the threads of the pool:
+    // the 2D lobule at 5 um and the slab at 10 um give the same bits on one thread and on four.
+    let (_, _, _, study) = spt_lobule(5.0);
+    let perfusion = study.perfusion.as_ref().unwrap();
+    for (name, spec, dimension, h) in [("2D", flat(), 2, 5.0), ("slab", slab(), 3, 10.0)] {
+        let on = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let voxels = LobuleVoxels::new(&spec, dimension, h).unwrap();
+                let problem = PerfusionProblem::assemble_lobule(&voxels, &spec, perfusion).unwrap();
+                lobule_bits(&voxels, &problem)
+            })
+        };
+        let one = on(1);
+        assert!(
+            one == on(4),
+            "{name}: the bits differ on one thread and on four"
         );
     }
 }
