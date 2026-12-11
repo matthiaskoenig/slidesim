@@ -845,8 +845,9 @@ Before the trees were taken apart (main 3f314650), the vessel nodes shared the c
 tissue: a node's depth counted the tissue upwind of it and the tissue's counted the nodes, so the
 trees lengthened the chain beyond the tissue's own fronts (14 218 fronts on set 1000 trees at 100 um
 against the tissue's own 11 607). Two ways to take them off it were measured, by a model of the
-chain's time, before either was built (Ruling R4 of the scale plan); the code of both measurements
-is kept at the tag `measured/scale-t5` (commit 21785d66), not in the engine.
+chain's time, before either was built, so that a way that would not gain was never written into the
+engine (the model's error is caught by the step timed on the card, below); the code of both
+measurements is kept at the tag `measured/scale-t5` (commit 21785d66), not in the engine.
 
 **The trees apart (branch S).** In each pass the A and P nodes are swept first, each tree in its
 own pressure order (`SweepOrder::of_tree`), then the tissue in its own (`SweepOrder::of_tissue`,
@@ -869,9 +870,9 @@ the CPU emulation (`partition::emulate`) the repeated passes settle to the one c
 single and in double (`tests/tree_split.rs`: set 10 trees at 400 um whole and in three slabs, a
 venous ball feeding tissue).
 
-**Runs of nodes (branch R, Ruling R5).** A node whose only upwind node is \(m\) continues \(m\)'s
-run in \(m\)'s front, swept after \(m\) by the same thread: \(\text{depth}(n) =
-\max(\text{depth}(m), \max_{\text{other upwind } u} \text{depth}(u) + 1)\)
+**Runs of nodes (branch R).** A node whose only upwind node is \(m\) continues \(m\)'s run in
+\(m\)'s front, swept after \(m\) by the same thread:
+\(\text{depth}(n) = \max(\text{depth}(m), \max_{\text{other upwind } u} \text{depth}(u) + 1)\)
 (`SweepOrder::with_node_runs` at the tag `measured/scale-t5`). A run so holds a whole subtree below
 a node no voxel drains into: on set 1000 at 100 um its longest is the A tree whole (59 964 nodes, in
 the first front). The node chains (`SweepOrder::with_node_chains` there) stop a run at a branching
@@ -896,16 +897,16 @@ of each part that a cell computed in this pass or the one before (an upper bound
 changed value).
 
 **Measured** with the example `tree_split` at commit 21785d66 (tag `measured/scale-t5`, where the
-example is kept; 32 threads
-of hu-gpu, the perfusion and the states before the measured steps on one RTX 4090 in single) on the
-calibrated perfusion, the shipped study `testdata/studies/voxels/vessels_10_ged_trees.study.json`
-(its terminal conductances per tree, \(k_{across}\) 2000), its vessels swapped for sets 1000 and
-10000 (`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of
-the first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit
-(the share against today's in brackets), and the serial cost per node at which the runs take today's
-time. Set 10000's row was measured by the same commit in hu-hpc's job 1701251 (32 CPUs and an
-A100 80 GB of `gpu_a100`, the passes on data at 0, 5 and 30 s): its fronts and passes are those of
-the order, which no card changes, and its chains are modelled with the same fits as the other rows.
+example is kept; 32 threads of hu-gpu, the perfusion and the states before the measured steps on one
+RTX 4090 in single) on the calibrated perfusion, the shipped study
+`testdata/studies/voxels/vessels_10_ged_trees.study.json` (its terminal conductances per tree,
+\(k_{across}\) 2000), its vessels swapped for sets 1000 and 10000
+(`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of the
+first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit (the
+share against today's in brackets), and the serial cost per node at which the runs take today's
+time. Set 10000's row was measured by the same commit in hu-hpc's job 1701251 (32 CPUs and an A100
+80 GB of `gpu_a100`, the passes on data at 0, 5 and 30 s): its fronts and passes are those of the
+order, which no card changes, and its chains are modelled with the same fits as the other rows.
 
 | | Set 10 | Set 1000 | Set 10000 |
 | --- | --- | --- | --- |
@@ -957,12 +958,14 @@ perfusion at 100 um:
 
 Its values equal a sweep that sums each cell's link in-flows before its faces bit for bit, and
 today's to 4.9e-7 mM on a 0.5 mM field, the fixed-point balance exact. The CPU and the card build
-this order with the warp-combined passes (the controller's ruling S5-b); the runs of nodes
-were measured on top of it for the trees' own fronts on the card and dropped (below). The goal's
-gate is set from the spike's row within 10 % (ruling S5-d): on the calibrated perfusion at 100 um,
-single, one RTX 4090, table links, a step of set 1000 trees at most 99 ms (90.0 measured) and of
-set 10 at most 74 ms (67.5 measured), with an end-to-end time measured with the device's sweep
-(below, The trees apart on the card).
+this order with the warp-combined passes, as the spike measured it faster than either branch alone
+(set 1000 128.6 to 90.0 ms a step, set 10 109.3 to 67.5, against branch R's modelled -11 %); the
+runs of nodes were measured on top of it for the trees' own fronts on the card and dropped (below).
+The goal's gate is set from the spike's row within 10 %, the spike's measured step with a margin for
+what the engine adds to it: on the calibrated perfusion at 100 um, single, one RTX 4090, table
+links, a step of set 1000 trees at most 99 ms (90.0 measured) and of set 10 at most 74 ms (67.5
+measured), with an end-to-end time measured with the device's sweep (below, The trees apart on the
+card).
 
 **The trees apart on the CPU.** The CPU's sweep takes this order as its own
 (`TransportPlan::trees_apart`, `TreesApart`): one order holds the A and P nodes' wavefronts (each
@@ -984,16 +987,16 @@ built from the plan's own order without the pressures. A step sweeps:
 5. the V nodes, in their wavefronts, each adding its balls' pre-summed in-flows after its edges;
 6. the booking, as before.
 
-**Links first (the controller's ruling S5-c).** For the trees apart to equal the one chain bit for
-bit, the chain's tissue cell sums its well links' in-flows before its faces, as the pass before the
-tissue does: the reference itself moved to this order (`sweep::sums_in`, and the single precision
-emulation's `Fixed::links_in`, which a device's pass before the tissue mirrors). A node keeps its
-order (its edges, its balls, its roots). The CPU in double, the single precision emulation and the
-device all take this order. The values moved by the rounding of the sums alone, the
-balance exact: on set 10 trees at 400 um after 80 steps of 0.25 s by at most 5.6e-16 mM in double
-and 3.0e-7 mM in single (the emulation of a device, 6.0e-7 of the 0.5 mM field), at 1000 um after
-40 steps by 3.3e-16 and 2.4e-7 mM; the sweep's extracts at 1000 um (`testdata/voxels/sweep`) hold
-to their 1e-12, and only the hash of the trees' state at 1000 um was pinned again.
+**Links first.** For the trees apart to equal the one chain bit for bit, the chain's tissue cell
+sums its well links' in-flows before its faces, as the pass before the tissue does: the reference
+itself moved to this order (`sweep::sums_in`, and the single precision emulation's
+`Fixed::links_in`, which a device's pass before the tissue mirrors). A node keeps its order (its
+edges, its balls, its roots). The CPU in double, the single precision emulation and the device all
+take this order. The values moved by the rounding of the sums alone, the balance exact: on set 10
+trees at 400 um after 80 steps of 0.25 s by at most 5.6e-16 mM in double and 3.0e-7 mM in single
+(the emulation of a device, 6.0e-7 of the 0.5 mM field), at 1000 um after 40 steps by 3.3e-16 and
+2.4e-7 mM; the sweep's extracts at 1000 um (`testdata/voxels/sweep`) hold to their 1e-12, and only
+the hash of the trees' state at 1000 um was pinned again.
 
 **Draining terminals: the chain, chosen before the run.** The order holds only where every flow
 runs from an earlier phase or the same one. Where a tissue voxel drains into an A or P terminal (the
@@ -1100,19 +1103,19 @@ set 1000 with the table, 103.7 walking the bins, 65.6 and 65.8 on set 10):
 | The trees apart on the card | 92.9 to 93.1 (-27.7 %) | 103.7 to 103.8 (-46.0 %) | 65.6 to 65.7 (-39.9 %) | 65.8 to 65.9 (-39.3 %) |
 | Their wavefronts 256 a launch | 89.2 (-30.6 %) | 100.0 (-47.9 %) | 62.0 (-43.3 %) | 62.1 (-42.8 %) |
 
-The goal's gate (ruling S5-d) holds: set 1000 at most 99 ms (89.2), set 10 at most 74 ms (62.0);
-against c24c1fc2's stored links set 1000 takes 20 % less and set 10 7 % less. The percentages are
-against main. Walking the bins costs 10.8 ms a step on set 1000 over the table, against 64 on main:
-only the passes walk them, in 256 parts. A trace at e616af98 (Nsight Systems, the graph's kernels
-one by one, set 1000, the table) splits the step's 94.3 ms into the A and P nodes' 2126 wavefronts
-6.5 ms, the tissue's 11 607 wavefronts 56.5 ms, the V nodes' 1847 wavefronts 4.7 ms, the passes
-before 13.4 ms and the pass after 12.5 ms; walking the bins (105.5 ms) the passes take 19.8 and 13.6
-ms and the tissue's wavefronts 60.0 ms (the walks between them take the cache from the wavefronts).
-At 46fd1adc the trees' 3973 wavefronts take 17 launches, 6.7 ms together against the 11.2 of a
-launch each, and the rest is as before (the tissue's wavefronts 57.3 ms, the passes 13.4 and 12.2
-ms). The passes are a quarter of the step: run beside the tissue's wavefronts (in a branch of the
-step's graph, the next part's pass beside a part's wavefronts, the pass after a part beside the next
-parts' wavefronts) they would leave its chain alone: a lever not measured here.
+The goal's gate (the spike's step within 10 %, above) holds: set 1000 at most 99 ms (89.2), set 10
+at most 74 ms (62.0); against c24c1fc2's stored links set 1000 takes 20 % less and set 10 7 % less.
+The percentages are against main. Walking the bins costs 10.8 ms a step on set 1000 over the table,
+against 64 on main: only the passes walk them, in 256 parts. A trace at e616af98 (Nsight Systems,
+the graph's kernels one by one, set 1000, the table) splits the step's 94.3 ms into the A and P
+nodes' 2126 wavefronts 6.5 ms, the tissue's 11 607 wavefronts 56.5 ms, the V nodes' 1847 wavefronts
+4.7 ms, the passes before 13.4 ms and the pass after 12.5 ms; walking the bins (105.5 ms) the passes
+take 19.8 and 13.6 ms and the tissue's wavefronts 60.0 ms (the walks between them take the cache
+from the wavefronts). At 46fd1adc the trees' 3973 wavefronts take 17 launches, 6.7 ms together
+against the 11.2 of a launch each, and the rest is as before (the tissue's wavefronts 57.3 ms, the
+passes 13.4 and 12.2 ms). The passes are a quarter of the step: run beside the tissue's wavefronts
+(in a branch of the step's graph, the next part's pass beside a part's wavefronts, the pass after a
+part beside the next parts' wavefronts) they would leave its chain alone: a lever not measured here.
 
 **Node chains on the trees' wavefronts, measured and dropped.** The runs of nodes along the chains
 of the trees above (a node continues its only upwind node's run

@@ -311,10 +311,10 @@ way the sweep came by the well links, `(well links from their table)` wherever t
 compact table leaves a tenth of the card free or takes no more than with the bins, else `(well
 links from the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower
 step), the Courant number of the step (which the sweep allows at any value) and the balance
-residual:
+residual. The whole 300 s of the beads study above on the CPU at eaac8e73:
 
 ```text
-transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 2.245e-16
+transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 5.479e-16
 ```
 
 A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree

@@ -55,29 +55,33 @@
 //! byte), the wells' arrays, and the links' compact table by slot (8 bytes per slot and 4 per link,
 //! [`compact_link_bytes`], [`FlowCounts::table_links`]) wherever the run with it leaves a tenth of
 //! the card free ([`table_fits`]), else the bins of the balls to walk (their records, 32 bytes per
-//! entry of the bins), the way [`BYTES_PER_VOXEL_MAX`] bounds. Set 1000 trees at 100 um holds 81.8
-//! bytes per voxel at its peak with the table and 61.2 walking the bins, set 10 trees at 200 um
-//! 71.5 and 63.8, measured on an RTX 4090. Besides: the nodes' storages, in-flows and slots, the
-//! boundary faces, the blocks' sums and the CUDA graph of a step, a kernel per wavefront
-//! ([`sweep_graph_bytes`]). Estimated so from the sizes of the buffers (the graph at the depth of a
-//! run's early check), set 10 trees at 200 um takes 65.3 bytes per voxel in single precision
-//! walking the bins (73.1 with the table), set 10 beads at 100 um 57.2 and set 1000 trees at 100 um
-//! 61.8 walking the bins (82.4 with the table). Measured on an RTX 4090 in single precision, set 10
-//! trees at 200 um holds 63.4 bytes per voxel walking the bins from the flows' build through ten
-//! steps, its graph's 1.8 among them (the estimate at the depth of the order 64.6, its buffers' 1.3
-//! % above theirs). The run's output comes on top once, the one pyramid its flows hold
-//! ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a chunk of 256
-//! blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's level 0 as
-//! `float` gathered from the values (or written by the image's kernel) and its levels up to
-//! [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they are
-//! made, no level 0 held whole; the coarser levels are made on the host; every field's image, every
-//! cell state's and the observation's take it in turn. Measured on an RTX 4090 in single precision,
-//! set 10 trees at 200 um holds 59.79 bytes per voxel with the output from the flows' build through
-//! ten steps and an output's levels between them (59.91 with a volume source), where level 0 held
-//! whole took 63.79 and 63.91. The build of the flows ([`plan_build_bytes`]) peaks in the order of
-//! the cells with the perfusion's pressures and conductances: 49.3 bytes per voxel estimated for
-//! set 10 trees at 200 um (48.9 measured), 51.3 for set 10 beads at 100 um and 61.6 for set 1000
-//! trees at 100 um, of which the voxels of the balls' links into their nodes 13.5.
+//! entry of the bins), the way [`BYTES_PER_VOXEL_MAX`] bounds. Set 1000 trees at 100 um holds 82.9
+//! bytes per voxel at its peak with the table and 61.4 walking the bins, set 10 trees at 200 um
+//! 72.0 and 63.4, measured on an RTX 4090 at 46fd1adc (tag `measured/scale-pr2-trees`). Besides:
+//! the nodes' storages, in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph
+//! of a step, a kernel per launch ([`sweep_graph_bytes`]; with the trees apart the trees'
+//! wavefronts are launched up to 256 at once, the tissue's one each). Estimated so from the sizes
+//! of the buffers (the graph at the depth of a run's early check, [`early_depth`]), set 10 trees at
+//! 200 um takes 65.8 bytes per voxel in single precision walking the bins (74.5 with the table),
+//! set 10 beads at 100 um 58.0 and set 1000 trees at 100 um 62.0 walking the bins (83.5 with the
+//! table), at eaac8e73. Measured on an RTX 4090 in single precision at eaac8e73, set 10 trees at
+//! 200 um holds 63.04 bytes per voxel walking the bins from the flows' build through ten steps, its
+//! graph's 1.68 among them (5950 launches for 7240 wavefronts; the estimate at the step's launches
+//! 64.26, its buffers' 1.3 % above theirs). The run's output comes on top once, the one pyramid its
+//! flows hold ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a
+//! chunk of 256 blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's
+//! level 0 as `float` gathered from the values (or written by the image's kernel) and its levels up
+//! to [`crate::partition::ALIGN_LEVELS`] made from it, copied to the host chunk by chunk as they
+//! are made, no level 0 held whole; the coarser levels are made on the host; every field's image,
+//! every cell state's and the observation's take it in turn. Measured on an RTX 4090 in single
+//! precision at eaac8e73, set 10 trees at 200 um holds 63.43 bytes per voxel with the output from
+//! the flows' build through ten steps and an output's levels between them (63.55 with a volume
+//! source); at b2835982 59.79 and 59.91, where level 0 held whole took 63.79 and 63.91. The build
+//! of the flows ([`plan_build_bytes`]) peaks in the order of the cells with the perfusion's
+//! pressures and conductances: 49.3 bytes per voxel estimated for set 10 trees at 200 um, 51.3 for
+//! set 10 beads at 100 um and 60.3 for set 1000 trees at 100 um at eaac8e73 (at b2835982 48.9
+//! measured for set 10, and 61.6 estimated for set 1000, of which the voxels of the balls' links
+//! into their nodes 13.5).
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
@@ -409,9 +413,12 @@ pub const LINK_GROUP: u64 = 32;
 /// (`sweep.cu`'s `links_before_*`), reading the well links from their compact table and walking
 /// the bins: the sweep holds a part's sums at once, 16 bytes a cell. Reading the table, a 16th of
 /// the tissue cells', a byte per tissue cell; walking the bins, the limit's way, a 256th, a 16th
-/// of a byte, which keeps the limit of 64 bytes per voxel (63.97 on set 10 trees at 200 um with a
-/// volume source and the output's buffers, 64.03 with 128 parts), for 2.3 ms a step more than 128
-/// parts on set 1000 trees at 100 um (a pass's launch ends with its slowest warps).
+/// of a byte. Before the trees' wavefronts were launched together, 256 parts kept the limit of 64
+/// bytes per voxel on set 10 trees at 200 um with a volume source and the output's buffers (63.97
+/// at e616af98, tag `measured/scale-t7`), where 128 did not (64.03 at 4c6c50da, tag
+/// `measured/scale-t7-bile`), for 2.3 ms a step more than 128 parts on set 1000 trees at 100 um (a
+/// pass's launch ends with its slowest warps); at eaac8e73 the same case holds 63.55 with 256 parts
+/// and 63.61 with 128.
 pub const SUMMED_PARTS: [u64; 2] = [16, 256];
 
 /// The tissue cells whose sums the sweep with the trees apart holds at once ([`SUMMED_PARTS`])

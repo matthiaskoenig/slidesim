@@ -2695,11 +2695,11 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
              the limit",
             peak as f64 / voxels
         );
-        // The estimate at the flows' depth, what the run checks, is not held to the limit:
-        // walking the bins, the voxels' pressures as pairs of floats (8 bytes per voxel) in place
-        // of the stored links' starts (4 per slot) put it at 64.6 bytes per voxel on set 10 trees
-        // at 200 um (the buffers' 1.3 % above theirs and the graph's spare), against the 63.4
-        // measured.
+        // The estimate at the step's launches, what the transport checks, is not held to the
+        // limit: walking the bins, the voxels' pressures as pairs of floats (8 bytes per voxel) in
+        // place of the stored links' starts (4 per slot) put it at 64.26 bytes per voxel on set 10
+        // trees at 200 um (the buffers' 1.3 % above theirs, the graph's 52.4 MB for 5950 launches
+        // against 41.9 measured), against the 63.04 measured, at eaac8e73.
         assert!(
             buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,
             "the buffers' estimate {buffers_estimate} against their peak {buffers}"
