@@ -96,28 +96,35 @@ pub const DIFFUSION_RTOL_SINGLE: f64 = 1e-6;
 pub const DIFFUSION_MAX_ITERATIONS: u32 = 200;
 
 /// The diffusion number `kappa = dt max_c sum_f D_f / S_c` above which the solve is
-/// preconditioned by a V-cycle of the tissue multigrid, at or below which by Jacobi: where the
-/// V-cycle's fewer iterations become cheaper than Jacobi's more, measured per step on 4 CPU
-/// threads (`measure_the_preconditioners_cost_by_kappa`, 2026-12-10, a loaded workstation).
-/// Set 10 trees at 400 um after 20 s of the bolus, ms per step (iterations), double and single:
+/// preconditioned by a V-cycle of the tissue multigrid, at or below which by Jacobi, on the CPU
+/// and the device alike (the two take the same operations for the same bits): where the V-cycle's
+/// fewer iterations become cheaper than Jacobi's more on the card that runs the heavy cases
+/// (ruling L4-a), measured per step on an RTX 4090 of hu-gpu with the device's passes in the order
+/// of the voxels (`measure_the_device_preconditioners_cost_by_kappa`, 2026-12-11). Set 10 trees
+/// at 200 um after 20 s of the bolus in single, ms per step (mean iterations):
 ///
-/// | kappa | Jacobi, double | V-cycle, double | Jacobi, single | V-cycle, single |
-/// |------:|---------------:|----------------:|---------------:|----------------:|
-/// | 0.0044 |      251 (3)  |       241 (1)   |      158 (1)   |      261 (1)    |
-/// | 0.071  |      259 (5)  |       257 (1)   |      178 (2)   |      229 (1)    |
-/// | 0.28   |      406 (8)  |       427 (2)   |      189 (3)   |      233 (1)    |
-/// | 0.57   |      544 (11) |       571 (3)   |      229 (4)   |      232 (1)    |
-/// | 1.14   |      745 (15) |       610 (3)   |      283 (6)   |      322 (2)    |
-/// | 2.27   |      910 (21) |       810 (4)   |      337 (8)   |      331 (2)    |
-/// | 4.55   |     1258 (30) |       984 (5)   |      517 (13)  |      463 (3)    |
+/// | kappa | Jacobi       | V-cycle     | ratio |
+/// |------:|-------------:|------------:|------:|
+/// | 0.022 | 24.14 (1.0)  | 27.80 (1.0) |  1.15 |
+/// | 0.088 | 26.03 (2.0)  | 27.78 (1.0) |  1.07 |
+/// | 0.35  | 27.54 (2.8)  | 27.74 (1.0) |  1.01 |
+/// | 1.41  | 34.23 (6.2)  | 33.70 (2.0) |  0.98 |
+/// | 5.63  | 50.36 (14.4) | 39.62 (2.9) |  0.79 |
+/// | 22.5  | 83.72 (31.4) | 45.60 (3.9) |  0.54 |
 ///
-/// and the SPT pulse of 32^3 voxels of 5 um at kappa 1.68: 15.6 (26) against 9.5 (5) in double,
-/// 8.5 (13) against 9.2 (3) in single; at the lobule's 1680 Jacobi does not converge in double
-/// within [`DIFFUSION_MAX_ITERATIONS`] (the V-cycle 10 iterations). The crossover lies near 1 in
-/// double and near 2 in single; the vessel sets' fields at the shipped step (0.045 for set 1000 at
-/// 100 um, 0.011 for set 10 at 200 um, kappa scaling with `dt / h^2`) take Jacobi in 5 iterations
-/// or fewer.
-pub const KAPPA_VCYCLE: f64 = 1.0;
+/// The crossover lies near 0.5 (0.56 between the two rows around it, on a ratio within 2 % of 1
+/// from 0.35 to 1.4). A pulse of 1 mM in a block of 64^3 voxels of 5 um at the SPT's 700 um^2/s,
+/// whose field holds the grid's highest frequencies, takes the V-cycle at half Jacobi's time or
+/// less from 0.084 on in both precisions; one voxel thick (512 x 512 x 1) its crossover lies near
+/// 1 in single and below 0.06 in double. The vessel sets' fields at the shipped step (0.088 for
+/// set 1000 at 100 um, 0.022 for set 10 at 200 um, kappa scaling with `dt / h^2`) take Jacobi in
+/// one iteration or two, and the lobule's 1680 the V-cycle (Jacobi does not converge within
+/// [`DIFFUSION_MAX_ITERATIONS`]). On the CPU the crossover lies higher, near 1 in double and near
+/// 2 in single (`measure_the_preconditioners_cost_by_kappa`, 2026-12-10, 4 threads, set 10 trees at
+/// 400 um: at 0.57 Jacobi took 544 ms a step against the V-cycle's 571 in double, 229 against 232
+/// in single; at 1.14 745 against 610 in double, 283 against 322 in single), so that between 0.5
+/// and those the CPU runs a step up to a seventh slower than it could.
+pub const KAPPA_VCYCLE: f64 = 0.5;
 
 /// The preconditioner of a diffusion's conjugate gradient ([`KAPPA_VCYCLE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
