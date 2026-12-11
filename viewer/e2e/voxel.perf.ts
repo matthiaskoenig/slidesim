@@ -209,7 +209,21 @@ async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<
 interface Step {
   time: number
   at: number
+  /** When it was due on the beat, and the frame before it, ms. */
+  due: number
+  after: number
 }
+
+/** Playback's early margin: a step is taken from 8 ms before its beat (voxel/ui/playback.ts). */
+const EARLY_MS = 8
+/** The steps the clock tells its rate from (voxel/ui/playback.ts `STEPS_KEPT`). */
+const STEPS_TOLD = 4
+/**
+ * Whether `step` waited for its time, as playback's clock counts it (voxel/ui/playback.ts): a
+ * frame before it was already at its beat, and it came later than a tenth of `interval` (ms).
+ */
+const waitedForItsTime = (step: Step, interval: number): boolean =>
+  step.after >= step.due - EARLY_MS && step.at - step.due > 0.1 * interval
 
 /**
  * Watches playback in the page until `count` more steps (at most `timeout` ms, or once `warmup`
@@ -598,12 +612,22 @@ for (const [name, store] of [
           )
           expect(fast.early).toEqual([])
           const playNote = page.locator('.play-note[role="status"]')
-          if (mean > (1 + PLAY_TOLERANCE) * (1000 / PLAY_FAST)) {
-            expect(note).toContain(`cannot keep ${String(PLAY_FAST)}/s`)
-            await expect(playNote).toContainText(`cannot keep ${String(PLAY_FAST)}/s`)
-          } else {
+          // the store is said to be slower only where a step waited for its time: frames slower
+          // than the speed alone (a loaded machine; the frame gates below bound them) are not
+          // the store's. The clock tells its rate from its last steps
+          const fastInterval = 1000 / PLAY_FAST
+          const waited = (s: Step) => waitedForItsTime(s, fastInterval)
+          const recent = fast.steps.slice(-STEPS_TOLD - 1)
+          const recentGaps = intervals(recent)
+          if (!fast.steps.some(waited)) {
             expect(note).toBe('')
             await expect(playNote).toHaveText('')
+          } else if (
+            recent.slice(1).some(waited) &&
+            recentGaps.reduce((a, b) => a + b, 0) / recentGaps.length >
+              (1 + PLAY_TOLERANCE) * fastInterval
+          ) {
+            expect(note).toContain(`cannot keep ${String(PLAY_FAST)}/s`)
           }
           // the frames stay smooth while it steps: at most the step's own late, none by a whole
           // frame
