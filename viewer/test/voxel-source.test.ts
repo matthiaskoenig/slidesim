@@ -315,6 +315,14 @@ describe('the source of a result/3 store', () => {
     expect(requests.urls.filter((u) => u.endsWith('/vessels/zarr.json'))).toEqual([])
   })
 
+  test('a_failed_read_of_the_vessels_at_opening_is_said_not_taken_for_none', async () => {
+    // a server error is no answer of whether the store has the trees: the opening fails naming it,
+    // and the next one sees them
+    failing.add('/trees.zarr/vessels/zarr.json')
+    await expect(openVoxelSource(`${server.url}trees.zarr`)).rejects.toThrow(/vessel trees.*500/)
+    expect((await openVoxelSource(`${server.url}trees.zarr`)).caps.vessels).toBe(true)
+  })
+
   test('the_title_follows_the_record_once_it_is_written', async () => {
     const source = await openVoxelSource(`${server.url}unrecorded.zarr`)
     expect(source.title).toBe('unrecorded')

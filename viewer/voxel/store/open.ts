@@ -260,11 +260,18 @@ async function readMeta(
   const [fields, properties, vessels] = await Promise.all([
     Promise.all(head.fields.map((n) => image(n, 'field'))),
     Promise.all(head.properties.map((n) => image(n, 'property'))),
-    // whether the store has the vessel trees: their group's metadata alone
+    // whether the store has the vessel trees: their group's metadata alone; a group not there
+    // is none, any other failure (a server's error, the network) no answer, which fails the
+    // opening rather than hide the trees for the page's life
     known.vessels ??
       zarr.open.v3(root.resolve('vessels'), { kind: 'group' }).then(
         () => true,
-        () => false,
+        (e: unknown) => {
+          if (zarr.isZarritaError(e, 'NotFoundError')) return false
+          throw error(
+            `the vessel trees cannot be read: ${e instanceof Error ? e.message : String(e)}`,
+          )
+        },
       ),
   ])
   return {
