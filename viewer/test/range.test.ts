@@ -168,6 +168,9 @@ describe('a log colour scale', () => {
     expect(scaleNote(logRange([0, 10], 1e-3), true, least)).toBe('log from the least value above 0')
     expect(scaleNote(logRange([0, 10], undefined), true, least)).toBe('log over 6 decades')
     expect(scaleNote(logRange([0, 1], 1e-40), true, least)).toBe('log over 30 decades')
+    // a voxel panel without the bulk's low end: three decades
+    expect(logRange([0, 10], undefined, 3)).toEqual({ range: [0.01, 10], low: 'decades' })
+    expect(scaleNote(logRange([0, 10], undefined, 3), true, least)).toBe('log over 3 decades')
     expect(scaleNote(logRange([-3, 0], undefined), true, least)).toBe(
       'linear: no value above 0 for log',
     )

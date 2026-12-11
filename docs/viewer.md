@@ -479,7 +479,10 @@ store's `result.zarr` without a server.
   50 and 75 % of the decades. A voxel store's image opens in log where a sample of its values
   spans more than three decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides
   it), and a log range from 0 there starts at the bulk's low end (the sample's 1st percentile
-  above 0, at most six decades below the high end) in every range mode.
+  above 0, at most six decades below the high end) in every range mode, else three decades below
+  the high end (`log over 3 decades`). The sample is the image's coarsest level at the last time
+  written, so the same whatever time the session opened at; a store being written takes it again
+  at its newest time.
 - **The session**: looping, the edges and each variable's colormap, range mode and scale (log or
   linear, once switched) stay as they were set when another store opens or another live run
   starts (a fixed range starts again from the new store's first frame: its values were those of

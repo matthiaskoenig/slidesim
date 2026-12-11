@@ -6,12 +6,13 @@
 // as its times arrive. A low end of a single voxel's few molecules (six decades and more below the
 // high end) reads as the zero it is. Its scale is linear or log as the user chose, else as a
 // sample of its image's values has it (ranges.ts `defaultRange`: log where their bulk spans more
-// than three decades); a log scale of a range from 0 starts at the bulk's low end (`logLow`). A
-// panel lives in an effect scope of its own: `dispose()` stops it.
+// than three decades; the sample of the last time written, voxel-sample.ts); a log scale of a
+// range from 0 starts at the bulk's low end (`bulkLow`), three decades below the high end without
+// it. A panel lives in an effect scope of its own: `dispose()` stops it.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import type { VoxelSource } from '../source/types'
-import { defaultRange, logLow, type ValueSample } from '../../voxel/ui/ranges'
+import { bulkLow, defaultRange, type ValueSample } from '../../voxel/ui/ranges'
 import { allTimesNote, logRange, resolveRange, round3, scaleNote, scaleOf } from './range'
 import type { Scale } from './session'
 import type { CoursePoint, PanelModel } from './types'
@@ -134,10 +135,12 @@ function panelState(key: string, ctx: VoxelPanelContext) {
     }),
   )
   // in log, from 0 or below: from the bulk's low end (the sample's 1st percentile above 0), at
-  // most six decades below the high end
+  // most six decades below the high end; without it (no sample yet, or none of its values above
+  // 0 below the high end) three decades below the high end
   const logScale = computed(() => {
     const linear = linearRange.value
-    return logRange(linear, Math.max(logLow(linear, sample.value), linear[1] * 1e-6))
+    const bulk = bulkLow(sample.value, linear[1])
+    return logRange(linear, bulk === undefined ? undefined : Math.max(bulk, linear[1] * 1e-6), 3)
   })
   const range = computed(() => (log.value ? logScale.value.range : linearRange.value))
   const rangeNote = computed(() => {

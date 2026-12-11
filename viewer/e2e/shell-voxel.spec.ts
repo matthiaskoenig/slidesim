@@ -76,6 +76,8 @@ let sampled: Served
 /** Answered once a brick of the panel's own level of decades.zarr's ged has been answered. */
 let fineAnswered = Promise.resolve()
 let answerFine: () => void = () => undefined
+/** Every brick of deep.zarr waits for this, where a test holds them. */
+let deepHeld = Promise.resolve()
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-shell-voxel-'))
@@ -146,6 +148,21 @@ test.beforeAll(async () => {
         : f,
     ),
   })
+  // a field which grows over time, 0 at one voxel: its log range from 0 starts at the bulk's low
+  // end, of the last time written whatever time the session opened at
+  const growing = fixture(small)
+  await fixtureVoxel(join(dir, 'growing.zarr'), {
+    ...growing,
+    fields: growing.fields.map((f) =>
+      f.name === 'ged'
+        ? {
+            ...f,
+            value: (level, t, x, y, z) =>
+              level === 0 && x === 79 && y === 69 && z === 29 ? 0 : (t + 1) * (0.1 + 0.005 * x),
+          }
+        : f,
+    ),
+  })
   // a field over six decades along x: its default range log, once its sample is in
   const decades = fixture(small)
   await fixtureVoxel(join(dir, 'decades.zarr'), {
@@ -165,6 +182,7 @@ test.beforeAll(async () => {
   // the panel's own (level 0): a state, not a delay, which a loaded machine could outrun
   sampled = await serve(dir, {
     before: async (path) => {
+      if (path.includes('/deep.zarr/') && path.includes('/c/')) await deepHeld
       if (!path.includes('/decades.zarr/fields/ged/')) return
       if (path.includes('/ged/1/c/')) await fineAnswered
       // once this response has left
@@ -1127,6 +1145,50 @@ test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', asy
   expect(await scalesSeen()).toEqual([true])
   await expect(logSwitch(page)).toBeChecked()
   await expect(legend(page).locator('.note')).toContainText('log')
+})
+
+test('a_voxel_log_range_is_the_same_whichever_time_the_session_opened_at', async ({ page }) => {
+  // the bulk's low end comes from the sample of the last time written (2: three times the values
+  // of time 0), not of the time the session opened at
+  const lows: number[] = []
+  for (const t of [0, 2]) {
+    await open(page, `&time=${String(60 * t)}`, `field:ged@${String(t)}`, 'growing.zarr')
+    await expect(legend(page)).toHaveAttribute('data-lo', '0')
+    await logSwitch(page).check()
+    await expect(viewer(page)).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer(page)).toHaveAttribute('data-busy', 'false')
+    await expect(legend(page).locator('.note')).toHaveText(
+      "Range of all 3 times, log from the bulk's low end",
+    )
+    lows.push((await page.evaluate(() => window.voxelEngine?.rangeOf(0)))?.[0] ?? NaN)
+  }
+  expect(lows[1]).toBe(lows[0])
+  // the coarsest level's 1st percentile at time 2: 3 (0.1 + 0.005 x) near x = 0
+  expect(lows[0]).toBeGreaterThan(0.29)
+  expect(lows[0]).toBeLessThan(0.33)
+})
+
+test('the_sample_of_the_last_time_is_read_with_the_first_bricks_shown', async ({ page }) => {
+  // deep.zarr: 3 levels, 6 times; opened at the first, its sample is of the last (index 5). The
+  // panel waits for it (at most 0.7 s), so it is among the first bricks asked for, not behind
+  // the picture's own and the next time's: with no brick answered yet, it is asked for
+  let release = () => undefined as unknown
+  deepHeld = new Promise((done) => (release = done))
+  const asked: string[] = []
+  page.on('request', (r) => {
+    const path = r.url().split('deep.zarr')[1]
+    if (path?.includes('/c/')) asked.push(path)
+  })
+  try {
+    await page.goto(`/?result=${encodeURIComponent(`${sampled.url}deep.zarr`)}&budget=64&time=0`)
+    await expect
+      .poll(() => asked.some((p) => p.startsWith('/fields/ged/2/c/5/')), { timeout: 15_000 })
+      .toBe(true)
+  } finally {
+    release()
+  }
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await settled(page, 'field:ged@0')
 })
 
 test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) => {

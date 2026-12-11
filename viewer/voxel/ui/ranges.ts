@@ -152,10 +152,18 @@ function quantile(values: ArrayLike<number>, q: number): number {
 export function logLow(range: [number, number], sample: ValueSample | undefined): number {
   const [lo, hi] = range
   if (lo > 0) return lo
+  return bulkLow(sample, hi) ?? hi * 1e-3
+}
+
+/**
+ * The bulk's low end of `sample` under the high end `hi`: the 1st percentile of its positive
+ * values; none without a sample, or where that is not below `hi`.
+ */
+export function bulkLow(sample: ValueSample | undefined, hi: number): number | undefined {
   const values = sample?.sorted
   const positive = values?.subarray(above(values, 0))
   const p1 = positive && positive.length > 0 ? quantile(positive, 0.01) : NaN
-  return p1 > 0 && p1 < hi ? p1 : hi * 1e-3
+  return p1 > 0 && p1 < hi ? p1 : undefined
 }
 
 /**

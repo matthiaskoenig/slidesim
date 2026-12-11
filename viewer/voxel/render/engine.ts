@@ -61,8 +61,11 @@ export interface PanelView {
    * `waitsForSample`), so that its first picture is in the range it keeps.
    */
   held?: boolean
-  /** Its image's sample is still to come: its coarsest level wanted whole (`onCoarseBrick`). */
-  sample?: boolean
+  /**
+   * The time index of its image's sample, still to come: the image's coarsest level wanted whole
+   * at that time (`onCoarseBrick`), whatever time the view draws.
+   */
+  sample?: number
   /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
   lines?: { image: string; levels: number[] }
   /** The iso view's levels of the image. */
@@ -771,16 +774,17 @@ export class VoxelEngine {
       if (!Number.isFinite(finest)) finest = 0
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
-    // a view whose image's sample is still to come (`sample`): the image's coarsest level whole,
-    // first, a few bricks (where written at its time), its sample (`onCoarseBrick`) with the
-    // first picture, whatever level the view draws
+    // a view whose image's sample is still to come (`sample`): the image's coarsest level whole
+    // at the sample's time, first, a few bricks (where written at that time), its sample
+    // (`onCoarseBrick`) with the first picture, whatever level and time the view draws
     const coarsest = img && img.levels.length - 1
+    const at = img?.kind === 'property' ? 0 : view.sample
     if (
-      view.sample &&
+      at !== undefined &&
       img &&
       coarsest !== undefined &&
       coarsest >= 0 &&
-      heldAt(img, coarsest, time)
+      heldAt(img, coarsest, at)
     ) {
       const level = img.levels[coarsest]
       const [bx, by, bz] = level ? levelBricks(level) : [0, 0, 0]
@@ -788,7 +792,7 @@ export class VoxelEngine {
       for (let z = 0; z < bz; z++)
         for (let y = 0; y < by; y++)
           for (let x = 0; x < bx; x++)
-            whole.push({ store: view.store, image: view.image, level: coarsest, time, x, y, z })
+            whole.push({ store: view.store, image: view.image, level: coarsest, time: at, x, y, z })
       const ids = new Set(keys.map(brickId))
       keys = [...whole.filter((k) => !ids.has(brickId(k))), ...keys]
     }
@@ -1182,10 +1186,15 @@ export class VoxelEngine {
         if (img) overlays.add(this.#tableKey(v.store, name, img.kind === 'property' ? 0 : v.time))
       }
     }
+    // the tables of the samples the views drawn now wait for (`PanelView.sample`): ranked as the
+    // views' own, whatever time they are of (their coarsest level first, as every level is)
+    const sampled = new Set<string>()
     const ranked = (vs: Map<number, PanelView>, rank: number) => {
       for (const v of vs.values()) {
         const at = `${String(v.store)}/${String(v.time)}`
         timeRanks.set(at, Math.min(timeRanks.get(at) ?? rank, rank))
+        if (rank === 0 && v.sample !== undefined)
+          sampled.add(this.#tableKey(v.store, v.image, v.sample))
         const meta = this.stores[v.store]?.meta
         if (meta && imageOf(meta, v.image)?.kind === 'property')
           propertyTables.add(this.#tableKey(v.store, v.image, 0))
@@ -1206,7 +1215,9 @@ export class VoxelEngine {
           ? propertyTables.has(this.#tableKey(k.store, k.image, 0))
             ? 0
             : 1
-          : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
+          : sampled.has(this.#tableKey(k.store, k.image, k.time))
+            ? 0
+            : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
       )
     }
     shown.sort((a, b) => {

@@ -2,9 +2,10 @@
 // page (voxel/render/engine.ts), made on the store's opening with an atlas of `budget` MiB, which
 // reads the bricks through the source's opened store; the frame loop, which hands the engine the
 // panels' views each animation frame (at rest the next output time's coarse bricks loaded ahead;
-// playing, the times of playback's plan at its levels); the samples of the images' values from the
-// coarsest bricks of the first picture (`onCoarseBrick`), which a panel whose colour scale they
-// decide waits for before it draws (`SAMPLE_HOLD_MS`); playback's plan (`VoxelEngine.playback`:
+// playing, the times of playback's plan at its levels); the samples of the images' values, each
+// its coarsest level at the last time written (voxel-sample.ts `sampleTime`), read with the first
+// picture (`onCoarseBrick`), which a panel whose colour scale they decide waits for before it
+// draws (`SAMPLE_HOLD_MS`); playback's plan (`VoxelEngine.playback`:
 // the levels coarser than at rest the next times load at, how many load ahead, whether the atlas
 // holds them); and each panel's view of the engine (`PanelView`) from the shell's state: the 2D
 // slice of the slice bar under the shared camera, or in the 3D view the volume or the
@@ -21,7 +22,7 @@ import { errorSentence } from './notices'
 import { scaleOf } from './range'
 import type { PlaybackStep } from './shell-playback'
 import type { PanelModel, PlaybackDriver, ShellState } from './types'
-import { SampleGather } from './voxel-sample'
+import { SampleGather, sampleTime } from './voxel-sample'
 import { keptBox, type Parsed } from './view3d'
 
 /** The atlas's budget when none is asked for, MiB. */
@@ -183,19 +184,26 @@ export function useVoxelShell(
   }
   const attached = new Set<number>()
 
-  // a sample of each image's values: its coarsest level whole at one time, from the first
-  // pictures' own bricks (no read of their own; voxel-sample.ts)
-  const samples = shallowRef(new Map<string, ValueSample>())
+  // a sample of each image's values: its coarsest level whole at the last time written at which
+  // it is written (voxel-sample.ts), read with the first picture; a store which grows takes it
+  // again at its newest time, the last sample kept meanwhile
+  const samples = shallowRef(new Map<string, { time: number; sample: ValueSample }>())
   const gathering = new SampleGather()
+  /** The time index of the sample of image `name` now; none where it is not written yet. */
+  function sampleTimeOf(name: string): number | undefined {
+    const img = imageOf(source.meta, name)
+    return img && sampleTime(img, source.written())
+  }
   function gather(k: BrickKey, data: Float32Array | 'absent'): void {
-    if (samples.value.has(k.image)) return
+    const at = sampleTimeOf(k.image)
+    if (at === undefined || samples.value.get(k.image)?.time === at) return
     const level = imageOf(source.meta, k.image)?.levels[k.level]
     if (!level) return
     const [bx, by, bz] = levelBricks(level)
-    const got = gathering.add(k, data, bx * by * bz, performance.now())
-    if (got) samples.value = new Map(samples.value).set(k.image, got)
+    const got = gathering.add(k, data, bx * by * bz, at)
+    if (got) samples.value = new Map(samples.value).set(k.image, { time: at, sample: got })
   }
-  const sample = (key: string) => samples.value.get(source.imageOf(key))
+  const sample = (key: string) => samples.value.get(source.imageOf(key))?.sample
 
   // playback's plan: the levels coarser than at rest the time shown is drawn at and the next times
   // load at (each time queued no finer than it was queued at: a time loaded at one level is not
@@ -229,6 +237,7 @@ export function useVoxelShell(
 
   function viewOf(p: PanelModel, time = shared.t.value, level = levelAt(time)): PanelView {
     const image = source.imageOf(p.key)
+    const sampleAt = sampleTimeOf(image)
     const plane = shared.plane.value
     const is3d = shared.view.value === '3d' && plane !== undefined
     const view: PanelView['view'] = !is3d ? 'slice' : shared.mode.value === 'iso' ? 'iso' : 'volume'
@@ -249,7 +258,9 @@ export function useVoxelShell(
       log: scaleOf(p.range, p.log) === 'log',
       colormap: p.colormap,
       extinction,
-      ...(samples.value.has(image) ? {} : { sample: true }),
+      ...(sampleAt === undefined || samples.value.get(image)?.time === sampleAt
+        ? {}
+        : { sample: sampleAt }),
       ...(held(p) ? { held: true } : {}),
       ...(view === 'iso' ? { iso: { levels: options.iso(p) } } : {}),
       ...(kept ? { clip: { min: kept.min, max: kept.max } } : {}),

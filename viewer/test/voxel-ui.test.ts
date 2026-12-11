@@ -29,6 +29,7 @@ import {
   formatRange,
   formatTotalRange,
   levelsIn,
+  bulkLow,
   logLow,
   valueSample,
   VOLUME_DEPTH,
@@ -211,6 +212,13 @@ describe('ranges', () => {
     expect(logLow([0, 0.5], sample)).toBeCloseTo(0.005495, 6)
     expect(logLow([0, 0.5], undefined)).toBe(0.0005)
     expect(logLow([0.01, 0.5], sample)).toBe(0.01)
+  })
+
+  test('the_bulk_s_low_is_none_without_a_positive_value_below_the_high_end', () => {
+    const sample = valueSample(Float32Array.from({ length: 1001 }, (_, k) => (0.5 * k) / 1000))
+    expect(bulkLow(sample, 0.5)).toBeCloseTo(0.005495, 6)
+    expect(bulkLow(undefined, 0.5)).toBeUndefined()
+    expect(bulkLow(valueSample(Float32Array.of(0, 0, 1)), 0.5)).toBeUndefined()
   })
 
   test('the_default_iso_values_are_the_quartiles_of_the_sample', () => {
