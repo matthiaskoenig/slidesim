@@ -12,7 +12,17 @@ import type { LayerId, Property, MeshSource } from '../source/types'
 import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
 import { placementOf } from './properties'
-import { rangeOfAllTimes, resolveRange, round3, unionOf } from './range'
+import {
+  allTimesNote,
+  leastPositive,
+  logRange,
+  rangeOfAllTimes,
+  resolveRange,
+  round3,
+  scaleNote,
+  scaleOf,
+  unionOf,
+} from './range'
 import type { Scale } from './session'
 import { throttle } from './throttle'
 import type { CoursePoint, MeshValues } from './types'
@@ -54,6 +64,8 @@ export interface Frame {
   t: number
   values: Float64Array
   extent: [number, number] | undefined
+  /** The least of its values above 0 (none: undefined), where a log scale starts. */
+  leastPositive: number | undefined
 }
 
 /**
@@ -106,14 +118,20 @@ export type Panel = ReturnType<typeof createPanel>
 function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const { source, loader, cellIndex, written, t } = ctx
   const placement = placementOf(layer, source.properties)
-  // as the session left them for this variable, else viridis over all times
+  // as the session left them for this variable, else viridis over all times, linear
   const kept = ctx.scales[key]
   const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
   const rangeMode = ref(kept?.rangeMode ?? 'all')
   // fixed in the session: from this store's first frame (until then, the frame's own range)
   const fixed = ref<[number, number]>(kept?.rangeMode === 'fixed' ? [NaN, NaN] : [0, 1])
-  watch([colormap, rangeMode], ([c, m]) => {
-    ctx.scales[key] = { colormap: c, rangeMode: m }
+  /** The scale the user chose; undefined: a mesh's default, linear. */
+  const chosenLog = ref<boolean | undefined>(kept?.log)
+  const log = computed({
+    get: () => chosenLog.value ?? false,
+    set: (on: boolean) => (chosenLog.value = on),
+  })
+  watch([colormap, rangeMode, chosenLog], ([c, m, l]) => {
+    ctx.scales[key] = { colormap: c, rangeMode: m, ...(l === undefined ? {} : { log: l }) }
   })
 
   // the frame on the canvas: the one of the slider's time once it is loaded
@@ -126,6 +144,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
   const drawn = ref('')
   const drawnRange = ref('')
   const drawnSlice = ref('')
+  const drawnScale = ref('')
 
   /**
    * The values for the canvas: nodal for a field, one per triangle (or tetrahedron) for a cell
@@ -157,7 +176,13 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
         return
       }
       const show = (values: Float64Array) => {
-        frame.value = { layer, t: time, values, extent: extent(values) }
+        frame.value = {
+          layer,
+          t: time,
+          values,
+          extent: extent(values),
+          leastPositive: leastPositive(values),
+        }
       }
       const hit = loader.peek(layer, time)
       if (hit) {
@@ -232,7 +257,14 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  const range = computed(() =>
+  /** The least value above 0 of the frames shown so far: where a log scale of them starts. */
+  const leastShown = ref<number>()
+  watch(frame, (f) => {
+    const least = f?.leastPositive
+    if (least !== undefined && !(least >= (leastShown.value ?? Infinity))) leastShown.value = least
+  })
+  /** The range of the mode, linear. */
+  const linearRange = computed(() =>
     resolveRange({
       mode: rangeMode.value,
       frame: frame.value?.extent,
@@ -240,13 +272,27 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       fixed: fixed.value,
     }),
   )
+  // in log, from 0 or below: from the least value above 0 of the frame shown (of this time), or
+  // of the frames shown so far (of all times, or fixed: the extents hold no such value)
+  const range = computed(() =>
+    log.value
+      ? logRange(
+          linearRange.value,
+          rangeMode.value === 'time' ? frame.value?.leastPositive : leastShown.value,
+        )
+      : linearRange.value,
+  )
 
   const rangeNote = computed(() => {
-    if (rangeMode.value === 'fixed') return 'Fixed range'
-    if (isSteady(layer)) return 'Steady: the same at every time'
-    if (rangeMode.value === 'time') return 'Range of this time'
-    if (scanning.value) return 'Range of all times: reading'
-    return `Range of all ${String(written.value)} times`
+    const scale = scaleNote(linearRange.value, range.value, log.value, 'the least value above 0')
+    const made = (() => {
+      if (rangeMode.value === 'fixed') return 'Fixed range'
+      if (isSteady(layer)) return 'Steady: the same at every time'
+      if (rangeMode.value === 'time') return 'Range of this time'
+      if (scanning.value) return 'Range of all times: reading'
+      return allTimesNote(written.value)
+    })()
+    return scale ? `${made}, ${scale}` : made
   })
 
   /** The value under the probe at the time shown. */
@@ -352,13 +398,17 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  /** The canvas shows the frame of the time shown, in the range and on the slice asked for. */
+  /**
+   * The canvas shows the frame of the time shown, in the range and scale and on the slice asked
+   * for.
+   */
   const current = computed(() => {
     const r = range.value
     return (
       drawn.value === frameKey(layer, t.value) &&
       drawnRange.value === `${String(r[0])},${String(r[1])}` &&
-      drawnSlice.value === ctx.slice.value
+      drawnSlice.value === ctx.slice.value &&
+      drawnScale.value === scaleOf(r, log.value)
     )
   })
 
@@ -368,11 +418,15 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
    */
   const ready = () => drawn.value === frameKey(layer, t.value)
 
-  /** On the screen: the values of `k` in the range `r` (`lo,hi`) on the slice `s` (`z:150`). */
-  function onDrawn(k: string, r: string, s: string): void {
+  /**
+   * On the screen: the values of `k` in the range `r` (`lo,hi`) on the slice `s` (`z:150`), in
+   * the scale `scale`.
+   */
+  function onDrawn(k: string, r: string, s: string, scale: string): void {
     drawn.value = k
     drawnRange.value = r
     drawnSlice.value = s
+    drawnScale.value = scale
   }
 
   // playback's look-ahead: the next frames of this panel, cancelled when it stops or goes
@@ -405,8 +459,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       colormap,
       rangeMode,
       fixed,
-      /** Linear: the log switch is the voxel engine's only. */
-      log: false,
+      log,
       frame,
       frameLoading,
       meshValues,
@@ -420,6 +473,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       drawn,
       drawnRange,
       drawnSlice,
+      drawnScale,
       current,
       ready,
       onDrawn,

@@ -131,7 +131,7 @@ window.vessels = {
   async values(kind, values, colormap, range) {
     const { renderer } = ready()
     renderer.setValues(kind, Float64Array.from(values))
-    renderer.setColormap(colormap, range)
+    renderer.setColormap(colormap, range, false)
     await renderer.draw()
   },
   async clip(plane, clip) {

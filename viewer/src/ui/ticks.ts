@@ -24,6 +24,21 @@ export function tickStep(lo: number, hi: number, count = 4): number {
   return [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? 10 * power
 }
 
+/**
+ * The decades (powers of ten) within [lo, hi]: the ticks of a log colour scale; none of a range
+ * not above 0.
+ */
+export function logTicks(lo: number, hi: number): number[] {
+  if (!(lo > 0 && hi >= lo) || !Number.isFinite(hi)) return []
+  // a hair of slack: log10 of 0.001 is -2.9999999999999996
+  const first = Math.ceil(Math.log10(lo) - 1e-9)
+  const last = Math.floor(Math.log10(hi) + 1e-9)
+  const ticks: number[] = []
+  // `1e-3` read as a number, not 10 ** -3 times anything: exact decimals
+  for (let k = first; k <= last; k++) ticks.push(Number(`1e${String(k)}`))
+  return ticks
+}
+
 /** Round values within [lo, hi], `tickStep` apart. */
 export function niceTicks(lo: number, hi: number, count = 4): number[] {
   const step = tickStep(lo, hi, count)

@@ -28,6 +28,7 @@ import type { SlideSource } from '../source/slide'
 import type { Flow, Mesh } from '../source/types'
 import type { CameraLink } from './camera'
 import type { Pin } from './pins'
+import { scaleOf } from './range'
 import type { MeshValues } from './types'
 import ViewMarkers from './ViewMarkers.vue'
 
@@ -36,6 +37,8 @@ const props = defineProps<{
   values: MeshValues | undefined
   colormap: ColormapName
   range: [number, number]
+  /** The colours in the logarithm of the values (where the range is above 0). */
+  log: boolean
   opacity: number
   edges: boolean
   tags: string[]
@@ -71,8 +74,11 @@ const emit = defineEmits<{
   unpin: [n: number]
   /** The pointer is over the marker of point `n`; undefined: it left it. */
   highlight: [n: number | undefined]
-  /** On the screen: the values of `key` in `range` (`lo,hi`) on the slice `slice` (`z:150`). */
-  drawn: [key: string, range: string, slice: string]
+  /**
+   * On the screen: the values of `key` in `range` (`lo,hi`) on the slice `slice` (`z:150`), in the
+   * scale `scale`.
+   */
+  drawn: [key: string, range: string, slice: string, scale: 'log' | 'linear']
   error: [message: string]
   /** The loading of the slide's tiles changed. */
   slide: [state: SlideState]
@@ -167,6 +173,7 @@ watch(
     props.colormap,
     props.range[0],
     props.range[1],
+    props.log,
     props.opacity,
     props.edges,
     props.tags,
@@ -187,7 +194,7 @@ watch([() => props.pins, () => props.cursor], placeMarkers)
 /** Gives the renderer what the props say and draws. */
 function apply(): void {
   if (!renderer) return
-  renderer.setColormap(props.colormap, props.range)
+  renderer.setColormap(props.colormap, props.range, props.log)
   if (props.values !== shownValues) {
     shownValues = props.values
     if (shownValues) renderer.setValues(shownValues.kind, shownValues.data)
@@ -216,13 +223,15 @@ function draw(): void {
   const range = `${String(props.range[0])},${String(props.range[1])}`
   const sliceNow = () => (props.slice ? formatSlice(props.slice) : '')
   const slice = sliceNow()
+  const scale = scaleOf(props.range, props.log)
   placeMarkers()
   renderer.draw().then(
     () => {
       // only what is still asked for: a later draw reports its own
       const now = `${String(props.range[0])},${String(props.range[1])}`
-      if (alive && key === (shownValues?.key ?? '') && range === now && slice === sliceNow()) {
-        emit('drawn', key, range, slice)
+      const same = range === now && scale === scaleOf(props.range, props.log)
+      if (alive && key === (shownValues?.key ?? '') && same && slice === sliceNow()) {
+        emit('drawn', key, range, slice, scale)
       }
       if (alive && renderer) reportFlow(renderer)
     },

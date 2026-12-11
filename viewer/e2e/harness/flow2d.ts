@@ -83,7 +83,7 @@ window.flowHarness = {
   async field(id, t, range) {
     const { renderer, source } = ready()
     renderer.setValues('nodal', await source.field(id, t))
-    renderer.setColormap('viridis', range)
+    renderer.setColormap('viridis', range, false)
     await renderer.draw()
   },
   async slice(axis, position) {

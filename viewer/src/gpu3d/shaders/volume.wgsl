@@ -13,12 +13,12 @@
 // renormalised; their sum, the occupancy, scales the sample's density, so that the cloud fades
 // out over the voxel at the mesh's border (half way between the last voxel of a value and the
 // first without) rather than ending in voxel steps; a sample without a voxel of a value is empty.
-// Its place in the colour range, `t` (as the surface normalises a value: a range of no width
-// puts its value in the middle), gives its colour (the colormap at `t` clamped to 0..1) and its
-// density, `extinction opacity t^2` per um (none at or below the range's low end), `extinction`
-// being `k / D`, D the mean chord of the mesh's whole box (4 V / S): so the low values are clear,
-// the high ones dense, and a cloud reads through its depth whatever its shape, grid, panels or
-// step. Over a step of `dt` a
+// Its place in the colour range, `t` (as the surface normalises a value, in a log scale too: a
+// range of no width puts its value in the middle), gives its colour (the colormap at `t` clamped
+// to 0..1) and its density, `extinction opacity t^2` per um (none at or below the range's low
+// end), `extinction` being `k / D`, D the mean chord of the mesh's whole box (4 V / S): so the low
+// values are clear, the high ones dense, and a cloud reads through its depth whatever its shape,
+// grid, panels or step. Over a step of `dt` a
 // sample's opacity is `1 - exp(-density dt)`. The samples are composited front to back
 // (premultiplied), until the cloud is opaque (0.99). The cloud is not lit: its colours are the
 // legend's.
@@ -55,6 +55,8 @@ struct Uniforms {
   clip_side: f32,
   // the most steps of a ray: a longer one takes longer steps
   max_steps: u32,
+  // a log colour scale: hi / lo of the range; 0: linear (log-place.wgsl)
+  log_ratio: f32,
 }
 
 struct Pick {
@@ -194,12 +196,13 @@ fn interpolate(c: Corners, f: vec3f) -> vec2f {
   return vec2f(sum / weight, weight);
 }
 
-// The place of `v` in the colour range, as surface.wgsl `normalised`.
+// The place of `v` in the colour range, as surface.wgsl `normalised` (in a log scale its place
+// there, log-place.wgsl).
 fn place(v: f32) -> f32 {
   if (u.range_width == 0.0) {
     return select(select(0.5, 0.0, v < u.range_lo), 1.0, v > u.range_lo);
   }
-  return (v - u.range_lo) / u.range_width;
+  return log_place((v - u.range_lo) / u.range_width, u.log_ratio);
 }
 
 struct Marched {

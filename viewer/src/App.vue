@@ -309,7 +309,13 @@ type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
-const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
+const status = ref<ViewerStatus>({
+  drawn: '',
+  drawnRange: '',
+  drawnSlice: '',
+  drawnScale: '',
+  busy: false,
+})
 
 watch(
   generation,
@@ -317,7 +323,7 @@ watch(
     const next: StoreLocation | undefined = folder.value ?? (url.value || undefined)
     source.value = undefined
     error.value = ''
-    status.value = { drawn: '', drawnRange: '', drawnSlice: '', busy: false }
+    status.value = { drawn: '', drawnRange: '', drawnSlice: '', drawnScale: '', busy: false }
     if (!next) {
       phase.value = 'empty'
       return
@@ -394,6 +400,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     :data-state="state"
     :data-drawn="status.drawn"
     :data-drawn-range="status.drawnRange"
+    :data-drawn-scale="status.drawnScale"
     :data-drawn-slice="status.drawnSlice"
     :data-busy="busy"
   >

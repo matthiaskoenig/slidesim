@@ -119,6 +119,7 @@ import {
 } from './view3d'
 import { createVoxelPanel, isSteadyKey, voxelDrawnKey, type VoxelPanel } from './voxel-panel'
 import { parseBudget, useVoxelShell } from './voxel-shell'
+import { scaleOf } from './range'
 import { defaultTime } from '../../voxel/ui/ranges'
 import VoxelView from './VoxelView.vue'
 
@@ -581,6 +582,7 @@ const voxelShell = voxelSource
       budget: budget.value,
       panels: () => panels.value,
       iso: (p) => isoOf(p),
+      scaleKnown: (p) => (p as VoxelPanel).scaleKnown,
       played: () => ({
         speed: speed.value,
         loop: loop.value,
@@ -747,7 +749,8 @@ const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
 let isoEntered: Record<string, readonly boolean[]> = {}
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
 /** Panel `p`'s levels, the `auto` ones in its colour range now (none in a range of no width). */
-const isoSlotsOf = (p: PanelModel): IsoSlot[] => autoLevels(slotsOf(p.key), p.range)
+const isoSlotsOf = (p: PanelModel): IsoSlot[] =>
+  autoLevels(slotsOf(p.key), p.range, scaleOf(p.range, p.log) === 'log')
 /** The levels drawn of panel `p`. */
 function isoOf(p: PanelModel): number[] {
   return isoLevels(isoSlotsOf(p))
@@ -1063,6 +1066,7 @@ const status = computed<ViewerStatus>(() => {
     drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
     drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
     drawnSlice: list.every((p) => p.drawnSlice) ? list.map((p) => p.drawnSlice).join(' ') : '',
+    drawnScale: list.every((p) => p.drawnScale) ? list.map((p) => p.drawnScale).join(' ') : '',
     busy:
       (meshShell?.busyLoads.value ?? 0) > 0 ||
       meshPanels.value.some((p) => p.frameLoading) ||
@@ -1170,8 +1174,10 @@ const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
 const progressText = computed(() =>
   complete.value
-    ? ' times'
-    : ` of ${String(T)} times ${source.kind === 'live' ? 'computed' : 'written'}`,
+    ? written.value === 1
+      ? ' time'
+      : ' times'
+    : ` of ${String(T)} ${T === 1 ? 'time' : 'times'} ${source.kind === 'live' ? 'computed' : 'written'}`,
 )
 /** The time of the frames shown (the first panel's: they show the same). */
 const timeShown = computed(() =>
@@ -1406,6 +1412,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :values="p.meshValues"
               :colormap="p.colormap"
               :range="p.range"
+              :log="p.log"
               :opacity="opacity"
               :edges="edges"
               :tags="tags"
@@ -1452,6 +1459,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :values="p.meshValues"
               :colormap="p.colormap"
               :range="p.range"
+              :log="p.log"
               :opacity="opacity"
               :edges="edges"
               :tags="tags"
@@ -1575,6 +1583,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           v-model:colormap="p.colormap"
           v-model:range-mode="p.rangeMode"
           v-model:fixed="p.fixed"
+          v-model:log="p.log"
           :range="p.range"
           :label="labelOf(p.key)"
           :units="unitsOf(p.key)"

@@ -2,7 +2,8 @@
   The canvas of a voxel panel: the voxel engine of the page draws into it (voxel-shell.ts) the
   view of `panel` (its own, not the shell's: a turn of the camera changes it, the shell is not
   drawn again), and it tells when that view is on the screen whole (`drawn`, as MeshView
-  tells its frames), what its variable at its time (`drawnKey`) in `range` on `slice`. The pointer
+  tells its frames), what its variable at its time (`drawnKey`) in `range` on `slice`, in its
+  colour scale. The pointer
   moves the view the panels share: in the 2D slice it pans (drag) and zooms (wheel) the camera
   `camera`, as the FEM viewer's slices (the picture's axes of slice/plane.ts, y downwards across
   z); in the 3D view it turns (drag), pans (Shift or the right button) and zooms (wheel) the orbit
@@ -39,8 +40,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** On the screen: `key` in `range` (`lo,hi`) on `slice`. */
-  drawn: [key: string, range: string, slice: string]
+  /** On the screen: `key` in `range` (`lo,hi`) on `slice`, in the scale `scale`. */
+  drawn: [key: string, range: string, slice: string, scale: 'log' | 'linear']
 }>()
 
 /** The panel's view of the engine. */
@@ -54,7 +55,7 @@ view2d.setBounds(planeBounds(props.box, view.value.axis))
 let observer: ResizeObserver | undefined
 let offFrame: (() => void) | undefined
 let offCamera: (() => void) | undefined
-/** What was told drawn last (`key range slice`). */
+/** What was told drawn last (`key range slice scale`). */
 let told = ''
 
 const is3d = () => view.value.view !== 'slice'
@@ -87,11 +88,15 @@ function resize(): void {
  * frame, the engine asked only when there is something new to tell.
  */
 function report(): void {
+  // the view as the frame had it: a panel's hold for its sample ends with the time, which no
+  // computed sees
+  const shown = props.voxel.viewOf(props.panel)
   const range = `${String(props.range[0])},${String(props.range[1])}`
-  const now = `${props.drawnKey} ${range} ${props.slice}`
-  if (now === told || !props.voxel.engine.value?.shows(props.id, view.value)) return
+  const scale = shown.log ? 'log' : 'linear'
+  const now = `${props.drawnKey} ${range} ${props.slice} ${scale}`
+  if (now === told || !props.voxel.engine.value?.shows(props.id, shown)) return
   told = now
-  emit('drawn', props.drawnKey, range, props.slice)
+  emit('drawn', props.drawnKey, range, props.slice, scale)
 }
 
 onMounted(() => {

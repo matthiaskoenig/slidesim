@@ -3,10 +3,13 @@
 // the pass owns the values, the colormap texture and its uniforms. A slice computed on the GPU
 // (slice/gpu-slice.ts) brings its own values and an indirect draw: its count stays on the GPU.
 import { COLORMAP_SIZE } from './colormap'
-import code from './shaders/mesh.wgsl?raw'
+import meshCode from './shaders/mesh.wgsl?raw'
+import logPlace from './shaders/log-place.wgsl?raw'
 import { renderPipeline, shaderModule } from './compiled'
 
-/** The bytes of the uniforms of shaders/mesh.wgsl (24, rounded up to 16). */
+const code = `${meshCode}\n${logPlace}`
+
+/** The bytes of the uniforms of shaders/mesh.wgsl (28, rounded up to 16). */
 const UNIFORM_BYTES = 32
 
 export class MeshPass {
@@ -20,6 +23,8 @@ export class MeshPass {
   /** Values on a buffer the caller owns (`setValueBuffer`), drawn instead of `values`. */
   private external: GPUBuffer | undefined
   private perTriangle = false
+  /** The scale of the colours: hi / lo of a log one, 0 linear (range.ts `logRatio`). */
+  private logRatio = 0
   private bindGroup: GPUBindGroup | undefined
 
   constructor(
@@ -116,6 +121,11 @@ export class MeshPass {
     )
   }
 
+  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (`logRatio`). */
+  setScale(logRatio: number): void {
+    this.logRatio = logRatio
+  }
+
   /** Draws the mesh into `pass`, with the view's transform `[kx, ky, ox, oy]` (view.ts). */
   encode(pass: GPURenderPassEncoder, view: Float32Array, opacity: number): void {
     const { geometry } = this
@@ -124,6 +134,7 @@ export class MeshPass {
     const data = new ArrayBuffer(UNIFORM_BYTES)
     new Float32Array(data, 0, 5).set([...view, opacity])
     new Uint32Array(data, 20, 1)[0] = this.perTriangle ? 1 : 0
+    new Float32Array(data, 24, 1)[0] = this.logRatio
     this.device.queue.writeBuffer(this.uniforms, 0, data)
     this.bindGroup ??= this.device.createBindGroup({
       label: 'mesh',

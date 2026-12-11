@@ -2,7 +2,10 @@
   The legend of a panel: its variable, the colour bar of its colormap over the range drawn, the
   ends and middle as values with units, how the range is made; and the controls of both, the
   colormap and the range (auto over the time shown, auto over all written times, or two values
-  entered, which fix it; for a steady variable, the same at every time, auto or fixed). In the
+  entered, which fix it; for a steady variable, the same at every time, auto or fixed), and the
+  switch of its scale, log or linear. In a log scale the ticks are the ends and the decades
+  between them, at their places on the bar where their labels fit (each a notch on the bar; every
+  second, third, ... decade where they all do not), the bar's middle where no decade fits. In the
   iso mode of the 3D view (`iso` given) the levels of the iso-surfaces too: a mark on the bar at
   each level drawn (when two would touch, each labelled by the number of its field over the bar,
   the labels spread apart: levels close together have colours alike), and a field for each of the
@@ -14,9 +17,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
-import { displayUnits, distinctDigits, formatQuantity } from './format'
+import { displayUnits, distinctDigits, formatNumber, formatQuantity } from './format'
 import { formatFixed, isoShown, levelText, spreadLabels, type IsoSlot } from './iso'
-import { RANGE_MODES, round3, STEADY_RANGE_MODES, type RangeMode } from './range'
+import {
+  logApplies,
+  normaliser,
+  RANGE_MODES,
+  round3,
+  STEADY_RANGE_MODES,
+  type RangeMode,
+} from './range'
+import { logTicks } from './ticks'
 
 const props = defineProps<{
   /** The range drawn now: what the inputs show while the range is not fixed. */
@@ -54,6 +65,8 @@ const emit = defineEmits<{
 const colormap = defineModel<ColormapName>('colormap', { required: true })
 const rangeMode = defineModel<RangeMode>('rangeMode', { required: true })
 const fixed = defineModel<[number, number]>('fixed', { required: true })
+/** The scale asked for: log (where the range drawn is above 0), else linear. */
+const log = defineModel<boolean>('log', { required: true })
 
 const bar = ref<HTMLCanvasElement>()
 
@@ -80,17 +93,27 @@ const lo = computed(() => ticks.value[0])
 const mid = computed(() => ticks.value[1])
 const hi = computed(() => ticks.value[2])
 
+/** The range is drawn in a log scale. */
+const logShown = computed(() => log.value && logApplies(props.range))
+/** The place of a value on the bar, 0 to 1, in the scale drawn. */
+const place = computed(() => normaliser(props.range, logShown.value))
+
 /**
- * The texts of the range inputs: the range drawn to 3 significant digits (`5.00`), or the fixed
- * values as entered. A text which already says the value stays as it is (a fixed range started
- * from `5.00` keeps showing `5.00`), as does the text of the field being edited (focused) while
- * the range moves (a live run, the time played under the range of this time), until it is left.
- * `v-model` of a number input gives a number once the text is one.
+ * The texts of the range inputs: the range drawn to 3 significant digits (`5.00`; below 0.001 and
+ * from 10^9 on with an exponent, `3.00e-6`, which the field shows whole: a log scale's low end is
+ * often that small), or the fixed values as entered. A text which already says the value stays
+ * as it is (a fixed range started from `5.00` keeps showing `5.00`), as does the text of the field
+ * being edited (focused) while the range moves (a live run, the time played under the range of
+ * this time), until it is left. `v-model` of a number input gives a number once the text is one.
  */
 const loText = ref<number | string>('')
 const hiText = ref<number | string>('')
 const rangeEdited = ref<'lo' | 'hi' | undefined>()
-const text = (v: number) => (Number.isFinite(v) ? formatFixed(v, 3) : '')
+function text(v: number): string {
+  if (!Number.isFinite(v)) return ''
+  const size = Math.abs(Number(v.toPrecision(3)))
+  return size !== 0 && (size < 1e-3 || size >= 1e9) ? v.toExponential(2) : formatFixed(v, 3)
+}
 watch(
   () => [
     rangeMode.value,
@@ -118,7 +141,7 @@ const isoMarks = computed(() => {
   const [a, b] = props.range
   return isoValues.value.flatMap((v, k) => {
     if (v === undefined || b === a || v < Math.min(a, b) || v > Math.max(a, b)) return []
-    return [{ k, at: (v - a) / (b - a) }]
+    return [{ k, at: place.value(v) }]
   })
 })
 /** Marks nearer than this, px, are labelled; and labels are this far apart at least. */
@@ -134,6 +157,67 @@ onMounted(() => {
   if (barBox.value) barObserver.observe(barBox.value)
 })
 onBeforeUnmount(() => barObserver?.disconnect())
+
+/** The ticks of a log scale. */
+const ticksBox = ref<HTMLDivElement>()
+/** Measures the width of a tick's text, CSS px, in the ticks' font. */
+let measure: ((text: string) => number) | undefined
+onMounted(() => {
+  const box = ticksBox.value
+  const context = document.createElement('canvas').getContext('2d')
+  if (!box || !context) return
+  context.font = getComputedStyle(box).font
+  measure = (text) => context.measureText(text).width
+})
+/** The least gap between the labels of two ticks, CSS px. */
+const TICK_GAP = 12
+/**
+ * The ticks of a log scale: the ends, as in a linear one (values with units), and the decades
+ * between them at their places, without units, labelled where they fit between the ends' labels:
+ * every decade, else every second, third, ... (those whose exponent it divides); the middle of
+ * the bar (its geometric mean) where no decade fits. A tick's `at` is its place, px.
+ */
+const logLabels = computed(() => {
+  if (!logShown.value) return []
+  const width = barWidth.value
+  const [a, b] = props.range
+  const ends = ticks.value
+  const textWidth = (text: string) => (measure ? measure(text) : 7 * text.length)
+  const loRight = textWidth(ends[0] ?? '') + TICK_GAP
+  const hiLeft = width - textWidth(ends[2] ?? '') - TICK_GAP
+  const decades = logTicks(a, b).map((v) => {
+    const at = place.value(v) * width
+    const text = formatNumber(v, 1)
+    const half = textWidth(text) / 2
+    return { v, at, text, from: at - half, to: at + half }
+  })
+  const inside = decades.filter((d) => d.from >= loRight && d.to <= hiLeft)
+  let shown: typeof inside = []
+  for (let every = 1; every <= Math.max(inside.length, 1); every++) {
+    const picked = inside.filter((d) => Math.round(Math.log10(d.v)) % every === 0)
+    if (picked.every((d, k) => k === 0 || d.from - (picked[k - 1]?.to ?? 0) >= TICK_GAP)) {
+      shown = picked
+      break
+    }
+  }
+  const middle = Math.sqrt(a * b)
+  const between =
+    shown.length > 0
+      ? shown.map((d) => ({ value: d.v, text: d.text, at: d.at, kind: 'decade' as const }))
+      : [
+          {
+            value: middle,
+            text: formatQuantity(middle, props.units, distinctDigits([a, middle, b])),
+            at: width / 2,
+            kind: 'mid' as const,
+          },
+        ]
+  return [
+    { value: a, text: ends[0] ?? '', at: 0, kind: 'lo' as const },
+    ...between,
+    { value: b, text: ends[2] ?? '', at: width, kind: 'hi' as const },
+  ]
+})
 /**
  * The labels of the marks when two would touch on the bar (none else): the number of each level's
  * field, its place (px) spread from the others, and its mark's (px).
@@ -218,6 +302,9 @@ function commit(): void {
       <h2 class="heading">
         {{ label }}<span v-if="units" class="units"> ({{ displayUnits(units) }})</span>
       </h2>
+      <label class="log" :title="`The colours of ${label} in the logarithm of its values`">
+        <input v-model="log" type="checkbox" :aria-label="`Log scale of ${label}`" />log
+      </label>
       <select
         v-model="colormap"
         class="input colormap"
@@ -248,6 +335,13 @@ function commit(): void {
     <div ref="barBox" class="bar-box">
       <canvas ref="bar" class="bar" :width="COLORMAP_SIZE" height="1"></canvas>
       <span
+        v-for="tick in logLabels.filter((t) => t.kind === 'decade')"
+        :key="`decade${String(tick.value)}`"
+        class="decade-mark"
+        :style="{ left: `${String(tick.at)}px` }"
+        aria-hidden="true"
+      ></span>
+      <span
         v-for="mark in isoMarks"
         :key="mark.k"
         class="iso-mark"
@@ -255,7 +349,17 @@ function commit(): void {
         aria-hidden="true"
       ></span>
     </div>
-    <div class="ticks">
+    <div v-if="logShown" ref="ticksBox" class="ticks log-ticks">
+      <span
+        v-for="tick in logLabels"
+        :key="`${tick.kind}${String(tick.value)}`"
+        :class="`tick-${tick.kind}`"
+        :data-value="String(tick.value)"
+        :style="tick.kind === 'decade' ? { left: `${String(tick.at)}px` } : {}"
+        >{{ tick.text }}</span
+      >
+    </div>
+    <div v-else ref="ticksBox" class="ticks">
       <span class="tick-lo">{{ lo }}</span>
       <span class="tick-mid">{{ mid }}</span>
       <span class="tick-hi">{{ hi }}</span>
@@ -428,6 +532,67 @@ function commit(): void {
   text-align: right;
 }
 
+/* the ticks of a log scale: the ends at the bar's ends, the decades (or the middle) at their
+   places, one line high */
+.log-ticks {
+  position: relative;
+  display: block;
+  height: 1lh;
+}
+
+.log-ticks > span {
+  position: absolute;
+  top: 0;
+}
+
+.log-ticks .tick-lo {
+  left: 0;
+}
+
+.log-ticks .tick-hi {
+  right: 0;
+}
+
+.log-ticks .tick-mid {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.log-ticks .tick-decade {
+  color: var(--_fg-soft);
+  transform: translateX(-50%);
+}
+
+/* a decade of a log scale on the bar: a notch up from its bottom edge, the bar's colour there
+   inverted, so that it shows on any colour */
+.decade-mark {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 4px;
+  margin-left: -0.5px;
+  background: #fff;
+  mix-blend-mode: difference;
+  pointer-events: none;
+}
+
+/* the scale's switch, beside the colormap: the head's name gives way to it */
+.log {
+  margin-left: auto;
+  display: flex;
+  flex: none;
+  gap: 3px;
+  align-items: center;
+  color: var(--_fg-soft);
+  cursor: pointer;
+  user-select: none;
+}
+
+.log input {
+  margin: 0;
+  cursor: pointer;
+}
+
 .hint {
   margin: -4px 0 0;
   color: var(--_fg-soft);
@@ -461,6 +626,14 @@ function commit(): void {
   flex: 0 1 68px;
   min-width: 0;
   font-variant-numeric: tabular-nums;
+  /* no spin buttons: their room is the value's (`0.00100`, a log scale's low end, whole) */
+  appearance: textfield;
+}
+
+.number::-webkit-inner-spin-button,
+.number::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
 }
 
 .number.auto {

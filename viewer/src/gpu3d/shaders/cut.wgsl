@@ -20,6 +20,8 @@ struct Uniforms {
   opacity: f32,
   // 1: one value per triangle; 0: one per point
   per_triangle: u32,
+  // a log colour scale: hi / lo of the range; 0: linear (log-place.wgsl)
+  log_ratio: f32,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -103,7 +105,8 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   if (in.valid == 0u) {
     return vec4f(0.0);
   }
-  let t = clamp(select(in.value, in.flat_value, u.per_triangle == 1u), 0.0, 1.0);
+  let linear = select(in.value, in.flat_value, u.per_triangle == 1u);
+  let t = clamp(log_place(linear, u.log_ratio), 0.0, 1.0);
   // entry k sits at the centre of texel k: t = 0 on the first, t = 1 on the last, linear between
   let x = (t * (ENTRIES - 1.0) + 0.5) / ENTRIES;
   let colour = textureSampleLevel(colormap, colormap_sampler, vec2f(x, 0.5), 0.0);

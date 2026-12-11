@@ -464,9 +464,22 @@ store's `result.zarr` without a server.
   The range over all times is the union of the store's smallest and largest value of each
   written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
   frame loaded. **Tissue**, the opacity of the mesh's colours (over a slide too).
-- **The session**: looping, the edges and each variable's colormap and range mode stay as they
-  were set when another store opens or another live run starts (a fixed range starts again from
-  the new store's first frame: its values were those of the other store's).
+- **Log**, the switch beside a legend's colormap, colours by the logarithm of the values: a value
+  v of the range [lo, hi] at the place ln(v / lo) / ln(hi / lo) of the colormap, so that each
+  decade takes the same share of it, taken per pixel of the values the mesh interpolates (exact
+  P1, as in linear), on the 2D slice and the 3D view's cut face, surface, iso-surfaces and volume
+  alike. The legend's ticks are then its ends and the decades between them, and its note says
+  `log`. A range that starts at 0 or below (a field of 0 at the first time, say) starts at the
+  smallest value above 0 instead: of the frame shown for the range of this time, else of the
+  frames shown so far; the values at or below it take the first colour. A range with no value
+  above 0 stays linear, and says so. The default iso levels lie at 25, 50 and 75 % of the
+  decades. A voxel store's image opens in log where a sample of its values spans more than three
+  decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides it), and a log range from
+  0 there starts at the bulk's low end (the sample's 1st percentile above 0).
+- **The session**: looping, the edges and each variable's colormap, range mode and scale (log or
+  linear, once switched) stay as they were set when another store opens or another live run
+  starts (a fixed range starts again from the new store's first frame: its values were those of
+  the other store's).
 - **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
   and central veins of a lobule), each a toggle; with a perfusion, the **Pressure lines** and the
   **Flow arrows**, and the **Arrows opacity** beside them

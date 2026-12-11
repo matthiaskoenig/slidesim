@@ -67,6 +67,11 @@ function fixture(dims: [number, number, number] = DIMS): VoxelFixture {
 
 let dir: string
 let server: Served
+/**
+ * The same directory, `decades.zarr`'s coarsest bricks held back 0.4 s: its sample, and so its
+ * range, decided after the panel's finer bricks have arrived.
+ */
+let sampled: Served
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-shell-voxel-'))
@@ -122,11 +127,47 @@ test.beforeAll(async () => {
   // along x
   await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture())
   await fixtureVoxel(join(dir, 'flat-x.zarr'), fixture([1, 64, 8]))
+  // a field whose bulk lies from 0.1 to 0.5 but one voxel, far from the vessels, at 1e-40 at
+  // every time (as set 100 at 100 um): its stored ranges span 40 decades at each time
+  const remote = fixture(small)
+  await fixtureVoxel(join(dir, 'remote.zarr'), {
+    ...remote,
+    fields: remote.fields.map((f) =>
+      f.name === 'ged'
+        ? {
+            ...f,
+            value: (level, _t, x, y, z) =>
+              level === 0 && x === 79 && y === 69 && z === 29 ? 1e-40 : 0.1 + 0.005 * x,
+          }
+        : f,
+    ),
+  })
+  // a field over six decades along x: its default range log, once its sample is in
+  const decades = fixture(small)
+  await fixtureVoxel(join(dir, 'decades.zarr'), {
+    ...decades,
+    fields: decades.fields.map((f) =>
+      f.name === 'ged'
+        ? {
+            ...f,
+            value: (level, t, x) =>
+              (t + 1) * 1e-6 * 10 ** ((6 * Math.min(x * 2 ** level, 79)) / 79),
+          }
+        : f,
+    ),
+  })
   server = await serve(dir)
+  sampled = await serve(dir, {
+    before: (path) =>
+      path.includes('/decades.zarr/fields/ged/1/c/0/')
+        ? new Promise((done) => setTimeout(done, 400))
+        : Promise.resolve(),
+  })
 })
 
 test.afterAll(async () => {
   await server.close()
+  await sampled.close()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -1017,4 +1058,77 @@ test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) =>
       timeout: 30_000,
     })
     .toBeLessThanOrEqual(3)
+})
+
+// The colour scale of a voxel panel: linear or log by default as a sample of its values (the
+// coarsest bricks of the time it opens at) has it, decided before the first picture; the log
+// switch of its legend on a range from 0 starts at the bulk's low.
+
+/** The legend of the first panel and its log switch. */
+const legend = (page: Page): Locator => page.locator('.legend').first()
+const logSwitch = (page: Page): Locator =>
+  legend(page).getByRole('checkbox', { name: 'Log scale of ged' })
+
+test('a_field_whose_least_voxel_is_far_below_its_bulk_opens_on_a_linear_range', async ({
+  page,
+}) => {
+  // the stored ranges' lows are each time's least voxel: the sample of the values decides, its
+  // bulk within a decade: linear, not log from the least voxel up (every panel solid yellow)
+  await open(page, '&view=3d&mode=iso', 'field:ged@0', 'remote.zarr')
+  await expect(viewer(page)).toHaveAttribute('data-drawn-scale', 'linear')
+  await expect(logSwitch(page)).not.toBeChecked()
+  // from the zero a voxel's few molecules are, to the bulk's top
+  await expect(legend(page)).toHaveAttribute('data-lo', '0')
+  expect(Number(await legend(page).getAttribute('data-hi'))).toBeCloseTo(0.495, 6)
+  await expect(legend(page).locator('.tick-lo')).toHaveText('0.00 mM')
+  await expect(legend(page).locator('.tick-hi')).toHaveText('0.495 mM')
+  // the iso values where the values are, not evenly from 1e-40
+  const levels = await legend(page)
+    .locator('.iso-body input')
+    .evaluateAll((inputs) => inputs.map((i) => Number((i as HTMLInputElement).value)))
+  expect(levels).toHaveLength(3)
+  for (const v of levels) {
+    expect(v).toBeGreaterThan(0.1)
+    expect(v).toBeLessThan(0.5)
+  }
+})
+
+test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', async ({ page }) => {
+  // the sample's bricks (the coarsest) arrive after the panel's finer ones: the panel waits for
+  // them (at most 0.7 s), so its first picture is in the log range it keeps, not linear and log
+  // after it. Every scale drawn is seen, from the page's first frame on.
+  await page.addInitScript(() => {
+    const seen: boolean[] = []
+    ;(window as unknown as { scalesSeen: boolean[] }).scalesSeen = seen
+    const look = () => {
+      const log = window.voxelEngine?.drawnLog(0)
+      if (log !== undefined && seen.at(-1) !== log) seen.push(log)
+      requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+  await page.goto(`/?result=${encodeURIComponent(`${sampled.url}decades.zarr`)}&budget=64&time=0`)
+  await expect(viewer(page)).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
+  await settled(page, 'field:ged@0')
+  await expect(viewer(page)).toHaveAttribute('data-drawn-scale', 'log')
+  expect(
+    await page.evaluate(() => (window as unknown as { scalesSeen: boolean[] }).scalesSeen),
+  ).toEqual([true])
+  await expect(logSwitch(page)).toBeChecked()
+  await expect(legend(page).locator('.note')).toContainText('log')
+})
+
+test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) => {
+  // the linear default of remote.zarr from 0: log from 0 would draw every voxel at the top, the
+  // panel solid; its low is the sample's 1st percentile instead
+  await open(page, '', 'field:ged@0', 'remote.zarr')
+  await expect(legend(page)).toHaveAttribute('data-lo', '0')
+  await logSwitch(page).check()
+  await expect(viewer(page)).toHaveAttribute('data-drawn-scale', 'log')
+  await expect(viewer(page)).toHaveAttribute('data-busy', 'false')
+  await expect(legend(page).locator('.note')).toContainText('log')
+  const range = await page.evaluate(() => window.voxelEngine?.rangeOf(0))
+  expect(range?.[0]).toBeGreaterThan(0.09)
+  expect(range?.[0]).toBeLessThan(0.2)
+  expect(Number(await legend(page).getAttribute('data-lo'))).toBe(range?.[0])
 })

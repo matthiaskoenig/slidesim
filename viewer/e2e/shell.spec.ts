@@ -13,6 +13,7 @@ import {
   GRID,
   writeFixtureResult,
 } from '../scripts/fixture-result'
+import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import { View } from '../src/gpu/view'
 import { formatQuantity, formatTime, timeUnit } from '../src/ui/format'
 import { bounds, cellIndexOfTriangles } from '../src/gpu/geometry'
@@ -33,6 +34,13 @@ const TIMES = [0, 60, 120, 180, 240]
 const UNIT = timeUnit(TIMES)
 /** A second cell value of the grid's store: four variables in all. */
 const ATP = 'atp'
+/** The width of the grid, um. */
+const GRID_WIDTH = (GRID.cols - 1) * GRID.spacing
+/** S of the decades store at `x`: from 1 at the grid's left edge to 1000 at its right, linear. */
+const decadesS = (x: number) => 1 + (999 * (x - GRID.x0)) / GRID_WIDTH
+/** S of the rising store at `x`: 0 on the left half of the grid, then up to 1000 at its right. */
+const risingS = (x: number) =>
+  Math.max(0, (1000 * (x - GRID.x0 - GRID_WIDTH / 2)) / (GRID_WIDTH / 2))
 /** The times of a store of many: its range over all times takes a while. */
 const LONG_TIMES = Array.from({ length: 40 }, (_, k) => 60 * k)
 
@@ -62,6 +70,10 @@ let server: Served
 let delay: (path: string) => number = () => 0
 let gridUrl: string
 let partialUrl: string
+/** S over [1, 1000], `decadesS`. */
+let decadesUrl: string
+/** S over [0, 1000], `risingS`. */
+let risingUrl: string
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell-'))
@@ -85,8 +97,21 @@ test.beforeAll(async () => {
     field: gridField,
     written: LONG_TIMES.length,
   })
+  for (const [name, S] of [
+    ['decades', decadesS],
+    ['rising', risingS],
+  ] as const) {
+    await writeFixtureResult(join(dir, name), {
+      ...MESH,
+      times: [0],
+      written: 1,
+      field: (id, t) => (id === 'S' ? nodal(S) : gridField(id, t)),
+    })
+  }
   gridUrl = `${server.url}grid/result.zarr`
   partialUrl = `${server.url}partial/result.zarr`
+  decadesUrl = `${server.url}decades/result.zarr`
+  risingUrl = `${server.url}rising/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1245,6 +1270,26 @@ function pinsQuery(points: [number, number][]): string {
   return points.map((um) => tenth(um).join(',')).join(';')
 }
 
+/** The values of `S` (of x) at the vertices of the grid. */
+function nodal(S: (x: number) => number): Float64Array {
+  return Float64Array.from({ length: V }, (_, v) => S(MESH.vertices[2 * v] ?? 0))
+}
+
+/** The distance of `um` to the nearest edge of the grid's triangles. */
+function edgeDistance([x, y]: [number, number]): number {
+  let least = Infinity
+  for (let k = 0; k < N; k++) {
+    for (let e = 0; e < 3; e++) {
+      const [ax, ay] = vertex(MESH.triangles[3 * k + e] ?? 0)
+      const [bx, by] = vertex(MESH.triangles[3 * k + ((e + 1) % 3)] ?? 0)
+      const [dx, dy] = [bx - ax, by - ay]
+      const f = Math.min(Math.max(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0), 1)
+      least = Math.min(least, Math.hypot(x - ax - f * dx, y - ay - f * dy))
+    }
+  }
+  return least
+}
+
 /** The value of field `id` at time `t` at the point `um` of the mesh, as the store holds it. */
 function fieldAt(id: string, t: number, um: [number, number]): number {
   const hit = new MeshLocator({ vertices: MESH.vertices, cells: MESH.triangles }).find(...um)
@@ -1663,6 +1708,112 @@ test.describe('pinned points by touch', () => {
     await expect(page.locator('.pin-marker.highlighted')).toHaveCount(1)
     await page.touchscreen.tap(x + 14, y + 6)
     await expect.poll(() => markers(page)).toEqual(['2', '3'])
+  })
+})
+
+test.describe('a log colour scale', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  /** The canvas's pixel at the point nearest `um` not within 4 um of an edge, and its centre. */
+  async function pixelAt(
+    page: Page,
+    um: [number, number],
+  ): Promise<{ colour: [number, number, number]; um: [number, number] }> {
+    const png = await shot(page)
+    const box = await page.locator(CANVAS).boundingBox()
+    if (!box) throw new Error('no canvas')
+    const view = new View()
+    view.setSize({ width: box.width, height: box.height, dpr: 1 })
+    view.setBounds(bounds(MESH.vertices))
+    // up the column of `um` to the first place 4 um from every edge drawn
+    const [x0, y0] = view.toPx(um)
+    for (let dy = 0; dy < 40; dy++) {
+      for (const y of [y0 + dy, y0 - dy]) {
+        const [px, py] = [Math.floor(x0), Math.floor(y)]
+        const centre = view.toUm([px + 0.5, py + 0.5])
+        if (edgeDistance(centre) < 4) continue
+        const i = 4 * (py * png.width + px)
+        return {
+          colour: [png.data[i] ?? 0, png.data[i + 1] ?? 0, png.data[i + 2] ?? 0],
+          um: centre,
+        }
+      }
+    }
+    throw new Error('no pixel off the edges')
+  }
+  /** The P1 value of S of `S` at `um`, as the mesh draws it. */
+  function sAt(S: (x: number) => number, um: [number, number]): number {
+    const hit = new MeshLocator({ vertices: MESH.vertices, cells: MESH.triangles }).find(...um)
+    if (!hit) throw new Error('off the mesh')
+    return interpolate(hit, nodal(S))
+  }
+  const worst = (a: readonly number[], b: readonly number[]) =>
+    Math.max(...a.map((v, c) => Math.abs(v - (b[c] ?? 0))))
+  const logBox = (page: Page) =>
+    page.locator('.legend').first().getByRole('checkbox', { name: 'Log scale of S' })
+
+  test('the_log_switch_colours_decades_evenly', async ({ page }) => {
+    const viewer = await open(page, decadesUrl)
+    await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    // S is 31.6 here: in log over [1, 1000] half way, the colormap's middle
+    const x = GRID.x0 + (GRID_WIDTH * 30.6) / 999
+    const linear = await pixelAt(page, [x, GRID.y0 + 200])
+    const v = sAt(decadesS, linear.um)
+    expect(Math.abs(v - 31.6)).toBeLessThan(1)
+    expect(
+      worst(linear.colour, sampleColormap(colormaps.viridis, (v - 1) / 999)),
+    ).toBeLessThanOrEqual(2)
+    await logBox(page).check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
+    const log = await pixelAt(page, [x, GRID.y0 + 200])
+    expect(worst(log.colour, sampleColormap(colormaps.viridis, 0.5))).toBeLessThanOrEqual(2)
+    expect(
+      worst(log.colour, sampleColormap(colormaps.viridis, Math.log(v) / Math.log(1000))),
+    ).toBeLessThanOrEqual(2)
+    // the legend says so, its ticks the ends and the decades between them
+    const legend = page.locator('.legend').first()
+    await expect(legend.locator('.note')).toHaveText('Range of the one time, log')
+    expect(
+      await legend
+        .locator('.ticks > span')
+        .evaluateAll((spans) => spans.map((s) => Number(s.getAttribute('data-value')))),
+    ).toEqual([1, 10, 100, 1000])
+    // off again: linear
+    await logBox(page).uncheck()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    expect(
+      worst((await pixelAt(page, [x, GRID.y0 + 200])).colour, linear.colour),
+    ).toBeLessThanOrEqual(1)
+  })
+
+  test('log_on_a_range_from_0_starts_at_the_least_positive_value', async ({ page }) => {
+    // S is 0 on the left half of the grid and rises to 1000 on the right: its range is [0, 1000];
+    // log starts at its least value above 0, and the values below take the first colour (P1
+    // between a vertex of 0 and one above: the part below the low end), never NaN's
+    const viewer = await open(page, risingUrl)
+    await expect(viewer).toHaveAttribute('data-drawn-range', '0,1000')
+    await logBox(page).check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    const lo = Math.min(...nodal(risingS).filter((v) => v > 0))
+    const [low = NaN, high] = ((await viewer.getAttribute('data-drawn-range')) ?? '')
+      .split(',')
+      .map(Number)
+    relative1e6(low, lo)
+    expect(high).toBe(1000)
+    await expect(page.locator('.legend').first().locator('.note')).toHaveText(
+      'Range of the one time, log from the least value above 0',
+    )
+    const place = (v: number) => (v > lo ? Math.log(v / lo) / Math.log(1000 / lo) : 0)
+    for (const x of [50, 250, 380, 450, 600, 700]) {
+      const { colour, um } = await pixelAt(page, [GRID.x0 + x, GRID.y0 + 200])
+      const expected = sampleColormap(colormaps.viridis, place(sAt(risingS, um)))
+      expect(worst(colour, expected), `at x = ${String(x)}`).toBeLessThanOrEqual(2)
+    }
   })
 })
 

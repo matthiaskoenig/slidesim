@@ -3,7 +3,8 @@
 // reads the bricks through the source's opened store; the frame loop, which hands the engine the
 // panels' views each animation frame (at rest the next output time's coarse bricks loaded ahead;
 // playing, the times of playback's plan at its levels); the samples of the images' values from the
-// coarsest bricks of the first picture (`onCoarseBrick`); playback's plan (`VoxelEngine.playback`:
+// coarsest bricks of the first picture (`onCoarseBrick`), which a panel whose colour scale they
+// decide waits for before it draws (`SAMPLE_HOLD_MS`); playback's plan (`VoxelEngine.playback`:
 // the levels coarser than at rest the next times load at, how many load ahead, whether the atlas
 // holds them); and each panel's view of the engine (`PanelView`) from the shell's state: the 2D
 // slice of the slice bar under the shared camera, or in the 3D view the volume or the
@@ -17,6 +18,7 @@ import { gridBox, MOVING_LEVELS, VoxelEngine, type PanelView } from '../../voxel
 import { imageOf, levelBricks } from '../../voxel/store/meta'
 import { defaultExtinction, type ValueSample } from '../../voxel/ui/ranges'
 import { errorSentence } from './notices'
+import { scaleOf } from './range'
 import type { PlaybackStep } from './shell-playback'
 import type { PanelModel, PlaybackDriver, ShellState } from './types'
 import { SampleGather } from './voxel-sample'
@@ -24,6 +26,14 @@ import { keptBox, type Parsed } from './view3d'
 
 /** The atlas's budget when none is asked for, MiB. */
 export const DEFAULT_BUDGET = 256
+
+/**
+ * How long a panel whose colour scale its image's sample decides (voxel-panel.ts `scaleKnown`)
+ * waits for that sample before it draws, from its first view: the sample comes with the first
+ * picture's coarsest bricks, so that picture is in the scale it keeps (not a linear one turned log
+ * after it); a sample that does not come (its bricks failed) holds it no longer than this.
+ */
+export const SAMPLE_HOLD_MS = 700
 
 /** The atlas's budget of `budget=` (MiB): a number above 0; none the default, another said. */
 export function parseBudget(text: string | undefined): Parsed<number> {
@@ -67,6 +77,8 @@ export interface VoxelShellOptions {
   panels: () => readonly PanelModel[]
   /** The levels of the iso-surfaces of panel `p` (the shell's, of its colour range). */
   iso: (p: PanelModel) => number[]
+  /** Whether panel `p`'s colour scale is settled (voxel-panel.ts `scaleKnown`). */
+  scaleKnown: (p: PanelModel) => boolean
   /** The shell's playback, as the test hook tells it. */
   played: () => PlayedState
 }
@@ -204,6 +216,17 @@ export function useVoxelShell(
     return time === shared.t.value ? shownCoarser.value : (queued.get(time) ?? coarser)
   }
 
+  /** When each panel was first viewed with the engine there (`performance.now`): its hold's start. */
+  const firstViewed = new WeakMap<PanelModel, number>()
+  /** Panel `p` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
+  function held(p: PanelModel): boolean {
+    if (options.scaleKnown(p) || !engine.value) return false
+    const now = performance.now()
+    let since = firstViewed.get(p)
+    if (since === undefined) firstViewed.set(p, (since = now))
+    return now - since < SAMPLE_HOLD_MS
+  }
+
   function viewOf(p: PanelModel, time = shared.t.value, level = levelAt(time)): PanelView {
     const image = source.imageOf(p.key)
     const plane = shared.plane.value
@@ -222,10 +245,12 @@ export function useVoxelShell(
       ...(is3d && orbit.value ? { orbit: orbit.value } : {}),
       ...(!is3d && cam && !cam.fitted ? { camera: cam } : {}),
       range: p.range,
-      log: p.log,
+      // a range with no value above 0 is drawn linear
+      log: scaleOf(p.range, p.log) === 'log',
       colormap: p.colormap,
       extinction,
       ...(samples.value.has(image) ? {} : { sample: true }),
+      ...(held(p) ? { held: true } : {}),
       ...(view === 'iso' ? { iso: { levels: options.iso(p) } } : {}),
       ...(kept ? { clip: { min: kept.min, max: kept.max } } : {}),
       // the vessel trees as tubes coloured by their lumen, until the Lines bar chooses

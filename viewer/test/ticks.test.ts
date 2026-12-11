@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { formatTicks } from '../src/ui/format'
-import { domainOf, laneAxis, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
+import { domainOf, laneAxis, logTicks, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
 
 describe('ticks', () => {
   test('round_steps_within_the_domain', () => {
@@ -68,5 +68,18 @@ describe('the labels at the ends of the lines', () => {
   test('none_when_they_do_not_fit', () => {
     expect(spreadLabels([1, 2, 3], 10, 0, 15)).toBeUndefined()
     expect(spreadLabels([], 10, 0, 15)).toEqual([])
+  })
+})
+
+describe('log ticks', () => {
+  test('log_ticks_are_the_decades_in_the_range', () => {
+    expect(logTicks(1e-3, 10)).toEqual([1e-3, 1e-2, 1e-1, 1, 10])
+    expect(logTicks(1, 1000)).toEqual([1, 10, 100, 1000])
+    // the ends need not be decades
+    expect(logTicks(0.0937, 0.495)).toEqual([0.1])
+    expect(logTicks(0.12, 0.495)).toEqual([])
+    expect(logTicks(0.05, 31.6)).toEqual([0.1, 1, 10])
+    // a range not above 0 has none
+    expect(logTicks(0, 10)).toEqual([])
   })
 })

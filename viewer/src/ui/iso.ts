@@ -1,6 +1,6 @@
 // The levels of the iso-surfaces of a panel in the 3D view's iso mode: three, each one of
 // - `auto`: the default, at 25, 50 or 75 % (its first, second or third) of the panel's colour
-//   range now, rounded to the digits which tell the three apart (`autoLevels`); it follows the
+//   range now (of its decades in a log scale), rounded to the digits which tell the three apart (`autoLevels`); it follows the
 //   range: fixed while the range is (of all times, the default, or entered), with the time when
 //   the range is of the time shown. A range of no width (`uniformSpan`) gives none;
 // - a value in the variable's units, entered by the user, which stays as the range or the time
@@ -11,6 +11,8 @@
 // in their order; a value as a number, `off` as `off`, an `auto` level empty (`1.5,,off;,,`).
 // Nothing when every level is `auto`: a link shows the same picture through its time and the
 // range's mode.
+
+import { logApplies } from './range'
 
 /** A level of a panel's iso-surfaces. */
 export type IsoSlot = number | 'auto' | 'off'
@@ -52,13 +54,23 @@ export function uniformSpan(extent: readonly [number, number]): boolean {
 }
 
 /**
- * `slots` with their `auto` levels at 25, 50 or 75 % of the colour range `range`, to 3
- * significant digits or as many more as tell them apart (1.65, 3.3, 4.95; 4.991, 4.994, 4.997);
- * of a range of no width they stay `auto` (not drawn).
+ * `slots` with their `auto` levels at 25, 50 or 75 % of the colour range `range` (in a log scale,
+ * `log`, of its decades: where the bar has those colours), to 3 significant digits or as many
+ * more as tell them apart (1.65, 3.3, 4.95; 4.991, 4.994, 4.997); of a range of no width they stay
+ * `auto` (not drawn).
  */
-export function autoLevels(slots: readonly IsoSlot[], range: readonly [number, number]): IsoSlot[] {
+export function autoLevels(
+  slots: readonly IsoSlot[],
+  range: readonly [number, number],
+  log = false,
+): IsoSlot[] {
   if (uniformSpan(range)) return [...slots]
-  const at = (k: number) => range[0] + (ISO_FRACTIONS[k] ?? 0.5) * (range[1] - range[0])
+  const [lo, hi] = range
+  const share = (k: number) => ISO_FRACTIONS[k] ?? 0.5
+  const at =
+    log && logApplies(range)
+      ? (k: number) => lo * (hi / lo) ** share(k)
+      : (k: number) => lo + share(k) * (hi - lo)
   const raw = slots.flatMap((slot, k) => (slot === 'auto' ? [at(k)] : []))
   let digits = 3
   const apart = (d: number) => new Set(raw.map((v) => v.toPrecision(d))).size === new Set(raw).size

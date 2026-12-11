@@ -52,6 +52,8 @@ struct Uniforms {
   // 1: the shell of the iso mode (surface-pass.ts `SurfaceFrame.shell`), seen from either side and
   // lit on either; 0: seen from outside
   two_sided: u32,
+  // a log colour scale: hi / lo of the range; 0: linear (log-place.wgsl, per fragment)
+  log_ratio: f32,
 }
 
 struct Pick {
@@ -173,7 +175,8 @@ fn fs(in: Varyings) -> @location(0) vec4f {
   if (in.valid == 0u || in.depth_only != 0u) {
     return vec4f(0.0);
   }
-  let t = clamp(select(in.value, in.flat_value, u.per_cell == 1u), 0.0, 1.0);
+  let linear = select(in.value, in.flat_value, u.per_cell == 1u);
+  let t = clamp(log_place(linear, u.log_ratio), 0.0, 1.0);
   // entry k sits at the centre of texel k: t = 0 on the first, t = 1 on the last, linear between
   let x = (t * (ENTRIES - 1.0) + 0.5) / ENTRIES;
   var colour = textureSampleLevel(colormap, colormap_sampler, vec2f(x, 0.5), 0.0).rgb;

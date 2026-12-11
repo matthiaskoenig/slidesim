@@ -88,7 +88,7 @@ describe('a panel of the pressure', () => {
     expect(panel.courses).toEqual({})
     expect(panel.courseProgress).toBeUndefined()
     // drawn once, it stays the frame of every time
-    panel.onDrawn('flow:pressure', '2,9', '')
+    panel.onDrawn('flow:pressure', '2,9', '', 'linear')
     for (const t of [2, 1]) {
       ctx.t.value = t
       await tick()

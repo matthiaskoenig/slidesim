@@ -199,7 +199,7 @@ window.harness3d = {
   async values(kind, values, colormap, range) {
     const { renderer } = ready()
     renderer.setValues(kind, Float64Array.from(values))
-    renderer.setColormap(colormap, range)
+    renderer.setColormap(colormap, range, false)
     await renderer.draw()
   },
   async clip(plane, clip) {
@@ -305,7 +305,7 @@ window.harness3d = {
     reference.setSlice(plane)
     reference.view.fit()
     reference.setValues(kind, Float64Array.from(values))
-    reference.setColormap(colormap, range)
+    reference.setColormap(colormap, range, false)
     await reference.draw()
   },
   toPx2d(points, axis) {

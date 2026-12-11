@@ -40,12 +40,15 @@ import { PREMULTIPLIED, sameBytes, source } from '../gpu/mesh-pass'
 import type { Axis } from '../slice/plane'
 import type { Vec3 } from './orbit'
 import { VOLUME_EXTINCTION } from './resample'
-import shader from './shaders/volume.wgsl?raw'
+import volumeShader from './shaders/volume.wgsl?raw'
+import logPlace from '../gpu/shaders/log-place.wgsl?raw'
 import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME } from './surface-pass'
 import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
-/** The bytes of the uniforms of shaders/volume.wgsl. */
-const UNIFORM_BYTES = 208
+const shader = `${volumeShader}\n${logPlace}`
+
+/** The bytes of the uniforms of shaders/volume.wgsl (212, rounded up to 16). */
+const UNIFORM_BYTES = 224
 /** The bytes between the uniforms of two picks (the alignment of a dynamic offset). */
 const PICK_STRIDE = 256
 /** The bytes between the two parts of the rays (`parts`). */
@@ -326,6 +329,8 @@ export interface VolumeFrame {
   opacity: number
   /** The colour range. */
   range: readonly [number, number]
+  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (range.ts `logRatio`). */
+  logRatio: number
   /** The clip (none: the whole box), as the surface's. */
   clip: { axis: Axis; position: number; side: 1 | -1 } | undefined
   /** The canvas, device px. */
@@ -579,6 +584,7 @@ export class VolumeDrawPass {
     f[49] = clip?.position ?? 0
     f[50] = clip?.side ?? 0
     u[51] = frame.coarse ? COARSE_STEPS : MAX_STEPS
+    f[52] = frame.logRatio
     this.device.queue.writeBuffer(this.uniforms, 0, data)
     this.prepared = data
     if (!frame.coarse) {

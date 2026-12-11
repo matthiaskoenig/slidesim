@@ -3,12 +3,16 @@
 // probe and the time courses (none yet). Its range needs no read: "Auto, this time" is the stored
 // range of the finest level written at every time, at the time shown, and "Auto, all times" their
 // union (the source's `extent`, from the store's metadata); a store still being written widens it
-// as its times arrive. A panel lives in an effect scope of its own: `dispose()` stops it.
+// as its times arrive. A low end of a single voxel's few molecules (six decades and more below the
+// high end) reads as the zero it is. Its scale is linear or log as the user chose, else as a
+// sample of its image's values has it (ranges.ts `defaultRange`: log where their bulk spans more
+// than three decades); a log scale of a range from 0 starts at the bulk's low end (`logLow`). A
+// panel lives in an effect scope of its own: `dispose()` stops it.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import type { VoxelSource } from '../source/types'
-import type { ValueSample } from '../../voxel/ui/ranges'
-import { resolveRange, round3 } from './range'
+import { defaultRange, logLow, type ValueSample } from '../../voxel/ui/ranges'
+import { allTimesNote, logRange, resolveRange, round3, scaleNote, scaleOf } from './range'
 import type { Scale } from './session'
 import type { CoursePoint, PanelModel } from './types'
 
@@ -42,8 +46,22 @@ export function voxelDrawnKey(key: string, t: number): string {
 
 /** A voxel panel: the shell's `PanelModel`, and what its canvas reports (`onDrawn`). */
 export type VoxelPanel = PanelModel & {
-  /** On the screen: what `key` drew (`field:ged@3`), in the range `lo,hi`, on the slice. */
-  onDrawn(key: string, range: string, slice: string): void
+  /**
+   * Whether its colour scale is settled: chosen (by the user or the session), or decided by its
+   * image's sample, which has arrived. Until then the panel waits for the sample before it draws
+   * (a while: voxel-shell.ts `SAMPLE_HOLD_MS`).
+   */
+  scaleKnown: boolean
+  /** On the screen: what `key` drew (`field:ged@3`), in the range `lo,hi`, on the slice, scale. */
+  onDrawn(key: string, range: string, slice: string, scale: string): void
+}
+
+/**
+ * A stored range whose low end is a single voxel's few molecules (above 0, six decades and more
+ * below the high end: 1e-40 of 0.5) from 0, the zero it is (as `defaultRange`).
+ */
+function fromZero(e: [number, number] | undefined): [number, number] | undefined {
+  return e && e[0] > 0 && e[0] < e[1] * 1e-6 ? [0, e[1]] : e
 }
 
 /** The panel of variable `key` of the store of `ctx`; `key` stays its own for its life. */
@@ -65,25 +83,37 @@ export function createVoxelPanel(key: string, ctx: VoxelPanelContext): VoxelPane
 function panelState(key: string, ctx: VoxelPanelContext) {
   const { source, t } = ctx
   const steady = isSteadyKey(key)
-  // as the session left them for this variable, else viridis over all times
+  // as the session left them for this variable, else viridis over all times, in the scale the
+  // image's sample has
   const kept = ctx.scales[key]
   const colormap = ref<ColormapName>(kept?.colormap ?? 'viridis')
   const rangeMode = ref(kept?.rangeMode ?? 'all')
   // fixed in the session: from this store's range at the time shown (its own numbers)
   const fixed = ref<[number, number]>(kept?.rangeMode === 'fixed' ? [NaN, NaN] : [0, 1])
-  watch([colormap, rangeMode], ([c, m]) => {
-    ctx.scales[key] = { colormap: c, rangeMode: m }
+  /** The scale the user chose; undefined: the sample's (`defaultRange`). */
+  const chosenLog = ref<boolean | undefined>(kept?.log)
+  const image = source.imageOf(key)
+  const sample = computed(() => ctx.sample(key))
+  const log = computed({
+    get: () =>
+      chosenLog.value ??
+      (sample.value ? defaultRange(source.meta, image, sample.value).log : false),
+    set: (on: boolean) => (chosenLog.value = on),
+  })
+  const scaleKnown = computed(() => chosenLog.value !== undefined || sample.value !== undefined)
+  watch([colormap, rangeMode, chosenLog], ([c, m, l]) => {
+    ctx.scales[key] = { colormap: c, rangeMode: m, ...(l === undefined ? {} : { log: l }) }
   })
 
   // the stored ranges at the time shown and over all times written, read again as the store
   // grows (a run still writes it)
   const written = ref(source.written())
-  const atTime = shallowRef(source.extent(key, t.value))
-  const allTimes = shallowRef(source.extent(key, 'all'))
+  const atTime = shallowRef(fromZero(source.extent(key, t.value)))
+  const allTimes = shallowRef(fromZero(source.extent(key, 'all')))
   function read(): void {
     written.value = source.written()
-    atTime.value = source.extent(key, t.value)
-    allTimes.value = source.extent(key, 'all')
+    atTime.value = fromZero(source.extent(key, t.value))
+    allTimes.value = fromZero(source.extent(key, 'all'))
   }
   watch(t, read)
   const off = source.on('change', read)
@@ -94,7 +124,8 @@ function panelState(key: string, ctx: VoxelPanelContext) {
     },
     { immediate: true },
   )
-  const range = computed(() =>
+  /** The range of the mode, linear. */
+  const linearRange = computed(() =>
     resolveRange({
       mode: rangeMode.value,
       frame: atTime.value,
@@ -102,29 +133,43 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       fixed: fixed.value,
     }),
   )
+  // in log, from 0 or below: from the bulk's low end (the sample's 1st percentile above 0), at
+  // most six decades below the high end
+  const range = computed(() => {
+    const linear = linearRange.value
+    if (!log.value) return linear
+    return logRange(linear, Math.max(logLow(linear, sample.value), linear[1] * 1e-6))
+  })
   const rangeNote = computed(() => {
-    if (rangeMode.value === 'fixed') return 'Fixed range'
-    if (steady) return 'Steady: the same at every time'
-    if (rangeMode.value === 'time') return 'Range of this time'
-    return `Range of all ${String(written.value)} times`
+    const scale = scaleNote(linearRange.value, range.value, log.value, "the bulk's low end")
+    const made = (() => {
+      if (rangeMode.value === 'fixed') return 'Fixed range'
+      if (steady) return 'Steady: the same at every time'
+      if (rangeMode.value === 'time') return 'Range of this time'
+      return allTimesNote(written.value)
+    })()
+    return scale ? `${made}, ${scale}` : made
   })
 
   const drawn = ref('')
   const drawnRange = ref('')
   const drawnSlice = ref('')
-  /** The canvas shows the time shown, in the range and on the slice asked for. */
+  const drawnScale = ref('')
+  /** The canvas shows the time shown, in the range and scale and on the slice asked for. */
   const current = computed(() => {
     const r = range.value
     return (
       drawn.value === voxelDrawnKey(key, t.value) &&
       drawnRange.value === `${String(r[0])},${String(r[1])}` &&
-      drawnSlice.value === ctx.slice.value
+      drawnSlice.value === ctx.slice.value &&
+      drawnScale.value === scaleOf(r, log.value)
     )
   })
-  function onDrawn(k: string, r: string, s: string): void {
+  function onDrawn(k: string, r: string, s: string, scale: string): void {
     drawn.value = k
     drawnRange.value = r
     drawnSlice.value = s
+    drawnScale.value = scale
   }
 
   return {
@@ -134,7 +179,8 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       colormap,
       rangeMode,
       fixed,
-      log: false,
+      log,
+      scaleKnown,
       range,
       rangeNote,
       probeValue: undefined as number | undefined,
@@ -145,6 +191,7 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       drawn,
       drawnRange,
       drawnSlice,
+      drawnScale,
       current,
       onDrawn,
       // the voxel engine loads the next times itself, at the level playback can keep
