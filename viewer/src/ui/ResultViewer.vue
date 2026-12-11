@@ -1599,7 +1599,11 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           </li>
         </ul>
       </div>
+      <!-- the probe and the time course read the mesh under the pointer and the points pinned on
+           it: a voxel store's canvas has neither yet (the plan's Tasks 7 and 9), so they are not
+           offered for it rather than ask for a pointer they do not follow -->
       <ProbeReadout
+        v-if="!voxelSource"
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
@@ -1607,6 +1611,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
         :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
       />
       <TimeCourse
+        v-if="!voxelSource"
         :series="courseSeries"
         :unit="unit"
         :pins="points"

@@ -204,7 +204,7 @@ Each with its cost; the spec's **(call)**s are taken as written.
 
 **Files:**
 - Create: `viewer/voxel/bricks/host-cache.ts`, `viewer/test/voxel-probe.test.ts`
-- Modify: `viewer/src/source/voxel.ts` (`valueAt`), `viewer/src/ui/voxel-panel.ts` (`probeValue`, `probeLevel`), `viewer/src/ui/ProbeReadout.vue` (a row's level: `level 1`), `viewer/src/ui/types.ts` (`ProbeRow.level?: number`), `viewer/voxel/render/engine.ts` (`probe` removed), `viewer/src/ui/VoxelView.vue` (pointer to um through `fromPicture` and the camera)
+- Modify: `viewer/src/source/voxel.ts` (`valueAt`), `viewer/src/ui/voxel-panel.ts` (`probeValue`, `probeLevel`), `viewer/src/ui/ProbeReadout.vue` (a row's level: `level 1`), `viewer/src/ui/types.ts` (`ProbeRow.level?: number`), `viewer/voxel/render/engine.ts` (`probe` removed), `viewer/src/ui/VoxelView.vue` (pointer to um through `fromPicture` and the camera), `viewer/src/ui/ResultViewer.vue` (the probe readout offered for a voxel store: PR 1 leaves it out, `v-if="!voxelSource"`, as the canvas followed no pointer), `viewer/src/ui/ProbeReadout.vue` ("Point at the grid", "Off the grid" of a voxel store)
 - Test: `viewer/test/voxel-probe.test.ts`, `viewer/e2e/shell-voxel.spec.ts`
 
 **Interfaces:**
@@ -238,7 +238,7 @@ Each with its cost; the spec's **(call)**s are taken as written.
 ### Task 9: Pins on voxel stores
 
 **Files:**
-- Modify: `viewer/src/ui/pins.ts` (`pointOnSource`), `viewer/src/ui/ResultViewer.vue` (pins of a voxel source), `viewer/src/ui/VoxelView.vue` (markers by `engine.screenOf`, off-plane and behind as `Marker` says), `viewer/src/ui/ViewMarkers.vue`
+- Modify: `viewer/src/ui/pins.ts` (`pointOnSource`; `OFF_MESH` says the grid of a voxel store), `viewer/src/ui/ResultViewer.vue` (pins of a voxel source; the time course offered for it, which PR 1 leaves out, "Click the grid to pin points"), `viewer/src/ui/VoxelView.vue` (markers by `engine.screenOf`, off-plane and behind as `Marker` says), `viewer/src/ui/ViewMarkers.vue`
 - Test: `viewer/test/pins.test.ts`, `viewer/e2e/shell-voxel.spec.ts`
 
 **Interfaces:**

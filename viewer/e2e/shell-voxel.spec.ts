@@ -184,37 +184,38 @@ test('a_voxel_store_opens_on_its_slice_at_mid_height', async ({ page }) => {
   await settled(page, 'field:ged@2')
 })
 
-test('four_panels_at_1400_x_900_keep_the_time_course_within_the_side_panel', async ({ page }) => {
-  // four legends, the probe and the time course are taller than the side panel at 1400 x 900:
-  // the side panel scrolls on its own (the page does not), and the time course scrolled to lies
-  // whole within it, the time bar still on the page
+test('four_panels_at_1400_x_900_keep_their_legends_within_the_side_panel', async ({ page }) => {
+  // four legends with their iso levels: the side panel scrolls on its own where they are taller
+  // than it (the page does not), and the last legend scrolled to lies whole within it, the time
+  // bar still on the page; no probe or time course is offered (a voxel canvas follows no pointer
+  // yet)
   await page.setViewportSize({ width: 1400, height: 900 })
   await open(
     page,
-    '&view=3d&mode=volume&vars=ged,cells.ged,ged_bile,mri',
+    '&view=3d&mode=iso&vars=ged,cells.ged,ged_bile,mri',
     ['field:ged@2', 'cells:ged@2', 'field:ged_bile@2', 'imaging:mri@2'].join(' '),
   )
-  const course = page.getByRole('region', { name: 'Time course' })
-  await course.scrollIntoViewIfNeeded()
+  await expect(page.getByRole('region', { name: 'Time course' })).toHaveCount(0)
+  await expect(page.getByText('Point at the mesh')).toHaveCount(0)
+  await page.locator('.legends > *').last().scrollIntoViewIfNeeded()
   const box = await page.evaluate(() => {
     const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
     const side = root.querySelector('.side')
-    const course = root.querySelector('.course')
+    const last = root.querySelector('.legends > :last-child')
     const slider = root.querySelector('input[aria-label="Time"]')
-    if (!side || !course || !slider) throw new Error('no side panel')
+    if (!side || !last || !slider) throw new Error('no side panel')
     const s = side.getBoundingClientRect()
+    const l = last.getBoundingClientRect()
     return {
       side: [s.top, s.bottom],
-      course: [course.getBoundingClientRect().top, course.getBoundingClientRect().bottom],
+      last: [l.top, l.bottom],
       slider: slider.getBoundingClientRect().bottom,
-      scrolled: side.scrollTop,
       page: document.documentElement.scrollHeight,
     }
   })
   expect(box.page).toBeLessThanOrEqual(900)
-  expect(box.scrolled).toBeGreaterThan(0)
-  expect(box.course[0]).toBeGreaterThanOrEqual(box.side[0] ?? 0)
-  expect(box.course[1]).toBeLessThanOrEqual(box.side[1] ?? 0)
+  expect(box.last[0]).toBeGreaterThanOrEqual(box.side[0] ?? 0)
+  expect(box.last[1]).toBeLessThanOrEqual(box.side[1] ?? 0)
   expect(box.side[1]).toBeLessThanOrEqual(900)
   expect(box.slider).toBeLessThanOrEqual(900)
 })
@@ -435,6 +436,16 @@ test('the_cutaway_of_a_voxel_store_falls_back_to_the_volume', async ({ page }) =
     'The cutaway is not offered for a voxel store yet: the volume is shown.',
   ])
   expect(new URL(page.url()).searchParams.get('mode')).toBe('volume')
+})
+
+test('another_budget_makes_the_atlas_again_at_the_view_shown', async ({ page }) => {
+  await open(page, '&vars=ged,cells.ged&time=60', 'field:ged@1 cells:ged@1')
+  const bytes = () => page.evaluate(() => window.voxelEngine?.stats()?.atlasBytes ?? 0)
+  const before = await bytes()
+  expect(before).toBeGreaterThan(0)
+  await page.evaluate(() => document.querySelector('slidesim-viewer')?.setAttribute('budget', '32'))
+  await expect.poll(bytes, { timeout: 30_000 }).toBeLessThan(before)
+  await settled(page, 'field:ged@1 cells:ged@1')
 })
 
 test('a_budget_which_is_none_is_said_and_the_default_used', async ({ page }) => {

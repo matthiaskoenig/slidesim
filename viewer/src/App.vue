@@ -294,6 +294,17 @@ function forgetOwn(): void {
   }
 }
 
+/**
+ * What the viewer is keyed by: the opening, and of a voxel store the budget of its atlas, which
+ * the GPU's atlas is made with: another budget makes the viewer again on the store opened, at the
+ * view the attributes say.
+ */
+const viewerKey = computed(() =>
+  source.value?.kind === 'voxel'
+    ? `${String(generation.value)}/${props.budget ?? ''}`
+    : String(generation.value),
+)
+
 type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
@@ -417,7 +428,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     />
     <ResultViewer
       v-else-if="source"
-      :key="generation"
+      :key="viewerKey"
       :source="source"
       :budget="props.budget"
       :slide="props.slide"
