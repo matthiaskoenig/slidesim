@@ -62,7 +62,16 @@ The pyramid with continuous zoom the user described exists end to end: amount-ke
 
 T2 is the pick: about 3.7 times less time per simulated second at dt 0.5 s (a 300 s run at 100 um from about 210 s to about 90 s), the trees' transport becomes the model's exact solution, and several cards get simpler (each card evaluates the trees by formula; only the V terminals' sums cross between cards). It replaces the scale plan's Tasks 6 and 7 (the trees apart in the chain) and changes Tasks 8 and 9 (re-profile after the link-free kernel). T1 is the fallback if the user keeps the physics as it is.
 
-These step times are projections from ablations and trace fits; the new kernels are not built. The fixed-point balance in single needs one 128-bit content counter per tree and integer rings for the V terminals: sketched, not built. The dt gain was measured at 1000 um only.
+**Measured since (real kernels, RTX 4090, `/datam2/workspaces/slidesim-links-spike/`):** T1 is bit for bit with a links-first kernel and within float rounding of today's (largest 6e-7 mM, `fixed_balance` 0).
+
+| Case | today | T1 measured | T1 projected |
+| --- | --- | --- | --- |
+| set 10, 100 um | 109.2 ms | 68.9 ms (-37 %) | 67 to 72 ms |
+| set 1000 calibrated, 100 um | 128.5 ms | 115.0 ms (-10.5 %) | about 85 ms |
+
+The link-free tissue chain does what the ablation predicted (55 ms against 120 ms on set 1000), but on set 1000 96 % of the tissue cells carry links (overlapping 4000 um balls, about 4 links per cell), so the passes before and after the sweep are full-grid passes with about 650 million integer atomics on about 2000 terminal addresses: 49 ms. Their floor is about 18 ms of table reads; warp-combined and atomic-free passes are being measured. T2's step is today's T1 step less the A/P and V fronts (11 ms on set 1000), so its projection moves with the passes.
+
+The T2 step times above are projections; the plug-flow kernels are not built. The fixed-point balance in single needs one 128-bit content counter per tree and integer rings for the V terminals: sketched, not built. The dt gain was measured at 1000 um only.
 
 ## 3. Other simulator levers
 
