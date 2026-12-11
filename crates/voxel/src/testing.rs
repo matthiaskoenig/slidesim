@@ -51,6 +51,18 @@ pub fn set_lumen_samples(fractions: &mut crate::Fractions, v: usize, samples: u8
     fractions.set_lumen_samples(v, samples);
 }
 
+/// The well `w` of `problem` with its conductance (and the sum of its links') negated: its links'
+/// flows then run against the pressures, a test's flow that the order refuses as a cycle.
+///
+/// # Panics
+///
+/// Where `w` is no well of `problem`.
+pub fn negate_well_conductance(problem: &mut PerfusionProblem, w: usize) {
+    let well = &mut std::sync::Arc::make_mut(&mut problem.wells).wells[w];
+    well.conductance = -well.conductance;
+    well.total = -well.total;
+}
+
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
 /// parts do before they allocate ([`CudaDevice::free_memory`] then counts it).
 ///
@@ -611,6 +623,25 @@ pub struct RewalkGuard(());
 impl Drop for RewalkGuard {
     fn drop(&mut self) {
         crate::transport::gpu::REWALK.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// While the guard lives, the CUDA sweeps record their steps' tissue wavefronts with the trees
+/// apart without the sums of their links' in-flows, as a wiring that forgot them would: a tissue
+/// cell launched so traps (`sweep.cu`'s `wavefront`), which fails the step, rather than drop its
+/// links. One test at a time in a process.
+pub fn forget_the_link_sums() -> ForgottenSums {
+    crate::transport::gpu::FORGET_LINK_SUMS.store(true, std::sync::atomic::Ordering::Relaxed);
+    ForgottenSums(())
+}
+
+/// The guard of [`forget_the_link_sums`].
+#[derive(Debug)]
+pub struct ForgottenSums(());
+
+impl Drop for ForgottenSums {
+    fn drop(&mut self) {
+        crate::transport::gpu::FORGET_LINK_SUMS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

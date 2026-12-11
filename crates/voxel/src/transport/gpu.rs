@@ -374,6 +374,11 @@ fn stage_scratch(
 /// ([`crate::testing::rewalk_every_out_link`]).
 pub(crate) static REWALK: AtomicBool = AtomicBool::new(false);
 
+/// Whether the step graphs recorded now launch the tissue's wavefronts without their parts' sums
+/// of the links' in-flows, for the tests ([`crate::testing::forget_the_link_sums`]): their cells
+/// then trap.
+pub(crate) static FORGET_LINK_SUMS: AtomicBool = AtomicBool::new(false);
+
 /// The most out-flows of a tissue cell into its balls' nodes that the single precision walk of
 /// the bins keeps while it walks them (`sweep.cu`'s `WALKED_OUT`); a cell with more walks them
 /// again once its value is known. On set 1000 trees at 100 um a tissue cell has 2.6 links out on
@@ -1473,7 +1478,9 @@ impl<R: Real> Sweep<R> {
                     )?;
                 } else {
                     // A tissue wavefront's cells read the sums of their part's pass.
-                    let (sums, first) = summed_first.map_or((0, 0), |first| (summed, first));
+                    let (sums, first) = summed_first
+                        .filter(|_| !FORGET_LINK_SUMS.load(Ordering::Relaxed))
+                        .map_or((0, 0), |first| (summed, first));
                     launch!(
                         stream,
                         self.k.wavefront,

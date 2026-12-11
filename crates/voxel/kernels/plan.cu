@@ -214,9 +214,9 @@ __device__ __forceinline__ bool neighbour(const Plan& a, u64 v, const u64 ijk[3]
 
 // Calls `f(u, p_u)` with each cell upwind of the cell `id` (a flow into it above 0) and its
 // pressure that is not a link of a ball's wells, in the order of its row (the host's `depths`):
-// a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, then where `LINKS` its well links
-// in the order of the wells; a node's edges.
-template <bool LINKS = true, typename F>
+// a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, then its well links in the order
+// of the wells; a node's edges.
+template <typename F>
 __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) {
     if (id < a.voxels) {
         const u64 v = id;
@@ -232,14 +232,12 @@ __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) 
             const double q = flux(a, axis, below ? w : v, stride);
             if (below ? q > 0.0 : q < 0.0) f(w, a.p[w]);
         }
-        if constexpr (LINKS) {
-            for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
-                if (q > 0.0) {
-                    const u64 n = a.wells.balls[w].node;
-                    f(a.voxels + n, a.node_p[n]);
-                }
-            });
-        }
+        for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
+            if (q > 0.0) {
+                const u64 n = a.wells.balls[w].node;
+                f(a.voxels + n, a.node_p[n]);
+            }
+        });
         return;
     }
     const u64 n = id - a.voxels;
@@ -438,9 +436,11 @@ __device__ __forceinline__ u32 warp_max(u32 x) {
 // With the trees apart (`APART`, the host's `TreesApart`; `phase` the phase of each node, 0 for
 // the inflow trees', 2 for the draining trees') a cell's depth is that within its phase: it waits
 // for its upwind cells of its own phase alone, those of an earlier phase swept before it (the
-// build has checked that no flow runs from a later phase), and a tissue cell's well links and a
-// ball's voxels are not its depth's (no ball's warp walks them); every upwind cell's pressure is
-// still checked. `apart_levels` then puts each phase's wavefronts after the earlier phases'.
+// build has checked that no flow runs from a later phase), so a tissue cell's well links and a
+// ball's voxels are not its depth's. Every upwind cell's pressure is still checked, as the host's
+// `depths` checks it before it takes the trees apart: a tissue cell's links' nodes with its own
+// upwind cells, a ball's voxels by the ball's warp once, before the depths (no lane waits on
+// them). `apart_levels` then puts each phase's wavefronts after the earlier phases'.
 template <bool APART>
 __device__ __forceinline__ void depths_body(const Plan& a, const u32* sorted, u64 n, u32* ticket,
                                             const u64* ball_start, const u32* ball_voxels,
@@ -466,12 +466,33 @@ __device__ __forceinline__ void depths_body(const Plan& a, const u32* sorted, u6
         well = a.node_well_start[id - a.voxels];
         wells_end = a.node_well_start[id - a.voxels + 1];
     }
+    if constexpr (APART) {
+        // The pressures of the voxels whose links flow into a ball's node, the balls of the warp
+        // one after the other, the box rows of each of its wells a lane each.
+        u32 balls = __ballot_sync(FULL, valid && is_ball(a, id));
+        while (balls) {
+            const int owner = __ffs(balls) - 1;
+            balls &= balls - 1;
+            const u64 n = __shfl_sync(FULL, id, owner) - a.voxels;
+            const double bpc = __shfl_sync(FULL, pc, owner);
+            bool up = false;
+            for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
+                const u32 w = a.node_wells[i];
+                const Ball b = a.wells.balls[w];
+                for (u64 at = lane; at < rows_of(b); at += 32) {
+                    for_each_upwind_link(a, w, b, at, [&](u64, double pu) { up |= !(pu > bpc); });
+                }
+            }
+            up = __any_sync(FULL, up);
+            if (lane == (u32)owner) against |= up;
+        }
+    }
     while (true) {
         bool progress = false;
         if (!own) {
             bool ready = true, up = false;
             u32 d = 0;
-            for_each_own_upwind<!APART>(a, id, [&](u64 u, double pu) {
+            for_each_own_upwind(a, id, [&](u64 u, double pu) {
                 if (pu > pc) {
                     if (APART && phase_of(u) != own_phase) return;
                     const u32 l = level_of(a, u);

@@ -1268,6 +1268,9 @@ __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 
         asm volatile("" : : "r"(v));
         const bool staged = stage_in != nullptr;
         if (!(w & NODE)) {
+            // With wells a tissue cell's links are in its part's sums: one launched without
+            // them would sweep on without its links, its balance still closed.
+            if (LINKS == SUMMED && summed == nullptr && a.walk != nullptr) __trap();
             const Around around =
                 staged ? staged_of(a, stage_in, t, stage_stride) : around_of(a, v, w);
             const LinksIn* in = (bits & LINK_IN) ? summed + (s - summed_first) : nullptr;
@@ -1288,7 +1291,8 @@ __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 
 // start from its links' in-flows that the pass before the tissue's wavefronts summed
 // (`links_before_*`) at `summed[s - summed_first]` where the flags of its group in `link_bits` say
 // a cell of the group has a link in (none where `summed` is none: no wells, or a wavefront of the
-// trees), its links out booked by the pass after them (`links_after_*`, single);
+// trees; a tissue cell launched with wells but no sums traps), its links out booked by the pass
+// after them (`links_after_*`, single);
 // a node whose balls flow into it takes its balls' in-flows that the pass after the tissue summed
 // (`balls_after`, double). Without the links' code and registers the chain of the tissue's
 // wavefronts runs at the latency of the faces' loads alone.
@@ -1318,6 +1322,8 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
         const u32 bits = summed != nullptr ? link_bits_of(link_bits, s) : 0u;
         asm volatile("" : : "r"(v));
         if (!(w & NODE)) {
+            // As single's: with wells no tissue cell is launched without its part's sums.
+            if (summed == nullptr && a.walk != nullptr) __trap();
             const Around around =
                 stage_in != nullptr ? staged_of(a, stage_in, t, stage_stride) : around_of(a, v, w);
             const double2* in =

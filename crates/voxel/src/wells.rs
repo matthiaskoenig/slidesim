@@ -272,7 +272,7 @@ pub struct Wells {
     /// The voxels of the grid along x, y and z.
     dims: [usize; 3],
     /// The well of each terminal, in the order of [`VesselGraph::terminals`].
-    wells: Vec<Well>,
+    pub(crate) wells: Vec<Well>,
     /// The rows of the balls' boxes, ball after ball.
     pub(crate) rows: Vec<BallRow>,
     /// The sample counts of the voxels on the balls' surfaces, ball after ball.
