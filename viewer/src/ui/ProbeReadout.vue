@@ -2,8 +2,10 @@
   The probe: the value of each panel's variable under the pointer, in whichever panel it is, read
   from the store's values of the time shown (P1 within a triangle for a field, the cell's value
   for a cell value; of a voxel store the voxel's at the finest level written then, the row naming
-  that level), and where it is: on the mesh, or on the grid of a voxel store. A row per variable (the pressure of a perfusion is in the
-  perfusion's rows), there also while the pointer is away, so that nothing below moves. Where the
+  that level, "no value" where the store holds none, empty while it is read), and where it is: on
+  the mesh, or within the box of a voxel store's grid. A row per variable (the pressure of a
+  perfusion is in the perfusion's rows), there also while the pointer is away, so that nothing
+  below moves. Where the
   result has a perfusion, below them the steady perfusion there (the same at every time): the
   pressure, the speed and the velocity's components; with the pointer away, at the pinned point
   highlighted. In the 3D view of a result with vessel trees, the vessel under the pointer: its tree
@@ -30,9 +32,32 @@ const props = defineProps<{
   flow?: { dimension: 2 | 3; at: FlowAt | undefined; pin: number | undefined } | undefined
   /** The vessel under the pointer (none: none there), and the name of a tree by its letter. */
   vessel?: { at: VesselHit | undefined; label: (tree: string) => string } | undefined
-  /** The result is a voxel store's grid, not a mesh. */
-  grid?: boolean
+  /**
+   * The result is a voxel store's grid, not a mesh, and whether the probe's point lies within its
+   * box: there the point is said, whatever the rows read.
+   */
+  grid?: { inside: boolean } | undefined
 }>()
+
+/**
+ * A row's value, where it has one to show: none beside a voxel grid (a value held from the last
+ * point read until the next arrives is not of a point beside it), none while it is read.
+ */
+const valueOf = (row: ProbeRow): number | undefined =>
+  props.grid && !props.grid.inside ? undefined : row.value
+
+/** A row's value as a number: NaN (no value there) is none. */
+function numeric(row: ProbeRow): number | undefined {
+  const value = valueOf(row)
+  return value === undefined || Number.isNaN(value) ? undefined : value
+}
+
+/** A row's value in words. */
+function valueText(row: ProbeRow): string {
+  const value = valueOf(row)
+  if (value === undefined) return ''
+  return Number.isNaN(value) ? 'no value' : formatQuantity(value, row.units)
+}
 
 /** The rows of the vessel, there also without one. */
 const vesselRows = computed(() => {
@@ -75,13 +100,15 @@ const flowRows = computed(() => {
 
 /**
  * The probe reads the mesh under the pointer: a variable's value, or the perfusion there; or a
- * vessel (in the lumen the mesh leaves out of the tissue).
+ * vessel (in the lumen the mesh leaves out of the tissue). A voxel store's: a point within its
+ * grid's box, whatever its rows read.
  */
-const shown = computed(
-  () =>
-    props.rows.some((row) => row.value !== undefined) ||
-    (props.flow?.at !== undefined && props.flow.pin === undefined) ||
-    props.vessel?.at !== undefined,
+const shown = computed(() =>
+  props.grid
+    ? props.grid.inside && props.um !== undefined
+    : props.rows.some((row) => row.value !== undefined) ||
+      (props.flow?.at !== undefined && props.flow.pin === undefined) ||
+      props.vessel?.at !== undefined,
 )
 const where = computed(() => {
   const on = props.grid ? 'grid' : 'mesh'
@@ -102,16 +129,20 @@ const where = computed(() => {
       :key="row.key"
       class="probe-cursor"
       :data-layer="row.key"
-      :data-value="row.value === undefined ? undefined : String(row.value)"
-      :title="row.value === undefined ? undefined : String(row.value)"
+      :data-value="numeric(row) === undefined ? undefined : String(numeric(row))"
+      :data-reading="row.reading ? '' : undefined"
+      :aria-busy="row.reading ? 'true' : undefined"
+      :title="numeric(row) === undefined ? undefined : String(numeric(row))"
     >
       <span class="probe-name">{{ row.label }}</span>
-      <span v-if="row.value !== undefined && row.level !== undefined" class="probe-level"
+      <span v-if="numeric(row) !== undefined && row.level !== undefined" class="probe-level"
         >level {{ row.level }}</span
       >
-      <span class="probe-value">{{
-        row.value === undefined ? '' : formatQuantity(row.value, row.units)
-      }}</span>
+      <span
+        class="probe-value"
+        :class="{ none: valueOf(row) !== undefined && numeric(row) === undefined }"
+        >{{ valueText(row) }}</span
+      >
     </div>
     <div class="probe-where">{{ where }}</div>
     <template v-if="flow">
@@ -205,6 +236,11 @@ const where = computed(() => {
   flex: none;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.probe-value.none {
+  color: var(--_fg-soft);
+  font-weight: inherit;
 }
 
 .probe-time,

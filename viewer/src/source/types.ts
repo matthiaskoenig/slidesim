@@ -333,7 +333,7 @@ export interface VoxelSource extends SourceBase {
     um: readonly [number, number, number],
     signal?: AbortSignal,
   ): Promise<{ value: number; level: number } | undefined>
-  /** Ends the reads of `valueAt` and its workers (a later read starts them again). */
+  /** Ends the reads of `valueAt` and its workers; a later read resolves undefined. */
   close(): void
 }
 

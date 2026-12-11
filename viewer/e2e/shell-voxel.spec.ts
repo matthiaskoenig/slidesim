@@ -23,7 +23,7 @@ import {
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { View } from '../src/gpu/view'
-import { planeBounds, toPicture, type Box3 } from '../src/slice/plane'
+import { fromPicture, planeBounds, toPicture, type Box3 } from '../src/slice/plane'
 import type { Provenance } from '../voxel/store/meta'
 
 /** The value of every image of the fixture: exact in float32 for its small integers. */
@@ -119,6 +119,20 @@ test.beforeAll(async () => {
   })
   // a store whose coarse chunk of the first time does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture())
+  // a lumen without values: x from 600 to 700 um of ged has none (NaN) at level 0
+  const lumen = fixture()
+  await fixtureVoxel(join(dir, 'lumen.zarr'), {
+    ...lumen,
+    fields: lumen.fields.map((f) =>
+      f.name === 'ged'
+        ? {
+            ...f,
+            value: (level: number, t: number, x: number, y: number, z: number) =>
+              level === 0 && x >= 60 && x < 70 ? NaN : value(level, t, x, y, z),
+          }
+        : f,
+    ),
+  })
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   // 12 times 10 s apart on a small grid: quick frames on SwiftShader
   const small: [number, number, number] = [80, 70, 30]
@@ -520,21 +534,43 @@ test('a_z_slice_is_drawn_as_the_fem_picture_with_y_down', async ({ page }) => {
   near([left + 2, bottom - 2], value(0, 0, 0, 63, 4))
 })
 
+/**
+ * The first panel's canvas on the page and its fitted z slice: the page point of a point of the
+ * plane (um), and the plane's point (um) of a page point.
+ */
+async function fittedZ(page: Page) {
+  const rect = await page.locator(CANVAS).first().boundingBox()
+  if (!rect) throw new Error('no canvas')
+  const view = new View()
+  view.setSize({ width: rect.width, height: rect.height, dpr: 1 })
+  view.setBounds(planeBounds(BOX, 2))
+  return {
+    rect,
+    at: (um: [number, number]): [number, number] => {
+      const [x, y] = view.toPx(toPicture(um, 2))
+      return [rect.x + x, rect.y + y]
+    },
+    umAt: ([x, y]: [number, number]): [number, number] =>
+      fromPicture(view.toUm([x - rect.x, y - rect.y]), 2),
+  }
+}
+
+/** The probe's point, um, as it reads (none: it reads no point). */
+async function probePoint(page: Page): Promise<number[] | undefined> {
+  const where = await page.locator('.probe-where').textContent()
+  return /^x (\S+), y (\S+), z (\S+) µm$/
+    .exec(where ?? '')
+    ?.slice(1)
+    .map(Number)
+}
+
 test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
   // the plane z = 45 um (voxel centres of z index 4) at t 1
   await open(page, '&slice=z:45&time=60', 'field:ged@1')
   const probe = page.getByRole('region', { name: 'Probe' })
   await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
-  const rect = await page.locator(CANVAS).boundingBox()
-  if (!rect) throw new Error('no canvas')
-  const view = new View()
-  view.setSize({ width: rect.width, height: rect.height, dpr: 1 })
-  view.setBounds(planeBounds(BOX, 2))
+  const { rect, at } = await fittedZ(page)
   // the voxel (12, 3, 4) at its centre: (125, 35, 45) um
-  const at = (um: [number, number]): [number, number] => {
-    const [x, y] = view.toPx(toPicture(um, 2))
-    return [rect.x + x, rect.y + y]
-  }
   await page.mouse.move(...at([125, 35]))
   const row = probe.locator('.probe-cursor[data-layer="field:ged"]')
   await expect(row).toHaveAttribute('data-value', String(value(0, 1, 12, 3, 4)))
@@ -542,8 +578,7 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
   await expect(row.locator('.probe-value')).toHaveText('150\u00a0mM')
   await expect(row.locator('.probe-level')).toHaveText('level 0')
   // the point, within the pointer's whole pixels of the canvas (closer than 1.58 um)
-  const where = (await probe.locator('.probe-where').textContent()) ?? ''
-  const point = /^x (\S+), y (\S+), z (\S+) µm$/.exec(where)?.slice(1).map(Number)
+  const point = await probePoint(page)
   expect(point?.[0]).toBeCloseTo(125, -0.5)
   expect(point?.[1]).toBeCloseTo(35, -0.5)
   expect(point?.[2]).toBe(45)
@@ -558,6 +593,97 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
   await expect(probe.locator('.probe-where')).toHaveText('Off the grid')
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height + 200)
   await expect(probe.locator('.probe-where')).toHaveText('Point at the grid')
+})
+
+test('a_voxel_without_a_value_reads_no_value_at_its_point', async ({ page }) => {
+  // ged has no value at level 0 from x 600 to 700 um (a lumen): the probe says so at the point
+  await open(
+    page,
+    '&slice=z:45&time=60&vars=ged,cells.ged',
+    'field:ged@1 cells:ged@1',
+    'lumen.zarr',
+  )
+  const { at } = await fittedZ(page)
+  await page.mouse.move(...at([645, 35]))
+  const ged = page.locator('.probe-cursor[data-layer="field:ged"]')
+  const cells = page.locator('.probe-cursor[data-layer="cells:ged"]')
+  await expect(cells).toHaveAttribute('data-value', String(value(0, 1, 64, 3, 4)))
+  await expect(ged.locator('.probe-value')).toHaveText('no value')
+  await expect(ged).not.toHaveAttribute('data-value')
+  await expect(ged.locator('.probe-level')).toHaveCount(0)
+  await expect(ged).not.toHaveAttribute('data-reading')
+  const point = await probePoint(page)
+  expect(point?.[0]).toBeCloseTo(645, -0.5)
+  expect(point?.[2]).toBe(45)
+  // ged alone: still the point, not "Off the grid"
+  await page
+    .locator('.chip[data-layer="cells:ged"]')
+    .getByRole('button', { name: /Remove/ })
+    .click()
+  await settled(page, 'field:ged@1')
+  // one panel now: the canvas's picture is fitted again
+  const alone = await fittedZ(page)
+  await page.mouse.move(...alone.at([655, 45]))
+  await expect(ged.locator('.probe-value')).toHaveText('no value')
+  expect((await probePoint(page))?.[0]).toBeCloseTo(655, -0.5)
+})
+
+test('the_probe_follows_the_view_under_a_resting_pointer', async ({ page }) => {
+  await open(page, '&slice=z:45&time=60', 'field:ged@1')
+  const { rect, at, umAt } = await fittedZ(page)
+  const canvas = page.locator(CANVAS).first()
+  // a wheel over the canvas, the pointer never moved there: the probe reads the point under it
+  const a = at([125, 35])
+  await canvas.dispatchEvent('wheel', { clientX: a[0], clientY: a[1], deltaY: -200 })
+  await expect.poll(() => probePoint(page)).toBeDefined()
+  expect((await probePoint(page))?.[0]).toBeCloseTo(125, -0.5)
+  await expect(page.locator('.probe-cursor[data-layer="field:ged"]')).toHaveAttribute(
+    'data-value',
+    String(value(0, 1, 12, 3, 4)),
+  )
+  // zoomed in, the pointer moved; a double click fits the view: the probe reads the point now
+  // under the pointer, of the fitted view
+  const b: [number, number] = [rect.x + rect.width * 0.6, rect.y + rect.height * 0.55]
+  await page.mouse.move(...b)
+  const zoomed = await probePoint(page)
+  await page.mouse.dblclick(...b)
+  const want = umAt(b)
+  await expect.poll(async () => (await probePoint(page))?.[0]).not.toBe(zoomed?.[0])
+  const fitted = await probePoint(page)
+  expect(fitted?.[0]).toBeCloseTo(want[0], -0.5)
+  expect(fitted?.[1]).toBeCloseTo(want[1], -0.5)
+  // a drag let go of beyond the canvas: the pointer is away
+  await page.mouse.down()
+  await page.mouse.move(b[0], rect.y + rect.height + 150, { steps: 4 })
+  await page.mouse.up()
+  await expect(page.locator('.probe-where')).toHaveText('Point at the grid')
+})
+
+test('a_tap_on_a_touch_screen_reads_the_probe_there', async ({ browser }) => {
+  // a phone: no hover, a tap (no move beyond the slop) probes where it lands, and pans nothing
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  })
+  const page = await context.newPage()
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(String(error)))
+  try {
+    await open(page, '&slice=z:45&time=60', 'field:ged@1')
+    const { at } = await fittedZ(page)
+    const row = page.locator('.probe-cursor[data-layer="field:ged"]')
+    await page.touchscreen.tap(...at([125, 35]))
+    await expect(row).toHaveAttribute('data-value', String(value(0, 1, 12, 3, 4)))
+    expect((await probePoint(page))?.[1]).toBeCloseTo(35, -0.5)
+    // the view did not move: a second tap reads the fitted view's point too
+    await page.touchscreen.tap(...at([305, 205]))
+    await expect(row).toHaveAttribute('data-value', String(value(0, 1, 30, 20, 4)))
+    expect((await probePoint(page))?.[0]).toBeCloseTo(305, -0.5)
+  } finally {
+    await context.close()
+  }
 })
 
 test('fit_view_fits_the_grid', async ({ page }) => {

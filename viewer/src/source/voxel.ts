@@ -218,6 +218,8 @@ export async function openVoxelSource(
   let refreshing = Promise.resolve()
   /** The bricks the probe read, made with its first read. */
   let bricks: BrickCache | undefined
+  /** `close()` was called: the probe reads no more. */
+  let closed = false
 
   const imageOf = (key: string): string => {
     const name = images.get(key)
@@ -268,10 +270,12 @@ export async function openVoxelSource(
     vessels: () => store.vessels(),
     async valueAt(key, t, um, signal) {
       const image = imageOf(key)
+      if (closed) return undefined
       bricks ??= new BrickCache(store, location, options.workers ? { spawn: options.workers } : {})
       return bricks.valueAt(image, t, um, signal)
     },
     close() {
+      closed = true
       bricks?.destroy()
       bricks = undefined
     },

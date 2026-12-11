@@ -156,8 +156,11 @@ and **About this run**, which opens the record of the run (below) in a dialog: t
 column. The **Probe** on the 2D slice reads the voxel under the cursor (or where a touch taps) at
 the time shown, at the finest level the store has written at that time, which it names (`level
 0`): that may be finer than the level drawn. It reads the stored bricks in the page, each once
-(64 MiB of them are kept, read by two workers of their own beside the picture's), and says "Off
-the grid" beside the grid and where the store holds no value. The probe in the 3D view, the pins
+(64 MiB of them are kept, read by two workers of their own beside the picture's). A value is
+always of the time shown: a new time empties the row until its own value arrives, while a move of
+the cursor keeps the last value until the next. The point is said wherever it lies within the
+grid's box, "no value" where the store holds none there (a vessel's lumen), "Off the grid" beside
+the grid. The probe in the 3D view, the pins
 and their time courses, the cutaway, the Lines bar, edges and tags of a voxel store come to that
 shell in turn; until then the voxel page below has them.
 

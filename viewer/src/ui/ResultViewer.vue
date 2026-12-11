@@ -1391,6 +1391,7 @@ const probeRows = computed<ProbeRow[]>(() =>
       units: unitsOf(p.key),
       value: p.probeValue,
       ...(p.probeLevel === undefined ? {} : { level: p.probeLevel }),
+      ...(p.probeReading ? { reading: true } : {}),
     })),
 )
 /**
@@ -1718,7 +1719,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
-        :grid="voxelSource !== undefined"
+        :grid="voxelSource ? { inside: !!hoverPoint && onResult(hoverPoint) } : undefined"
         :flow="flowProbe"
         :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
       />

@@ -3,12 +3,14 @@
 // a decode pool of the source's own (here its workers run in the test's thread: the decoder of
 // decode.worker.ts over the store opened from the served URL, every chunk it reads counted); none
 // off the grid; a brick read once; a read the pointer has moved on from is aborted, in the worker
-// too. Stores of scripts/fixture-voxel.ts served by scripts/serve.ts.
+// too. A panel's value is always of the time shown: a new time drops the value before it, only a
+// pointer move holds it until the next arrives. A closed source reads no more. Stores of
+// scripts/fixture-voxel.ts served by scripts/serve.ts.
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { ref, shallowRef } from 'vue'
+import { ref, shallowRef, type Ref } from 'vue'
 import { fixtureVoxel, flatFixture, flatValue, type VoxelFixture } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { openVoxelSource } from '../src/source/voxel'
@@ -32,6 +34,12 @@ const ALL: VoxelFixture = {
   fields: [{ name: 'ged', levels: 2, value, units: 'mM' }],
 }
 
+/** Brick (1, 0, 0) of level 0 of ged not written: no value there at level 0. */
+const HOLES: VoxelFixture = {
+  ...ALL,
+  fields: [{ name: 'ged', levels: 2, value, chunk: (level, _t, cx) => level > 0 || cx === 0 }],
+}
+
 /** Level 0 of ged written at the first time only. */
 const EARLY: VoxelFixture = {
   ...ALL,
@@ -47,12 +55,17 @@ interface Read {
   signal: AbortSignal | undefined
 }
 
+/** Which chunks wait until aborted: by their brick and time index. */
+type Held = (brick: [number, number, number], t: number | null) => boolean
+
 /**
  * The decoding workers of a source, in the test's thread: each reads the chunks of its store as
- * decode.worker.ts does, recorded in `reads`; a chunk of a brick `held` says waits until aborted.
+ * decode.worker.ts does, recorded in `reads`; a chunk `held` says waits until aborted. `spawned`
+ * counts the workers made.
  */
-function workers(reads: Read[], held: (brick: [number, number, number]) => boolean = () => false) {
+function workers(reads: Read[], held: Held = () => false, spawned = { count: 0 }) {
   return (): PoolWorker => {
+    spawned.count++
     const worker: PoolWorker = {
       onmessage: null,
       onerror: null,
@@ -71,7 +84,7 @@ function workers(reads: Read[], held: (brick: [number, number, number]) => boole
         const chunk = store.chunk.bind(store)
         store.chunk = (image, level, t, brick, signal, into) => {
           reads.push({ image, level, t, brick, signal })
-          if (!held(brick)) return chunk(image, level, t, brick, signal, into)
+          if (!held(brick, t)) return chunk(image, level, t, brick, signal, into)
           return new Promise((_, reject) => {
             signal?.addEventListener('abort', () => {
               reject(new Error('aborted'))
@@ -93,9 +106,12 @@ const opened: VoxelSource[] = []
 async function open(
   name: string,
   reads: Read[] = [],
-  held?: (brick: [number, number, number]) => boolean,
+  held?: Held,
+  spawned?: { count: number },
 ): Promise<VoxelSource> {
-  const source = await openVoxelSource(`${server.url}${name}`, { workers: workers(reads, held) })
+  const source = await openVoxelSource(`${server.url}${name}`, {
+    workers: workers(reads, held, spawned),
+  })
   opened.push(source)
   return source
 }
@@ -104,6 +120,7 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-probe-'))
   await fixtureVoxel(join(dir, 'all.zarr'), ALL)
   await fixtureVoxel(join(dir, 'early.zarr'), EARLY)
+  await fixtureVoxel(join(dir, 'holes.zarr'), HOLES)
   await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
   server = await serve(dir)
 })
@@ -113,6 +130,19 @@ afterAll(async () => {
   await server.close()
   await rm(dir, { recursive: true, force: true })
 })
+
+/** The panel of ged on `source` at time index `t`, its probe at `probe`'s point. */
+function panelOf(source: VoxelSource, t: Ref<number>, probe: Ref<Point | undefined>) {
+  return createVoxelPanel('field:ged', {
+    source,
+    t,
+    scales: {},
+    sample: () => undefined,
+    slice: ref('z:40'),
+    ready: () => false,
+    probe,
+  })
+}
 
 describe('the probe of a voxel store', () => {
   test('the_probe_reads_the_finest_level_written_at_the_time', async () => {
@@ -192,15 +222,7 @@ describe('the probe of a voxel store', () => {
     const reads: Read[] = []
     const source = await open('all.zarr', reads, (brick) => brick[0] === 0)
     const probe = shallowRef<Point>()
-    const panel = createVoxelPanel('field:ged', {
-      source,
-      t: ref(1),
-      scales: {},
-      sample: () => undefined,
-      slice: ref('z:40'),
-      ready: () => false,
-      probe,
-    })
+    const panel = panelOf(source, ref(1), probe)
     try {
       probe.value = [125, 35, 45]
       await expect.poll(() => reads.length).toBe(1)
@@ -219,5 +241,82 @@ describe('the probe of a voxel store', () => {
     } finally {
       panel.dispose()
     }
+  })
+  test('a_value_of_another_time_is_never_shown_as_the_time_s', async () => {
+    // the bricks of t 2 and t 0 held: a slow store
+    const reads: Read[] = []
+    const source = await open('all.zarr', reads, (_brick, time) => time !== 1)
+    const t = ref(1)
+    const probe = shallowRef<Point>([125, 35, 45])
+    const panel = panelOf(source, t, probe)
+    try {
+      await expect.poll(() => panel.probeValue).toBe(value(0, 1, 12, 3, 4))
+      expect(panel.probeReading).toBe(false)
+      // a pointer move within the time: the value is held while the next is read
+      probe.value = [645, 35, 45]
+      await expect.poll(() => panel.probeValue).toBe(value(0, 1, 64, 3, 4))
+      // a new time whose brick does not come: t 1's value is gone at once, the row reads
+      t.value = 2
+      expect(panel.probeValue).toBeUndefined()
+      expect(panel.probeLevel).toBeUndefined()
+      expect(panel.probeReading).toBe(true)
+      // playback on the slow store: each step aborts the read before it, and no step shows
+      // another time's value
+      const slow = () => reads.filter((r) => r.t !== 1).length
+      await expect.poll(slow).toBe(1)
+      for (const [k, step] of [0, 2, 0].entries()) {
+        t.value = step
+        expect(panel.probeValue).toBeUndefined()
+        expect(panel.probeReading).toBe(true)
+        await expect.poll(slow).toBe(k + 2)
+      }
+      expect(reads.filter((r) => r.t !== 1).map((r) => r.signal?.aborted)).toEqual([
+        true,
+        true,
+        true,
+        false,
+      ])
+      // back to a time that comes: its own value
+      t.value = 1
+      await expect.poll(() => panel.probeValue).toBe(value(0, 1, 64, 3, 4))
+      expect(panel.probeReading).toBe(false)
+    } finally {
+      panel.dispose()
+    }
+  })
+
+  test('a_panel_made_with_the_pointer_resting_reads_at_once', async () => {
+    const source = await open('all.zarr')
+    const panel = panelOf(source, ref(1), shallowRef<Point>([125, 35, 45]))
+    try {
+      await expect.poll(() => panel.probeValue).toBe(value(0, 1, 12, 3, 4))
+      expect(panel.probeLevel).toBe(0)
+    } finally {
+      panel.dispose()
+    }
+  })
+
+  test('a_voxel_without_a_value_reads_as_none_on_the_grid', async () => {
+    // brick (1, 0, 0) of level 0 is not written: NaN there, which is no level's value
+    const source = await open('holes.zarr')
+    expect(await source.valueAt('field:ged', 1, [645, 35, 45])).toEqual({ value: NaN, level: 0 })
+    const panel = panelOf(source, ref(1), shallowRef<Point>([645, 35, 45]))
+    try {
+      await expect.poll(() => panel.probeReading).toBe(false)
+      expect(panel.probeValue).toBeNaN()
+      expect(panel.probeLevel).toBeUndefined()
+    } finally {
+      panel.dispose()
+    }
+  })
+
+  test('a_closed_source_reads_nothing_and_starts_no_worker', async () => {
+    const spawned = { count: 0 }
+    const source = await open('all.zarr', [], undefined, spawned)
+    expect((await source.valueAt('field:ged', 1, [125, 35, 45]))?.value).toBe(150)
+    expect(spawned.count).toBe(2)
+    source.close()
+    expect(await source.valueAt('field:ged', 1, [125, 35, 45])).toBeUndefined()
+    expect(spawned.count).toBe(2)
   })
 })

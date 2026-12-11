@@ -2,16 +2,18 @@
 // what its canvas shows (VoxelView.vue reports it once the voxel engine has drawn it whole), the
 // probe and the time courses (none yet). The probe's value is the store's at the probe's point at
 // the time shown, of the finest level written then (the source's `valueAt`, from the bricks on the
-// host): each new point or time aborts the read before it, whose value shows until the next
-// arrives; none off the grid or where the store holds no value. Its range needs no read: "Auto, this time" is the stored
-// range of the finest level written at every time, at the time shown, and "Auto, all times" their
-// union (the source's `extent`, from the store's metadata); a store still being written widens it
-// as its times arrive. A low end of a single voxel's few molecules (six decades and more below the
-// high end) reads as the zero it is. Its scale is linear or log as the user chose, else as a
-// sample of its image's values has it (ranges.ts `defaultRange`: log where their bulk spans more
-// than three decades; the sample of the last time written, voxel-sample.ts); a log scale of a
-// range from 0 starts at the bulk's low end (`bulkLow`), three decades below the high end without
-// it. A panel lives in an effect scope of its own: `dispose()` stops it.
+// host): each new point or time aborts the read before it; a new time drops the value shown at
+// once, a new point, or the store growing, keeps it until the next arrives (of the same time,
+// naming its level). None off the grid, NaN where the store holds no value. Its range needs no
+// read: "Auto, this time" is the stored range of the finest level written at every time, at the
+// time shown, and "Auto, all times" their union (the source's `extent`, from the store's metadata);
+// a store still being written widens it as its times arrive. A low end of a single voxel's few
+// molecules (six decades and more below the high end) reads as the zero it is. Its scale is linear
+// or log as the user chose, else as a sample of its image's values has it (ranges.ts
+// `defaultRange`: log where their bulk spans more than three decades; the sample of the last time
+// written, voxel-sample.ts); a log scale of a range from 0 starts at the bulk's low end
+// (`bulkLow`), three decades below the high end without it. A panel lives in an effect scope of its
+// own: `dispose()` stops it.
 import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import type { ColormapName } from '../gpu/colormap'
 import type { VoxelSource } from '../source/types'
@@ -183,41 +185,56 @@ function panelState(key: string, ctx: VoxelPanelContext) {
   }
 
   // the probe: the value at its point at the time shown, read again as either changes, and as
-  // the store grows (a finer level may be written since)
-  const probeValue = ref<number>()
-  const probeLevel = ref<number>()
+  // the store grows (a finer level may be written since). A value is always of the time shown: a
+  // new time drops it at once (the row reads until its own arrives); a pointer move, or a growth,
+  // keeps it until the next arrives (of the same time, and naming its level)
+  /** The last value read, and the time index it was read at. */
+  const probed = shallowRef<{ got: { value: number; level: number } | undefined; t: number }>()
+  /** A read is in flight. */
+  const pending = ref(false)
+  /** What was read, where it is of the time shown. */
+  const probeNow = computed(() => (probed.value?.t === t.value ? probed.value.got : undefined))
+  const probeValue = computed(() => probeNow.value?.value)
+  const probeLevel = computed(() => {
+    const got = probeNow.value
+    return got && !Number.isNaN(got.value) ? got.level : undefined
+  })
+  const probeReading = computed(
+    () => ctx.probe.value !== undefined && (pending.value || probed.value?.t !== t.value),
+  )
   let probing: AbortController | undefined
   function probe(): void {
     const at = ctx.probe.value
+    const time = t.value
     const before = probing
     probing = undefined
     if (!at) {
       before?.abort()
-      probeValue.value = undefined
-      probeLevel.value = undefined
+      probed.value = undefined
+      pending.value = false
       return
     }
+    pending.value = true
     const mine = new AbortController()
     probing = mine
-    source.valueAt(key, t.value, [at[0], at[1], at[2] ?? 0], mine.signal).then(
+    source.valueAt(key, time, [at[0], at[1], at[2] ?? 0], mine.signal).then(
       (got) => {
         if (probing !== mine) return
         probing = undefined
-        const held = got && !Number.isNaN(got.value) ? got : undefined
-        probeValue.value = held?.value
-        probeLevel.value = held?.level
+        probed.value = { got, t: time }
+        pending.value = false
       },
       (error: unknown) => {
         if (probing !== mine || isAbort(error)) return
         probing = undefined
-        probeValue.value = undefined
-        probeLevel.value = undefined
+        probed.value = { got: undefined, t: time }
+        pending.value = false
       },
     )
     // after the new read has asked for its bricks: a brick both want is read on, not again
     before?.abort()
   }
-  watch([ctx.probe, t], probe)
+  watch([ctx.probe, t], probe, { immediate: true })
   const offProbe = source.on('change', probe)
 
   return {
@@ -233,6 +250,7 @@ function panelState(key: string, ctx: VoxelPanelContext) {
       rangeNote,
       probeValue,
       probeLevel,
+      probeReading,
       courses: shallowRef<Record<string, CoursePoint[]>>({}),
       courseProgress: undefined as [number, number] | undefined,
       // the ranges come with the store's metadata: nothing to read
