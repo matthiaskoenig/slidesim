@@ -137,6 +137,17 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 
 ## The voxel viewer
 
+The viewer's pages open a `result/3` store by `?result=` (or **Open folder**) in the same shell
+as a result on a mesh: the store's images as its variables (the fields, the cells', the imaging,
+the perfusion's and the other properties, as the chips group them), its output times, a slice or
+the 3D view of the volume or the iso-surfaces, the colour ranges the store records and the
+playback below, on the voxel engine's atlas of `?budget=` MiB. A store a run still writes grows as
+it is refreshed, until the record of the run says it ended; an image the study writes at some
+output times only does not hold the others back. A panel the atlas holds only in part, drawn
+coarser, says so among the notes over the panels. The probe, the pins and their time courses, the
+cutaway, the Lines bar, edges and tags of a voxel store come to that shell in turn; until then
+the voxel page below has them.
+
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
 ([Result store](methods/voxel/store.md)): the fields over time and the fixed properties of a grid
@@ -778,9 +789,13 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   at its first time on its first variable unless the other parameters say otherwise. A store of
   another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
   slide, locally](#a-real-slide-locally)). The viewer tells the kind of store by its root
-  `zarr.json`: a `result/2` store opens here, a `result/3` store of the voxel engine is named as
-  such, and any other version is refused naming it. Without a store, the viewer's form opens one by
-  its URL or, in Chrome and Edge, from a local folder (**Open folder**).
+  `zarr.json`: a `result/2` store and a `result/3` store of the voxel engine open here (the latter
+  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it.
+  Without a store, the viewer's form opens one by its URL or, in Chrome and Edge, from a local
+  folder (**Open folder**).
+- `?budget=512`: the GPU's atlas of a voxel store's bricks, in MiB (256 without it); a value
+  which is no number above 0 is said in a note and the default used. Another budget makes the
+  atlas again at the view shown. A result on a mesh ignores it.
 - `?slide=<url>`: the slide under a result of a slide scene (see [Slides](#slides)).
 - `?vars=<names>`: the variables shown, a panel each, by name and comma-separated
   (`?vars=S,P,protein`, `?vars=S,pressure`); a field before a cell value of the same name, which
@@ -803,7 +818,8 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   the vessel tree example and on the live page's slabs, which open in the 3D view). Choosing the
   view updates it.
 - `?mode=cutaway`, `?mode=iso` or `?mode=volume`: the mode of the 3D view; a mode it does not know
-  is shown as the cutaway, with a note.
+  is shown as the cutaway, with a note. A voxel store offers the iso-surfaces and the volume, and
+  shows the volume, with a note, for the cutaway and for a mode it does not know.
 - `?iso=1.5,2.7,off;101,off,102.1`: the levels of the iso-surfaces, the panels' in their order
   (`;` between them), three each (`,` between them): a value in the variable's units, `off`, or
   nothing for the default, of the colour range; nothing at all while every level is the default.
@@ -868,9 +884,10 @@ chunks load beside it). A page embeds it as the viewer's page does:
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
-page, `vars`, the variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=`
-takes them), `slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as
-`?time=` takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
+page, `budget`, the atlas of a voxel store in MiB (as `?budget=` takes it), `vars`, the
+variables shown (as `?vars=` takes them), `pins`, the pinned points (as `?pins=` takes them),
+`slice`, the slice of a 3D result (as `?slice=` takes it), `time`, the time shown (as `?time=`
+takes it), `view`, `mode`, `cam`, `clip`, `side` and `iso`, the 3D view, `plines`,
 `arrows` and `aop`, the perfusion drawn (as the parameters of the same names take them), and
 `theme`; `live="<url>"`, the folder of the lobule demo's bundle, puts it in live mode, with
 `workers`, the kernel workers at first. It fires `open`, with the URL in `detail[0]`, when a store
