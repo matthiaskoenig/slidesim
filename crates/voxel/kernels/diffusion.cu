@@ -557,8 +557,11 @@ __device__ __forceinline__ int row_neighbour(int e) {
 // over its storage in float (the sweep's remainder of the amount over the value kept,
 // `new_value_fixed`). A value below 0 is set to 0 (in single the amount kept).
 
-// The slots a thread of `dif_apply` takes at a time, their scattered loads in flight together.
-constexpr u32 APPLY_SLOTS = 64;
+// The slots a thread of `dif_apply` takes at a time, their scattered loads in flight together:
+// the most whose words and sums the thread holds in registers, without local memory (a test reads
+// it). In double 64 took all 255 registers and spilled 56 bytes a thread; 48 take 178 (single's
+// 64 take 222).
+constexpr u32 APPLY_SLOTS = SINGLE ? 64 : 48;
 
 // The scratch of `dif_fluxes`, 8 bytes a voxel, over the residual's and the search direction's
 // buffer (one buffer of `2 voxels` REAL).
@@ -634,7 +637,8 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if constexpr (SINGLE) fx = fixed_of(a);
     // A thread takes APPLY_SLOTS slots a block's threads apart at a time and loads their sums at
     // their voxels together before it uses any, so that those scattered loads overlap (on set 1000
-    // at 100 um the pass takes 25.6 ms a slot at a time, 20.5 ms by 4, 15.2 by 16, 12.2 by 64).
+    // at 100 um the pass takes in single 25.6 ms a slot at a time, 20.5 ms by 4, 15.2 by 16, 12.2
+    // by 64; in double 9.85 ms by 48, 9.82 by 64).
     const u64 stride = (u64)gridDim.x * SWEEP_THREADS * APPLY_SLOTS;
     for (u64 first = (u64)blockIdx.x * SWEEP_THREADS * APPLY_SLOTS + threadIdx.x; first < a.cells;
          first += stride) {

@@ -1536,6 +1536,44 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
     }
 }
 
+/// The names of the kernels of a CUDA source, each `extern "C" __global__ void` with or without
+/// its `__launch_bounds__`.
+fn kernel_names(source: &str) -> Vec<String> {
+    const GLOBAL: &str = "__global__ void";
+    let mut names = Vec::new();
+    for (i, _) in source.match_indices(GLOBAL) {
+        let mut rest = source[i + GLOBAL.len()..].trim_start();
+        if let Some(bounded) = rest.strip_prefix("__launch_bounds__(") {
+            rest = bounded[bounded.find(')').unwrap() + 1..].trim_start();
+        }
+        let end = rest.find('(').unwrap();
+        names.push(rest[..end].trim().to_string());
+    }
+    names
+}
+
+#[test]
+fn the_diffusions_kernels_take_no_local_memory() {
+    // Every kernel of the implicit diffusion, of `diffusion.cu` and the multigrid's coarse levels
+    // (`multigrid.cu`), as a sweep compiles them, in either precision, takes no local memory: the
+    // driver reserves it for every thread the device holds at once, outside the device pool the
+    // early check counts to the byte, so a run on a nearly full card would pass the check and fail
+    // at its first diffusion. `dif_apply` holds a batch of `APPLY_SLOTS` slots' words and sums per
+    // thread in registers, which a larger batch would spill.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut names = kernel_names(include_str!("../kernels/diffusion.cu"));
+    names.extend(kernel_names(include_str!("../kernels/multigrid.cu")));
+    assert_eq!(names.len(), 24, "{names:?}");
+    for precision in [Precision::Single, Precision::Double] {
+        for name in &names {
+            let (regs, local) = testing::sweep_kernel_resources(&dev, precision, name).unwrap();
+            eprintln!("{name} in {precision:?}: {regs} registers, {local} bytes of local memory");
+            assert_eq!(local, 0, "{name} in {precision:?}: {regs} registers");
+        }
+    }
+}
+
 #[test]
 fn two_gpu_runs_give_the_same_bits() {
     let Some(dev) = cuda_or_skip() else { return };

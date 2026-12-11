@@ -684,30 +684,35 @@ about 3.3 GB of the card's 25.3 GB, 13 %.
 ### The implicit diffusion on the device
 
 After the graph of a step, a field that diffuses solves its backward Euler diffusion on the device
-(`transport/diffusion_gpu.rs`, `kernels/diffusion.cu`), the CPU's solve operation for operation:
-the conjugate gradient with its scalars in double on the host, the same preconditioner by the same
+(`transport/diffusion_gpu.rs`, `kernels/diffusion.cu`), the CPU's solve operation for operation: the
+conjugate gradient with its scalars in double on the host, the same preconditioner by the same
 diffusion number (Jacobi up to `KAPPA_VCYCLE`, else one V-cycle of the tissue multigrid), the same
-stop rules. Every pass of the solve runs in the order of the voxels, a warp per brick of 16^3
-voxels or a thread per voxel, so that a thread reads its voxel's and its neighbours' values side by
-side; the passes that read or write the slots' values run in the order of the slots. Its vectors
-are a value per voxel of the grid, read only at the tissue cells: the iterate, the residual and the
-search direction, and under the V-cycle the preconditioned residual (under Jacobi \(z = r /
-\text{diag}\) is recomputed where it is read). The iterate lives in the buffer of the values at the
-step's start, which the sweep is done with: where a field diffuses its two buffers of values hold a
-value per voxel rather than per cell (0.7 bytes per voxel more on set 1000 at 100 um, whose 1.8e8
-cells fill 91 % of its voxels), and the solve holds no copy of the field. The step's first pass
-takes each tissue cell's value after the sweep from its slot to its voxel, a thread per slot, the
-first iterate. The solution is applied in two passes: a thread per voxel sums its cell's fluxes
-into a scratch of 8 bytes per voxel (the buffer of the residual and the search direction, done
-with), then a thread per slot reads its cell's sum at its voxel and updates the slot's amount and
-value. The slots of a wavefront lie in Morton order, but the grid's neighbours lie in different
-wavefronts, so that the voxel of a slot and the slot of a voxel are each scattered over the other's
-array, and a pass that crosses between the two pays for it. On set 1000 at 100 um the first
-iterate's pass over the slots writes the voxels in 4.6 ms; the application's pass over the slots
-reads them in 25.6 ms a slot at a time and in 12.2 ms with 64 slots a thread whose loads are in
-flight together (20.5 ms by 4, 15.2 by 16), and its pass over the voxels takes 3.5 ms; writing
-each voxel's sum to its slot instead took 25.2 ms, and one pass over the voxels that read and
-wrote each slot 74 ms. The right-hand side and the product \(A p\) are recomputed where they are read.
+stop rules. Every pass of the solve runs in the order of the voxels, a warp per brick of 16^3 voxels
+or a thread per voxel, so that a thread reads its voxel's and its neighbours' values side by side;
+the passes that read or write the slots' values run in the order of the slots. Its vectors are a
+value per voxel of the grid, read only at the tissue cells: the iterate, the residual and the search
+direction, and under the V-cycle the preconditioned residual (under Jacobi \(z = r / \text{diag}\)
+is recomputed where it is read). The iterate lives in the buffer of the values at the step's start,
+which the sweep is done with: where a field diffuses its two buffers of values hold a value per
+voxel rather than per cell (0.7 bytes per voxel more on set 1000 at 100 um, whose 1.8e8 cells fill
+91 % of its voxels), and the solve holds no copy of the field. The step's first pass takes each
+tissue cell's value after the sweep from its slot to its voxel, a thread per slot, the first
+iterate. The solution is applied in two passes: a thread per voxel sums its cell's fluxes into a
+scratch of 8 bytes per voxel (the buffer of the residual and the search direction, done with), then
+a thread per slot reads its cell's sum at its voxel and updates the slot's amount and value. The
+slots of a wavefront lie in Morton order, but the grid's neighbours lie in different wavefronts, so
+that the voxel of a slot and the slot of a voxel are each scattered over the other's array, and a
+pass that crosses between the two pays for it. On set 1000 at 100 um the first iterate's pass over
+the slots writes the voxels in 4.6 ms; the application's pass over the slots reads them in 25.6 ms a
+slot at a time and in 12.2 ms with 64 slots a thread whose loads are in flight together (20.5 ms by
+4, 15.2 by 16), and its pass over the voxels takes 3.5 ms; writing each voxel's sum to its slot
+instead took 25.2 ms, and one pass over the voxels that read and wrote each slot 74 ms (in single).
+A thread holds its slots' words and sums in registers, so the batch is the most that takes no local
+memory, which the driver would reserve for every thread of the card outside the early check's count
+(a test reads it for every kernel of the diffusion): 64 slots in single (222 registers), 48 in
+double, where 64 took all 255 registers and spilled 56 bytes a thread; in double the pass takes
+9.85 ms with 48 against 9.82 with 64 (Nsight Systems, 20 steps of set 1000 trees at 100 um,
+2026-12-11). The right-hand side and the product \(A p\) are recomputed where they are read.
 
 **The fine level stores no coefficient.** A byte per voxel holds its samples in the lumen (of 64,
 or none for a voxel without a tissue cell) and a bit for a cell with bead links. A face's
