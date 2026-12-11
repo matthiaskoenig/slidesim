@@ -7,6 +7,8 @@
 defineProps<{
   /** The points: their time index, value, place (px) and words. */
   points: { t: number; value: number; cx: number; cy: number; title: string }[]
+  /** Closer than their size: not drawn, the pointer's targets only. */
+  dense: boolean
 }>()
 </script>
 
@@ -15,6 +17,7 @@ defineProps<{
     v-for="p in points"
     :key="p.t"
     class="point"
+    :class="{ dense }"
     :cx="p.cx"
     :cy="p.cy"
     r="2.5"
@@ -30,5 +33,10 @@ defineProps<{
   fill: var(--pin);
   stroke: var(--_bg);
   stroke-width: 1;
+}
+
+.point.dense {
+  fill: transparent;
+  stroke: none;
 }
 </style>

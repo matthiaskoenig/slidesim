@@ -68,6 +68,8 @@ onBeforeUnmount(() => observer?.disconnect())
 /** The room right of the plot for the numbers of the lines, px, and their least distance. */
 const LABEL_ROOM = 16
 const END_GAP = 10
+/** The least distance of the points drawn on a line, px. */
+const DENSE_PX = 6
 /** The font size of the tick labels, px, and the width of a digit in it (tabular figures). */
 const TICK_FONT = 11
 const DIGIT = 0.6 * TICK_FONT
@@ -158,6 +160,9 @@ const plot = computed(() => {
                   `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`,
               )
               .join(' '),
+            // points closer than their size (a voxel store's totals at many times) would bead the
+            // line over: there the line alone shows, its points the pointer's targets only
+            dense: finite.length > 1 && innerW / (finite.length - 1) < DENSE_PX,
             // each point's words made once with the plot, not at each time shown
             circles: finite.map((p) => ({
               ...p,
@@ -274,7 +279,7 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
           >
             {{ line.mark }}
           </text>
-          <CoursePoints :points="line.circles" />
+          <CoursePoints :points="line.circles" :dense="line.dense" />
           <!-- the point of the time shown, over the line's own -->
           <circle
             v-if="at(line)"

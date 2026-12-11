@@ -151,7 +151,7 @@ function onClick(event: MouseEvent): void {
                 <th scope="col">Input</th>
                 <th scope="col">File</th>
                 <th scope="col" class="num">Size</th>
-                <th scope="col">SHA-256</th>
+                <th scope="col" class="hash">SHA-256</th>
                 <th scope="col"><span class="visually-hidden">Copy</span></th>
               </tr>
             </thead>
@@ -423,13 +423,15 @@ function onClick(event: MouseEvent): void {
 }
 .about-body {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  /* a card as wide as the dialog where it is narrower than one (a phone) */
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 12px;
   align-items: start;
   padding: 14px 16px 16px;
   overflow: auto;
 }
 .card {
+  container-type: inline-size;
   min-width: 0;
   padding: 10px 12px 12px;
   border: 1px solid var(--_line);
@@ -507,6 +509,12 @@ h3 {
   color: var(--_fg-soft);
   font-family: var(--_font-mono);
   font-size: 11px;
+}
+/* a narrow card keeps the files' names readable: their hashes go (a wider one shows them) */
+@container (max-width: 480px) {
+  .inputs .hash {
+    display: none;
+  }
 }
 .grid-table .action {
   text-align: right;

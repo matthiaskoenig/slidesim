@@ -97,6 +97,10 @@ const records = computed(() => [
       @click="open = true"
     >
       About this run
+      <!-- it opens a window of its own -->
+      <svg class="opens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+        <path d="M5 1.5H1.5v9h9V7M7 1.5h3.5V5M10.5 1.5 5.5 6.5" />
+      </svg>
     </button>
     <RunRecordDialog :open="open" :records="records" @close="open = false" />
   </div>
@@ -126,6 +130,19 @@ const records = computed(() => [
   font-family: inherit;
   line-height: inherit;
   text-align: left;
+}
+
+.opens {
+  flex: none;
+  fill: none;
+  stroke: var(--_fg-soft);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.about-open:hover .opens {
+  stroke: var(--_accent);
 }
 
 .about-summary::-webkit-details-marker {
