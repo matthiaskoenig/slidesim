@@ -3314,7 +3314,8 @@ fn timed_steps(transport: &mut Transport, steps: u32) -> Option<(f64, DiffusionT
 /// A row of the table of `measure_the_device_preconditioners_cost_by_kappa`: the case, the
 /// precision, the diffusion number, and the time of a step and the mean iterations with Jacobi
 /// and with the V-cycle (`-` where it does not converge), `make` building the transport at its
-/// start.
+/// start. Asserts that the V-cycle converges, and Jacobi where the diffusion number takes it
+/// ([`voxel::transport::KAPPA_VCYCLE`]).
 fn preconditioners_row(name: &str, precision: Precision, make: impl Fn() -> Transport) {
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(10, |s| s.parse().unwrap());
     let timed = |preconditioner| {
@@ -3342,14 +3343,19 @@ fn preconditioners_row(name: &str, precision: Precision, make: impl Fn() -> Tran
         cell(&jacobi),
         cell(&vcycle)
     );
+    assert!(vcycle.is_some(), "{name} in {precision:?}: the V-cycle");
+    assert!(
+        jacobi.is_some() || kappa > voxel::transport::KAPPA_VCYCLE,
+        "{name} in {precision:?}: Jacobi at kappa {kappa:e}"
+    );
 }
 
 #[test]
 #[ignore = "a measure of minutes on a card, for KAPPA_VCYCLE"]
 fn measure_the_device_preconditioners_cost_by_kappa() {
     // The time of a step on the device with the diffusion's conjugate gradient preconditioned by
-    // Jacobi and by the V-cycle, by the diffusion number, to place KAPPA_VCYCLE at their
-    // crossover on the card that runs the heavy cases (ruling L4-a): the cases of
+    // Jacobi and by the V-cycle, by the diffusion number, the measure behind KAPPA_VCYCLE on the
+    // card that runs the heavy cases (rulings L4-a and L6-c): the cases of
     // `gpu_sweep_timings_on_set_10` (SLIDESIM_TIMINGS_CASES, set 10 trees at 200 um by default)
     // in single precision from the bolus at 20 s, at steps that give the vessel sets' diffusion
     // numbers and above (kappa scaling with the step); and a pulse of 1 mM in a block of 64^3

@@ -255,7 +255,9 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
 }
 
 /// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps
-/// and sweep depth, the Courant number to 1e-6.
+/// and sweep depth, the Courant number to 1e-6; and its summary reports the implicit diffusion as
+/// the CPU's does, by Jacobi at the same diffusion number to 1e-6 in single, and in double the
+/// CPU's diffusion bit for bit (its diffusion number, preconditioner and iterations).
 #[test]
 fn a_cuda_run_steps_with_time_dt_as_the_cpu() {
     let Some(_dev) = cuda_or_skip() else { return };
@@ -298,6 +300,41 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu() {
         c.courant
     );
     assert!(g.residual <= 1e-6, "{:e}", g.residual);
+    let (gd, cd) = (g.diffusion.unwrap(), c.diffusion.unwrap());
+    eprintln!("the diffusion on the device {gd:?}, on the CPU {cd:?}");
+    assert_eq!(gd.preconditioner, contracts::VoxelPreconditioner::Jacobi);
+    assert_eq!(gd.preconditioner, cd.preconditioner);
+    assert!(
+        (gd.kappa / cd.kappa - 1.0).abs() <= 1e-6,
+        "{gd:?} against {cd:?}"
+    );
+    assert!(gd.iterations_max >= 1, "{gd:?}");
+    // In double the device's diffusion is the CPU's, each run solving its own perfusion.
+    let double = dir.join("double");
+    std::fs::create_dir_all(&double).unwrap();
+    let path = studies::shipped_study(&double, "trees", 1000.0, |study| {
+        study["time"]["end"] = Value::from(20.0);
+        study["time"]["outputs"] = json!([0.0, 10.0, 20.0]);
+        study["voxel"]["precision"] = json!("double");
+    });
+    let on_cuda = run(
+        &path,
+        &double.join("cuda"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(1)),
+    )
+    .unwrap();
+    let on_cpu = run(
+        &path,
+        &double.join("cpu"),
+        &RunOptions::new(DeviceChoice::Cpu, Some(1)),
+    )
+    .unwrap();
+    assert_eq!(on_cuda.device.precision, Precision::Double);
+    let (gd, cd) = (
+        on_cuda.transport[0].diffusion,
+        on_cpu.transport[0].diffusion,
+    );
+    assert!(gd.is_some() && gd == cd, "{gd:?} against {cd:?}");
 }
 
 /// The lines the run logs at the info level and above, its progress on stderr in the CLI.

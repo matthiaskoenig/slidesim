@@ -268,9 +268,8 @@ pub struct VoxelTransportSummary {
     /// shortened to it; a rest of one to two steps before it takes two equal steps.
     pub dt: f64,
     /// The implicit diffusion of the field's steps: its diffusion number, its preconditioner and
-    /// the iterations of its conjugate gradient. `None` (`null`) where nothing diffuses (a
-    /// diffusion of 0, or no cell with a diffusive face), and on a CUDA device, whose diffusion
-    /// does not report it.
+    /// the iterations of its conjugate gradient, on the CPU and on a CUDA device alike. `None`
+    /// (`null`) where nothing diffuses (a diffusion of 0, or no cell with a diffusive face).
     pub diffusion: Option<VoxelDiffusionSummary>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
@@ -314,8 +313,8 @@ pub struct VoxelDiffusionSummary {
     /// 1680 in a lobule at 5 um and 10 s).
     pub kappa: f64,
     /// The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where
-    /// `kappa` is above 0.5, else the diagonal (the cheaper per step on either side, measured on a
-    /// CUDA device).
+    /// `kappa` is above 1, else the diagonal (the two cost a step alike on a CUDA device from
+    /// `kappa` 0.35 to 1.4; on the CPU the V-cycle becomes the cheaper from 1 to 2).
     pub preconditioner: VoxelPreconditioner,
     /// The most iterations of a step.
     pub iterations_max: u32,

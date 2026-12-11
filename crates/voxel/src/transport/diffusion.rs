@@ -21,7 +21,7 @@
 //! [`crate::reduce`] in their brick shape (those of one pass together, [`grid_sums`]),
 //! preconditioned by one V-cycle of the tissue multigrid of the system ([`Multigrid::of_operator`])
 //! where the step couples the cells, `kappa = dt max_c sum_f D_f / S_c` above [`KAPPA_VCYCLE`],
-//! else by the diagonal (Jacobi): the vessel sets' fields (kappa 0.045 or less at the shipped step)
+//! else by the diagonal (Jacobi): the vessel sets' fields (kappa 0.088 or less at the shipped step)
 //! converge in a few iterations of it and pay no V-cycle. The diagonal is the operator's
 //! ([`crate::multigrid::Operator::diagonal`]); a row `(A x)_c = diag_c x_c - sum_f D_f x_nb` sums
 //! its neighbours in the order `-x, +x, -y, +y, -z, +z`. The solve stops at `||r|| <= rtol ||b||`
@@ -97,11 +97,10 @@ pub const DIFFUSION_MAX_ITERATIONS: u32 = 200;
 
 /// The diffusion number `kappa = dt max_c sum_f D_f / S_c` above which the solve is
 /// preconditioned by a V-cycle of the tissue multigrid, at or below which by Jacobi, on the CPU
-/// and the device alike (the two take the same operations for the same bits): where the V-cycle's
-/// fewer iterations become cheaper than Jacobi's more on the card that runs the heavy cases
-/// (ruling L4-a), measured per step on an RTX 4090 of hu-gpu with the device's passes in the order
-/// of the voxels (`measure_the_device_preconditioners_cost_by_kappa`, 2026-12-11). Set 10 trees
-/// at 200 um after 20 s of the bolus in single, ms per step (mean iterations):
+/// and the device alike (the two take the same operations for the same bits), ruling L6-c. Per
+/// step on an RTX 4090 of hu-gpu with the device's passes in the order of the voxels
+/// (`measure_the_device_preconditioners_cost_by_kappa`, 2026-12-11), set 10 trees at 200 um after
+/// 20 s of the bolus in single, ms per step (mean iterations):
 ///
 /// | kappa | Jacobi       | V-cycle     | ratio |
 /// |------:|-------------:|------------:|------:|
@@ -112,19 +111,24 @@ pub const DIFFUSION_MAX_ITERATIONS: u32 = 200;
 /// | 5.63  | 50.36 (14.4) | 39.62 (2.9) |  0.79 |
 /// | 22.5  | 83.72 (31.4) | 45.60 (3.9) |  0.54 |
 ///
-/// The crossover lies near 0.5 (0.56 between the two rows around it, on a ratio within 2 % of 1
-/// from 0.35 to 1.4). A pulse of 1 mM in a block of 64^3 voxels of 5 um at the SPT's 700 um^2/s,
-/// whose field holds the grid's highest frequencies, takes the V-cycle at half Jacobi's time or
-/// less from 0.084 on in both precisions; one voxel thick (512 x 512 x 1) its crossover lies near
-/// 1 in single and below 0.06 in double. The vessel sets' fields at the shipped step (0.088 for
-/// set 1000 at 100 um, 0.022 for set 10 at 200 um, kappa scaling with `dt / h^2`) take Jacobi in
-/// one iteration or two, and the lobule's 1680 the V-cycle (Jacobi does not converge within
-/// [`DIFFUSION_MAX_ITERATIONS`]). On the CPU the crossover lies higher, near 1 in double and near
-/// 2 in single (`measure_the_preconditioners_cost_by_kappa`, 2026-12-10, 4 threads, set 10 trees at
-/// 400 um: at 0.57 Jacobi took 544 ms a step against the V-cycle's 571 in double, 229 against 232
-/// in single; at 1.14 745 against 610 in double, 283 against 322 in single), so that between 0.5
-/// and those the CPU runs a step up to a seventh slower than it could.
-pub const KAPPA_VCYCLE: f64 = 0.5;
+/// The device is indifferent between the two from 0.35 to 1.4 (a ratio within 2 % of 1, inside the
+/// noise of a shared card); on the CPU the crossover lies at 1 to 2, near 1 in double and near 2 in
+/// single (`measure_the_preconditioners_cost_by_kappa`, 2026-12-10, 4 threads, set 10 trees at 400
+/// um: at 0.57 Jacobi took 544 ms a step against the V-cycle's 571 in double, 229 against 232 in
+/// single; at 1.14 745 against 610 in double, 283 against 322 in single). The constant sits at 1
+/// for both: within 2 % of the cheaper on the device, and it keeps set 1000 at 100 um on Jacobi up
+/// to a step of about 2.8 s (the early check counts the V-cycle from twice a full voxel's kappa,
+/// [`diffusing_of`]), where the V-cycle's 7.4 bytes per voxel would take the run past the device's
+/// 64 bytes per voxel. A pulse of 1 mM at the SPT's 700 um^2/s, whose field holds the grid's
+/// highest frequencies, favours the V-cycle earlier (the same measure, 2026-12-11): in a block of
+/// 64^3 voxels of 5 um it takes 0.46 to 0.53 of Jacobi's time from 0.084 to 1.7 in single and 0.36
+/// to 0.38 in double; one voxel thick (512 x 512 x 1) the two cost about alike in single up to 1.1
+/// (a ratio of 1.0 to 1.45 on steps of under 1 ms) and the V-cycle less from 5.6 on, in double from
+/// 0.22 on (0.99 at 0.056, 0.79 at 0.22). The vessel sets' fields at the shipped step (0.088 for
+/// set 1000 at 100 um, 0.022 for set 10 at 200 um, kappa scaling with `dt / h^2`) are smooth on the
+/// grid's scale and take Jacobi in one iteration or two, and the lobule's 1680 the V-cycle (Jacobi
+/// does not converge within [`DIFFUSION_MAX_ITERATIONS`]).
+pub const KAPPA_VCYCLE: f64 = 1.0;
 
 /// The preconditioner of a diffusion's conjugate gradient ([`KAPPA_VCYCLE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

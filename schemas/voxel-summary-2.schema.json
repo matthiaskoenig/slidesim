@@ -507,7 +507,7 @@
         },
         "preconditioner": {
           "$ref": "#/$defs/VoxelPreconditioner",
-          "description": "The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where\n`kappa` is above 0.5, else the diagonal (the cheaper per step on either side, measured on a\nCUDA device)."
+          "description": "The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where\n`kappa` is above 1, else the diagonal (the two cost a step alike on a CUDA device from\n`kappa` 0.35 to 1.4; on the CPU the V-cycle becomes the cheaper from 1 to 2)."
         }
       },
       "required": [
@@ -897,7 +897,7 @@
               "type": "null"
             }
           ],
-          "description": "The implicit diffusion of the field's steps: its diffusion number, its preconditioner and\nthe iterations of its conjugate gradient. `None` (`null`) where nothing diffuses (a\ndiffusion of 0, or no cell with a diffusive face), and on a CUDA device, whose diffusion\ndoes not report it."
+          "description": "The implicit diffusion of the field's steps: its diffusion number, its preconditioner and\nthe iterations of its conjugate gradient, on the CPU and on a CUDA device alike. `None`\n(`null`) where nothing diffuses (a diffusion of 0, or no cell with a diffusive face)."
         },
         "dt": {
           "description": "The step in s, the study's `time.dt`. A step that ends past an output or a curve time is\nshortened to it; a rest of one to two steps before it takes two equal steps.",

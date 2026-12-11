@@ -301,16 +301,16 @@ at every output time and every `voxel.curve_dt`: the amounts, the inflow and out
 balance) and the summary [`voxel-summary/2`](contracts.md#voxel-summary2). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
 with its steps, the step and its implicit diffusion (the diffusion number, the iterations of a
-step at most and their mean, the preconditioner; on the CPU), the depth of its sweep (its
-wavefronts, `with the trees apart` where the sweep takes the inflow trees' nodes first, the
-tissue, then the draining trees' nodes, on the CPU and on a GPU alike, and `in one chain` where it
-takes them in one chain with the tissue, the fallback for a perfusion with draining terminals
-([The trees and the chain](methods/voxel/transport.md#the-trees-and-the-chain)); on a GPU in the
-trees mode with the way the sweep came by the well links, `(well links from their table)` wherever
-the run with their compact table leaves a tenth of the card free or takes no more than with the
-bins, else `(well links from the bins)`, walking the bins of the wells' balls at each use, fewer
-bytes and a slower step), the Courant number of the step (which the sweep allows at any value) and
-the balance residual:
+step at most and their mean, the preconditioner), the depth of its sweep (its wavefronts, `with the
+trees apart` where the sweep takes the inflow trees' nodes first, the tissue, then the draining
+trees' nodes, on the CPU and on a GPU alike, and `in one chain` where it takes them in one chain
+with the tissue, the fallback for a perfusion with draining terminals ([The trees and the
+chain](methods/voxel/transport.md#the-trees-and-the-chain)); on a GPU in the trees mode with the
+way the sweep came by the well links, `(well links from their table)` wherever the run with their
+compact table leaves a tenth of the card free or takes no more than with the bins, else `(well
+links from the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower
+step), the Courant number of the step (which the sweep allows at any value) and the balance
+residual:
 
 ```text
 transport of ged: 1200 steps of 2.500e-1 s (diffusion number 2.812e-3, 3 iterations at most, 2.5 mean (jacobi)), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 1.033e-15
