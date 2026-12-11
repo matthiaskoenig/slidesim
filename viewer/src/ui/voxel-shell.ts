@@ -114,6 +114,19 @@ export interface VoxelShell {
   note: Readonly<Ref<string>>
   /** What panel `p` says of its picture (`panelSentences`), as of the last frame. */
   sentencesOf(p: PanelModel): readonly string[]
+  /**
+   * Where a touch tapped last in a 3D view: the panel's id and the point, CSS px of its canvas.
+   * The probe, picked there again as the view changes; one for all panels (a tap in another panel
+   * takes it there, the mouse over any takes it away: `untap`).
+   */
+  tap(id: number, at: [number, number]): void
+  /** The point panel `id` was tapped at last, where that tap is the panels' last. */
+  tapOf(id: number): [number, number] | undefined
+  /** No tap is the probe (none: of any panel; `id`: where it is panel `id`'s). */
+  untap(id?: number): void
+  /** A drag turns (or pans) the 3D view: no panel picks again until it ends (`turn`). */
+  turning: Readonly<Ref<boolean>>
+  turn(on: boolean): void
 }
 
 /** The test hook of the engine of the shell: the timing gates and the e2e tests read it. */
@@ -352,6 +365,9 @@ export function useVoxelShell(
 
   const beforeListeners = new Set<(now: number) => void>()
   const frameListeners = new Set<() => void>()
+  /** The panels' last tap in a 3D view (`tap`), and whether a drag turns it (`turn`). */
+  let tapped: { id: number; at: [number, number] } | undefined
+  const turning = ref(false)
   let raf = 0
   function frame(): void {
     const e = engine.value
@@ -519,5 +535,16 @@ export function useVoxelShell(
     trouble,
     note,
     sentencesOf: (p) => sentences.value.get(idOf(p)) ?? [],
+    tap(id, at) {
+      tapped = { id, at }
+    },
+    tapOf: (id) => (tapped?.id === id ? tapped.at : undefined),
+    untap(id) {
+      if (id === undefined || tapped?.id === id) tapped = undefined
+    },
+    turning,
+    turn(on) {
+      turning.value = on
+    },
   }
 }

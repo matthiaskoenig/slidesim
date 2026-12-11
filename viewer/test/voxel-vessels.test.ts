@@ -3,7 +3,7 @@ import { colormaps, sampleColormap } from '../src/gpu/colormap'
 import { MAX_TREES, treeColour, tubeSet, tubesWithin } from '../src/gpu3d/tubes'
 import type { Vessels } from '../src/source/types'
 import { pieceColours, piecesWithin } from '../voxel/gpu/vessel-pass'
-import { vesselChains } from '../voxel/gpu/vessel-tubes'
+import { chainHit, vesselChains } from '../voxel/gpu/vessel-tubes'
 
 const VESSELS: Vessels = {
   start: Float64Array.from([0, 0, 0, 1, 1, 1, 2, 2, 2]),
@@ -54,6 +54,40 @@ function pieces(list: [number[], number[], number, number][]): Vessels {
 }
 
 describe('the runs of pieces along straight vessels', () => {
+  test('a_pick_on_a_run_names_the_piece_of_the_run_there', () => {
+    // a run of three pieces of tree P (one given out of order), and one of tree V of its own
+    const vessels = pieces([
+      [[100, 0, 0], [300, 0, 0], 50, 1],
+      [[0, 0, 0], [100, 0, 0], 50, 1],
+      [[300, 0, 0], [400, 0, 0], 50, 1],
+      [[0, 500, 0], [100, 500, 0], 20, 2],
+    ])
+    const chains = vesselChains(vessels)
+    const piece = (run: number, um: [number, number, number]) =>
+      chainHit(chains, vessels, run, um)?.segment
+    // on the run's axis or on its wall (off the axis), the piece whose stretch it lies in
+    expect(piece(0, [50, 0, 50])).toBe(1)
+    expect(piece(0, [100, 0, 0])).toBe(0)
+    expect(piece(0, [299, 40, 0])).toBe(0)
+    expect(piece(0, [350, 0, -50])).toBe(2)
+    // a cap a little beyond either end: the end piece
+    expect(piece(0, [-2, 0, 0])).toBe(1)
+    expect(piece(0, [402, 0, 0])).toBe(2)
+    expect(chainHit(chains, vessels, 1, [50, 520, 0])).toEqual({
+      segment: 3,
+      tree: 'V',
+      radius: 20,
+    })
+    expect(chainHit(chains, vessels, 0, [200, 50, 0])).toEqual({
+      segment: 0,
+      tree: 'P',
+      radius: 50,
+    })
+    // no such run
+    expect(chainHit(chains, vessels, 2, [0, 0, 0])).toBeUndefined()
+    expect(chainHit(chains, vessels, -1, [0, 0, 0])).toBeUndefined()
+  })
+
   test('pieces_in_a_line_of_one_radius_are_one_run_their_starts_along_it', () => {
     // given out of order: the run follows the pieces from its first
     const chains = vesselChains(

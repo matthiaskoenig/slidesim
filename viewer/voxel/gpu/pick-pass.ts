@@ -3,10 +3,11 @@
 // (as the 3D viewer's picks do, src/gpu3d/renderer3d.ts), the iso-surfaces (iso-pass.ts,
 // shaders/pick.wgsl) and the vessels' tubes (vessel-tubes.ts) depth tested into it: its depth and
 // the id of what is nearest there (`PICKED`), read back; the point picked lies at that depth on
-// the pixel's ray. In a volume view a pixel with no surface picks where its ray enters the box the view keeps
-// of the grid: the volume itself has no surface to pick, and its first voxel along the ray is
-// there. It runs on pointer moves only, never per frame, outside the frames: no frame waits for
-// it. `PickQueue` runs a pointer's picks one at a time, the latest position asked winning.
+// the pixel's ray. In a volume view a pixel with no surface picks where its ray enters the box
+// the view keeps of the grid: the volume itself has no surface to pick, and its first voxel along
+// the ray is there. It runs on pointer moves only, never per frame, outside the frames: no frame
+// waits for it. `PickQueue` runs a pointer's picks one at a time, the latest position asked
+// winning.
 import { DEPTH_FORMAT, PICK_FORMAT, PICKED } from '../../src/gpu3d/surface-pass'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { eye, FOV_Y, project, unproject, type Orbit, type Vec3 } from '../../src/gpu3d/orbit'
@@ -80,6 +81,10 @@ export class PickPass {
   readonly #device: GPUDevice
   readonly #target: GPUTexture
   readonly #depth: GPUTexture
+  /** The texel read back: one pick at a time reads it. */
+  readonly #read: GPUBuffer
+  /** A pick is read back. */
+  #reading = false
   #iso: GPURenderPipeline | undefined
   #ready: Promise<void> | undefined
 
@@ -96,6 +101,11 @@ export class PickPass {
       size: [1, 1],
       format: DEPTH_FORMAT,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+    this.#read = device.createBuffer({
+      label: 'voxel pick read-back',
+      size: 8,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
   }
 
@@ -116,60 +126,61 @@ export class PickPass {
 
   /**
    * The depth and the id (`PICKED`) of what `scene` shows nearest at the canvas's texel `texel`:
-   * the pass encoded and submitted at once (call it after `ready`), read back.
+   * the pass encoded and submitted at once (call it after `ready`), read back. One at a time: a
+   * read while another is read back throws.
    */
   async read(
     scene: PickScene,
     texel: readonly [number, number],
   ): Promise<{ z: number; id: number }> {
     const device = this.#device
-    const encoder = device.createCommandEncoder({ label: 'voxel pick' })
-    const pass = encoder.beginRenderPass({
-      label: 'voxel pick',
-      colorAttachments: [
-        {
-          view: this.#target.createView(),
-          clearValue: [1, PICKED.none, 0, 0],
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ],
-      depthStencilAttachment: {
-        view: this.#depth.createView(),
-        depthClearValue: 1,
-        depthLoadOp: 'clear',
-        depthStoreOp: 'discard',
-      },
-    })
-    const { iso, tubes, viewProj, size } = scene
-    if (iso) {
-      if (!this.#iso) throw new Error('a pick before its pipelines are made (PickPass.ready)')
-      iso.pass.encodePick(pass, this.#iso, {
-        viewProj,
-        ...(iso.clip ? { clip: iso.clip } : {}),
-        texel,
-        size,
-      })
-    }
-    tubes?.encodePick(pass, texel, size)
-    pass.end()
-    const read = device.createBuffer({
-      label: 'voxel pick read-back',
-      size: 8,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    })
-    encoder.copyTextureToBuffer({ texture: this.#target }, { buffer: read }, [1, 1])
-    device.queue.submit([encoder.finish()])
+    const read = this.#read
+    if (this.#reading) throw new Error('a pick while another is read back')
+    this.#reading = true
     try {
+      const encoder = device.createCommandEncoder({ label: 'voxel pick' })
+      const pass = encoder.beginRenderPass({
+        label: 'voxel pick',
+        colorAttachments: [
+          {
+            view: this.#target.createView(),
+            clearValue: [1, PICKED.none, 0, 0],
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: this.#depth.createView(),
+          depthClearValue: 1,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+      })
+      const { iso, tubes, viewProj, size } = scene
+      if (iso) {
+        if (!this.#iso) throw new Error('a pick before its pipelines are made (PickPass.ready)')
+        iso.pass.encodePick(pass, this.#iso, {
+          viewProj,
+          ...(iso.clip ? { clip: iso.clip } : {}),
+          texel,
+          size,
+        })
+      }
+      tubes?.encodePick(pass, texel, size)
+      pass.end()
+      encoder.copyTextureToBuffer({ texture: this.#target }, { buffer: read }, [1, 1])
+      device.queue.submit([encoder.finish()])
       await read.mapAsync(GPUMapMode.READ)
       const [z = 1, id = PICKED.none] = new Float32Array(read.getMappedRange())
       return { z, id }
     } finally {
-      read.destroy()
+      if (read.mapState === 'mapped') read.unmap()
+      this.#reading = false
     }
   }
 
   destroy(): void {
+    this.#read.destroy()
     this.#target.destroy()
     this.#depth.destroy()
   }
@@ -236,11 +247,12 @@ export async function pickAt(
  * The picks of a pointer: at most one in flight, the latest position asked winning. The asks of a
  * frame are one pick, run at the next animation frame; those while a pick runs wait for it, and
  * then only the last of them runs. Every pick run is told (`told`, with the position it was
- * asked at), unless the queue was cleared since it was asked.
+ * asked at), unless the queue was cleared since it was asked; one which failed is told as none
+ * (nothing picked: the probe reads no stale point), and said on the console.
  */
 export class PickQueue<T> {
   readonly #run: (at: [number, number]) => Promise<T>
-  readonly #told: (result: T, at: [number, number]) => void
+  readonly #told: (result: T | undefined, at: [number, number]) => void
   #wanted: [number, number] | undefined
   #running = false
   #frame = 0
@@ -249,7 +261,7 @@ export class PickQueue<T> {
 
   constructor(
     run: (at: [number, number]) => Promise<T>,
-    told: (result: T, at: [number, number]) => void,
+    told: (result: T | undefined, at: [number, number]) => void,
   ) {
     this.#run = run
     this.#told = told
@@ -284,11 +296,14 @@ export class PickQueue<T> {
     this.#wanted = undefined
     this.#running = true
     const generation = this.#generation
+    let result: T | undefined
     try {
-      const result = await this.#run(at)
+      result = await this.#run(at)
+    } catch (error) {
+      console.error('a 3D pick failed', error)
+    }
+    try {
       if (generation === this.#generation) this.#told(result, at)
-    } catch {
-      // a pick which failed (a lost device): the next asked picks again
     } finally {
       this.#running = false
       this.#schedule()

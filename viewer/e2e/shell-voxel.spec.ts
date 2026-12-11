@@ -759,6 +759,135 @@ test('the_probe_in_3d_reads_the_surface_under_the_pointer', async ({ page }) => 
   expect(await page.evaluate(() => window.voxelEngine?.stats()?.picks.most)).toBe(1)
 })
 
+test('a_resting_pointer_reads_a_tube_once_the_tubes_are_drawn', async ({ page }) => {
+  // the vessels' pieces held back: the volume drawn whole without its tubes, the pointer resting
+  // where tree A's tube is to be reads where the ray enters the grid. The pieces let through and
+  // the tubes drawn, the probe names the tube under it: the pointer never moved
+  let release = (): void => undefined
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(/\/even\.zarr\/vessels\/start\/c\//, async (route) => {
+    await held
+    await route.continue()
+  })
+  await open(
+    page,
+    '&view=3d&mode=volume&clip=off&cam=640,320,40,-60,35,2500&time=60',
+    'field:ged@1',
+    'even.zarr',
+  )
+  const rect = await page.locator(CANVAS).first().boundingBox()
+  if (!rect) throw new Error('no canvas')
+  const xy = await page.evaluate(() => window.voxelEngine?.screenOf(0, [300, 150, 60]))
+  if (!xy) throw new Error('the tube is behind the eye')
+  await page.mouse.move(rect.x + xy[0], rect.y + xy[1])
+  const probe = page.getByRole('region', { name: 'Probe' })
+  await expect(probe.locator('.probe-surface')).toHaveText('where the ray enters the grid')
+  expect(await page.evaluate(() => window.voxelEngine?.stats()?.tubes)).toBe(0)
+  release()
+  await expect
+    .poll(() => page.evaluate(() => window.voxelEngine?.stats()?.tubes ?? 0), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  await expect(probe.locator('.probe-vessel[data-vessel="tree"]')).toHaveAttribute(
+    'data-value',
+    'A',
+  )
+  await expect(probe.locator('.probe-surface')).toHaveText('')
+})
+
+test('a_tap_in_another_panel_takes_the_3d_probe_there', async ({ browser }) => {
+  // two panels of the volume on a touch screen. The mouse from one panel to the other at once:
+  // one pick in flight at a time. A tap in A, then one in B: the probe is B's, where it tapped. B
+  // turned by a finger: B picks again at its tap once the turn ends, and A, whose tap is no longer
+  // the probe, never picks again
+  const context = await browser.newContext({
+    viewport: { width: 1400, height: 900 },
+    hasTouch: true,
+  })
+  const page = await context.newPage()
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('pageerror', (error) => errors.push(String(error)))
+  try {
+    await open(
+      page,
+      '&vars=ged,cells.ged&view=3d&mode=volume&clip=off&cam=640,320,40,-60,35,2500&time=60',
+      'field:ged@1 cells:ged@1',
+      'even.zarr',
+    )
+    const canvases = page.locator(CANVAS)
+    const rects = [await canvases.nth(0).boundingBox(), await canvases.nth(1).boundingBox()]
+    const [ra, rb] = rects
+    if (!ra || !rb) throw new Error('no canvases')
+    /** Where `p` (um) lies in panel `i`'s canvas, CSS px of the canvas. */
+    const local = async (i: number, p: number[]): Promise<[number, number]> => {
+      const xy = await page.evaluate(([i, p]) => window.voxelEngine?.screenOf(i, p), [
+        i,
+        p as [number, number, number],
+      ] as const)
+      if (!xy) throw new Error(`${String(p)} is behind the eye`)
+      return xy
+    }
+    const onPage = async (i: number, p: number[]): Promise<[number, number]> => {
+      const r = rects[i]
+      const [x, y] = await local(i, p)
+      if (!r || x < 0 || y < 0 || x > r.width || y > r.height) throw new Error(`${String(p)} off`)
+      return [r.x + x, r.y + y]
+    }
+    const stats = () => page.evaluate(() => window.voxelEngine?.stats()?.picks)
+    // the mouse over A, then over B at once, then away
+    await page.mouse.move(...(await onPage(0, [1000, 100, 80])))
+    await page.mouse.move(...(await onPage(1, [300, 500, 80])))
+    await expect(page.locator('.probe-surface')).toHaveText('where the ray enters the grid')
+    await page.mouse.move(ra.x + ra.width / 2, ra.y + ra.height + 200)
+    await expect(page.locator('.probe-where')).toHaveText('Point at the grid')
+    expect((await stats())?.most).toBe(1)
+
+    /** Whether the probe's point lies under `at` (CSS px of panel `i`'s canvas), to 2 px. */
+    const under = async (i: number, at: [number, number]): Promise<boolean> => {
+      const point = await probePoint(page)
+      if (!point) return false
+      const [x, y] = await local(i, point)
+      return Math.hypot(x - at[0], y - at[1]) <= 2
+    }
+    const tapA = await local(0, [1000, 100, 80])
+    const tapB = await local(1, [300, 500, 80])
+    await page.touchscreen.tap(ra.x + tapA[0], ra.y + tapA[1])
+    await expect.poll(() => under(0, tapA)).toBe(true)
+    await page.touchscreen.tap(rb.x + tapB[0], rb.y + tapB[1])
+    await expect.poll(() => under(1, tapB)).toBe(true)
+    const before = (await stats())?.run ?? 0
+    const held = await probePoint(page)
+
+    // B turned by a finger, 80 px to the right
+    const cdp = await context.newCDPSession(page)
+    const from = { x: rb.x + rb.width / 2, y: rb.y + rb.height / 2 }
+    const steps = 8
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ ...from, id: 0 }],
+    })
+    for (let k = 1; k <= steps; k++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: from.x + (80 * k) / steps, y: from.y, id: 0 }],
+      })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+    // the point under B's tap in the view turned, picked once
+    await expect.poll(async () => String(await probePoint(page))).not.toBe(String(held))
+    await settled(page, 'field:ged@1 cells:ged@1')
+    await expect.poll(() => under(1, tapB)).toBe(true)
+    expect(((await stats())?.run ?? 0) - before).toBe(1)
+    expect((await stats())?.most).toBe(1)
+  } finally {
+    await context.close()
+  }
+})
+
 test('fit_view_fits_the_grid', async ({ page }) => {
   // the 2D slice: a pan, then Fit view shows the fitted picture again
   await open(page)

@@ -12,7 +12,9 @@
   the 3D view it is what the engine picks there (`pick`: the surface under the pointer, or where
   the ray enters the grid, and the time of the view it was picked in): picked on pointer moves,
   never per frame, one pick at a time, the latest position winning (pick-pass.ts `PickQueue`), and
-  again where the view changes under a resting mouse (it turns, a new time, once drawn whole).
+  again where the view changes under a resting mouse or the panels' last tap (the shell's `tap`,
+  one for all panels): it turned, a new time, drawn whole, or what a pick sees was drawn (the
+  tubes, the iso-surfaces); not while a drag turns it (the shell's `turning`), and once at its end.
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -67,6 +69,8 @@ let offFrame: (() => void) | undefined
 let offCamera: (() => void) | undefined
 /** What was told drawn last (`key range slice scale`). */
 let told = ''
+/** What a pick saw drawn in the last frame (the engine's `pickable`). */
+let pickable = ''
 
 const is3d = () => view.value.view !== 'slice'
 
@@ -98,6 +102,13 @@ function resize(): void {
  * frame, the engine asked only when there is something new to tell.
  */
 function report(): void {
+  // what a pick sees was drawn, or is no longer (the tubes, made after the first picture; the
+  // iso-surfaces of a new time): what lies under a resting pointer may have changed
+  const seen = props.voxel.engine.value?.pickable(props.id) ?? ''
+  if (seen !== pickable) {
+    pickable = seen
+    pickAgain()
+  }
   // the view as the frame had it: a panel's hold for its sample ends with the time, which no
   // computed sees
   const shown = props.voxel.viewOf(props.panel)
@@ -128,6 +139,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   picks.clear()
+  letGo()
   observer?.disconnect()
   offFrame?.()
   offCamera?.()
@@ -147,7 +159,7 @@ watch(
 watch(is3d, (on) => {
   if (!on) {
     picks.clear()
-    tapped = undefined
+    letGo()
     return
   }
   resize()
@@ -158,6 +170,10 @@ watch(is3d, (on) => {
 // the 3D view changed under a resting mouse (it turned, another time, mode, clip or levels): what
 // lies there now
 watch(view, pickAgain)
+// a drag of the 3D view ended (in any panel): what lies under the probe in the view it turned to
+watch(props.voxel.turning, (on) => {
+  if (!on) pickAgain()
+})
 
 /** The user moved the 2D view here: the others follow. */
 function moved2d(): void {
@@ -177,13 +193,19 @@ function fit(): void {
 
 // The pointer: a drag pans the slice, or turns (pans with Shift or the right button) the orbit;
 // the wheel zooms.
-let press: { id: number; at: [number, number]; pan: boolean; moved: boolean } | undefined
+let press:
+  { id: number; at: [number, number]; pan: boolean; moved: boolean; turns?: boolean } | undefined
 /** CSS px a press may move and still be a tap. */
 const TAP_SLOP = 4
 /** Where the mouse is over the canvas, CSS px; none: away. */
 let mouse: [number, number] | undefined
-/** Where a touch tapped last in the 3D view, CSS px: its probe is picked again there. */
-let tapped: [number, number] | undefined
+
+/** This panel lets go of the shell's tap and turn it holds (it leaves the 3D view, or the page). */
+function letGo(): void {
+  props.voxel.untap(props.id)
+  if (press?.turns) props.voxel.turn(false)
+  press = undefined
+}
 
 /**
  * The 3D view's picks: run one at a time, the latest position winning; told with the time of the
@@ -197,7 +219,10 @@ const picks = new PickQueue<{ picked: VoxelPick | undefined; time: number } | un
     return { picked: await e.pick(props.id, shown, x, y), time: shown.time }
   },
   (result) => {
-    if (result && is3d()) emit('pick', result.picked ?? null, result.time)
+    if (!is3d()) return
+    // a pick which failed: nothing picked, at the time shown
+    if (result) emit('pick', result.picked ?? null, result.time)
+    else emit('pick', null, view.value.time)
   },
 )
 
@@ -216,12 +241,13 @@ function hover(at: [number, number] | undefined): void {
 }
 
 /**
- * The 3D view's pick again under a resting mouse, or where a touch tapped (not while a drag turns
- * the view).
+ * The 3D view's pick again under a resting mouse, or where the panels' last tap was, in this
+ * panel (not while a drag turns the view).
  */
 function pickAgain(): void {
-  const at = mouse ?? tapped
-  if (is3d() && at && !press) picks.ask(at)
+  if (!is3d() || props.voxel.turning.value) return
+  const at = mouse ?? props.voxel.tapOf(props.id)
+  if (at) picks.ask(at)
 }
 
 function point(event: PointerEvent | WheelEvent): [number, number] {
@@ -238,7 +264,11 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   const at = point(event)
-  if (event.pointerType === 'mouse') mouse = at
+  if (event.pointerType === 'mouse') {
+    mouse = at
+    // the mouse probes: a tap's point no longer
+    props.voxel.untap()
+  }
   if (press?.id !== event.pointerId) {
     if (event.pointerType === 'mouse') hover(at)
     return
@@ -256,6 +286,10 @@ function onPointerMove(event: PointerEvent): void {
   const orbit = props.orbit
   const o = orbit?.current
   if (!orbit || !o) return
+  if (!press.turns) {
+    press.turns = true
+    props.voxel.turn(true)
+  }
   orbit.set(press.pan ? panBy(o, dx, dy, size()[1]) : orbitBy(o, dx, dy), self)
 }
 
@@ -263,11 +297,13 @@ function onPointerUp(event: PointerEvent): void {
   if (press?.id !== event.pointerId) return
   const moved = press.moved
   const at = point(event)
+  // the drag's turn ends: the panels pick again where the probe is (the shell's `turning`)
+  if (press.turns) props.voxel.turn(false)
   press = undefined
   if (event.pointerType !== 'mouse') {
-    // a touch has no hover: the probe reads where it tapped
+    // a touch has no hover: the probe reads where it tapped, the panels' one tap
     if (!moved) {
-      if (is3d()) tapped = at
+      if (is3d()) props.voxel.tap(props.id, at)
       hover(at)
     }
     return
@@ -284,7 +320,9 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 function onPointerCancel(event: PointerEvent): void {
-  if (press?.id === event.pointerId) press = undefined
+  if (press?.id !== event.pointerId) return
+  if (press.turns) props.voxel.turn(false)
+  press = undefined
 }
 
 function onLeave(event: PointerEvent): void {
@@ -309,6 +347,7 @@ function onWheel(event: WheelEvent): void {
   const o = orbit?.current
   if (orbit && o) orbit.set(zoomBy(o, factor, props.box), self)
   mouse = point(event)
+  props.voxel.untap()
   hover(mouse)
 }
 </script>

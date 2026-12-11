@@ -185,8 +185,11 @@ export interface EngineStats {
   flow: { level: number; ms: number; key: string; vertices: number } | undefined
   /** The GPU memory of the panels' own passes (iso-surfaces, depth, flow), bytes. */
   panelBytes: number
-  /** The 3D picks (`pick`): those run, and the most in flight at once. */
-  picks: { run: number; most: number }
+  /**
+   * The 3D picks (`pick`): those run, the most in flight at once (one: they run in turn), those
+   * which failed and why the last one did.
+   */
+  picks: { run: number; most: number; failed: number; lastFailure: string }
 }
 
 interface PanelGpu {
@@ -425,9 +428,13 @@ export class VoxelEngine {
   /** The pipelines of the tubes and of the volume over them are made (`#warm`). */
   #tubesWarm = false
   #flow: { level: number; ms: number; key: string; vertices: number } | undefined
-  /** The 3D picks' pass, made at the first; those run, in flight, and the most at once. */
+  /** The 3D picks' pass, made at the first; those run, in flight, the most at once, the failed. */
   #pickPass: PickPass | undefined
-  readonly #picks = { run: 0, inFlight: 0, most: 0 }
+  readonly #picks = { run: 0, inFlight: 0, most: 0, failed: 0, lastFailure: '' }
+  /** The last pick asked: the next runs once it has ended (the pick pass reads one at a time). */
+  #lastPick: Promise<unknown> = Promise.resolve()
+  /** Destroyed: no pick runs, and one in flight picks nothing. */
+  #destroyed = false
 
   private constructor(device: GPUDevice, atlas: Atlas) {
     this.device = device
@@ -550,7 +557,12 @@ export class VoxelEngine {
       iso: this.#iso,
       flow: this.#flow,
       panelBytes: this.#panelBytes(),
-      picks: { run: this.#picks.run, most: this.#picks.most },
+      picks: {
+        run: this.#picks.run,
+        most: this.#picks.most,
+        failed: this.#picks.failed,
+        lastFailure: this.#picks.lastFailure,
+      },
     }
   }
 
@@ -1002,11 +1014,24 @@ export class VoxelEngine {
    * What panel `id`'s 3D view `view` shows first at (`x`, `y`), CSS px of its canvas from its top
    * left (pick-pass.ts): an iso-surface or a vessel's tube as its last frame drew them, else, in a
    * volume view, where the ray enters the box the view keeps of the grid; none in a slice view,
-   * where the pixel shows nothing to pick, or before the panel is attached. One pass of a single
-   * texel outside the frames, read back: no frame waits for it.
+   * where the pixel shows nothing to pick, or before the panel is attached, or on a lost GPU. One
+   * pass of a single texel outside the frames, read back: no frame waits for it. The picks of all
+   * panels run in turn, one at a time; one which fails is counted (`stats().picks`) and throws.
    */
-  async pick(id: number, view: PanelView, x: number, y: number): Promise<VoxelPick | undefined> {
-    if (view.view === 'slice') return undefined
+  pick(id: number, view: PanelView, x: number, y: number): Promise<VoxelPick | undefined> {
+    if (view.view === 'slice' || this.#gone()) return Promise.resolve(undefined)
+    const turn = this.#lastPick.then(() => this.#pickNow(id, view, x, y))
+    this.#lastPick = turn.catch(() => undefined)
+    return turn
+  }
+
+  async #pickNow(
+    id: number,
+    view: PanelView,
+    x: number,
+    y: number,
+  ): Promise<VoxelPick | undefined> {
+    if (this.#gone()) return undefined
     const picks = (this.#pickPass ??= new PickPass(this.device))
     const counts = this.#picks
     counts.run++
@@ -1029,13 +1054,9 @@ export class VoxelEngine {
           ? panel.iso
           : undefined
       const tubes =
-        view.vessels?.style === 'tubes' && panel.drawn.tubes > 0 ? panel.tubes : undefined
-      tubes?.prepare({
-        viewProj,
-        orbit,
-        viewport: [width, height],
-        ...(view.clip ? { clip: view.clip } : {}),
-      })
+        view.vessels?.style === 'tubes' && panel.drawn.tubes > 0
+          ? this.#prepareTubes(panel, view, viewProj)
+          : undefined
       return await pickAt(
         picks,
         {
@@ -1051,9 +1072,31 @@ export class VoxelEngine {
         },
         [(x * width) / clientWidth, (y * height) / clientHeight],
       )
+    } catch (error) {
+      // the engine gone, or the GPU lost, while it ran: nothing to pick, no failure
+      if (this.#gone()) return undefined
+      counts.failed++
+      counts.lastFailure = error instanceof Error ? error.message : String(error)
+      throw error
     } finally {
       counts.inFlight--
     }
+  }
+
+  /** The engine destroyed, or its GPU lost: nothing to pick. */
+  #gone(): boolean {
+    return this.#destroyed || this.#deviceLost !== undefined
+  }
+
+  /**
+   * What a pick of panel `id` sees as its last frame drew it, in a word: its iso-surfaces (what they
+   * were built of: the time, the level, the values) and whether its tubes. Where it changes, what
+   * lies under a resting pointer may have.
+   */
+  pickable(id: number): string {
+    const p = this.#panels.get(id)
+    if (!p) return ''
+    return `${p.isoShown ? p.isoKey : ''}|${String(p.drawn.tubes > 0)}`
   }
 
   /**
@@ -1879,8 +1922,15 @@ export class VoxelEngine {
     // after it)
     if (!this.#tubesWarm || !this.#tubesOpen) return undefined
     this.#vesselsFor(p, view)
+    if (!p.tubes || p.tubes.count === 0) return undefined
+    return this.#prepareTubes(p, view, viewProj)
+  }
+
+  /** Panel `p`'s tubes, if any, prepared for its canvas's frame of `view` (`viewProj`). */
+  #prepareTubes(p: PanelGpu, view: PanelView, viewProj: Float32Array): VesselTubes | undefined {
+    const store = this.stores[view.store]
     const tubes = p.tubes
-    if (!tubes || tubes.count === 0) return undefined
+    if (!store || !tubes) return undefined
     const { width, height } = p.canvas
     tubes.prepare({
       viewProj,
@@ -2051,6 +2101,7 @@ export class VoxelEngine {
   }
 
   destroy(): void {
+    this.#destroyed = true
     this.#pickPass?.destroy()
     this.#pickPass = undefined
     this.#scheduler.cancelAll()

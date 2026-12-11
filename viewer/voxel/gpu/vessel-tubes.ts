@@ -139,6 +139,39 @@ export function vesselChains(vessels: Vessels): VesselChains {
   }
 }
 
+/**
+ * The piece of `vessels` that point `um` of run `run` of `chains` (`vesselChains(vessels)`) lies
+ * on: the piece whose stretch along the run holds the point's place along it (beyond the run's
+ * ends, a cap, its end piece); its tree's name and its radius. None for no such run.
+ */
+export function chainHit(
+  chains: VesselChains,
+  vessels: Vessels,
+  run: number,
+  um: Vec3,
+): VesselHit | undefined {
+  const runs = chains.vessels
+  if (run < 0 || run >= runs.radius.length) return undefined
+  const { first, pieces, at } = chains
+  const a = ([0, 1, 2] as const).map((k) => runs.start[3 * run + k] ?? 0)
+  const d = ([0, 1, 2] as const).map((k) => (runs.end[3 * run + k] ?? 0) - (a[k] ?? 0))
+  const length2 = (d[0] ?? 0) ** 2 + (d[1] ?? 0) ** 2 + (d[2] ?? 0) ** 2
+  // the point's place along the run, 0 at its start, 1 at its end
+  const along =
+    length2 > 0
+      ? ([0, 1, 2] as const).reduce<number>((s, k) => s + (um[k] - (a[k] ?? 0)) * (d[k] ?? 0), 0) /
+        length2
+      : 0
+  let j = first[run] ?? 0
+  const end = first[run + 1] ?? j + 1
+  while (j + 1 < end && (at[j + 1] ?? Infinity) <= along) j++
+  const piece = pieces[j] ?? 0
+  const tree = vessels.trees[vessels.tree[piece] ?? 0]
+  const radius = vessels.radius[piece]
+  if (tree === undefined || radius === undefined) return undefined
+  return { segment: piece, tree, radius }
+}
+
 export class VesselTubes {
   readonly #state = new VesselState()
   readonly #pass: TubePass
@@ -274,29 +307,7 @@ export class VesselTubes {
    */
   hit(run: number, um: Vec3): VesselHit | undefined {
     const chains = this.#chains
-    const runs = chains?.chains.vessels
-    if (!chains || !runs || run < 0 || run >= runs.radius.length) return undefined
-    const { first, pieces, at } = chains.chains
-    const a = ([0, 1, 2] as const).map((k) => runs.start[3 * run + k] ?? 0)
-    const d = ([0, 1, 2] as const).map((k) => (runs.end[3 * run + k] ?? 0) - (a[k] ?? 0))
-    const length2 = (d[0] ?? 0) ** 2 + (d[1] ?? 0) ** 2 + (d[2] ?? 0) ** 2
-    // the point's place along the run, 0 at its start, 1 at its end
-    const along =
-      length2 > 0
-        ? ([0, 1, 2] as const).reduce<number>(
-            (s, k) => s + (um[k] - (a[k] ?? 0)) * (d[k] ?? 0),
-            0,
-          ) / length2
-        : 0
-    let j = first[run] ?? 0
-    const end = first[run + 1] ?? j + 1
-    while (j + 1 < end && (at[j + 1] ?? Infinity) <= along) j++
-    const piece = pieces[j] ?? 0
-    const vessels = chains.of
-    const tree = vessels.trees[vessels.tree[piece] ?? 0]
-    const radius = vessels.radius[piece]
-    if (tree === undefined || radius === undefined) return undefined
-    return { segment: piece, tree, radius }
+    return chains ? chainHit(chains.chains, chains.of, run, um) : undefined
   }
 
   destroy(): void {

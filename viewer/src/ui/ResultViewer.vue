@@ -103,7 +103,7 @@ import type {
 } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
 import { vesselView } from './vessels'
-import { treeColour, treeLabel, type VesselHit } from '../gpu3d/tubes'
+import { treeColour, treeLabel } from '../gpu3d/tubes'
 import {
   MODES_3D,
   VOXEL_MODES,
@@ -124,6 +124,7 @@ import { parseBudget, useVoxelShell } from './voxel-shell'
 import { scaleOf } from './range'
 import { defaultTime } from '../../voxel/ui/ranges'
 import type { VoxelPick } from '../../voxel/gpu/pick-pass'
+import { probeAtNewTime, voxelPickTold, type Probe3d } from './probe3d'
 import VoxelView from './VoxelView.vue'
 
 const props = defineProps<{
@@ -306,8 +307,6 @@ const treeChoices = vesselTrees.map((name) => {
   const [r, g, b] = treeColour(name, vesselTrees)
   return { name, label: treeLabel(name), colour: `rgb(${String(r)}, ${String(g)}, ${String(b)})` }
 })
-/** The vessel's segment under the pointer in the 3D view. */
-const hoverVessel = shallowRef<VesselHit>()
 if (box) {
   // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
   // it, and a note
@@ -412,10 +411,8 @@ function chooseView(next: View): void {
   view.value = next
   noteOf('view', '')
   hover.value = undefined
-  hover3d.value = undefined
-  hoverVessel.value = undefined
   hoverPanel.value = undefined
-  hoverEntry.value = false
+  probe3d.value = undefined
   if (meshShell) meshShell.sliceSlots.value = undefined
   notice3d.value = {}
   report('view', next)
@@ -537,14 +534,15 @@ const shared: ShellState = { t, plane, view, mode, clip, side, camera, orbit, pl
 // the probe and the pinned points: one for all panels. The probe is a point of the canvas (of
 // the slice's plane in 3D), its 3D point that on the plane.
 const hover = shallowRef<[number, number]>()
-/** The probe's 3D point in the 3D view: the point of the surface under the pointer. */
-const hover3d = shallowRef<[number, number, number]>()
-/** The panel the pointer is over: the others mark the probe's point. */
+/** The panel the pointer is over in the 2D view: the others mark the probe's point. */
 const hoverPanel = ref<string>()
-/** The probe's 3D point of a voxel store is where the ray enters the grid (no surface there). */
-const hoverEntry = ref(false)
+/**
+ * The probe in the 3D view: the point of the surface under the pointer (or where the ray enters a
+ * voxel store's grid), the panel it was picked in, the vessel it lies on.
+ */
+const probe3d = shallowRef<Probe3d>()
 const hoverPoint = computed<Point | undefined>(() => {
-  if (is3d.value) return hover3d.value
+  if (is3d.value) return probe3d.value?.um
   const uw = hover.value
   if (!uw) return undefined
   return plane.value ? onPlane(uw, plane.value) : uw
@@ -1071,9 +1069,13 @@ function onHover(key: string, um: [number, number] | null): void {
 /** The probe in the 3D view: the point of the surface under the pointer, on the mesh. */
 function onHover3d(key: string, picked: Picked | null): void {
   const um = picked ? pointOnMesh(picked.um, picked.ray, onResult, picked.reach) : undefined
-  hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
-  hoverPanel.value = picked ? key : undefined
-  hoverVessel.value = picked?.vessel
+  probe3d.value = picked
+    ? {
+        um: (um as [number, number, number] | undefined) ?? picked.um,
+        panel: key,
+        vessel: picked.vessel,
+      }
+    : undefined
 }
 
 /**
@@ -1082,21 +1084,14 @@ function onHover3d(key: string, picked: Picked | null): void {
  * shown).
  */
 function onVoxelPick(key: string, picked: VoxelPick | null, time: number): void {
-  if (picked && time !== t.value) return
-  hover3d.value = picked?.um
-  hoverPanel.value = picked ? key : undefined
-  hoverVessel.value = picked?.vessel
-  hoverEntry.value = picked?.surface === 'entry'
+  probe3d.value = voxelPickTold(probe3d.value, key, picked, time, t.value)
 }
-// a new time: a voxel store's 3D point was picked on what the time before showed (its
-// iso-surfaces), and is not shown under the new one until picked again there
+// a new time: a voxel store's point on an iso-surface was picked on the time before's, and is not
+// shown under the new one until picked again there; where a ray enters the grid and the tubes are
+// the same at every time
 if (voxelSource) {
   watch(t, () => {
-    if (!is3d.value) return
-    hover3d.value = undefined
-    hoverVessel.value = undefined
-    hoverPanel.value = undefined
-    hoverEntry.value = false
+    if (is3d.value) probe3d.value = probeAtNewTime(probe3d.value)
   })
 }
 
@@ -1549,7 +1544,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :tags="tags"
               :pins="points"
               :highlight="highlight"
-              :cursor="hoverPanel === p.key ? undefined : hover3d"
+              :cursor="probe3d?.panel === p.key ? undefined : probe3d?.um"
               :orbit="orbit"
               :description="describe(p)"
               :slice="plane"
@@ -1753,14 +1748,14 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           voxelSource
             ? {
                 inside: !!hoverPoint && onResult(hoverPoint),
-                ...(is3d && mode === 'volume' ? { entry: hoverEntry } : {}),
+                ...(is3d && mode === 'volume' ? { entry: probe3d?.surface === 'entry' } : {}),
               }
             : undefined
         "
         :flow="flowProbe"
         :vessel="
           is3d && (meshSource?.vessels || voxelSource?.caps.vessels)
-            ? { at: hoverVessel, label: treeLabel }
+            ? { at: probe3d?.vessel, label: treeLabel }
             : undefined
         "
       />

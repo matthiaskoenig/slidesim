@@ -704,10 +704,14 @@ instead of the part below. A 2D result has no switch.
   clip keeps of it), which the probe says ("where the ray enters the grid"); the iso mode picks
   nothing between its surfaces. The values are those of the point at the finest level written at
   the time shown, as on the slice. A pick draws that one pixel again, of its depth and of what it
-  shows there, and reads it back: on pointer moves only, never per frame, one at a time (the
-  last position wins), so that a turn does not wait for it; it picks again when the view moves
-  under a resting cursor (a turn, another time). A point picked at another time is not shown
-  under the time shown.
+  shows there, and reads it back: on pointer moves only, never per frame, one at a time for all
+  panels (the last position wins), so that a turn does not wait for it. It picks again where the
+  view changes under a resting cursor or the last tap (another time; a turn, once it ends) and
+  where what it picks is drawn anew (the tubes arrive, the iso-surfaces of a new time or level);
+  the last tap of all panels is the probe, so a tap in another panel moves it there. A point
+  picked at another time is not shown under the time shown; a new time drops only a point on an
+  iso-surface (where the ray enters the grid and the tubes are the same at every time). A pick
+  which fails reads no point, and says why on the console.
 - **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
   being written, or a run in the browser) shows each new time in the view the user left.
 
