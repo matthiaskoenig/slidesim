@@ -266,31 +266,35 @@ voxels, on this machine's integrated Intel GPU (gen-12lp, Alder Lake), with four
 in blood, cells and bile, and the MRI: `vars=ged,cells.ged,ged_bile,mri`) in two scenes, as every
 panel follows the slice bar: the 2D scene, four z slices at mid-height (`view=2d&slice=z:<mid>`:
 the first picture, a new time, a slice move, playback at 2/s and 10/s), and the 3D scene, four
-volumes clipped by the plane at mid-height (`view=3d&mode=volume`: the first picture, turning, a
-new time, playback at 2/s); the iso-surfaces in a scene of two iso panels
+volumes clipped by the plane at mid-height (`view=3d&mode=volume`: the first picture, turning, and
+turning again with the clip off, a new time, playback at 2/s); the iso-surfaces in a scene of two iso panels
 (`view=3d&mode=iso&vars=ged,cells.ged`). Each bound holds in each scene it is measured in. The
 first picture counts from the store's opening (the page's `slidesim:open` mark) to the first frame
 with a brick drawn done on the GPU (`voxel:first-picture`). A new time is gated on the best of
-three new times: the bricks are fetched and decoded on the CPU, which other processes share. The
+three new times: the bricks are fetched and decoded on the CPU, which other processes share; the
+gate logs each panel's bricks the atlas left out at each time measured (at the times `bile-200um`
+writes at level 0, 120 and 60, the four panels want more than 256 MiB holds and two of them are
+drawn in part, so the best of three is the time with none left out). The
 gates move the view through the viewer element's attributes and read the engine through the
 shell's test hook `window.voxelEngine`. The table gives the median of three runs of the gates
-(2026-12-10, the machine at a load of 5 to 14, its GPU shared with the desktop and a browser) on
+(2026-12-11, each run started at a load below 16, its GPU shared with the desktop) on
 the [reference runs](#the-reference-runs) of set 10: `bile-200um` at 200 um and `bile-100um` at
 100 um:
 
-| Gate                               | Budget | 200 um, 2D | 200 um, 3D | 100 um, 2D | 100 um, 3D |
-| ---------------------------------- | ------ | ---------- | ---------- | ---------- | ---------- |
-| First picture                      | 1 s    | 0.42 s     | 0.42 s     | 0.44 s     | 0.42 s     |
-| Frame while turning, four volumes  | 16 ms  |            | 12.7 ms    |            | 12.1 ms    |
-| Turning's warm-up, 90th percentile | 60 ms  |            | 42 ms      |            | 15 ms      |
-| New time, coarse                   | 100 ms | 29 ms      | 32 ms      | 34 ms      | 35 ms      |
-| New time, every brick wanted       | 1 s    | 0.21 s     | 0.27 s     | 0.59 s     | 0.41 s     |
-| Slice move, first frame            | 50 ms  | 9 ms       |            | 12 ms      |            |
-| Slice move, every brick wanted     | 0.5 s  | 25 ms      |            | 27 ms      |            |
-| Playback at 2/s, worst step        | 50 ms  | 0.3 ms     | 0.3 ms     | 0.2 ms     | 0.3 ms     |
-| Playback at 10/s, longest frame    | 50 ms  | 29 ms      |            | 29 ms      |            |
+| Gate                                | Budget | 200 um, 2D | 200 um, 3D | 100 um, 2D | 100 um, 3D |
+| ----------------------------------- | ------ | ---------- | ---------- | ---------- | ---------- |
+| First picture                       | 1 s    | 0.48 s     | 0.48 s     | 0.45 s     | 0.45 s     |
+| Frame while turning, four volumes   | 16 ms  |            | 13.5 ms    |            | 13.3 ms    |
+| The same, the clip off              | 16 ms  |            | 13.0 ms    |            | 12.5 ms    |
+| Turning's warm-up, 90th percentile  | 60 ms  |            | 33 ms      |            | 32 ms      |
+| New time, coarse                    | 100 ms | 24 ms      | 29 ms      | 30 ms      | 32 ms      |
+| New time, every brick wanted        | 1 s    | 0.32 s     | 0.32 s     | 0.53 s     | 0.34 s     |
+| Slice move, first frame             | 50 ms  | 9 ms       |            | 9 ms       |            |
+| Slice move, every brick wanted      | 0.5 s  | 25 ms      |            | 23 ms      |            |
+| Playback at 2/s, worst step         | 50 ms  | 0.3 ms     | 0.2 ms     | 0.4 ms     | 0.2 ms     |
+| Playback at 10/s, longest frame     | 50 ms  | 28 ms      |            | 31 ms      |            |
 
-The iso values changed (best of 3, 200 ms) take 94 ms at 200 um and 98 ms at 100 um, two iso
+The iso values changed (best of 3, 200 ms) take 73 ms at 200 um and 79 ms at 100 um, two iso
 panels clipped at mid-height: the clip leaves few enough bricks for the finest level at 200 um.
 
 The decoding workers take the store's metadata from the page (without the run's record and the
@@ -317,9 +321,11 @@ to the workers, when a major collection of the page's heap came every few frames
 
 Two gates of this machine's GPU only (not CI, whose GPU is SwiftShader): playback at 2/s of set
 10 000 at 200 um (`bile-set10000-200um`, 118 000 tubes of 576 000 pieces, one volume panel:
-`vars=ged&view=3d&mode=volume`), its longest frame within 80 ms (30 to 74 ms, 60 ms at the median
-of the three runs: the tubes and the volume drawn again; 80 to 330 ms before the pieces' colours
-were written alone); and two idle iso panels of default values (`view=3d&mode=iso`) at the
+`vars=ged&view=3d&mode=volume`), its longest frame within 80 ms (23 to 26 ms, 25 ms at the median
+of the three runs, the old voxel page 35 to 55 ms: the tubes and the volume drawn again; 80 to 330
+ms before the pieces' colours were written alone). The colours of each time ahead are worked out
+once its lumen values have arrived and the page is idle, so a step's frame only writes them (they
+took 6 to 12 ms of it, and 100 ms and more on a loaded CPU); and two idle iso panels of default values (`view=3d&mode=iso`) at the
 display's rate (their frames' 90th percentile within 20 ms: 16.8 ms).
 
 Flow lines from 256 seeds of 256 steps take 23 ms on the same GPU (the harness's channel, best of
