@@ -37,7 +37,10 @@ use super::gpu::ArraysArg;
 use super::plan::TissueCoefficients;
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, transport_part, vcycle_bytes};
-use crate::cuda::{COARSEST_THREADS, CudaDevice, Module, Real, cuda_error, grid3, linear};
+use crate::cuda::{
+    COARSEST_THREADS, CudaDevice, DIFFUSION_THREADS, Module, Real, apply_blocks, cuda_error, grid3,
+    linear,
+};
 use crate::fractions::{SAMPLES, tissue_of};
 use crate::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use crate::reduce::{LANES, Neumaier, brick_count};
@@ -61,18 +64,8 @@ fn takes_vcycle(kappa: f64) -> bool {
 }
 
 /// The threads of a block of the diffusion's kernels over the bricks, the voxels and the boundary
-/// faces (`sweep.cu`'s `SWEEP_THREADS`).
-const THREADS: u32 = 256;
-
-/// The bricks of a block of the kernels with a warp per brick.
-const BRICKS_PER_BLOCK: usize = THREADS as usize / LANES;
-
-/// The blocks of `dif_fluxes` and `dif_apply` on a grid of `bricks` bricks, a warp per brick: the
-/// cells floored and the amounts the floor added `dif_apply` leaves per block
-/// ([`crate::cuda::memory::diffusion_buffers`]).
-pub(crate) fn apply_blocks(bricks: usize) -> usize {
-    bricks.div_ceil(BRICKS_PER_BLOCK).max(1)
-}
+/// faces.
+const THREADS: u32 = DIFFUSION_THREADS;
 
 /// The threads of the block of `dif_tree` and `dif_floored` (`diffusion.cu`'s
 /// `DIF_TREE_THREADS`).

@@ -655,7 +655,7 @@ pub fn diffusion_buffers(
         false => sizes.boundary_faces.saturating_mul(2),
     };
     let bricks = grid_bricks(sizes.dims);
-    let blocks = crate::transport::diffusion_gpu::apply_blocks(bricks as usize) as u64;
+    let blocks = super::apply_blocks(bricks as usize) as u64;
     let mut buffers = vec![
         bytes(sizes.voxels, 1),
         bytes(samples * samples, real),

@@ -40,6 +40,9 @@
 // atomic: every sum has a fixed order.
 
 static_assert(WELL_SAMPLES <= 64, "a voxel's samples in the lumen take six bits");
+// `samples_tissue`'s `1 - m (1 / WELL_SAMPLES)` and `dif_samples`' `m` are the host's `1 - m /
+// WELL_SAMPLES` (`fractions::tissue_of`) exactly only where `1 / WELL_SAMPLES` is a float exactly.
+static_assert((WELL_SAMPLES & (WELL_SAMPLES - 1)) == 0, "WELL_SAMPLES is a power of two");
 
 // A voxel's byte of samples (`Dif::samples`): no tissue cell, or its samples in the lumen with
 // HELD where its cell has bead links.

@@ -53,6 +53,19 @@ pub(crate) const COARSEST_THREADS: u32 = 512;
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 
+/// The threads of a block of the implicit diffusion's kernels over the bricks, the voxels and the
+/// boundary faces (`sweep.cu`'s `SWEEP_THREADS`).
+pub(crate) const DIFFUSION_THREADS: u32 = 256;
+
+/// The blocks of the diffusion's `dif_fluxes` and `dif_apply` on a grid of `bricks` bricks, a warp
+/// per brick: the cells floored and the amounts the floor added `dif_apply` leaves per block
+/// ([`memory::diffusion_buffers`], `transport::diffusion_gpu`).
+pub(crate) fn apply_blocks(bricks: usize) -> usize {
+    bricks
+        .div_ceil(DIFFUSION_THREADS as usize / crate::reduce::LANES)
+        .max(1)
+}
+
 /// The NVRTC options of every module ([`CudaDevice::module`]): no product and sum fused into one
 /// rounding (`--fmad=false`), so each operation of a kernel rounds as on the CPU and the device's
 /// double precision has the CPU's bits. A property of the engine, not of a call: no module is
