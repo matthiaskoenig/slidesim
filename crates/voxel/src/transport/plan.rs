@@ -768,8 +768,10 @@ impl TransportPlan {
             field: field.id.clone(),
         };
         plan.continuity = plan.net_outflows();
-        plan.order = SweepOrder::new(&plan, flow)?;
-        plan.apart = TreesApart::of_plan(&plan)?;
+        // The order of a wavefront's cells, sorted once for the one chain and the trees apart.
+        let spatial = super::order::Spatial::of(&plan)?;
+        plan.order = SweepOrder::new(&plan, flow, &spatial)?;
+        plan.apart = TreesApart::of_plan(&plan, &spatial);
         Ok(plan)
     }
 

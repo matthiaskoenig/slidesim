@@ -84,7 +84,7 @@ struct Plan {
     REAL* bound_flow;  // per bead link: the flow into the cell
     double* bound_hmean;  // per bead link: the harmonic mean of its voxels' tissue fractions
     u64* bound_key;    // per bead link: its key, 6 v + k of its cell's voxel v and direction k
-    u32* into_node;    // per well: 1 where some link of it flows into its node
+    u32* into_node;    // per well: its flags, INTO_NODE and OUT_OF_NODE (`row_counts`)
     double rate;       // the volume source per s and um^3 of tissue
     double volume;     // the volume of a voxel in um^3
     const u64* source_voxels;  // the voxels with the source, a bit each (all set where every
@@ -214,9 +214,9 @@ __device__ __forceinline__ bool neighbour(const Plan& a, u64 v, const u64 ijk[3]
 
 // Calls `f(u, p_u)` with each cell upwind of the cell `id` (a flow into it above 0) and its
 // pressure that is not a link of a ball's wells, in the order of its row (the host's `depths`):
-// a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, then its well links in the order
-// of the wells; a node's edges.
-template <typename F>
+// a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, then where `LINKS` its well links
+// in the order of the wells; a node's edges.
+template <bool LINKS = true, typename F>
 __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) {
     if (id < a.voxels) {
         const u64 v = id;
@@ -232,12 +232,14 @@ __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) 
             const double q = flux(a, axis, below ? w : v, stride);
             if (below ? q > 0.0 : q < 0.0) f(w, a.p[w]);
         }
-        for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
-            if (q > 0.0) {
-                const u64 n = a.wells.balls[w].node;
-                f(a.voxels + n, a.node_p[n]);
-            }
-        });
+        if constexpr (LINKS) {
+            for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
+                if (q > 0.0) {
+                    const u64 n = a.wells.balls[w].node;
+                    f(a.voxels + n, a.node_p[n]);
+                }
+            });
+        }
         return;
     }
     const u64 n = id - a.voxels;
@@ -432,9 +434,17 @@ __device__ __forceinline__ u32 warp_max(u32 x) {
 // whose upwind cell is not done trying again in the next round, so a cell that waits on a cell of
 // its own warp never stalls the warp's shuffles. The depth is a maximum and the cycle an OR over
 // the upwind cells, the same in any order.
-extern "C" __global__ void __launch_bounds__(THREADS)
-    depths(const Plan a, const u32* sorted, u64 n, u32* ticket, const u64* ball_start,
-           const u32* ball_voxels) {
+//
+// With the trees apart (`APART`, the host's `TreesApart`; `phase` the phase of each node, 0 for
+// the inflow trees', 2 for the draining trees') a cell's depth is that within its phase: it waits
+// for its upwind cells of its own phase alone, those of an earlier phase swept before it (the
+// build has checked that no flow runs from a later phase), and a tissue cell's well links and a
+// ball's voxels are not its depth's (no ball's warp walks them); every upwind cell's pressure is
+// still checked. `apart_levels` then puts each phase's wavefronts after the earlier phases'.
+template <bool APART>
+__device__ __forceinline__ void depths_body(const Plan& a, const u32* sorted, u64 n, u32* ticket,
+                                            const u64* ball_start, const u32* ball_voxels,
+                                            const unsigned char* phase) {
     __shared__ u64 first;
     if (threadIdx.x == 0) first = (u64)atomicAdd(ticket, 1u) * THREADS;
     __syncthreads();
@@ -443,7 +453,9 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     const bool valid = i < n;
     const u64 id = valid ? sorted[i] : 0;
     const double pc = valid ? pressure_of(a, id) : 0.0;
-    const bool ball = valid && is_ball(a, id);
+    const bool ball = !APART && valid && is_ball(a, id);
+    const auto phase_of = [&](u64 c) -> u32 { return c < a.voxels ? 1u : phase[c - a.voxels]; };
+    const u32 own_phase = APART && valid ? phase_of(id) : 0u;
     u32 deepest = 0;
     bool against = false, own = !valid, written = !valid;
     // A ball's progress through its wells' upwind voxels: the well (in `node_wells`) and the
@@ -459,8 +471,9 @@ extern "C" __global__ void __launch_bounds__(THREADS)
         if (!own) {
             bool ready = true, up = false;
             u32 d = 0;
-            for_each_own_upwind(a, id, [&](u64 u, double pu) {
+            for_each_own_upwind<!APART>(a, id, [&](u64 u, double pu) {
                 if (pu > pc) {
+                    if (APART && phase_of(u) != own_phase) return;
                     const u32 l = level_of(a, u);
                     if (l == 0) ready = false;
                     d = l > d ? l : d;
@@ -526,6 +539,30 @@ extern "C" __global__ void __launch_bounds__(THREADS)
         if (__all_sync(FULL, written)) break;
         if (!__any_sync(FULL, progress)) __nanosleep(64);
     }
+}
+
+extern "C" __global__ void __launch_bounds__(THREADS)
+    depths(const Plan a, const u32* sorted, u64 n, u32* ticket, const u64* ball_start,
+           const u32* ball_voxels) {
+    depths_body<false>(a, sorted, n, ticket, ball_start, ball_voxels, nullptr);
+}
+
+extern "C" __global__ void __launch_bounds__(THREADS)
+    depths_apart(const Plan a, const u32* sorted, u64 n, u32* ticket, const unsigned char* phase) {
+    depths_body<true>(a, sorted, n, ticket, nullptr, nullptr, phase);
+}
+
+// The flags of the cells with the trees apart (`depths_apart`, each a depth within its phase plus
+// one) put after the earlier phases' wavefronts: a tissue cell's by `tissue`, the inflow trees'
+// wavefronts, a draining tree's node's by `draining`, those and the tissue's. A thread per id.
+extern "C" __global__ void __launch_bounds__(THREADS)
+    apart_levels(const Plan a, const unsigned char* phase, u32 tissue, u32 draining) {
+    const u64 id = thread_index();
+    if (id >= a.voxels + a.nodes) return;
+    const u32 l = a.level[id];
+    if (l == 0) return;
+    const u32 p = id < a.voxels ? 1u : phase[id - a.voxels];
+    a.level[id] = l + (p == 0 ? 0u : p == 1 ? tissue : draining);
 }
 
 // The cell at the sorted position `position` and its first upwind cell whose pressure is not
@@ -749,26 +786,33 @@ extern "C" __global__ void __launch_bounds__(THREADS)
                            });
 }
 
+// The flags of a well (`Plan::into_node`): some link of it flows into its node (from a voxel of
+// its ball), and some link flows out of it (into a voxel).
+constexpr u32 INTO_NODE = 1u, OUT_OF_NODE = 2u;
+
 // The links of each row of the well `blockIdx.x`'s box whose flow runs from the voxel into the
 // node, into `counts` at the row (the ball's first row `Ball::rows` among the rows; scanned after,
-// 64-bit, as they grow with the balls), where `counts` is given, and whether there is any into
-// `into_node` where it is given.
+// 64-bit, as they grow with the balls), where `counts` is given, and the well's flags
+// (INTO_NODE, OUT_OF_NODE) into `into_node` where it is given.
 extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u64* counts) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
     const u64 rows = rows_of(b);
-    bool any = false;
+    bool any = false, out = false;
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u64 count = 0;
         for_each_row_link(a, w, b, at, [&](u64, double q) {
             if (q < 0.0) ++count;
+            out |= q > 0.0;
         });
         if (counts != nullptr) counts[b.rows + at] = count;
         any |= count != 0;
     }
     any = __syncthreads_or(any);
-    // Before the slots (the depths' lists) there are no flags yet.
-    if (threadIdx.x == 0 && a.into_node != nullptr) a.into_node[w] = any ? 1u : 0u;
+    out = __syncthreads_or(out);
+    if (threadIdx.x == 0 && a.into_node != nullptr) {
+        a.into_node[w] = (any ? INTO_NODE : 0u) | (out ? OUT_OF_NODE : 0u);
+    }
 }
 
 // The voxels of the links of each row of the well `blockIdx.x`'s box whose flow runs from the
@@ -809,7 +853,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a, fl
     if (a.node_well_start != nullptr) {
         for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
             const u32 w = a.node_wells[i];
-            ball |= a.into_node[w] != 0;
+            ball |= (a.into_node[w] & INTO_NODE) != 0;
             const Ball b = a.wells.balls[w];
             // A link's term in the node's row: the flow into the node; with the in-flows' sum
             // (single) that flow where it is positive too, the ball walked once for both.

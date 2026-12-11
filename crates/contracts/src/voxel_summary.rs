@@ -276,8 +276,9 @@ pub struct VoxelTransportSummary {
     pub bound_dt: Option<f64>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
-    /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
-    /// cells solved together after the cells upwind of them.
+    /// The depth of the sweep: the wavefronts of the order `order` names, each a set of cells
+    /// solved together after the cells upwind of them (with the trees apart the inflow trees',
+    /// the tissue's and the draining trees' wavefronts together).
     pub depth: u64,
     /// How the sweep on a CUDA device came by the well links of the trees mode: from their
     /// compact table where the table holds the wells and the run with it leaves a tenth of the
@@ -331,7 +332,7 @@ pub enum VoxelSweepOrder {
     /// The trees in one chain with the tissue, the well links on it: the cells in the wavefronts
     /// of the whole upwind graph. The order of a run where some tissue drains into an inflow
     /// tree's terminal or a draining tree's terminal feeds tissue, against the order of the
-    /// trees apart; and of a CUDA device's sweep, which does not take the trees apart yet.
+    /// trees apart; the CPU's and a CUDA device's alike.
     Chain,
 }
 

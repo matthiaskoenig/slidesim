@@ -379,6 +379,47 @@ pub struct FlowCounts {
     /// Whether the sweep reads the well links from their compact table ([`compact_link_bytes`]);
     /// else it walks the balls' bins for them, with the same bits (the `trees` mode alone).
     pub table_links: bool,
+    /// The tissue cells whose in-flows from their well links' nodes the sweep with the trees
+    /// apart holds at once ([`summed_slots`]), [`SUMMED_BYTES`] each; 0 for the one chain and
+    /// without wells.
+    pub summed: u64,
+    /// The most cells of a wavefront whose neighbours the launch before it stages
+    /// ([`stage_words`]): the least of [`STAGE_CELLS`] and the largest wavefront's cells, before
+    /// the build of the order the plan's ([`stage_stride`]).
+    pub stage: u64,
+}
+
+/// The words of the flags of the well links of `cells` slots with the trees apart, two bits per
+/// group of [`LINK_GROUP`] slots, 16 groups a word (a transport's on the device, `sweep.cu`'s
+/// `link_flags_*`).
+pub fn link_bit_words(cells: u64) -> u64 {
+    cells.div_ceil(LINK_GROUP).div_ceil(16)
+}
+
+/// The bytes of the sums of a tissue cell's well links in with the trees apart: `q` and `q u'`
+/// and in single the units they carry (`sweep.cu`'s `LinksIn`, two floats and an i64), two
+/// doubles in double.
+pub const SUMMED_BYTES: u64 = 16;
+
+/// The slots of a group of the flags of the well links with the trees apart ([`link_bit_words`]).
+pub const LINK_GROUP: u64 = 32;
+
+/// The parts of the tissue's wavefronts, in their order, whose cells' in-flows from their well
+/// links' nodes the sweep with the trees apart sums in a pass before each
+/// (`sweep.cu`'s `links_before_*`), reading the well links from their compact table and walking
+/// the bins: the sweep holds a part's sums at once, 16 bytes a cell. Reading the table, a 16th of
+/// the tissue cells', a byte per tissue cell; walking the bins, the limit's way, a 256th, a 16th
+/// of a byte, which keeps the limit of 64 bytes per voxel (63.97 on set 10 trees at 200 um with a
+/// volume source and the output's buffers, 64.03 with 128 parts), for 2.3 ms a step more than 128
+/// parts on set 1000 trees at 100 um (a pass's launch ends with its slowest warps).
+pub const SUMMED_PARTS: [u64; 2] = [16, 256];
+
+/// The tissue cells whose sums the sweep with the trees apart holds at once ([`SUMMED_PARTS`])
+/// with `tissue` tissue cells, the largest of the tissue's wavefronts `largest` cells, the well
+/// links read from their compact table where `table`: a part holds whole wavefronts.
+pub fn summed_slots(tissue: u64, largest: u64, table: bool) -> u64 {
+    let parts = SUMMED_PARTS[usize::from(!table)];
+    tissue.div_ceil(parts).max(largest)
 }
 
 impl FlowCounts {
@@ -397,6 +438,14 @@ impl FlowCounts {
             tasks: ball_tasks(sizes),
             in_flows: node_entries(sizes.edges, sizes.boundaries),
             table_links: table && can_table_well_links(sizes),
+            // A part of the tissue's cells: above its largest wavefront on the plans measured
+            // (sets 10 and 1000 at 100 and 200 um); the transport checks again with the flows'
+            // own count.
+            summed: match sizes.wells.wells {
+                0 => 0,
+                _ => summed_slots(sizes.cells, 0, table && can_table_well_links(sizes)),
+            },
+            stage: stage_stride(sizes),
         }
     }
 }
@@ -554,14 +603,17 @@ fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
 /// i64 (single precision alone), and the diffusive conductances of its three faces towards `+x`,
 /// `+y`, `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In single per node its even
 /// amount, an i64 (`sweep.cu`'s `node_even`). In the trees mode in double per task of the nodes'
-/// balls its two sums, and per well a node's counter. Per boundary face its diffusive
+/// balls its two sums, per well a node's counter and in double its ball's two in-flows into its
+/// node (`balls_after`), and with the trees apart 16 bytes per tissue cell whose in-flows from its
+/// links the sweep holds at once ([`FlowCounts::summed`]) and the flags of the cells' links in
+/// and out, two bits per 32 cells ([`link_bit_words`]). Per boundary face its diffusive
 /// conductance and its inflow and outflow, 16 bytes each (compensated sums, in single i128 of
 /// fixed point); in double per brick of the grid and per chunk of the nodes ([`crate::reduce`])
 /// the compensation's sum, in single the continuity's slots and the cells' exchange's
 /// (`CONTINUITY_SLOTS` i64 each, and an i128 total each), the continuity's with the fixed
 /// point's overflow word after them; the amounts' partial sum per brick and chunk; per node its
 /// value gathered; the step's buffer; the staged neighbours of two wavefronts of at most
-/// [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
+/// [`FlowCounts::stage`] cells, 32 bytes a cell ([`stage_words`]).
 pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -588,7 +640,21 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
         bytes(s.cells.saturating_mul(3), real),
     ];
     if s.wells.wells > 0 {
-        buffers.extend([bytes(task_sums, 8), bytes(s.wells.wells, 4)]);
+        let ball_in = match precision {
+            Precision::Single => 0,
+            Precision::Double => s.wells.wells.saturating_mul(2),
+        };
+        let link_bits = match counts.summed {
+            0 => 0,
+            _ => link_bit_words(s.cells),
+        };
+        buffers.extend([
+            bytes(task_sums, 8),
+            bytes(s.wells.wells, 4),
+            bytes(ball_in, 8),
+            bytes(counts.summed, SUMMED_BYTES),
+            bytes(link_bits, 4),
+        ]);
     }
     buffers.extend([
         bytes(s.boundary_faces, real),
@@ -603,7 +669,7 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
                 .saturating_add(crate::transport::gpu::step_head(precision) as u64),
             8,
         ),
-        bytes(stage_words(s), 4),
+        bytes(stage_words(counts), 4),
     ]);
     buffers
 }
@@ -614,7 +680,8 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
 /// voxels' map after them. On set 10 beads at 100 um (an RTX 4090, single) a step took 111.3 ms
 /// staging wavefronts of at most 8192 cells, 109.2 at most 32768, 107.4 at most 131072 and 107.5
 /// at most 2^20; every wavefront of set 10 at 200 um has fewer than 3.3e4 cells. The scratch takes
-/// 8 MiB.
+/// 8 MiB at most, and no more than two of the largest wavefront ([`FlowCounts::stage`]): on set 10
+/// trees at 200 um 2 MiB, which keeps its sweep with the trees apart within 64 bytes per voxel.
 pub const STAGE_CELLS: u64 = 131072;
 
 /// The most cells of a staged wavefront of a transport on the flows of a plan of `sizes`, the
@@ -625,11 +692,11 @@ pub fn stage_stride(sizes: &PlanSizes) -> u64 {
     STAGE_CELLS.min(sizes.cells.max(1))
 }
 
-/// The words of the staged neighbours of a transport on the flows of a plan of `sizes`: for two
-/// wavefronts (the one stepped and the next) of at most [`stage_stride`] cells eight words per
-/// cell.
-pub fn stage_words(sizes: &PlanSizes) -> u64 {
-    2 * 8 * stage_stride(sizes)
+/// The words of the staged neighbours of a transport on flows of the counts `counts`: for two
+/// wavefronts (the one stepped and the next) of at most [`FlowCounts::stage`] cells eight words
+/// per cell.
+pub fn stage_words(counts: &FlowCounts) -> u64 {
+    2 * 8 * counts.stage
 }
 
 /// The bytes of each buffer of the output's images on the device of a plan of `sizes`, the run's

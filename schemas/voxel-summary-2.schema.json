@@ -805,7 +805,7 @@
         },
         {
           "const": "chain",
-          "description": "The trees in one chain with the tissue, the well links on it: the cells in the wavefronts\nof the whole upwind graph. The order of a run where some tissue drains into an inflow\ntree's terminal or a draining tree's terminal feeds tissue, against the order of the\ntrees apart; and of a CUDA device's sweep, which does not take the trees apart yet.",
+          "description": "The trees in one chain with the tissue, the well links on it: the cells in the wavefronts\nof the whole upwind graph. The order of a run where some tissue drains into an inflow\ntree's terminal or a draining tree's terminal feeds tissue, against the order of the\ntrees apart; the CPU's and a CUDA device's alike.",
           "type": "string"
         }
       ]
@@ -843,7 +843,7 @@
           "type": "number"
         },
         "depth": {
-          "description": "The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of\ncells solved together after the cells upwind of them.",
+          "description": "The depth of the sweep: the wavefronts of the order `order` names, each a set of cells\nsolved together after the cells upwind of them (with the trees apart the inflow trees',\nthe tissue's and the draining trees' wavefronts together).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

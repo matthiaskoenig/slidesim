@@ -84,16 +84,17 @@ impl SweepOrder {
     pub(crate) fn new(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
+        spatial: &Spatial,
     ) -> Result<SweepOrder, VoxelError> {
         let sorting = Instant::now();
         let pressures = pressures(plan, flow)?;
         let visit = visit_order(&pressures);
-        let sort = sorting.elapsed().as_secs_f64();
+        let sort = sorting.elapsed().as_secs_f64() + spatial.time;
         let deepening = Instant::now();
         let depth = depths(plan, &visit, Some(&pressures), |_| true)?;
         drop(visit);
         drop(pressures);
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
+        let (cells, offsets) = wavefronts(&depth, &spatial.cells);
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -477,15 +478,12 @@ pub struct TreesApart {
 
 impl TreesApart {
     /// The order of `plan`'s cells with the trees apart, built from its own order
-    /// ([`TransportPlan::order`]) without the pressures; `None` where a flow runs against the
-    /// phases (a tissue cell draining into a node of an inflow tree, a node of a draining tree
-    /// feeding a tissue cell), whose sweep keeps the trees in the chain.
-    pub(crate) fn of_plan(plan: &TransportPlan) -> Result<Option<TreesApart>, VoxelError> {
-        Ok(TreesApart::of_members(
-            plan,
-            |_| true,
-            &spatial_order(plan)?,
-        ))
+    /// ([`TransportPlan::order`]) without the pressures, each wavefront in the order of `spatial`
+    /// (the plan's own order's, its sort's time the order's); `None` where a flow runs against
+    /// the phases (a tissue cell draining into a node of an inflow tree, a node of a draining
+    /// tree feeding a tissue cell), whose sweep keeps the trees in the chain.
+    pub(crate) fn of_plan(plan: &TransportPlan, spatial: &Spatial) -> Option<TreesApart> {
+        TreesApart::of_members(plan, |_| true, spatial)
     }
 
     /// [`TreesApart::of_plan`] of the cells `member` keeps, each one's depth from its upwind cells
@@ -494,7 +492,7 @@ impl TreesApart {
     pub(crate) fn of_members(
         plan: &TransportPlan,
         member: impl Fn(usize) -> bool,
-        spatial: &[u32],
+        spatial: &Spatial,
     ) -> Option<TreesApart> {
         let started = Instant::now();
         let mut depth = vec![NONE; plan.cells()];
@@ -529,7 +527,7 @@ impl TreesApart {
                 *d += first[phase_of(plan, c)];
             }
         }
-        let (cells, mut offsets) = wavefronts(&depth, spatial);
+        let (cells, mut offsets) = wavefronts(&depth, &spatial.cells);
         // A last phase without cells leaves its wavefronts out of `wavefronts`' count.
         let all = (first[2] + fronts[2]) as usize;
         offsets.resize(all + 1, cells.len());
@@ -539,7 +537,7 @@ impl TreesApart {
             offsets,
             runs: Vec::new(),
             times: OrderTimes {
-                sort: 0.0,
+                sort: spatial.time,
                 depth: started.elapsed().as_secs_f64(),
             },
         };
@@ -853,6 +851,34 @@ pub(crate) fn check_morton(dims: [usize; 3]) -> Result<(), VoxelError> {
 /// Errors: [`VoxelError::Capacity`] for a grid of more voxels along an axis than [`MORTON_AXIS`]
 /// ([`check_morton`]).
 pub(crate) fn spatial_order(plan: &TransportPlan) -> Result<Vec<u32>, VoxelError> {
+    Ok(Spatial::of(plan)?.cells)
+}
+
+/// The order of a wavefront's cells ([`spatial_order`]) and the wall-clock time in s of its sort,
+/// which the orders built from it record ([`OrderTimes::sort`]).
+pub(crate) struct Spatial {
+    /// The cells.
+    pub(crate) cells: Vec<u32>,
+    /// The time of the sort.
+    pub(crate) time: f64,
+}
+
+impl Spatial {
+    /// The order of `plan`'s cells in a wavefront, timed.
+    ///
+    /// Errors: those of [`spatial_order`].
+    pub(crate) fn of(plan: &TransportPlan) -> Result<Spatial, VoxelError> {
+        let sorting = Instant::now();
+        let cells = spatial_cells(plan)?;
+        Ok(Spatial {
+            cells,
+            time: sorting.elapsed().as_secs_f64(),
+        })
+    }
+}
+
+/// [`spatial_order`].
+fn spatial_cells(plan: &TransportPlan) -> Result<Vec<u32>, VoxelError> {
     check_morton(plan.dims)?;
     let [nx, ny, _] = plan.dims;
     let key = |v: usize| morton([v % nx, (v / nx) % ny, v / (nx * ny)]);
