@@ -137,10 +137,11 @@ jobs:
     # the job check of ci.yml from the same cache (built here on a miss), runs
     # testdata/studies/lobules/viewer_example.study.json (the default lobule, 30 min, an output
     # every minute) and testdata/studies/lobules3d/viewer_example.study.json (a 3D lobule of
-    # 130,505 tetrahedra, 30 min, an output every 2 min); the store of the vessel tree example
-    # is downloaded (too long a run for the runner); and scripts/viewer/bundle.sh puts each
-    # store beside its page with the viewer's build, and the pages' shared colour scheme and
-    # styles beside them, into the viewer's folder of the site. Nothing of it is committed.
+    # 130,505 tetrahedra, 30 min, an output every 2 min) and the voxel engine's bile study at
+    # 1000 um; the store of the vessel tree example and the runs of the voxel viewer's page are
+    # downloaded (too long runs for the runner); and scripts/viewer/bundle.sh puts each store
+    # beside its page with the viewer's build, and the pages' shared colour scheme and styles
+    # beside them, into the viewer's folder of the site. Nothing of it is committed.
     name: example
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -278,12 +279,33 @@ jobs:
           PY
           target/release/slidesim run "$dir/voxel.study.json" --out "$RUNNER_TEMP/voxel" \
             --device cpu --threads 2
+      - name: Fetch the voxel viewer's runs
+        # The runs of the bile study the voxel viewer's page offers (docs/viewer.md, The runs on
+        # the site): too long for the runner, so each is made once on one RTX 4090 of hu-gpu and
+        # published as the asset of a prerelease of slidesim, example-voxel-<name>-<short sha>.
+        # A new store is a new release and a new pin here: each download must have the sha256
+        # pinned. Each lands in $RUNNER_TEMP/voxel-runs/<name>/result.zarr.
+        run: |
+          while read -r name url sum; do
+            dir="$RUNNER_TEMP/voxel-runs/$name"
+            mkdir -p "$dir"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$dir/store.tar" "$url"
+            echo "$sum  $dir/store.tar" | sha256sum --check --strict
+            tar -xf "$dir/store.tar" -C "$dir" result.zarr
+            rm "$dir/store.tar"
+          done <<'EOF'
+          bile-500um https://github.com/matthiaskoenig/slidesim/releases/download/example-voxel-bile-500um-3f31465/voxel-bile-500um-3f31465.result.zarr.tar c0d79b9aba60c33eb840e3c4dafe67a870a0d1df847b37967a1d6978b33ebee7
+          bile-set1000-500um https://github.com/matthiaskoenig/slidesim/releases/download/example-voxel-bile-set1000-500um-3f31465/voxel-bile-set1000-500um-3f31465.result.zarr.tar f06f51bf0b2881031e6d80e36f6a7204b2c278799d23b6e92184ce73cc6df091
+          EOF
       - name: Size of the 3D stores
         # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
         # viewer reads them over the network
         run: |
-          for example in example3d vessels voxel; do
-            bytes="$(du -sb "$RUNNER_TEMP/$example/result.zarr" | cut -f1)"
+          for store in "$RUNNER_TEMP"/{example3d,vessels,voxel}/result.zarr \
+            "$RUNNER_TEMP"/voxel-runs/*/result.zarr; do
+            example="${store#"$RUNNER_TEMP"/}"
+            example="${example%/result.zarr}"
+            bytes="$(du -sb "$store" | cut -f1)"
             size="$(awk -v b="$bytes" 'BEGIN { printf "%.1f MB", b / 1e6 }')"
             echo "the store of $example: $size (at most 200 MB)" | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$bytes" -le 200000000 ] ||
@@ -295,11 +317,16 @@ jobs:
           scripts/viewer/bundle.sh bundle/viewer app "$RUNNER_TEMP/example/result.zarr"
           scripts/viewer/bundle.sh bundle/viewer app3d "$RUNNER_TEMP/example3d/result.zarr"
           scripts/viewer/bundle.sh bundle/viewer vessels "$RUNNER_TEMP/vessels/result.zarr"
-          scripts/viewer/bundle.sh bundle/viewer voxel "$RUNNER_TEMP/voxel/result.zarr"
+          runs=()
+          for dir in "$RUNNER_TEMP"/voxel-runs/*; do
+            runs+=("$(basename "$dir")=$dir/result.zarr")
+          done
+          scripts/viewer/bundle.sh bundle/viewer voxel "$RUNNER_TEMP/voxel/result.zarr" "${runs[@]}"
       - name: Test the viewer's pages on their stores
         # The end-to-end tests of the site's pages (viewer/e2e/site.spec.ts) on the stores just
-        # bundled, the 3D example's of the run above and the vessel tree example's of the release
-        # (SI at 300 s, its walls, the cut through the beads), in Chromium with WebGPU on
+        # bundled, the 3D example's of the run above, the vessel tree example's of the release
+        # (SI at 300 s, its walls, the cut through the beads) and the voxel viewer's (the run
+        # above and the runs of the releases, each opened from its link), in Chromium with WebGPU on
         # SwiftShader as the job viewer of ci.yml runs them; their global setup runs nothing
         # (SLIDESIM_VIEWER_NO_RUNS).
         env:
@@ -307,6 +334,7 @@ jobs:
           SLIDESIM_VIEWER_SITE3D_STORE: ${{ runner.temp }}/example3d/result.zarr
           SLIDESIM_VIEWER_SITE_VESSELS_STORE: ${{ runner.temp }}/vessels/result.zarr
           SLIDESIM_VIEWER_SITE_VOXEL_STORE: ${{ runner.temp }}/voxel/result.zarr
+          SLIDESIM_VIEWER_SITE_VOXEL_RUNS: ${{ runner.temp }}/voxel-runs
         run: |
           cd viewer
           npx playwright install --with-deps chromium

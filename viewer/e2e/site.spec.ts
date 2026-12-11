@@ -15,6 +15,7 @@
 // walls.
 // The site is served under /slidesim/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -23,7 +24,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { fixtureBox3d, fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
-import { fixtureVoxel } from '../scripts/fixture-voxel'
+import { exampleProvenance, fixtureVoxel, type VoxelFixture } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { tagColour, tagNamesOf } from '../src/gpu/style'
 import { box3 } from '../src/slice/plane'
@@ -44,6 +45,20 @@ const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
 const VESSELS_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VESSELS_STORE'
 /** The store of the voxel viewer's page (a result/3 store), as the docs workflow bundles it. */
 const VOXEL_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VOXEL_STORE'
+/** A directory of the runs the voxel viewer's page offers, `<name>/result.zarr` each (the stores
+ * of the releases the docs workflow downloads), else the page's store standing in for each. */
+const VOXEL_RUNS_ENV = 'SLIDESIM_VIEWER_SITE_VOXEL_RUNS'
+/** The runs of the releases the voxel viewer's page offers: the names of its links
+ * `?store=<name>/result.zarr` but its own example's (`example`, the run of the docs workflow). */
+const VOXEL_RUNS = [
+  ...new Set(
+    [
+      ...readFileSync(join(REPO, 'docs/viewer/voxel/index.html'), 'utf8').matchAll(
+        /href="\?store=([a-z0-9-]+)\/result\.zarr"/g,
+      ),
+    ].flatMap((m) => (m[1] && m[1] !== 'example' ? [m[1]] : [])),
+  ),
+]
 /** The output times of the vessel tree example, s, and the walls of its block. */
 const VESSELS_TIMES = [0, 5, 15, 30, 60, 120, 300]
 const VESSELS_WALLS = ['A_terminal', 'P_terminal', 'V_terminal', 'block']
@@ -113,8 +128,11 @@ test.beforeAll(async () => {
     process.env[VOXEL_STORE_ENV] ??
     (await (async () => {
       const store = join(dir, 'voxel', 'result.zarr')
+      const grid: VoxelFixture['grid'] = { minUm: [0, 0, 0], voxelUm: 1000, dims: [100, 100, 20] }
       await fixtureVoxel(store, {
-        grid: { minUm: [0, 0, 0], voxelUm: 1000, dims: [100, 100, 20] },
+        grid,
+        // the record of the run, as every run of the engine writes it
+        provenance: exampleProvenance(grid),
         times: [0, 60, 120],
         fields: [{ name: 'ged', levels: 2, value: (_l, t, x) => 0.001 * x * (t + 1), units: 'mM' }],
         // the vessels and the totals, as every run of the engine writes them
@@ -130,7 +148,13 @@ test.beforeAll(async () => {
       })
       return store
     })())
-  await bundle(join(site, 'viewer'), 'voxel', voxel)
+  const runs = process.env[VOXEL_RUNS_ENV]
+  await bundle(
+    join(site, 'viewer'),
+    'voxel',
+    voxel,
+    VOXEL_RUNS.map((name) => `${name}=${runs ? join(runs, name, 'result.zarr') : voxel}`),
+  )
   await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
@@ -171,11 +195,16 @@ test.afterAll(async () => {
 
 /**
  * Runs scripts/viewer/bundle.sh: the page `page` of docs/viewer with `store` into the viewer's
- * folder `dir` of a site. At the time limit it gets TERM: it runs in a process group of its own
+ * folder `dir` of a site, and the further stores `runs` (`<name>=<result.zarr>`) beside it. At the time limit it gets TERM: it runs in a process group of its own
  * (scripts/lib/proc.sh), whose cleanup ends the build with it.
  */
-async function bundle(dir: string, page: string, store: string): Promise<void> {
-  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [dir, page, store], {
+async function bundle(
+  dir: string,
+  page: string,
+  store: string,
+  runs: string[] = [],
+): Promise<void> {
+  const child = spawn(join(REPO, 'scripts/viewer/bundle.sh'), [dir, page, store, ...runs], {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
@@ -463,9 +492,12 @@ test('the 3D example opens in the 3D view', async ({ page }) => {
   )
   await expect(radio('2D slice')).toHaveAttribute('aria-checked', 'true')
   await radio('3D view').click()
+  // as long as the first picture may take: the 3D view's first draw on SwiftShader took more
+  // than the default 5 s on a machine at a load of 40
   await expect(viewer).toHaveAttribute(
     'data-drawn-slice',
     EXAMPLE_VARS.map(() => `3d:z:${String(mid)}:below`).join(' '),
+    { timeout: 60_000 },
   )
   expect(new URL(page.url()).searchParams.get('view')).toBe('3d')
 })
@@ -540,12 +572,44 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
   expect(new URL(page.url()).search).toBe(real ? '' : '?vars=S')
 })
 
-test('the voxel viewer opens its example', async ({ page }) => {
+test('the voxel viewer opens its first run', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
   // on GitHub Pages: a shard's index is read by a suffix range, not by a HEAD's gzipped length
   await page.goto(`${pages.url}slidesim/viewer/voxel/`)
   await shown(page)
+  const runs = page.getByRole('navigation', { name: 'Runs' }).getByRole('link')
+  await expect(runs.first()).toHaveAttribute('aria-current', 'page')
+})
+
+test('the voxel viewer opens each of its runs from its link, with its record', async ({ page }) => {
+  test.setTimeout(60_000 + 120_000 * (VOXEL_RUNS.length + 1))
+  await page.setViewportSize({ width: 1280, height: 800 })
+  expect(VOXEL_RUNS.length).toBeGreaterThan(0)
+  // the runs of the releases, and the run of the docs workflow
+  for (const name of [...VOXEL_RUNS, 'example']) {
+    await page.goto(`${pages.url}slidesim/viewer/voxel/`)
+    const nav = page.getByRole('navigation', { name: 'Runs' })
+    await nav.locator(`a[href="?store=${name}/result.zarr"]`).click()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('store'))
+      .toBe(`${name}/result.zarr`)
+    await shown(page)
+    await expect(nav.locator('a[aria-current="page"]')).toHaveAttribute(
+      'href',
+      `?store=${name}/result.zarr`,
+    )
+    // the table below names it
+    await expect(page.locator(`main.runs a[href="?store=${name}/result.zarr"]`)).not.toHaveCount(0)
+    // the record of the run: its wall time and its phases
+    const viewer = page.locator('slidesim-voxel-viewer')
+    await viewer.getByRole('button', { name: 'About this run' }).click()
+    const about = viewer.getByRole('dialog', { name: 'About this run' })
+    await expect(about.locator('[data-section="Run"] dt:text-is("Wall time") + dd')).toHaveText(
+      /\d/,
+    )
+    await expect(about.locator('[data-phase="transport"]')).toHaveCount(1)
+  }
 })
 
 test('the voxel viewer opens a store of another origin', async ({ page }) => {
