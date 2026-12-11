@@ -804,7 +804,9 @@ test('a_tap_in_another_panel_takes_the_3d_probe_there', async ({ browser }) => {
   // two panels of the volume on a touch screen. The mouse from one panel to the other at once:
   // one pick in flight at a time. A tap in A, then one in B: the probe is B's, where it tapped. B
   // turned by a finger: B picks again at its tap once the turn ends, and A, whose tap is no longer
-  // the probe, never picks again
+  // the probe, never picks again. Two panels of SwiftShader's volumes through a dozen pictures:
+  // more than a minute on a loaded machine
+  test.setTimeout(120_000)
   const context = await browser.newContext({
     viewport: { width: 1400, height: 900 },
     hasTouch: true,
@@ -882,7 +884,10 @@ test('a_tap_in_another_panel_takes_the_3d_probe_there', async ({ browser }) => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await cdp.detach()
     // the point under B's tap in the view turned, picked once
-    await expect.poll(async () => String(await probePoint(page))).not.toBe(String(held))
+    // (the pick waits for the frames of the turned view: on SwiftShader under load 2 to 4 s)
+    await expect
+      .poll(async () => String(await probePoint(page)), { timeout: 30_000 })
+      .not.toBe(String(held))
     await settled(page, 'field:ged@1 cells:ged@1')
     await expect.poll(() => under(1, tapB)).toBe(true)
     expect(((await stats())?.run ?? 0) - before).toBe(1)
