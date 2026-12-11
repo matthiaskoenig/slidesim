@@ -769,14 +769,21 @@ impl Diffusion {
             );
             *u = value;
         });
-        let (floored, floored_amount) = (u[..self.voxel_of.len()].par_iter_mut().enumerate())
-            .filter(|(_, u)| **u < 0.0)
-            .map(|(c, u)| {
-                let amount = -*u * self.storage[self.voxel_of[c] as usize];
-                *u = 0.0;
-                (1u64, amount)
+        // The floor per block of the cells, its amount summed in the order of the cells, then the
+        // blocks' in their order: the same bits on any number of threads.
+        let blocks: Vec<(u64, f64)> = (u[..self.voxel_of.len()].par_chunks_mut(BLOCK).enumerate())
+            .map(|(k, values)| {
+                let mut block = (0, 0.0);
+                for (i, u) in values.iter_mut().enumerate().filter(|(_, u)| **u < 0.0) {
+                    block.0 += 1;
+                    block.1 += -*u * self.storage[self.voxel_of[k * BLOCK + i] as usize];
+                    *u = 0.0;
+                }
+                block
             })
-            .reduce(|| (0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+            .collect();
+        let (floored, floored_amount) =
+            (blocks.iter()).fold((0, 0.0), |sum, block| (sum.0 + block.0, sum.1 + block.1));
         let entering = (self.links.iter())
             .map(|link| -(dt * (link.d * (x[link.voxel] - w(link)))))
             .collect();

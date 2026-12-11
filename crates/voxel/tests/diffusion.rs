@@ -161,6 +161,45 @@ fn implicit_diffusion_stays_positive_and_within_the_range_at_any_step() {
 }
 
 #[test]
+fn the_floors_amount_keeps_its_bits_on_any_number_of_threads() {
+    // The pulse at kappa 1.18 (the V-cycle), 10 steps on 1, 3 and 8 threads: far from the pulse
+    // the exact values lie below the solve's tolerance, which takes thousands of cells below 0
+    // that the floor sets to 0, and the amount it added is summed in a fixed order (per block of
+    // the cells, then the blocks in their order), so its bits do not move with the threads, nor do
+    // the values', the iterations' or the cells floored.
+    let dt = 0.007;
+    let run = |threads| {
+        let (_, plan, u) = pulse(dt);
+        let mut transport = Transport::new(plan, threads).unwrap();
+        transport.set_state(&u).unwrap();
+        transport.advance(10.0 * dt).unwrap();
+        let state: Vec<u64> = (transport.state().unwrap().iter())
+            .map(|x| x.to_bits())
+            .collect();
+        (state, transport.diffusion().unwrap().unwrap())
+    };
+    let (state, tally) = run(1);
+    eprintln!("1 thread: {tally:?}");
+    assert!(tally.floored > 1000, "{tally:?}");
+    for threads in [3, 8] {
+        let (other_state, other) = run(threads);
+        assert!(other_state == state, "{threads} threads: the values");
+        assert_eq!(other.floored, tally.floored, "{threads} threads");
+        assert_eq!(
+            other.max_iterations, tally.max_iterations,
+            "{threads} threads"
+        );
+        assert_eq!(
+            other.floored_amount.to_bits(),
+            tally.floored_amount.to_bits(),
+            "{threads} threads: {} against {}",
+            other.floored_amount,
+            tally.floored_amount
+        );
+    }
+}
+
+#[test]
 fn a_field_without_diffusion_skips_the_solve() {
     // Diffusion 0: no solve, the sweep's values are the step's; a field that is not advected
     // either keeps every value's bits.
