@@ -153,8 +153,11 @@ const isoMarks = computed(() => {
     return [{ k, at: place.value(v) }]
   })
 })
-/** Marks nearer than this, px, are labelled; and labels are this far apart at least. */
-const LABEL_GAP = 12
+/**
+ * Marks nearer than this, px, are labelled; and labels are this far apart at least: a digit (6 px)
+ * and 10 px clear of the next, so that two read as two numbers, not one.
+ */
+const LABEL_GAP = 16
 /** The width of the bar, CSS px. */
 const barWidth = ref(0)
 const barBox = ref<HTMLDivElement>()

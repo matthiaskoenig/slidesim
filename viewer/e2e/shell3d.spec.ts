@@ -2278,7 +2278,8 @@ test.describe('the iso mode', () => {
     const legend = page.locator('.legend').first()
     await expect(legend.locator('.iso-mark')).toHaveCount(3)
     // one place on the bar: each mark labelled by its field's number, in their order on the bar,
-    // apart, over the bar and within it
+    // apart (at least 8 px between two labels: they read as numbers of their own, not one
+    // number), over the bar and within it
     const labels = legend.locator('.iso-label-tick')
     await expect(labels).toHaveText(['2', '3', '1'])
     const bar = await legend.locator('.bar').boundingBox()
@@ -2290,7 +2291,7 @@ test.describe('the iso mode', () => {
       expect(box.x).toBeGreaterThanOrEqual(bar.x)
       expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width)
       const before = boxes[k - 1]
-      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width)
+      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width + 8)
     }
     await expect(labels.first()).toHaveAttribute('title', /^Iso level 2: 2\.00\smM$/)
     // levels apart: the marks alone
