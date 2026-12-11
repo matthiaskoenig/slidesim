@@ -10,6 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { displayUnits, formatNumber, formatTicks, formatTime, type TimeUnit } from './format'
 import { laneAxis, niceTicks, spreadLabels, tickStep } from './ticks'
+import CoursePoints from './CoursePoints.vue'
 import type { PlotLane } from './course-plot'
 
 const props = defineProps<{
@@ -115,7 +116,7 @@ const plot = computed(() => {
     firstTop: lanes[0]?.top ?? TOP,
     bottom,
     xTicks: xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' })),
-    now: crisp(sx(props.time)),
+    sx,
     lanes: lanes.map(({ s, y0, y1, ticks, top, loading }) => {
       const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
       // each line's number at its end, where the numbers fit apart
@@ -157,7 +158,13 @@ const plot = computed(() => {
                   `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`,
               )
               .join(' '),
-            circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+            // each point's words made once with the plot, not at each time shown
+            circles: finite.map((p) => ({
+              ...p,
+              cx: sx(p.time),
+              cy: sy(p.value),
+              title: `${line.name}, ${s.label} at ${formatTime(p.time, props.unit)}: ${formatNumber(p.value)} ${displayUnits(s.units)}`,
+            })),
           }
         }),
       }
@@ -165,11 +172,24 @@ const plot = computed(() => {
   }
 })
 
+/**
+ * The mark of the time shown across the lanes, px: apart from the plot, which a new time shown
+ * leaves as it is (playback steps it at up to 10 a second).
+ */
+const now = computed(() => {
+  const p = plot.value
+  return p ? Math.round(p.sx(props.time)) + 0.5 : 0
+})
+
 /** Whether the plot is drawn: points to draw, and room for them (else the note). */
 const drawn = defineModel<boolean>('drawn', { default: false })
 watchEffect(() => {
   drawn.value = plot.value !== undefined
 })
+
+/** The point of `line` at the time shown, where it has one. */
+const at = (line: { circles: { t: number; value: number; cx: number; cy: number }[] }) =>
+  line.circles.find((p) => p.t === props.t)
 
 /** A line of number `n`, while another one is highlighted. */
 const dimmed = (n: number) => props.highlight !== undefined && props.highlight !== n
@@ -188,8 +208,8 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
       <line
         class="now"
         :data-t="String(t)"
-        :x1="plot.now"
-        :x2="plot.now"
+        :x1="now"
+        :x2="now"
         :y1="plot.firstTop"
         :y2="plot.bottom"
       />
@@ -254,22 +274,17 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
           >
             {{ line.mark }}
           </text>
+          <CoursePoints :points="line.circles" />
+          <!-- the point of the time shown, over the line's own -->
           <circle
-            v-for="p in line.circles"
-            :key="p.t"
-            class="point"
-            :class="{ current: p.t === t }"
-            :cx="p.cx"
-            :cy="p.cy"
-            :r="p.t === t ? 3.5 : 2.5"
-            :data-t="String(p.t)"
-            :data-value="String(p.value)"
-          >
-            <title>
-              {{ line.name }}, {{ lane.label }} at {{ formatTime(p.time, unit) }}:
-              {{ formatNumber(p.value) }} {{ displayUnits(lane.units) }}
-            </title>
-          </circle>
+            v-if="at(line)"
+            class="current"
+            :cx="at(line)?.cx"
+            :cy="at(line)?.cy"
+            r="3.5"
+            :data-t="String(at(line)?.t)"
+            :data-value="String(at(line)?.value)"
+          />
         </g>
       </g>
       <g class="axis">
@@ -356,16 +371,12 @@ svg {
   pointer-events: stroke;
 }
 
-.point {
-  fill: var(--pin);
-  stroke: var(--_bg);
-  stroke-width: 1;
-}
-
-.point.current {
+/* the point of the time shown: the pointer reaches the line's own point under it */
+.current {
   fill: var(--_bg);
   stroke: var(--pin);
   stroke-width: 2;
+  pointer-events: none;
 }
 
 .line {

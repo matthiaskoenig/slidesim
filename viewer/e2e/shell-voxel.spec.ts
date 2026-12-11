@@ -1371,11 +1371,11 @@ test('the_totals_plot_shows_a_time_course', async ({ page }) => {
   await expect(totals.locator('.lane-name')).toHaveText('Amounts (µmol)')
   await expect(totals.locator('.total-value')).toHaveText('20.3\u00a0µmol')
   // the time shown, 120 s, is the totals' fifth time; at 60 s their third
-  await expect(line.locator('.point.current')).toHaveAttribute('data-t', '4')
+  await expect(line.locator('.current')).toHaveAttribute('data-t', '4')
   await timeSlider(page).focus()
   await page.keyboard.press('ArrowLeft')
   await settled(page, 'field:ged@1')
-  await expect(line.locator('.point.current')).toHaveAttribute('data-t', '2')
+  await expect(line.locator('.current')).toHaveAttribute('data-t', '2')
   await expect(totals.locator('.total-value')).toHaveText('10.0\u00a0µmol')
   // at the first time none has come out yet: a zero in the lane's µmol, not the bare mol
   await page.keyboard.press('Home')
