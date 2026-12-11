@@ -21,7 +21,9 @@ export interface Probe3d {
 /**
  * The probe once panel `key` told `picked` (none: nothing there, or the pointer away), picked in
  * the view of time `time` while time `shown` is shown: a pick of another time (asked before the
- * time changed) leaves the probe as it was `held`; the panel picks again at the time shown.
+ * time changed) leaves the probe as it was `held`; the panel picks again at the time shown. Only
+ * the panel with the mouse or the panels' last tap picks, so nothing picked there clears the probe
+ * whichever panel picked its point (a tap on nothing in another panel than the last tap's).
  */
 export function voxelPickTold(
   held: Probe3d | undefined,

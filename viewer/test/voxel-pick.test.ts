@@ -164,8 +164,11 @@ describe('the probe of a voxel store in the 3D view', () => {
       panel: 'cells:ged',
       surface: 'tube',
     })
-    // nothing picked there, or the pointer away: no probe
+    // nothing picked there, or the pointer away: no probe, also where another panel holds the
+    // point (only the panel with the mouse or the last tap picks: a tap on nothing there clears
+    // the point the tap before picked elsewhere)
     expect(voxelPickTold(held, 'cells:ged', null, 4, 4)).toBeUndefined()
+    expect(voxelPickTold(held, 'field:ged', null, 4, 4)).toBeUndefined()
   })
 
   test('a_pick_in_flight_across_a_time_change_is_not_shown', () => {
