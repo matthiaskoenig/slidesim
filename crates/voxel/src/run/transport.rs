@@ -656,10 +656,9 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        Diffusing, EARLY_DEPTH_PER_SPAN, FieldNeed, FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK,
-        PhaseNeed,
-        cells_bytes, early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes,
-        plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
+        Diffusing, EARLY_DEPTH_PER_SPAN, FieldNeed, FlowCounts, LumenSizes, ObserveSizes,
+        POOL_CHUNK, PhaseNeed, cells_bytes, early_depth, ensure_run_fits, flows_bytes,
+        observe_bytes, output_bytes, plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;

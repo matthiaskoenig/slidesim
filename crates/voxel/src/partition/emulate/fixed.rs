@@ -134,7 +134,6 @@ impl Fixed {
             .collect()
     }
 
-
     /// The in-flows of the tissue cell `c` from the nodes of its well links ([`LinksIn`]), `ahead`
     /// the nodes' new values, at the scale `k`: each link's flow rounded as single precision
     /// holds it, in the order of the wells; `moved(node, units)` with each amount it takes in.

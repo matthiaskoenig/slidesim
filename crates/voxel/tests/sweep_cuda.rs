@@ -15,8 +15,8 @@ use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxe
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE, PhaseNeed,
     can_table_well_links, early_depth, early_need, ensure_run_fits, flows_bytes, output_buffers,
-    output_bytes, plan_build_bytes, solve_bytes, sweep_bytes, sweep_graph_bytes,
-    transport_buffers, transport_bytes,
+    output_bytes, plan_build_bytes, solve_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers,
+    transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -2010,9 +2010,10 @@ fn a_venous_ball_feeding_tissue_on_the_card() {
 /// on the card (`0x8fc1_1214_f76d_a1cc` before): a tissue cell sums its links' in-flows before its
 /// faces, as the CPU and its emulation do since the trees went apart, which moved 1 633 643 of the
 /// 2 971 674 values after the 40 steps by at most 2.7e-7 mM (of the field's 0.5 mM). Re-pinned
-/// with the implicit diffusion after the sweep (`0x7b66_89a7_d33f_42ca` before), in place of the
-/// explicit one in it.
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x4d64_ec8c_828c_3eea;
+/// with the implicit diffusion after the sweep (`0x7b66_89a7_d33f_42ca` before; with the implicit
+/// diffusion before the links went first `0x4d64_ec8c_828c_3eea`), in place of the explicit one
+/// in it.
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0xa99f_5a54_bbd5_ffb9;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {

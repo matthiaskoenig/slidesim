@@ -215,8 +215,8 @@ const BALANCE_STEPS: usize = 20;
 fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
     // Set 10 trees and beads at 400 um in single precision, the trees apart and the well links
     // summed in the passes before and after the tissue (the emulation of a device's sweep), the
-    // beads' links booked as the tissue's boundary faces: after every step the amounts in fixed
-    // point are the first's and the units booked, to the unit.
+    // beads' links booked as the tissue's boundary faces: after every sweep (a step without its
+    // diffusion) the amounts in fixed point are the first's and the units booked, to the unit.
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
@@ -231,7 +231,7 @@ fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
         pool.install(|| {
             for k in 0..BALANCE_STEPS {
                 let t = k as f64 * DEFAULT_DT;
-                state = sweep.step(&state, t, DEFAULT_DT).unwrap().0;
+                state = sweep.sweep(&state, t, DEFAULT_DT).unwrap().0;
                 assert_eq!(state.fixed_balance(&first), 0, "{mode}: step {k}");
             }
         });
@@ -680,8 +680,10 @@ fn the_continuity_is_brick_sums_over_the_steps() {
 /// re-pinned when a tissue cell's sums took its well links first, for the trees apart
 /// (`0xae7b_ebf9_c3ee_7728` before, the state moved by at most 3.3e-16 mM); the beads have no
 /// well links and keep theirs. Both re-pinned when the explicit diffusion of the sweep became the
-/// implicit diffusion after it (`0x4f62_ce1e_6833_f15b` and `0x9ce3_bcaf_651c_f8fa` before).
-const SWEEP_TREES_1000_BITS: u64 = 0xbbb4_068f_6477_3ed9;
+/// implicit diffusion after it (`0x4f62_ce1e_6833_f15b` and `0x9ce3_bcaf_651c_f8fa` before; the
+/// trees' `0xbbb4_068f_6477_3ed9` with the implicit diffusion before the links went first): the
+/// beads, whose sweep has no well links, keep `0x6edb_1a45_87d6_3eba` either way.
+const SWEEP_TREES_1000_BITS: u64 = 0x6a42_81aa_9b1b_d32b;
 /// See [`SWEEP_TREES_1000_BITS`].
 const SWEEP_BEADS_1000_BITS: u64 = 0x6edb_1a45_87d6_3eba;
 

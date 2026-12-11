@@ -51,8 +51,8 @@ use crate::transport::sweep::{
     CELLS_PER_TASK, LinkSums, Rows, Whole, ball_in_flow, link_in_flow, new_value, sums_in,
 };
 
-use fixed::{BallIn, Fixed, LinksIn};
 pub(crate) use fixed::units;
+use fixed::{BallIn, Fixed, LinksIn};
 
 /// The most passes a step may take before it is an error: the structural count of a partition
 /// of set 1000 at 100 um stays below 256.

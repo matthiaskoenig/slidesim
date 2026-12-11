@@ -616,7 +616,7 @@ __device__ void ball_task(const Arrays& a, u64 t, u32 lane, double h, const REAL
     });
     if (lane != 0) return;
     node_inflows(a, n, true, next, q_in, adv);
-    finish(s, u[s], a.node_storage[n], q_in, adv, 0.0, h, next);
+    finish(s, u[s], a.node_storage[n], q_in, adv, h, next);
 }
 
 // The new value of the node `n` in slot `s` whose balls flow into it, with the trees apart: its

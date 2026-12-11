@@ -208,13 +208,15 @@ fn apart_equals_the_chain(
         let t = k as f64 * DT;
         let (next, one, _) = whole.step(&state, t, DT).unwrap();
         assert_eq!(one.passes, 1, "{precision:?}: the chain, step {k}");
+        // the passes count the sweep's, which the chain's swept values decide
+        let (swept, _) = whole.sweep(&state, t, DT).unwrap();
         for (i, sweep) in sweeps.iter().enumerate() {
             let (apart, full, _) = sweep.step(&state, t, DT).unwrap();
             assert!(
                 apart.same_bits(&next),
                 "{precision:?}: partition {i}, step {k}: not the chain's bits"
             );
-            let counted = sweep.passes(&mut scratch, &state, &next, t, DT).unwrap();
+            let counted = sweep.passes(&mut scratch, &state, &swept, t, DT).unwrap();
             assert_eq!(counted, full, "{precision:?}: partition {i}, step {k}");
             most[i] = most[i].max(full.passes);
         }
