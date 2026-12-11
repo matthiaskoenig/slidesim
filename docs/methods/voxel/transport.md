@@ -753,6 +753,22 @@ against the sweep's 97.6 ms; a further iteration adds the direction's 3.4 ms, \(
 1.8 ms and the update's. The explicit diffusion cost no pass of its own, its fluxes read by the
 sweep beside the advection's.
 
+Rebased onto main fd157b96 (the well links read from their compact table, #84), the same case and
+harness, three runs alternating with main fd157b96, measured on 2026-12-11 at 53ade68c (both
+runs read the well links from the table):
+
+| Run | setup | perfusion | transport (plan / steps / output) | output | total |
+| --- | --- | --- | --- | --- | --- |
+| main fd157b96, median | 12.09 | 3.25 | 163.09 (3.93 / 159.33 / 0.99) | 6.01 | 186.76 |
+| branch 53ade68c, median | 10.07 | 3.02 | 189.35 (3.49 / 185.83 / 0.99) | 5.72 | 211.47 |
+
+The steps take 185.8 s against 159.3 s (+16.6 %, 22 ms a step), the transport phase +16.1 % and
+the run +13.2 %, at the same diffusion number of 0.088 by Jacobi in 1.06 iterations a step; each
+side's three runs lie within 0.3 s of their median in the steps. Against f9f75858 two things
+narrow the ratio: main's own steps take longer with the table than with the stored rows (159.3 s
+against 138.1 s), and the time the branch adds per step fell from 32 to 22 ms (not profiled
+here). It still misses the design's 5 %.
+
 **The balance in single.** The solution is applied in flux form: in double each cell's amount
 \(S u'\) less its faces' and its held links' fluxes \(\Delta t\, D\, (x_c - x_n)\), its value
 that amount over its storage; in single each face's flux is rounded once to the field's fixed
@@ -775,9 +791,10 @@ faces per cell (12 bytes a cell). Where a step takes the V-cycle, the preconditi
 the coarse levels add about 7.4 bytes per voxel in single, allocated at the first step that takes
 it. A run counts the V-cycle in its early check where twice a full voxel's diffusion number (a
 partial voxel's is up to twice it) is above `KAPPA_VCYCLE`. Measured on an RTX 4090 in single
-(2026-12-11), set 10 trees at 200 um holds 57.6 bytes per voxel at the steps' peak with the graph,
-and set 1000 trees at 100 um 61.1 with its well links walked (92.9 stored; its perfusion's solve
-61.8), within the 64 of `BYTES_PER_VOXEL_MAX`.
+(2026-12-11, at 53ade68c, rebased onto the compact table of main fd157b96), set 10 trees at 200 um
+holds 61.9 bytes per voxel at the sweep's peak with the graph walking the bins (69.6 with the
+table), and set 1000 trees at 100 um 60.3 walking the bins (80.9 with the table; its perfusion's
+solve 61.8 and 83.3), the bins within the 64 of `BYTES_PER_VOXEL_MAX`.
 
 ### The wavefront chain
 

@@ -63,19 +63,22 @@
 //! bins), the way [`BYTES_PER_VOXEL_MAX`] bounds. Besides: the nodes' storages, in-flows and slots,
 //! the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel per launch
 //! ([`sweep_graph_bytes`]; with the trees apart the trees' wavefronts are launched up to 256 at
-//! once, the tissue's one each). The figures below were measured and estimated with the explicit
-//! diffusion's conductances of three faces per cell in `REAL` (12 bytes per cell in single), which
-//! the implicit diffusion's 9 bytes per voxel under Jacobi replace. Set 1000 trees at 100 um held
-//! 82.9 bytes per voxel at its peak with the table and 61.4 walking the bins, set 10 trees at 200
-//! um 72.0 and 63.4, measured on an RTX 4090 at 46fd1adc (tag `measured/scale-pr2-trees`).
-//! Estimated so from the sizes of the buffers (the graph at the depth of a run's early check,
-//! [`early_depth`]), set 10 trees at 200 um took 65.8 bytes per voxel in single precision walking
-//! the bins (74.5 with the table), set 10 beads at 100 um 58.0 and set 1000 trees at 100 um 62.0
-//! walking the bins (83.5 with the table), at eaac8e73. Measured on an RTX 4090 in single
-//! precision at eaac8e73, set 10 trees at 200 um held 63.04 bytes per voxel walking the bins from
-//! the flows' build through ten steps, its graph's 1.68 among them (5950 launches for 7240
-//! wavefronts; the estimate at the step's launches 64.26, its buffers' 1.3 % above theirs). The
-//! run's output comes on top once, the one pyramid its
+//! once, the tissue's one each). With the implicit diffusion under Jacobi, measured on an RTX 4090
+//! in single precision at 53ade68c (before the trees went apart from the tissue), set 1000 trees at
+//! 100 um held 80.9 bytes per voxel at the sweep's peak with the table and 60.3 walking the bins
+//! (its perfusion's solve 83.3 and 61.8), set 10 trees at 200 um 69.6 and 61.9. The figures after
+//! these were measured and estimated with the explicit diffusion's conductances of three faces per
+//! cell in `REAL` (12 bytes per cell in single), which the implicit diffusion's 9 bytes per voxel
+//! under Jacobi replace. Set 1000 trees at 100 um held 82.9 bytes per voxel at its peak with the
+//! table and 61.4 walking the bins, set 10 trees at 200 um 72.0 and 63.4, measured on an RTX 4090
+//! at 46fd1adc (tag `measured/scale-pr2-trees`). Estimated so from the sizes of the buffers (the
+//! graph at the depth of a run's early check, [`early_depth`]), set 10 trees at 200 um took 65.8
+//! bytes per voxel in single precision walking the bins (74.5 with the table), set 10 beads at 100
+//! um 58.0 and set 1000 trees at 100 um 62.0 walking the bins (83.5 with the table), at eaac8e73.
+//! Measured on an RTX 4090 in single precision at eaac8e73, set 10 trees at 200 um held 63.04 bytes
+//! per voxel walking the bins from the flows' build through ten steps, its graph's 1.68 among them
+//! (5950 launches for 7240 wavefronts; the estimate at the step's launches 64.26, its buffers' 1.3 %
+//! above theirs). The run's output comes on top once, the one pyramid its
 //! flows hold ([`output_buffers`], 9.6 MB whatever the grid): an image at an output time made a
 //! chunk of 256 blocks of 16^3 voxels at a time into a staging buffer of two chunks, each chunk's
 //! level 0 as `float` gathered from the values (or written by the image's kernel) and its levels up
