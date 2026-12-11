@@ -1103,11 +1103,12 @@ mod tests {
 
     #[test]
     fn the_early_check_counts_the_observation_beside_the_build_of_the_flows() {
-        // A grid of 2^24 voxels with few cells, whose build of the flows (its voxels' order and
-        // pressures) outweighs the arrays the run holds after it: the observation, which the
-        // run makes before the perfusion and holds through the build, counts with the build,
-        // so the transport fits in exactly the build's bytes and the observation's, not in one
-        // less; without an observation in the build's alone.
+        // A grid of 2^24 voxels with few cells and a field that does not diffuse (whose arrays are
+        // per cell alone), whose build of the flows (its voxels' order and pressures) outweighs the
+        // arrays the run holds after it: the observation, which the run makes before the perfusion
+        // and holds through the build, counts with the build, so the transport fits in exactly the
+        // build's bytes and the observation's, not in one less; without an observation in the
+        // build's alone.
         let (problem, _) = block();
         let sizes = PlanSizes {
             voxels: 1 << 24,
@@ -1142,7 +1143,7 @@ mod tests {
                         &sizes,
                         &[FieldNeed {
                             id: "ged",
-                            diffusing: JACOBI,
+                            diffusing: Diffusing::No,
                         }],
                     ),
                     None,
