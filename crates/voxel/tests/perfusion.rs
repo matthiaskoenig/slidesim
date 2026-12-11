@@ -9,7 +9,7 @@ use std::time::Instant;
 use contracts::{MeshSource, Perfusion, Phase, Precision, Scene, Study, VoxelSpec};
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
-use voxel::perfusion::multigrid::{Multigrid, level_dims};
+use voxel::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::{Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError};
@@ -164,6 +164,43 @@ fn vcycle_contracts_by_at_least_five() {
         for (cycle, factor) in factors.iter().enumerate() {
             assert!(*factor < 0.2, "{dims:?}, cycle {cycle}: {factor}");
         }
+    }
+}
+
+#[test]
+fn a_flat_grid_vcycle_contracts_by_at_least_five() {
+    // A grid one voxel thick (the 2D lobule's), held at two edges: its thin axis stays one cell
+    // on every level, whose coarse faces lie on two fine faces each; from a random error, each of
+    // 20 V-cycles shrinks the residual by a factor 5 or more.
+    let dims = [256, 256, 1];
+    let problem = box_with_bead_faces(dims, 100.0, 0.0, 0.0);
+    assert!(
+        level_dims(dims).iter().all(|d| d[2] == 1),
+        "{:?}",
+        level_dims(dims)
+    );
+    let factors = on_one_thread(|| {
+        let mut multigrid = Multigrid::new(&problem);
+        let rhs = vec![0.0; problem.grid.len()];
+        let mut x = noise(problem.grid.len());
+        for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+            if tag != 0 {
+                *x = 0.0;
+            }
+        }
+        let mut last = norm(&multigrid.residual(&rhs, &x));
+        let mut factors = Vec::new();
+        for _ in 0..20 {
+            multigrid.vcycle(&rhs, &mut x);
+            let now = norm(&multigrid.residual(&rhs, &x));
+            factors.push(now / last);
+            last = now;
+        }
+        factors
+    });
+    eprintln!("{dims:?}: residual factors per V-cycle: {factors:.4?}");
+    for (cycle, factor) in factors.iter().enumerate() {
+        assert!(*factor <= 0.2, "{dims:?}, cycle {cycle}: {factor}");
     }
 }
 

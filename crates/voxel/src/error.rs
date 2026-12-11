@@ -84,24 +84,30 @@ pub enum VoxelError {
         /// The pressure of `down` in Pa.
         down_pa: f64,
     },
-    /// The step of a field's transport is above its diffusion bound, the step at which the
-    /// explicit diffusion of the worst cell stays stable
-    /// ([`crate::transport::TransportPlan::bound_dt`]). A run steps with the study's `time.dt`
-    /// and checks it against every field's bound before the perfusion is solved
-    /// ([`crate::transport::check_step`]).
+    /// The implicit diffusion of a field's step did not reach its tolerance: the conjugate
+    /// gradient stopped after its most iterations
+    /// ([`crate::transport::DIFFUSION_MAX_ITERATIONS`]) or broke down, its residual relative to
+    /// its right-hand side still above the tolerance of the precision
+    /// ([`crate::transport::DIFFUSION_RTOL_DOUBLE`], [`crate::transport::DIFFUSION_RTOL_SINGLE`]).
+    /// The message names the step's diffusion number and a shorter `time.dt` as the remedy (the
+    /// number scales with the step).
     #[error(
-        "the transport step {dt} s of field '{field}' is above its diffusion bound {bound} s \
-         (0.45 S / sum D at voxel {voxel:?}); a run steps with time.dt"
+        "the implicit diffusion of field '{field}' did not converge in the step to {time} s: \
+         residual {residual:e} of the right-hand side after {iterations} iterations at the \
+         diffusion number {kappa:.3e}; a shorter `time.dt` lowers it"
     )]
-    Step {
+    Diffusion {
         /// The id of the field.
         field: String,
-        /// The step in s.
-        dt: f64,
-        /// The diffusion bound in s.
-        bound: f64,
-        /// The voxel of the worst cell along x, y and z.
-        voxel: [usize; 3],
+        /// The time in s at the step's end; NaN for a diffusion stepped on its own, outside a
+        /// transport ([`crate::transport::Diffusion::step`]).
+        time: f64,
+        /// The diffusion number of the step, `dt max D / S`.
+        kappa: f64,
+        /// The iterations taken.
+        iterations: u32,
+        /// The residual `||b - A x|| / ||b||` it stopped at.
+        residual: f64,
     },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.
@@ -248,6 +254,29 @@ pub enum VoxelError {
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
+}
+
+impl VoxelError {
+    /// The error of a transport's step that ends at `time` s: a [`VoxelError::Diffusion`] of its
+    /// diffusion, stepped on its own, at that time; any other error as it is.
+    pub(crate) fn at(self, time: f64) -> VoxelError {
+        match self {
+            VoxelError::Diffusion {
+                field,
+                kappa,
+                iterations,
+                residual,
+                ..
+            } => VoxelError::Diffusion {
+                field,
+                time,
+                kappa,
+                iterations,
+                residual,
+            },
+            other => other,
+        }
+    }
 }
 
 /// `bytes` in GB (1e9 bytes).

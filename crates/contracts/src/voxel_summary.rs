@@ -3,12 +3,11 @@
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
 //! residual and imbalance; with the bile phase the bile's solve and the fluid balance), the
-//! transport of each field (its phase, its step, the step's diffusion bound, the steps taken, the
+//! transport of each field (its phase, its step, the steps taken, its implicit diffusion, the
 //! depth of its sweep, how it holds the well links, its Courant number, its balance and timings),
 //! the cells coupled to the fields (the model, its links and laws, its split steps and their
-//! integration), the
-//! observation (the regions of the curves, the MRI's level, the lumen map) and the wall time of
-//! each phase. Units: flows um^3/s, pressures Pa, times s.
+//! integration), the observation (the regions of the curves, the MRI's level, the lumen map) and
+//! the wall time of each phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -256,8 +255,8 @@ pub struct TagFlow {
     pub flow_um3_per_s: f64,
 }
 
-/// The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion
-/// bound, the steps it took, the depth of its sweep, its balance and its timings.
+/// The transport of one field of a voxel run, the implicit sweep and the implicit diffusion: its
+/// step, the steps it took, its diffusion, the depth of its sweep, its balance and its timings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelTransportSummary {
@@ -268,12 +267,10 @@ pub struct VoxelTransportSummary {
     /// The step in s, the study's `time.dt`. A step that ends past an output or a curve time is
     /// shortened to it; a rest of one to two steps before it takes two equal steps.
     pub dt: f64,
-    /// The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45
-    /// min S / sum D` over the cells, with a cell's blood volume `S` and the diffusive
-    /// conductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing
-    /// diffuses, no cell having a diffusive face (a grid of free voxels none of which touch):
-    /// then no bound holds the step.
-    pub bound_dt: Option<f64>,
+    /// The implicit diffusion of the field's steps: its diffusion number, its preconditioner and
+    /// the iterations of its conjugate gradient, on the CPU and on a CUDA device alike. `None`
+    /// (`null`) where nothing diffuses (a diffusion of 0, or no cell with a diffusive face).
+    pub diffusion: Option<VoxelDiffusionSummary>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
     /// The depth of the sweep: the wavefronts of the order `order` names, each a set of cells
@@ -303,6 +300,36 @@ pub struct VoxelTransportSummary {
     pub residual: f64,
     /// The wall time of the transport of the field.
     pub timings: VoxelTransportTimings,
+}
+
+/// The implicit diffusion of a field's steps in a voxel run: one backward Euler step of the
+/// diffusion after each sweep, solved by the conjugate gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelDiffusionSummary {
+    /// The diffusion number of the step, `dt max D / S` over the cells with a cell's blood volume
+    /// `S` and the sum `D` of the diffusive conductances of its faces: how far a step spreads a
+    /// cell into its neighbours (0.088 or less for the vessel sets at their shipped step, about
+    /// 1680 in a lobule at 5 um and 10 s).
+    pub kappa: f64,
+    /// The preconditioner of the conjugate gradient: a V-cycle of the tissue multigrid where
+    /// `kappa` is above 1, else the diagonal (the two cost a step alike on a CUDA device from
+    /// `kappa` 0.35 to 1.4; on the CPU the V-cycle becomes the cheaper from 1 to 2).
+    pub preconditioner: VoxelPreconditioner,
+    /// The most iterations of a step.
+    pub iterations_max: u32,
+    /// The mean iterations of a step.
+    pub iterations_mean: f64,
+}
+
+/// The preconditioner of a voxel run's implicit diffusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoxelPreconditioner {
+    /// The diagonal of the system.
+    Jacobi,
+    /// One V-cycle of the tissue multigrid.
+    VCycle,
 }
 
 /// The way the sweep of a voxel run on a CUDA device came by the well links of the trees mode,

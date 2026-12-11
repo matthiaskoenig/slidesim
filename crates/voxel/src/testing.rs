@@ -13,7 +13,8 @@ use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
 use crate::transport::{
-    BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
+    BallChunkSums, DeviceFlows, Diffusion, Preconditioner, SumParts, SweepOrder, Transport,
+    TransportPlan,
 };
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
@@ -608,6 +609,38 @@ pub fn drop_step_graph(transport: &mut Transport) {
     transport.drop_step_graph();
 }
 
+/// Makes each step's implicit diffusion of `transport` in double restart its conjugate gradient
+/// from the true residual once, at its first convergence, as where the recurrence's residual met
+/// the tolerance and the true one did not (a drift no small case shows), on the CPU and on a CUDA
+/// device alike: for the tests of the restart, which then runs at every step (the tally's
+/// `restarts`). Single precision, which stops on the recurrence's residual, does not restart.
+pub fn restart_the_diffusion_once_a_step(transport: &mut Transport) {
+    transport.restart_the_diffusion_once_a_step();
+}
+
+/// While the guard lives, the implicit diffusions made on a CUDA device take `preconditioner` at
+/// every step, whatever their diffusion number ([`crate::transport::KAPPA_VCYCLE`]), for the
+/// measures of its cost; one guard at a time in a process. The device's memory counts
+/// ([`crate::cuda::memory::Diffusing`]) do not follow it.
+pub fn force_device_preconditioner(preconditioner: Preconditioner) -> ForcedPreconditioner {
+    let forced = match preconditioner {
+        Preconditioner::Jacobi => 1,
+        Preconditioner::VCycle => 2,
+    };
+    crate::transport::diffusion_gpu::FORCED.store(forced, std::sync::atomic::Ordering::Relaxed);
+    ForcedPreconditioner(())
+}
+
+/// The guard of [`force_device_preconditioner`].
+#[derive(Debug)]
+pub struct ForcedPreconditioner(());
+
+impl Drop for ForcedPreconditioner {
+    fn drop(&mut self) {
+        crate::transport::diffusion_gpu::FORCED.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// While the guard lives, the sweeps compiled in single precision keep no link out of a tissue
 /// cell walked from the balls (`sweep.cu`'s `WALKED_OUT` 0): every cell with one walks its balls
 /// again once its value is known, the branch of a cell with more such links than kept.
@@ -722,12 +755,21 @@ pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
     transport.rates()
 }
 
+/// Keeps the sums of [`sweep_ball_chunks`] of each step of `transport` from its next step on: on
+/// the CPU, which takes them from its sweep's values before the step's implicit diffusion moves
+/// them; nothing on a CUDA device, whose tasks of the balls hold them anyway.
+pub fn keep_sweep_ball_chunks(transport: &mut Transport) {
+    transport.keep_ball_chunk_sums();
+}
+
 /// The sums of the in-flows into each ball's node from one of its wells and of their terms
 /// `q u'` per 32 rows of the well's box in the last step of `transport` in double, by well and
 /// chunk: on a CUDA device the sums of its tasks of the balls, on the CPU those of its sweep's
-/// rows in the device's chunks, the parts of the nodes' sums.
+/// rows in the device's chunks from the sweep's values of the step, before its diffusion, kept
+/// since [`keep_sweep_ball_chunks`]; the parts of the nodes' sums.
 ///
-/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails, [`VoxelError::Contract`]
+/// on the CPU where its sums were not kept before the step.
 pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {
     transport.ball_chunk_sums()
 }
@@ -928,6 +970,20 @@ pub fn device_grid_dot(
     b: &[f64],
 ) -> Result<f64, VoxelError> {
     cuda::tissue_dot(device, dims, a, b)
+}
+
+/// The implicit diffusion of `plan` at the step `dt` in `precision` ([`Diffusion::new`]) with the
+/// preconditioner `preconditioner` in place of the one its diffusion number chooses
+/// ([`crate::transport::KAPPA_VCYCLE`]), for the measures of the preconditioners' costs.
+///
+/// Errors: those of [`Diffusion::new`].
+pub fn diffusion_with(
+    plan: &TransportPlan,
+    dt: f64,
+    precision: Precision,
+    preconditioner: Preconditioner,
+) -> Result<Option<Diffusion>, VoxelError> {
+    Diffusion::build(plan, dt, precision, Some(preconditioner))
 }
 
 #[cfg(test)]

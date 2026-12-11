@@ -15,10 +15,11 @@ use std::time::Instant;
 use contracts::{FieldSpec, MeshSource, Precision, Scene, Study, VoxelOptions, VoxelWellLinks};
 use vessels::VesselTrees;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, GRANULE, PhaseNeed, ensure_run_fits, run_need, solve_bytes, table_fits,
+    BYTES_PER_VOXEL_MAX, FieldNeed, GRANULE, PhaseNeed, ensure_run_fits, run_need, solve_bytes,
+    table_fits,
 };
 use voxel::testing::{self, WellLinks, cuda_or_skip};
-use voxel::transport::{DeviceFlows, PlanSizes, Transport};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport, diffusing_of};
 use voxel::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// The steps of the sweep's phase.
@@ -250,10 +251,14 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     let before = device.live_bytes();
     let sizes = PlanSizes::of(&case.problem);
     let single = Precision::Single;
+    let diffusing = diffusing_of(&case.field, case.problem.grid.voxel_um, sizes.dims, case.dt);
     let blood = PhaseNeed {
         sizes,
         solve: solve_bytes(&case.problem, false, single).unwrap(),
-        fields: &["field"],
+        fields: &[FieldNeed {
+            id: "field",
+            diffusing,
+        }],
     };
     let way = |card: u64| ensure_run_fits(&blood, None, None, None, single, card, card);
     let budget = BYTES_PER_VOXEL_MAX * voxels;

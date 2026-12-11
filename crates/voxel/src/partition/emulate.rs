@@ -10,18 +10,19 @@
 //! reads them. With the trees apart ([`Partition::trees_apart`]) a node has one copy: an A or P
 //! node, swept before the tissue, reads its ball's draining voxels from the previous pass, the
 //! tissue reads it from this pass and a V node from the previous pass, and a V node reads its
-//! ball's voxels from this pass. The diffusion reads the values at the step's start and needs no
-//! pass. The values
-//! read across a cut (the cut values) start at the step's start; after a pass that changes none of
-//! them, the next pass would repeat it, so the step ends there. The upwind graph is acyclic, so the
-//! values then are those of the one-card sweep bit for bit, by induction along the order.
+//! ball's voxels from this pass. The values read across a cut (the cut values) start at the step's
+//! start; after a pass that changes none of them, the next pass would repeat it, so the sweep ends
+//! there. The upwind graph is acyclic, so the values then are those of the one-card sweep bit for
+//! bit, by induction along the order. The implicit diffusion follows the sweep on the whole grid,
+//! as the CPU's transport runs it ([`crate::transport::Diffusion`]): it needs no pass.
 //!
 //! In double the values and sums are the CPU sweep's ([`crate::transport`]). In single the
 //! emulation computes what a device's sweep computes (`kernels/sweep.cu`) in `f32` and `i64`
-//! (`emulate/fixed.rs`): the values, every flow and diffusive conductance and every sum in float,
-//! each cell's amount in fixed point, the passes over the values alone (a cell's amount at the
-//! step's start is fixed through the step) and the amounts booked once from the values the passes
-//! settle on; a test on a CUDA device checks the bits against the device's sweep.
+//! (`emulate/fixed.rs`): the values, every flow and every sum in float, each cell's amount in
+//! fixed point, the passes over the values alone (a cell's amount at the step's start is fixed
+//! through the step) and the amounts booked once from the values the passes settle on; the
+//! diffusion then moves the amounts in integers ([`crate::transport::Diffusion`] in single); a
+//! test on a CUDA device checks the bits against the device's sweep.
 //!
 //! The emulation and the partitioned CPU sweep ([`crate::transport::Transport::on_parts`]) both
 //! cut the sweep by a partition; both stay. The partitioned sweep is the reference of the cards'
@@ -33,6 +34,7 @@
 
 mod fixed;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use contracts::{ContractError, Precision};
@@ -40,13 +42,16 @@ use rayon::prelude::*;
 
 use super::Partition;
 use crate::VoxelError;
+use crate::transport::DiffusedStep;
 use crate::transport::TransportPlan;
+use crate::transport::diffusion::DiffusionSteps;
 use crate::transport::gpu::{FixedBounds, fixed_scale};
 use crate::transport::order::{Spatial, TreesApart, phase_of};
 use crate::transport::sweep::{
     CELLS_PER_TASK, LinkSums, Rows, Whole, ball_in_flow, link_in_flow, new_value, sums_in,
 };
 
+pub(crate) use fixed::units;
 use fixed::{BallIn, Fixed, LinksIn};
 
 /// The most passes a step may take before it is an error: the structural count of a partition
@@ -168,6 +173,8 @@ pub struct PartedSweep<'a> {
     is_cut: Vec<bool>,
     /// The fixed point of single precision, `None` in double.
     fixed: Option<Fixed>,
+    /// The implicit diffusion after the sweep, `None` where the field does not diffuse.
+    diffusion: Option<Mutex<DiffusionSteps>>,
 }
 
 /// The working arrays of [`PartedSweep::passes`], kept from step to step and from partition to
@@ -214,10 +221,12 @@ impl PassScratch {
 }
 
 impl<'a> PartedSweep<'a> {
-    /// The sweep of `plan` cut by `partition` in `precision` (single or double).
+    /// The sweep of `plan` cut by `partition` in `precision` (single or double), and the
+    /// diffusion after it.
     ///
     /// Errors: [`VoxelError::Contract`] for a partition of another grid and, in single precision,
-    /// a plan whose fixed point is refused (`transport::gpu::fixed_scale`).
+    /// a plan whose fixed point is refused (`transport::gpu::fixed_scale`); those of
+    /// [`crate::transport::Diffusion::new`].
     pub fn new(
         plan: &'a TransportPlan,
         partition: &Partition,
@@ -316,9 +325,10 @@ impl<'a> PartedSweep<'a> {
         }
         let single = precision == Precision::Single;
         let fixed = match single {
-            true => Some(Fixed::new(plan, fixed_scale(&bounds_of(plan))?)),
+            true => Some(Fixed::new(plan, fixed_scale(&FixedBounds::of_plan(plan))?)),
             false => None,
         };
+        let diffusion = DiffusionSteps::new(plan, precision)?.map(Mutex::new);
         Ok(PartedSweep {
             plan,
             single,
@@ -330,6 +340,7 @@ impl<'a> PartedSweep<'a> {
             cut,
             is_cut,
             fixed,
+            diffusion,
         })
     }
 
@@ -456,19 +467,53 @@ impl<'a> PartedSweep<'a> {
         if self.single { x as f32 as f64 } else { x }
     }
 
-    /// The state after the step of `h` s from `t` from `state`, and its passes.
+    /// The state after the step of `h` s from `t` from `state`, its passes and its diffusion: the
+    /// sweep ([`PartedSweep::sweep`]), then the diffusion on the whole grid, what it took and
+    /// moved returned with the step (`None` where the field does not diffuse) and booked nowhere,
+    /// so a step taken twice gives the same results. The diffusion's vectors are working arrays
+    /// the steps share, one step at a time.
+    ///
+    /// Errors: those of [`PartedSweep::sweep`] and of the diffusion
+    /// ([`crate::transport::Diffusion::step`]).
+    pub fn step(
+        &self,
+        state: &EmulatedState,
+        t: f64,
+        h: f64,
+    ) -> Result<(EmulatedState, StepPasses, Option<DiffusedStep>), VoxelError> {
+        let (mut next, passes) = self.sweep(state, t, h)?;
+        let diffused = match &self.diffusion {
+            Some(diffusion) => {
+                let mut diffusion = diffusion.lock().unwrap_or_else(|e| e.into_inner());
+                let tissue = self.plan.tissue_cells;
+                Some(match self.fixed {
+                    Some(_) => diffusion.diffuse_fixed(
+                        self.plan,
+                        &mut next.u,
+                        &mut next.amount[..tissue],
+                        t,
+                        h,
+                    )?,
+                    None => diffusion.diffuse(self.plan, &mut next.u, t, h)?,
+                })
+            }
+            None => None,
+        };
+        Ok((next, passes, diffused))
+    }
+
+    /// The state after the sweep of the step of `h` s from `t` from `state`, without the
+    /// diffusion, and its passes.
     ///
     /// Errors: [`VoxelError::Solver`] for more than [`MAX_EMULATED_PASSES`] passes.
-    pub fn step(
+    pub fn sweep(
         &self,
         state: &EmulatedState,
         t: f64,
         h: f64,
     ) -> Result<(EmulatedState, StepPasses), VoxelError> {
         let plan = self.plan;
-        let inflow_at =
-            |t: f64| -> Vec<f64> { plan.boundaries.iter().map(|b| b.inflow.at(t)).collect() };
-        let (start, end) = (inflow_at(t), inflow_at(t + h));
+        let end: Vec<f64> = plan.boundaries.iter().map(|b| b.inflow.at(t + h)).collect();
         let p = self.parts;
         let slots = self.slots();
         let cur: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
@@ -479,7 +524,7 @@ impl<'a> PartedSweep<'a> {
             .collect();
         let mut changes = Vec::new();
         loop {
-            self.pass(state, &prev, &cur, h, &start, &end);
+            self.pass(state, &prev, &cur, h, &end);
             let load = |c: usize| f64::from_bits(cur[c].load(Ordering::Relaxed));
             let (changed, change) = (self.cut.par_iter())
                 .map(|&u| {
@@ -514,10 +559,7 @@ impl<'a> PartedSweep<'a> {
         };
         let u = take(&cur);
         let (amount, moved) = match &self.fixed {
-            Some(fixed) => {
-                let [start, end] = [&start, &end].map(|x| floats(x));
-                fixed.book(plan, &state.u, &u, &state.amount, &start, &end, h as f32)
-            }
+            Some(fixed) => fixed.book(plan, &state.u, &u, &state.amount, &floats(&end), h as f32),
             None => (Vec::new(), 0),
         };
         let next = EmulatedState {
@@ -538,15 +580,7 @@ impl<'a> PartedSweep<'a> {
     /// the tissue), sweeps the tissue, sums the draining trees' nodes' in-flows from their balls
     /// (the pass after it) and sweeps those nodes, each read as [`PartedSweep::reads_ahead`]
     /// says.
-    fn pass(
-        &self,
-        state: &EmulatedState,
-        prev: &[f64],
-        cur: &[AtomicU64],
-        h: f64,
-        start: &[f64],
-        end: &[f64],
-    ) {
+    fn pass(&self, state: &EmulatedState, prev: &[f64], cur: &[AtomicU64], h: f64, end: &[f64]) {
         let plan = self.plan;
         let tissue_cells = plan.tissue_cells;
         let load = |s: usize| f64::from_bits(cur[s].load(Ordering::Relaxed));
@@ -559,19 +593,11 @@ impl<'a> PartedSweep<'a> {
                 prev[s]
             }
         };
-        let (start_f, end_f) = (floats(start), floats(end));
+        let end_f = floats(end);
         let sweep = |fronts: &mut dyn Iterator<Item = &[u32]>, summed: &Summed| {
             let cell = |c: usize, q: usize, slot: usize, rows: &mut Rows| {
-                let value = self.new_value(
-                    state,
-                    c,
-                    |u| ahead(c, q, u),
-                    (start, end),
-                    (&start_f, &end_f),
-                    h,
-                    rows,
-                    summed,
-                );
+                let ahead = |u| ahead(c, q, u);
+                let value = self.new_value(state, c, ahead, end, &end_f, h, rows, summed);
                 cur[slot].store(value.to_bits(), Ordering::Relaxed);
             };
             let run = |rows: &mut Rows, cells: &[u32]| {
@@ -700,9 +726,9 @@ impl<'a> PartedSweep<'a> {
         summed
     }
 
-    /// The passes of the step of `h` s from `t` from `state`, whose one-card step gave `next`
-    /// ([`PartedSweep::step`] of a whole partition): the passes and changes of
-    /// [`PartedSweep::step`], computed only where a pass's values differ from `next`.
+    /// The passes of the step of `h` s from `t` from `state`, whose one-card sweep gave `next`
+    /// ([`PartedSweep::sweep`] of a whole partition): the passes and changes of
+    /// [`PartedSweep::sweep`], computed only where a pass's values differ from `next`.
     ///
     /// A pass's value of a slot differs from the one-card step's only downstream of a cut value
     /// that differs from it: the passes start from the cut values whose value at `t` is not their
@@ -739,13 +765,11 @@ impl<'a> PartedSweep<'a> {
         mut computed: impl FnMut(u32, usize),
     ) -> Result<StepPasses, VoxelError> {
         let plan = self.plan;
-        let inflow_at =
-            |t: f64| -> Vec<f64> { plan.boundaries.iter().map(|b| b.inflow.at(t)).collect() };
-        let (start, end) = (inflow_at(t), inflow_at(t + h));
+        let end: Vec<f64> = plan.boundaries.iter().map(|b| b.inflow.at(t + h)).collect();
         let p = self.parts;
         let whole = &next.u;
         // A pass of its own for the cut values at `t`, which no earlier step stamped.
-        let (start_f, end_f) = (floats(&start), floats(&end));
+        let end_f = floats(&end);
         let first = scratch.pass + 1;
         // The cut values at `t` that differ from their new ones: the values the first pass reads
         // from the pass before, as the pass `first`'s. A cut value is a slot of its cell alone.
@@ -800,10 +824,8 @@ impl<'a> PartedSweep<'a> {
                             value_in(prev, pass - 1, s, u)
                         }
                     };
-                    let ends = (start.as_slice(), end.as_slice());
-                    let floats = (start_f.as_slice(), end_f.as_slice());
                     let inline = &Summed::default();
-                    let value = self.new_value(state, c, ahead, ends, floats, h, rows, inline);
+                    let value = self.new_value(state, c, ahead, &end, &end_f, h, rows, inline);
                     if value.to_bits() == whole[c].to_bits() {
                         return;
                     }
@@ -906,18 +928,18 @@ impl<'a> PartedSweep<'a> {
     }
 
     /// The new value of the cell `c` after the step `h` from `state`, `ahead` the new value of a
-    /// cell upwind of it, the boundaries' inflow at the step's start and end `ends` (in single
-    /// precision as floats, `floats`), the in-flows the passes before and after the tissue summed
-    /// as `summed` holds them (each summed by the cell where it holds none): the CPU's in double,
-    /// a device's in single ([`Fixed::value`]).
+    /// cell upwind of it, the boundaries' inflow at the step's end `end` (in single precision as
+    /// floats, `end_f`), the in-flows the passes before and after the tissue summed as `summed`
+    /// holds them (each summed by the cell where it holds none): the CPU's in double, a device's
+    /// in single ([`Fixed::value`]).
     #[allow(clippy::too_many_arguments)]
     fn new_value(
         &self,
         state: &EmulatedState,
         c: usize,
         ahead: impl Fn(usize) -> f64,
-        ends: (&[f64], &[f64]),
-        floats: (&[f32], &[f32]),
+        end: &[f64],
+        end_f: &[f32],
         h: f64,
         rows: &mut Rows,
         summed: &Summed,
@@ -928,7 +950,6 @@ impl<'a> PartedSweep<'a> {
             Some(fixed) => {
                 let old = |o: usize| state.u[o] as f32;
                 let ahead = |u: usize| ahead(u) as f32;
-                let (start, end) = floats;
                 let links = (summed.links_single.as_ref())
                     .filter(|_| c < tissue_cells)
                     .map(|links| links[c]);
@@ -936,13 +957,12 @@ impl<'a> PartedSweep<'a> {
                     .checked_sub(tissue_cells)
                     .and_then(|n| summed.balls_single.as_ref().map(|balls| balls[n]));
                 let (amount, h) = (state.amount[c], h as f32);
-                let value = fixed.value(plan, c, amount, &old, &ahead, start, end, h, links, ball);
+                let value = fixed.value(plan, c, amount, &old, &ahead, end_f, h, links, ball);
                 f64::from(value)
             }
             None => {
-                let (start, end) = ends;
                 let old = |o: usize| state.u[o];
-                let s = sums_in(plan, c, old, ahead, |x| x, start, end, rows, summed);
+                let s = sums_in(plan, c, old, ahead, |x| x, end, rows, summed);
                 new_value(state.u[c], plan.storage[c], s, h)
             }
         }
@@ -987,30 +1007,4 @@ impl LinkSums for Summed {
 /// `values` rounded to float, as a device in single precision holds the boundaries' inflows.
 fn floats(values: &[f64]) -> Vec<f32> {
     values.iter().map(|&x| x as f32).collect()
-}
-
-/// What the fixed point of a device's sweep in single precision of `plan` follows from
-/// ([`FixedBounds::of`] as `transport::Transport::on_device` takes it): its tissue, its nodes'
-/// lumen, its boundary faces' flows into their cells rounded to float, its volume source, its step
-/// and the largest of its initial and inflow concentrations.
-fn bounds_of(plan: &TransportPlan) -> FixedBounds {
-    let samples = crate::fractions::SAMPLES as u64;
-    let tissue_samples: u64 = (plan.fractions.lumen_samples().par_iter())
-        .map(|&m| samples - u64::from(m))
-        .sum();
-    let lumen: f64 = plan.storage[plan.tissue_cells..].iter().sum();
-    let inflows: Vec<f64> = (plan.boundary_faces.iter())
-        .map(|f| f64::from(f.flow as f32))
-        .collect();
-    let c_max = (plan.boundaries.iter()).fold(plan.initial, |c, b| c.max(b.inflow.max()));
-    FixedBounds::of(
-        tissue_samples,
-        plan.grid.voxel_volume_um3(),
-        plan.porosity,
-        lumen,
-        inflows,
-        plan.source_rate,
-        plan.dt,
-        c_max,
-    )
 }

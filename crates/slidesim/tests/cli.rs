@@ -2832,11 +2832,14 @@ fn voxel_run_writes_fields_at_every_output_time() {
     assert_eq!(transport.field, "ged");
     // The shipped step, 0.25 s, to 30 s.
     assert_eq!((transport.dt, transport.steps), (0.25, 120));
-    assert!(
-        transport
-            .bound_dt
-            .is_some_and(|bound| transport.dt <= bound)
+    // Set 10's field hardly diffuses at the step: Jacobi, in a few iterations.
+    let diffusion = transport.diffusion.expect("ged diffuses");
+    assert_eq!(
+        diffusion.preconditioner,
+        contracts::VoxelPreconditioner::Jacobi
     );
+    assert!(diffusion.kappa < 1.0, "{diffusion:?}");
+    assert!(diffusion.iterations_max <= 3, "{diffusion:?}");
     assert!(summary.phases.transport > 0.0);
 }
 
@@ -2947,10 +2950,10 @@ fn totals_close_the_balance() {
     assert!(lumen[pieces as usize..].iter().any(|&u| u > 0.0));
 }
 
-/// The summary reports a field's transport as the implicit sweep ran it: the step (the study's
-/// `time.dt`), its diffusion bound, the steps, the depth of the sweep, its order (the beads' tissue
-/// alone, `trees_apart`) and its Courant number; the stdout line tells the same. The multirate
-/// scheme's keys are gone.
+/// The summary reports a field's transport as the implicit sweep and the implicit diffusion ran
+/// it: the step (the study's `time.dt`), the steps, the diffusion, the depth of the sweep, its
+/// order (the beads' tissue alone, `trees_apart`) and its Courant number; the stdout line tells
+/// the same. The multirate scheme's keys and the explicit diffusion's bound are gone.
 #[test]
 fn the_voxel_summary_reports_the_step_and_the_depth() {
     let dir = scratch("the_voxel_summary_reports_the_step_and_the_depth");
@@ -2968,16 +2971,20 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert_eq!(transport["steps"].as_u64(), Some(4), "{transport}");
     assert!(transport["depth"].as_u64().unwrap() >= 1, "{transport}");
     assert_eq!(transport["order"], "trees_apart", "{transport}");
-    assert!(number("bound_dt") >= 0.25, "{transport}");
+    assert_eq!(
+        transport["diffusion"]["preconditioner"], "jacobi",
+        "{transport}"
+    );
     assert!(number("courant") > 0.0, "{transport}");
     assert!(number("residual") <= 1e-12, "{transport}");
-    for gone in ["levels", "base_dt", "stable_dt", "base_steps"] {
+    for gone in ["levels", "base_dt", "stable_dt", "base_steps", "bound_dt"] {
         assert!(transport.get(gone).is_none(), "{gone}: {transport}");
     }
     let line = (run.stdout.lines())
         .find(|l| l.starts_with("transport of ged: "))
         .unwrap_or_else(|| panic!("{}", run.stdout));
     assert!(line.contains("4 steps of 2.500e-1 s"), "{line}");
+    assert!(line.contains("jacobi"), "{line}");
     assert!(line.contains("sweep depth"), "{line}");
     assert!(line.contains(" with the trees apart"), "{line}");
 }

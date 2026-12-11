@@ -6,7 +6,7 @@ use rayon::ThreadPoolBuilder;
 use voxel::partition::{Axis, Partition};
 use voxel::reduce::{
     Accumulator, BRICK, CHUNK, LANES, Neumaier, Plain, brick_of, brick_sum, brick_voxels, bricks,
-    chunk_sum, chunks, grid_sum, list_sum, tree_combine,
+    chunk_sum, chunks, grid_sum, grid_sums, list_sum, tree_combine,
 };
 
 /// `f` on a rayon pool of `threads` threads, so that a test takes the CPUs it states.
@@ -458,4 +458,20 @@ fn an_empty_grid_has_no_bricks_and_sums_to_the_default() {
 #[should_panic(expected = "a brick of the grid")]
 fn a_brick_sum_of_a_brick_outside_the_grid_is_refused() {
     let _: Plain = brick_sum([5, 0, 5], 0, |_| Some(1.0));
+}
+
+#[test]
+fn grid_sums_are_the_grid_sums_of_their_components_bit_for_bit() {
+    // Three sums in one pass on grids that end inside a brick: each the bits of its own
+    // `grid_sum` of plain sums, `None` adding to none.
+    for dims in [[37, 21, 18], [16, 16, 16], [70, 3, 1]] {
+        let value = |v: u64| random_value(v).map(|x| [x, x * x, -2.5 * x]);
+        let sums = on_threads(1, || grid_sums::<3>(dims, value));
+        for k in 0..3 {
+            let one = on_threads(1, || {
+                grid_sum::<Plain>(dims, |v| value(v).map(|x| x[k])).value()
+            });
+            assert_eq!(sums[k].to_bits(), one.to_bits(), "{dims:?}, sum {k}");
+        }
+    }
 }

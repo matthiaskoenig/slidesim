@@ -1,14 +1,13 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
-//! store bit for bit and the same numbers on every run of the same build, the balance of its
-//! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
-//! on the CPU and one above a field's diffusion bound refused, and a run the device's free memory
-//! cannot hold refused before the perfusion; and the output's levels, made on the device and
-//! copied to the host while it steps on, the bits of the host's. With cells, a run in double
-//! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
-//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel; so with the
-//! SPT model's two fields in one law and with a field linked in no law. With the
-//! bile phase, a run in double gives the totals of the CPU's run to 1e-10, and the device memory
-//! it adds is the buffers the engine counts.
+//! store bit for bit and the same numbers on every run of the same build, the balance of its totals
+//! closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as on the
+//! CPU, and a run the device's free memory cannot hold refused before the perfusion; and the
+//! output's levels, made on the device and copied to the host while it steps on, the bits of the
+//! host's. With cells, a run in double gives the totals of the CPU's run to 1e-10, its balance
+//! closes in double and in single, and the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes
+//! of the device per voxel; so with the SPT model's two fields in one law and with a field linked
+//! in no law. With the bile phase, a run in double gives the totals of the CPU's run to 1e-10, and
+//! the device memory it adds is the buffers the engine counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -23,9 +22,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, POOL_CHUNK, PhaseNeed,
-    cells_bytes, early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes,
-    output_buffers, solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE,
+    POOL_CHUNK, PhaseNeed, cells_bytes, early_need, ensure_run_fits, flows_buffers,
+    observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -34,7 +33,7 @@ use voxel::run::{
 };
 use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{self, cuda_or_skip, device_pyramid};
-use voxel::transport::{DeviceFlows, PlanSizes, Transport};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport, diffusing_of};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -211,7 +210,9 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
             .as_ref()
             .is_none_or(|v| v.regions.is_empty() && v.mri.is_none())
     );
-    let need = |table| early_need(&sizes, 1, None, None, Precision::Single, table);
+    let field = &study_spec.fields[0];
+    let diffusing = diffusing_of(field, spec.voxel_um, sizes.dims, study_spec.time.dt);
+    let need = |table| early_need(&sizes, &[diffusing], None, None, Precision::Single, table);
     let (table, bins) = (need(true), need(false));
     eprintln!(
         "{:.2} links per voxel: the table {table} bytes, the bins {bins}",
@@ -253,11 +254,12 @@ fn a_run_short_of_room_for_the_table_walks_the_bins() {
     assert_eq!(numbers(&dir.join("table")), bins_numbers, "the numbers");
 }
 
-/// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
-/// diffusion bound and sweep depth, the Courant number to 1e-6; a step above a field's diffusion
-/// bound is refused on the device as on the CPU, before the perfusion (no store).
+/// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps
+/// and sweep depth, the Courant number to 1e-6; and its summary reports the implicit diffusion as
+/// the CPU's does, by Jacobi at the same diffusion number to 1e-6 in single, and in double the
+/// CPU's diffusion bit for bit (its diffusion number, preconditioner and iterations).
 #[test]
-fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound() {
+fn a_cuda_run_steps_with_time_dt_as_the_cpu() {
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("time-dt");
@@ -275,17 +277,13 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
     )
     .unwrap();
     let (g, c) = (&on_cuda.transport[0], &on_cpu.transport[0]);
-    let bound = g.bound_dt.expect("set 10 diffuses");
     eprintln!(
-        "{} steps of {} s, bound {bound:.4e} s, depth {}, Courant number {:.4e}",
+        "{} steps of {} s, depth {}, Courant number {:.4e}",
         g.steps, g.dt, g.depth, g.courant
     );
     let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(g.dt, value["time"]["dt"].as_f64().unwrap());
-    assert_eq!(
-        (g.dt, g.steps, g.bound_dt, g.depth),
-        (c.dt, c.steps, c.bound_dt, c.depth)
-    );
+    assert_eq!((g.dt, g.steps, g.depth), (c.dt, c.steps, c.depth));
     // The well links named on the device alone, the sweep's and the perfusion's solve's.
     let table = Some(VoxelWellLinks::Table);
     assert_eq!((g.well_links, c.well_links), (table, None));
@@ -302,20 +300,41 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         c.courant
     );
     assert!(g.residual <= 1e-6, "{:e}", g.residual);
-
-    let mut long = value.clone();
-    long["time"]["dt"] = Value::from(1.01 * bound);
-    let long_path = dir.join("long.study.json");
-    std::fs::write(&long_path, long.to_string()).unwrap();
-    let out = dir.join("long");
-    let error = run(
-        &long_path,
-        &out,
+    let (gd, cd) = (g.diffusion.unwrap(), c.diffusion.unwrap());
+    eprintln!("the diffusion on the device {gd:?}, on the CPU {cd:?}");
+    assert_eq!(gd.preconditioner, contracts::VoxelPreconditioner::Jacobi);
+    assert_eq!(gd.preconditioner, cd.preconditioner);
+    assert!(
+        (gd.kappa / cd.kappa - 1.0).abs() <= 1e-6,
+        "{gd:?} against {cd:?}"
+    );
+    assert!(gd.iterations_max >= 1, "{gd:?}");
+    // In double the device's diffusion is the CPU's, each run solving its own perfusion.
+    let double = dir.join("double");
+    std::fs::create_dir_all(&double).unwrap();
+    let path = studies::shipped_study(&double, "trees", 1000.0, |study| {
+        study["time"]["end"] = Value::from(20.0);
+        study["time"]["outputs"] = json!([0.0, 10.0, 20.0]);
+        study["voxel"]["precision"] = json!("double");
+    });
+    let on_cuda = run(
+        &path,
+        &double.join("cuda"),
         &RunOptions::new(DeviceChoice::Cuda, Some(1)),
     )
-    .unwrap_err();
-    assert!(matches!(error, VoxelError::Step { .. }), "{error}");
-    assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
+    .unwrap();
+    let on_cpu = run(
+        &path,
+        &double.join("cpu"),
+        &RunOptions::new(DeviceChoice::Cpu, Some(1)),
+    )
+    .unwrap();
+    assert_eq!(on_cuda.device.precision, Precision::Double);
+    let (gd, cd) = (
+        on_cuda.transport[0].diffusion,
+        on_cpu.transport[0].diffusion,
+    );
+    assert!(gd.is_some() && gd == cd, "{gd:?} against {cd:?}");
 }
 
 /// The lines the run logs at the info level and above, its progress on stderr in the CLI.
@@ -1447,6 +1466,17 @@ fn peaks_of_a_bile_run(precision: Precision, with_bile: bool) -> (u64, u64) {
     peaks()
 }
 
+/// The diffusion of the bile run's fields at 400 um and a step of 1 s: Jacobi's.
+const JACOBI: Diffusing = Diffusing::Jacobi;
+
+/// A field `id` of the bile run as its early check counts it, diffusing by Jacobi ([`JACOBI`]).
+fn field(id: &str) -> FieldNeed<'_> {
+    FieldNeed {
+        id,
+        diffusing: JACOBI,
+    }
+}
+
 #[test]
 fn the_bile_phase_counts_what_it_adds() {
     // Set 10 trees at 400 um with the blood's field over 5 s, in single and in double precision,
@@ -1486,7 +1516,7 @@ fn the_bile_phase_counts_what_it_adds() {
         let sink = blood.voxels.div_ceil(64) * 8;
         let counted: u64 = (flows_buffers(&bile, &counts, precision).iter())
             .chain(&output_buffers(&bile))
-            .chain(&transport_buffers(&bile, &counts, precision))
+            .chain(&transport_buffers(&bile, &counts, JACOBI, precision))
             .sum::<u64>()
             + sink;
         // The run's own early check of the run with the bile: the need of its largest part, the
@@ -1497,8 +1527,8 @@ fn the_bile_phase_counts_what_it_adds() {
             fields,
         };
         let early = match ensure_run_fits(
-            &need(&phases.blood, &["ged"]),
-            Some(&need(&phases.bile, &["ged_bile"])),
+            &need(&phases.blood, &[field("ged")]),
+            Some(&need(&phases.bile, &[field("ged_bile")])),
             None,
             None,
             precision,

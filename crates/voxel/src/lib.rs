@@ -17,6 +17,7 @@ pub mod fractions;
 mod graph;
 mod grid;
 pub mod host;
+pub mod multigrid;
 pub mod observe;
 pub mod partition;
 pub mod perfusion;

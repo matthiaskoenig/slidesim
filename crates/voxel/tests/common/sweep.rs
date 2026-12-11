@@ -40,16 +40,10 @@ pub fn explicit_limit(plan: &TransportPlan) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// `plan` with the sweep's step `k` times its [`explicit_limit`], which the test asserts is within
-/// the diffusion bound ([`TransportPlan::bound_dt`]). Computed on one thread.
+/// `plan` with the sweep's step `k` times its [`explicit_limit`]. Computed on one thread.
 pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
     let dt = k * explicit_limit(&plan);
     assert!(dt.is_finite() && dt > 0.0, "the step {dt} s");
-    let bound = on_one_thread(|| plan.bound_dt());
-    assert!(
-        dt <= bound,
-        "{k} times the explicit limit, {dt} s, is above the diffusion bound {bound} s"
-    );
     on_one_thread(|| plan.with_step(dt)).unwrap()
 }
 
@@ -331,10 +325,11 @@ pub fn couplings(
     couplings
 }
 
-/// The largest residual over the storage of a cell, `|S (u' - u) - dt sum_in Q (u_up' - u') - dt
-/// sum D (u_nb - u)| / S`, of a step of `dt` s from the concentrations `u` at `t` s to `next`
-/// through `plan` with its `couplings`: the backward Euler upwind system, the diffusion explicit,
-/// a boundary's value its inflow at `t + dt` where blood enters and at `t` where it diffuses.
+/// The largest residual over the storage of a cell, `|S (u' - u) - dt sum_in Q (u_up' - u')| /
+/// S`, of a step of `dt` s from the concentrations `u` at `t` s to `next` through `plan` with its
+/// `couplings`: the backward Euler upwind system of the sweep, a boundary's value its inflow at
+/// the step's end where blood enters (a field that does not diffuse: the diffusion's own system
+/// follows the sweep).
 pub fn residual(
     plan: &TransportPlan,
     couplings: &[Vec<Coupling>],
@@ -347,18 +342,17 @@ pub fn residual(
         Other::Cell(o) => next[o],
         Other::Boundary(b) => boundaries[b].inflow.at(t + dt),
     };
-    let before = |other: Other| match other {
-        Other::Cell(o) => u[o],
-        Other::Boundary(b) => boundaries[b].inflow.at(t),
-    };
     (plan.storage().iter().enumerate())
         .map(|(c, &s)| {
             let mut r = s * (next[c] - u[c]);
             for k in &couplings[c] {
+                assert_eq!(
+                    k.d, 0.0,
+                    "the sweep's system alone: a field that does not diffuse"
+                );
                 if k.q > 0.0 {
                     r -= dt * k.q * (after(k.other) - next[c]);
                 }
-                r -= dt * k.d * (before(k.other) - u[c]);
             }
             (r / s).abs()
         })

@@ -419,15 +419,17 @@ study is checked against its scene (`contracts::check_voxels`):
 - Without `voxel.curve_dt`, the default curve step (1 s, with cells `cells.split_step`) gives at
   most a million curve times over `time.end` (a `curve_dt` the study gives is checked as it
   loads).
-- `time.dt` is the step of the transport, the implicit sweep, at most each field's diffusion
-  bound `0.45 min S / sum D` (a cell's blood volume `S` over the diffusive conductances `D` of its
-  faces; in a full tissue voxel of size `h` it is `0.45 h^2 / (6 d)` for the diffusion
-  coefficient `d`, 250 s at 1000 um, 2.5 s at 100 um and 0.1 s at 20 um for gadoxetate's 300
-  um^2/s; lower where partial tissue voxels meet, 6.6 s instead of 10 s in set 10 at 200 um in the
-  trees mode). A run checks every field's bound once the perfusion problem is assembled, before
-  the solve, and refuses a step above any of them naming the field, the bound and the voxel of
-  its worst cell. The shipped voxel studies step with 0.25 s, the step the accuracy gates chose
-  (time error within 3 % of a run at a 16th of it). `time.adaptive` takes no part.
+- `time.dt` is the step of the transport: the implicit sweep, then one backward Euler step of each
+  field's diffusion, which both take any finite step above 0 (no diffusion bound). The step sets
+  each field's diffusion number `kappa = dt max D / S` (a cell's blood volume `S` and the
+  diffusive conductances `D` of its faces; in a full tissue voxel of size `h` it is `6 d dt / h^2`
+  for the diffusion coefficient `d`, `4 d dt / h^2` on a grid one voxel thick, and up to twice
+  that where partial tissue voxels meet): Jacobi preconditions the conjugate gradient up to a
+  `kappa` of 1, a V-cycle of the tissue multigrid above it, which takes more memory on a CUDA
+  device (the early memory check counts it). The summary reports each field's `kappa`,
+  preconditioner and iterations ([voxel-summary/2](#voxel-summary2)). The shipped voxel studies
+  step with 0.25 s, the step the accuracy gates chose (time error within 3 % of a run at a 16th
+  of it). `time.adaptive` takes no part.
 
 The options of the engine, `voxel`, all optional:
 
@@ -447,8 +449,9 @@ fields of its species, and writes both ([result/3](#result3), [voxel-summary/2](
 the study it runs the scene, the perfusion, the fields, the cells, `time.end` and `time.outputs`
 (the store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport
 is first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
-upwind graph, the diffusion explicit ([Transport](methods/voxel/transport.md#in-a-run)): the
-advection takes any step, the diffusion bounds it. It stops at every output and curve time: whole
+upwind graph, then one backward Euler step of the diffusion solved by the conjugate gradient
+([Transport](methods/voxel/transport.md#in-a-run)): both take any step. It stops at every output
+and curve time: whole
 steps of `time.dt`, then the rest in one step, or in two equal steps where it is one to two steps.
 `time.adaptive` takes no part. With cells, each interval between two stops is cut into split steps
 at the multiples of `cells.split_step` from time 0, the stop ending the last however short (an
@@ -1154,11 +1157,14 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   is relative to its own inflow). Flows in um^3/s, pressures in Pa.
 - `transport`: per field, in the order of the study's fields, its `field` (the `id`), its `phase`
   (`blood` or `bile`), its step `dt` (s, the study's `time.dt`; a step that ends past an output or
-  curve time is shortened to it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the
-  cells, at least `dt`; `null` where nothing diffuses, no cell having a diffusive face, so no bound
-  holds), the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
-  solved together after the cells upwind of them), the way its sweep on a CUDA device came by the
-  well links of the trees mode, `well_links`: `table`, their compact table, where the table holds
+  curve time is shortened to it), its implicit `diffusion`: the diffusion number `kappa` (`dt max D
+  / S` over the cells with a cell's blood volume `S` and the diffusive conductances `D` of its
+  faces), the `preconditioner` of its conjugate gradient (`v_cycle` of the tissue multigrid where
+  `kappa` is above 1, else `jacobi`), the most iterations of a step `iterations_max` and their mean
+  `iterations_mean`, on the CPU and on a CUDA device alike; `null` where nothing diffuses; the
+  `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront solved
+  together after the cells upwind of them), the way its sweep on a CUDA device came by the well
+  links of the trees mode, `well_links`: `table`, their compact table, where the table holds
   the wells (fewer than 2^24) and the run with it leaves a tenth of the card free or takes no more
   than with the bins, else `bins`, walking the bins of the wells' balls at each use (fewer bytes per
   voxel, a slower step), the same bits either way; `null` on the CPU and with beads, the `order` of

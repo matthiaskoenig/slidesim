@@ -235,3 +235,58 @@ pub fn balance(transport: &Transport, start: f64) -> f64 {
     let amount = amounts.tissue + amounts.lumen;
     (amount - start - inflow + outflow - totals.continuity) / (start + inflow)
 }
+
+/// The diffusion coefficient of the SPT model in um^2/s.
+pub const D_SPT: f64 = 700.0;
+
+/// A perfusion solution without any flow for `problem`, which has neither nodes nor wells.
+pub fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
+    let n = problem.grid.len();
+    PerfusionSolution {
+        tissue_pa: vec![0.0; n].into(),
+        node_pa: Vec::new(),
+        face_flux: std::array::from_fn(|_| vec![0.0; n]),
+        edge_flow: Vec::new(),
+        bead_flow: vec![0.0; 3],
+        root_flow: Vec::new(),
+        terminal_flow: Vec::new(),
+        iterations: 0,
+        residual: 0.0,
+        imbalance: 0.0,
+        imbalance_tolerance: 0.0,
+        volume_source: None,
+        well_links: None,
+    }
+}
+
+/// A block of `n^3` voxels of `h` um of tissue alone, without flow, beads or trees.
+pub fn block(n: usize, h: f64) -> PerfusionProblem {
+    block_of([n; 3], h)
+}
+
+/// A block of `dims` voxels of `h` um of tissue alone, without flow, beads or trees.
+pub fn block_of(dims: [usize; 3], h: f64) -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], dims.map(|n| n as f64 * h)], h).unwrap();
+    assert_eq!(grid.dims, dims, "the block's voxels");
+    PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Default::default(),
+        graph: super::empty_graph(),
+        root_pa: Vec::new(),
+        fractions: Fractions::new(&grid, &[], &[], false),
+        phase: Phase::Blood,
+        volume_source: None,
+        bile: None,
+    }
+}
+
+/// A field that is not advected, of the diffusion `d` um^2/s (porosity 0.15), at `initial` mM,
+/// held at `inflow` mM on the inflow `tags`.
+pub fn still_field(d: f64, initial: f64, tags: &[&str], inflow: f64) -> FieldSpec {
+    let mut field = field(initial, false, tags, inflow);
+    field.diffusion = Coefficient::Constant(d);
+    field
+}

@@ -767,7 +767,7 @@ pub struct TimeSpec {
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub end: f64,
     /// Time step in s (initial step if adaptive), must be > 0. The voxel engine's transport
-    /// steps with it, at most each field's diffusion bound.
+    /// steps with it: its advection and its implicit diffusion take any step.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub dt: f64,
     /// Use adaptive time stepping.

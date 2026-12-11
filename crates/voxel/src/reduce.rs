@@ -229,6 +229,50 @@ pub fn grid_sum<A: Accumulator>(dims: [usize; 3], value: impl Fn(u64) -> Option<
     tree_combine(&partials)
 }
 
+/// `N` sums over the voxels of a grid of `dims` voxels in one pass: each component the bits of
+/// [`grid_sum`] of [`Plain`] of that component of `value` (each brick's lanes and the fixed tree
+/// alike), `None` adding nothing to any.
+pub fn grid_sums<const N: usize>(
+    dims: [usize; 3],
+    value: impl Fn(u64) -> Option<[f64; N]> + Sync,
+) -> [f64; N] {
+    let [bx, by, bz] = bricks(dims);
+    let partials: Vec<[Plain; N]> = (0..(bx as u64 * by as u64 * bz as u64))
+        .into_par_iter()
+        .map(|brick| {
+            let at = brick_origin(dims, brick);
+            let mut total = [Plain::default(); N];
+            for lane in 0..LANES {
+                let mut sum = [Plain::default(); N];
+                for q in (lane..BRICK_VOXELS).step_by(LANES) {
+                    let ijk = [
+                        at[0] + q % BRICK,
+                        at[1] + q / BRICK % BRICK,
+                        at[2] + q / (BRICK * BRICK),
+                    ];
+                    if ijk[0] < dims[0] && ijk[1] < dims[1] && ijk[2] < dims[2] {
+                        let global = ijk[0] as u64
+                            + dims[0] as u64 * (ijk[1] as u64 + dims[1] as u64 * ijk[2] as u64);
+                        if let Some(x) = value(global) {
+                            for (s, x) in sum.iter_mut().zip(x) {
+                                s.add(x);
+                            }
+                        }
+                    }
+                }
+                for (t, s) in total.iter_mut().zip(sum) {
+                    t.merge(s);
+                }
+            }
+            total
+        })
+        .collect();
+    std::array::from_fn(|k| {
+        let component: Vec<Plain> = partials.iter().map(|p| p[k]).collect();
+        tree_combine(&component).value()
+    })
+}
+
 /// The chunks of [`CHUNK`] items of a list of `len` items, the last one cut short.
 pub fn chunks(len: usize) -> usize {
     len.div_ceil(CHUNK)

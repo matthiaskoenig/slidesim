@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use contracts::{
     CellsSpec, FieldSpec, Phase, VoxelCellLink, VoxelCellsSummary, VoxelCellsTimings,
-    VoxelTerminals, VoxelTransportSummary, VoxelTransportTimings,
+    VoxelDiffusionSummary, VoxelPreconditioner, VoxelTerminals, VoxelTransportSummary,
+    VoxelTransportTimings,
 };
 
 use super::output::{OutputJob, Writer};
@@ -19,7 +20,7 @@ use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
 use crate::observe::Observation;
 use crate::store::{OutputPlan, Total};
-use crate::transport::Transport;
+use crate::transport::{Preconditioner, Transport};
 
 /// The transport of a field of a run, as [`steps`] takes it.
 pub(super) struct FieldRun<'a> {
@@ -491,14 +492,20 @@ pub(super) fn steps(
         .collect();
     for (i, field) in fields.into_iter().enumerate() {
         let transport = &field.run.transport;
-        let bound_dt = transport.bound_dt();
         let residual = shared[i];
         let summary = VoxelTransportSummary {
             field: field.run.spec.id.clone(),
             phase: field.run.spec.phase,
             dt: transport.dt(),
-            // Infinite where nothing diffuses, which JSON has no number for.
-            bound_dt: bound_dt.is_finite().then_some(bound_dt),
+            diffusion: transport.diffusion()?.map(|d| VoxelDiffusionSummary {
+                kappa: d.kappa,
+                preconditioner: match d.preconditioner {
+                    Preconditioner::Jacobi => VoxelPreconditioner::Jacobi,
+                    Preconditioner::VCycle => VoxelPreconditioner::VCycle,
+                },
+                iterations_max: d.max_iterations,
+                iterations_mean: d.mean_iterations,
+            }),
             steps: transport.steps(),
             depth: transport.depth() as u64,
             well_links: transport.well_links(),

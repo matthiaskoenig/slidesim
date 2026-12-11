@@ -84,14 +84,14 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// the transport of every field of the study on the problem and the flows of its phase ([`Phase`]),
 /// on the same device and in the same precision, and with cells the cells of every tissue voxel of
 /// their field on that device and in that precision ([`Cells::new`]), and steps them together from
-/// time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step checked
-/// against its diffusion bound once the problem is assembled, before the perfusion is solved),
-/// stopping at every output and curve time, the step before a stop shortened to it; with cells
-/// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
-/// ending the last before it (an output time inside a split step ends it; the curve step is a whole
-/// multiple of the split step, so curve times end none early), each half a split step of the cells'
-/// field, the cells over the whole split step and the other half; every other field advances from
-/// stop to stop, as without cells. It writes the store:
+/// time 0 to `time.end`: the implicit sweep and the implicit diffusion in steps of `time.dt` (each
+/// field checked against the transport once the problem is assembled, before the perfusion is
+/// solved), stopping at every output and curve time, the step before a stop shortened to it; with
+/// cells Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a
+/// stop ending the last before it (an output time inside a split step ends it; the curve step is a
+/// whole multiple of the split step, so curve times end none early), each half a split step of the
+/// cells' field, the cells over the whole split step and the other half; every other field advances
+/// from stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -157,8 +157,9 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
 /// ([`host::ensure_host_fits`]), before the vessel set is read;
-/// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
-/// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
+/// [`VoxelError::Contract`] for a field the voxel transport does not take, once the problem is
+/// assembled and before the perfusion is solved;
+/// [`VoxelError::Diffusion`] where a field's implicit diffusion does not converge in a step;
 /// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
 /// cells, with regions, MRI or CT the observation, its free memory cannot hold, from their arrays
 /// ([`crate::cuda::memory::ensure_run_fits`]) once the problem is assembled and before the
@@ -348,12 +349,22 @@ fn run_solving_to(
     }
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
+    let dims = spec.dims()?;
+    // The fields whose diffusion may take the V-cycle, counted as a device counts them.
+    let vcycle = (study.fields.iter())
+        .filter(|field| {
+            let diffusing =
+                crate::transport::diffusing_of(field, spec.voxel_um, dims, study.time.dt);
+            diffusing == crate::cuda::memory::Diffusing::VCycle
+        })
+        .count();
     let host_run = HostRun {
         voxels,
         fields: study.fields.len(),
         cells: cell_model.as_ref().map(|model| model.stored.len()),
         observation: cell_model.is_some() || observe::observes(&options),
         bile: study.bile.is_some(),
+        vcycle,
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -384,9 +395,8 @@ fn run_solving_to(
             None => (problem, None),
         };
         let (mut bile_problem, secreting) = bile.unzip();
-        // Every field's step against its diffusion bound, which the tissue fractions and the
-        // beads decide: a step too long for any field is refused now, before the solves and the
-        // first field's steps.
+        // Every field on the problem of its phase at the step: a field the transport does not
+        // take is refused now, before the solves and the first field's steps.
         check_steps(
             &problem,
             bile_problem.as_ref(),
@@ -437,7 +447,7 @@ fn run_solving_to(
                 &study.fields,
                 cells,
                 observe,
-                precision,
+                (precision, study.time.dt),
                 [free, total],
             )?;
             // The observation's program built and its arrays made on the device now, before the

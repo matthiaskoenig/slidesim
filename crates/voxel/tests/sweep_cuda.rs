@@ -13,16 +13,19 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, PhaseNeed, can_table_well_links, early_depth,
-    early_need, ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
-    solve_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
+    BYTES_PER_VOXEL_MAX, Diffusing, FieldNeed, FlowCounts, GRANULE, PhaseNeed,
+    can_table_well_links, early_depth, early_need, ensure_run_fits, flows_bytes, output_buffers,
+    output_bytes, plan_build_bytes, solve_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers,
+    transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
 use voxel::testing::{self, cuda_or_skip, sweep_parts};
-use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
+use voxel::transport::{
+    DeviceFlows, DiffusionTally, PlanSizes, Preconditioner, Transport, TransportPlan, diffusing_of,
+};
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
@@ -31,13 +34,14 @@ use common::balls::{
     CROWDED_TERMINALS, CROWDED_VOXEL_UM, crowded_wells, overlapping_wells,
     venous_ball_feeding_tissue,
 };
+use common::box_with_bead_faces;
 use common::fnv1a;
 use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
     region_amounts,
 };
 use common::sweep::{channel_field, on_cuda, perfused_on_device, random_state, source_channel};
-use common::transport::{ONE, balance, field, set_10, tube};
+use common::transport::{D_SPT, ONE, balance, block_of, field, no_flow, set_10, still_field, tube};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -166,6 +170,20 @@ struct Snapshot {
     balance: f64,
 }
 
+/// What `transport` gives now ([`Snapshot`]).
+fn snapshot(transport: &Transport) -> Snapshot {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    let mut sums = vec![amounts.tissue, amounts.lumen];
+    sums.extend(totals.inflow.iter().chain(&totals.outflow));
+    sums.push(totals.continuity);
+    Snapshot {
+        state: transport.state().unwrap(),
+        sums,
+        balance: balance(transport, 0.0),
+    }
+}
+
 /// The snapshots of `transport` at each of [`TIMES`].
 fn run(mut transport: Transport) -> Vec<Snapshot> {
     let start = Instant::now();
@@ -173,16 +191,7 @@ fn run(mut transport: Transport) -> Vec<Snapshot> {
         .iter()
         .map(|&t| {
             transport.advance(t).unwrap();
-            let amounts = transport.amounts().unwrap();
-            let totals = transport.boundary().unwrap();
-            let mut sums = vec![amounts.tissue, amounts.lumen];
-            sums.extend(totals.inflow.iter().chain(&totals.outflow));
-            sums.push(totals.continuity);
-            Snapshot {
-                state: transport.state().unwrap(),
-                sums,
-                balance: balance(&transport, 0.0),
-            }
+            snapshot(&transport)
         })
         .collect();
     eprintln!(
@@ -244,6 +253,365 @@ fn gpu_double_sweep_equals_the_cpu_bit_for_bit() {
                 );
             }
         }
+    }
+}
+
+/// A problem without flow whose field diffuses at the step [`DIFFUSED_DT`] by the V-cycle: its
+/// name, the problem, its perfusion, the field and the state at time 0.
+struct Diffused {
+    /// The name of the case.
+    name: &'static str,
+    /// The problem.
+    problem: PerfusionProblem,
+    /// Its perfusion: no flow.
+    flow: PerfusionSolution,
+    /// The field, not advected.
+    field: FieldSpec,
+    /// The concentration of each cell at time 0 where it is not the field's initial one.
+    start: Option<Vec<f64>>,
+    /// The case's concentration in mM: the pulse's, or the inflow's at the bead face.
+    concentration: f64,
+    /// The step in s: [`DIFFUSED_DT`] (the V-cycle) or [`JACOBI_DT`] (Jacobi).
+    dt: f64,
+}
+
+/// The step of the [`Diffused`] cases in s: at 5 um and the SPT's 700 um^2/s, `d dt / h^2 = 280`
+/// per face.
+const DIFFUSED_DT: f64 = 10.0;
+
+/// The step of the [`Diffused`] cases under Jacobi in s: a diffusion number of about 0.04 (the
+/// pulse's 1680 at [`DIFFUSED_DT`]), below [`voxel::transport::KAPPA_VCYCLE`], with a few
+/// iterations a step.
+const JACOBI_DT: f64 = 2.5e-4;
+
+impl Diffused {
+    /// A pulse of 1 mM in the middle voxel of a block of 32^3 voxels of 5 um of tissue alone
+    /// (kappa 1680), the same on a flat block of 32 x 32 x 1 voxels (one voxel thick, as the 2D
+    /// lobule: kappa 1120, the launch shapes, sums and coarse levels of one layer), and a box of
+    /// 12 x 9 x 7 voxels of 5 um between an arterial bead face whose links hold 5 mM and a venous
+    /// one, at 0 at time 0 (the held links' diffusion booked at its boundary).
+    fn cases() -> [Diffused; 3] {
+        Diffused::at(DIFFUSED_DT)
+    }
+
+    /// The cases of [`Diffused::cases`] at [`JACOBI_DT`], their diffusion by Jacobi.
+    fn jacobi_cases() -> [Diffused; 3] {
+        Diffused::at(JACOBI_DT)
+    }
+
+    /// The cases of [`Diffused::cases`] at the step `dt` s.
+    fn at(dt: f64) -> [Diffused; 3] {
+        let pulse = |dims: [usize; 3], name| {
+            let problem = block_of(dims, 5.0);
+            let mut start = vec![0.0; problem.grid.len()];
+            start[problem.grid.index(dims.map(|n| n / 2))] = 1.0;
+            Diffused {
+                name,
+                flow: no_flow(&problem),
+                problem,
+                field: still_field(D_SPT, 0.0, &[], 0.0),
+                start: Some(start),
+                concentration: 1.0,
+                dt,
+            }
+        };
+        let bead_box = box_with_bead_faces([12, 9, 7], 5.0, 0.0, 0.0);
+        [
+            pulse([32; 3], "the pulse"),
+            pulse([32, 32, 1], "the pulse one voxel thick"),
+            Diffused {
+                name: "the box between bead faces",
+                flow: no_flow(&bead_box),
+                problem: bead_box,
+                field: still_field(D_SPT, 0.0, &["A_terminal"], 5.0),
+                start: None,
+                concentration: 5.0,
+                dt,
+            },
+        ]
+    }
+
+    /// The transport on the CPU's [`THREADS`] threads at the case's step, at the start.
+    fn cpu(&self) -> Transport {
+        let plan = on_threads(THREADS, || {
+            TransportPlan::new(
+                &self.problem,
+                &self.flow,
+                &self.field,
+                &VoxelOptions::default(),
+            )
+            .unwrap()
+            .with_step(self.dt)
+            .unwrap()
+        });
+        let mut transport = Transport::new(plan, THREADS).unwrap();
+        if let Some(start) = &self.start {
+            transport.set_state(start).unwrap();
+        }
+        transport
+    }
+
+    /// The transport on `dev` in `precision` at the case's step, at the start.
+    fn gpu(&self, dev: &CudaDevice, precision: Precision) -> Transport {
+        let options = VoxelOptions::default();
+        let mut transport = on_threads(THREADS, || {
+            on_cuda(
+                &self.problem,
+                &self.flow,
+                &self.field,
+                &options,
+                self.dt,
+                dev,
+                precision,
+            )
+        });
+        if let Some(start) = &self.start {
+            transport.set_state(start).unwrap();
+        }
+        transport
+    }
+}
+
+/// The snapshots of `transport` at each of [`TIMES`] with its diffusion's tally.
+fn diffused(transport: Transport) -> Vec<(Snapshot, DiffusionTally)> {
+    diffused_at(transport, &TIMES)
+}
+
+/// The snapshots of `transport` at each of `times` with its diffusion's tally.
+fn diffused_at(mut transport: Transport, times: &[f64]) -> Vec<(Snapshot, DiffusionTally)> {
+    (times.iter())
+        .map(|&t| {
+            transport.advance(t).unwrap();
+            let tally = transport.diffusion().unwrap().expect("the field diffuses");
+            (snapshot(&transport), tally)
+        })
+        .collect()
+}
+
+/// Asserts that the device's snapshots and tallies `gpu` of the case `name` at [`TIMES`] are the
+/// CPU's `cpu` bit for bit, the floor's amount within 1e-12 of it (a sum of the same terms in
+/// another order).
+fn assert_diffused_alike(
+    name: &str,
+    gpu: &[(Snapshot, DiffusionTally)],
+    cpu: &[(Snapshot, DiffusionTally)],
+) {
+    assert_diffused_alike_at(name, &TIMES, gpu, cpu);
+}
+
+/// [`assert_diffused_alike`] of the snapshots at `times`.
+fn assert_diffused_alike_at(
+    name: &str,
+    times: &[f64],
+    gpu: &[(Snapshot, DiffusionTally)],
+    cpu: &[(Snapshot, DiffusionTally)],
+) {
+    assert_eq!(gpu.len(), times.len(), "{name}: the device's snapshots");
+    assert_eq!(cpu.len(), times.len(), "{name}: the CPU's snapshots");
+    for (k, ((g, gt), (c, ct))) in gpu.iter().zip(cpu).enumerate() {
+        let t = times[k];
+        let differing = (g.state.iter().zip(&c.state))
+            .filter(|(g, c)| g.to_bits() != c.to_bits())
+            .count();
+        assert_eq!(
+            differing,
+            0,
+            "{name} at {t} s: {differing} of {} concentrations differ, by up to {:e} of the \
+             highest",
+            c.state.len(),
+            max_relative_difference(&g.state, &c.state)
+        );
+        assert_eq!(
+            bits(&g.sums),
+            bits(&c.sums),
+            "{name} at {t} s: the amounts, boundaries and continuity {:?} against {:?}",
+            g.sums,
+            c.sums
+        );
+        let tally = |x: &DiffusionTally| {
+            let p = format!("{:?}", x.preconditioner);
+            let bits = [x.kappa.to_bits(), x.mean_iterations.to_bits()];
+            (p, bits, x.steps, x.max_iterations, x.restarts, x.floored)
+        };
+        assert_eq!(
+            tally(gt),
+            tally(ct),
+            "{name} at {t} s: {gt:?} against {ct:?}"
+        );
+        let floor = (gt.floored_amount - ct.floored_amount).abs();
+        assert!(
+            floor <= 1e-12 * ct.floored_amount.abs(),
+            "{name} at {t} s: the floor's amount {gt:?} against {ct:?}"
+        );
+    }
+}
+
+#[test]
+fn gpu_double_diffusion_equals_the_cpu_bit_for_bit() {
+    // The implicit diffusion in double on the device is the CPU's operation for operation: the
+    // bolus of set 10 in both modes at 1000 and 400 um at the default step (Jacobi), the pulse
+    // of 1 mM in a 32^3 block of 5 um and in a flat one of 32 x 32 x 1, and the box between bead
+    // faces at the SPT's 700 um^2/s and 10 s (280 per face, the V-cycle; the first output a rest
+    // of 5 s, a step whose coefficients are built anew), over a minute. At each time the values,
+    // the amounts, the boundaries' totals and the continuity, and the diffusion's diffusion
+    // number, preconditioner, steps, iterations and cells floored are equal, bit for bit.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case);
+        let cpu = diffused(perfused.cpu());
+        let gpu = diffused(perfused.gpu(&dev, Precision::Double, DEFAULT_DT));
+        eprintln!("{name}: {:?}", gpu[gpu.len() - 1].1);
+        assert_diffused_alike(&name, &gpu, &cpu);
+    }
+    for case in Diffused::cases() {
+        let cpu = diffused(case.cpu());
+        let gpu = diffused(case.gpu(&dev, Precision::Double));
+        eprintln!("{}: {:?}", case.name, gpu[gpu.len() - 1].1);
+        assert_eq!(
+            gpu[0].1.preconditioner,
+            Preconditioner::VCycle,
+            "{}",
+            case.name
+        );
+        assert_diffused_alike(case.name, &gpu, &cpu);
+    }
+}
+
+#[test]
+fn gpu_jacobi_diffusion_fused_and_iterated_equals_the_cpu_bit_for_bit() {
+    // Under Jacobi the device's first pass of a step fuses the true residual, the search direction
+    // and the first iteration's four sums (each neighbour's direction recomputed from its own row),
+    // and an iteration that does not converge runs the direction's and `p . A p`'s passes after
+    // it. The diffused cases at a diffusion number of about 0.04, a few iterations a step (in
+    // double with restarts from the true residual), the box's held links in every pass: in double
+    // the device's values, amounts, totals and tallies are the CPU's bit for bit after each of six
+    // steps and of a rest of half a step (a step whose coefficients are built anew), each step
+    // taking two iterations or more; in single its values and fixed-point amounts are its
+    // emulation's after each of six steps. The restart from the true residual, which no case here
+    // needs (its recurrence's residual does not drift so far), made to run once a step on both
+    // (`restart_the_diffusion_once_a_step`, the direction seeded in the true residual's pass and
+    // `p . A p` taken from it): the same bits again, a restart a step.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for case in Diffused::jacobi_cases() {
+        let times: Vec<f64> = (1..=6)
+            .map(|k| f64::from(k) * case.dt)
+            .chain([6.5 * case.dt])
+            .collect();
+        let cpu = diffused_at(case.cpu(), &times);
+        let gpu = diffused_at(case.gpu(&dev, Precision::Double), &times);
+        let tally = &gpu[gpu.len() - 1].1;
+        eprintln!("{}: {tally:?}", case.name);
+        assert_eq!(
+            tally.preconditioner,
+            Preconditioner::Jacobi,
+            "{}",
+            case.name
+        );
+        assert!(
+            tally.max_iterations >= 2 && tally.mean_iterations >= 2.0,
+            "{}: {tally:?}",
+            case.name
+        );
+        assert_diffused_alike_at(case.name, &times, &gpu, &cpu);
+        assert_eq!(tally.restarts, 0, "{}: {tally:?}", case.name);
+        let restarting = |mut transport: Transport| {
+            testing::restart_the_diffusion_once_a_step(&mut transport);
+            diffused_at(transport, &times)
+        };
+        let cpu = restarting(case.cpu());
+        let gpu = restarting(case.gpu(&dev, Precision::Double));
+        let tally = &gpu[gpu.len() - 1].1;
+        eprintln!("{}, a restart a step: {tally:?}", case.name);
+        assert_eq!(tally.restarts, tally.steps, "{}: {tally:?}", case.name);
+        let name = format!("{}, a restart a step", case.name);
+        assert_diffused_alike_at(&name, &times, &gpu, &cpu);
+        assert_diffused_as_emulated(&dev, &case);
+        let single = case.gpu(&dev, Precision::Single);
+        let tally = diffused_at(single, &times[..6]).pop().unwrap().1;
+        eprintln!("{} in single: {tally:?}", case.name);
+        assert!(
+            tally.max_iterations >= 2,
+            "{} in single: {tally:?}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn a_device_diffusion_that_does_not_converge_names_the_time_of_its_step() {
+    // The pulse in a 32^3 block at kappa 1680 in double with Jacobi forced on the device, which
+    // does not reach double's tolerance within DIFFUSION_MAX_ITERATIONS (single's 1e-6 of the
+    // recurrence's residual it reaches): the transport's step to 10 s fails naming the field, the
+    // time of the step's end, the diffusion number and a shorter `time.dt` as the remedy.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let _forced = testing::force_device_preconditioner(Preconditioner::Jacobi);
+    let case = &Diffused::cases()[0];
+    let mut transport = case.gpu(&dev, Precision::Double);
+    let error = transport.advance(case.dt).unwrap_err();
+    let VoxelError::Diffusion { time, kappa, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((time, kappa), (case.dt, 1680.0), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("field 'ged'")
+            && message.contains("in the step to 10 s")
+            && message.contains("a shorter `time.dt`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn gpu_single_balance_closes_exactly_with_implicit_diffusion() {
+    // Single precision rounds each face's diffusive flux once to the fixed point, which both of its
+    // cells give and take, and books a held link's in the same units: the balance residual in units
+    // is 0 after every step of the pulse in a 32^3 block of 5 um and in a flat one of 32 x 32 x 1,
+    // and of the box between bead faces, at the SPT's 700 um^2/s and 10 s (the V-cycle in float),
+    // over a minute; the balance in mM um^3 closes to the rounding of the amounts' conversion to
+    // double, and the values stay within 1e-3 of the case's concentration (the pulse's 1 mM, the
+    // bead face's 5) of double's, as the CPU's float path, whose bits they are
+    // (`gpu_single_sweep_equals_its_emulation_bit_for_bit`): its solve stops on the recurrence's
+    // residual at 1e-6 of the right-hand side, which bounds the error by the operator's condition,
+    // about `1 + 2 kappa` (3.4e-3 at kappa 1680); measured 1.6e-8 for the pulse, 3.4e-7 for the
+    // flat one and 3.2e-4 for the box.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for case in Diffused::cases() {
+        let name = case.name;
+        let mut transport = case.gpu(&dev, Precision::Single);
+        let mut double = case.gpu(&dev, Precision::Double);
+        assert_eq!(transport.fixed_balance().unwrap(), Some(0), "{name} at 0 s");
+        let amounts = transport.amounts().unwrap();
+        let start = amounts.tissue + amounts.lumen;
+        let steps = (60.0 / DIFFUSED_DT).round() as u32;
+        for k in 1..=steps {
+            let t = f64::from(k) * DIFFUSED_DT;
+            transport.advance(t).unwrap();
+            double.advance(t).unwrap();
+            let fixed = transport.fixed_balance().unwrap();
+            assert_eq!(fixed, Some(0), "{name} after step {k}");
+        }
+        let tally = transport.diffusion().unwrap().expect("the field diffuses");
+        assert_eq!(tally.preconditioner, Preconditioner::VCycle, "{name}");
+        let residual = balance(&transport, start);
+        let (single, double) = (transport.state().unwrap(), double.state().unwrap());
+        let worst = (single.iter().zip(&double))
+            .map(|(s, d)| (s - d).abs())
+            .fold(0.0, f64::max);
+        let difference = worst / case.concentration;
+        let totals = transport.boundary().unwrap();
+        eprintln!(
+            "{name}: {} steps in single ({tally:?}), the fixed-point balance 0 after each; \
+             inflow {:.6e} mM um^3, balance {residual:.2e}, within {difference:.2e} of double's",
+            transport.steps(),
+            totals.inflow.iter().sum::<f64>(),
+        );
+        assert!(residual.abs() <= 1e-12, "{name}: the balance {residual:e}");
+        assert!(difference <= 1e-3, "{name}: {difference:e} of double's");
     }
 }
 
@@ -345,9 +713,11 @@ fn gpu_single_sweep_within_1e_5_of_double() {
 #[test]
 fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
     // The device's sweep in single precision against its emulation on the CPU ([`PartedSweep`]
-    // of one part): the same scale of the fixed point, and the same float bits and fixed-point
-    // amounts in every cell after each of the first steps of the bolus, set 10 in both modes at
-    // 400 um, the trees' well links read from their compact table and found walking the bins.
+    // of one part), the implicit diffusion with each: the same scale of the fixed point, and the
+    // same float bits and fixed-point amounts in every cell after each of the first steps of the
+    // bolus, set 10 in both modes at 400 um (Jacobi), the trees' well links read from their
+    // compact table and found walking the bins, and of the diffused cases at 10 s (the V-cycle):
+    // the pulse, the pulse one voxel thick and the box between bead faces.
     const STEPS: usize = 12;
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
@@ -397,6 +767,47 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
             }
             eprintln!("{name}: {STEPS} steps the same bits, values and amounts, at 2^-{scale}");
         }
+    }
+    // The diffused cases at 10 s, their diffusion by the V-cycle in float (on a grid one voxel
+    // thick too) and the box's held links into the bead face's boundary: the same bits too.
+    for case in Diffused::cases() {
+        assert_diffused_as_emulated(&dev, &case);
+    }
+}
+
+/// Asserts that six steps of the [`Diffused`] `case` on `dev` in single precision give its
+/// emulation's float bits and fixed-point amounts after each.
+fn assert_diffused_as_emulated(dev: &CudaDevice, case: &Diffused) {
+    let name = case.name;
+    let plan = on_threads(THREADS, || {
+        let options = VoxelOptions::default();
+        TransportPlan::new(&case.problem, &case.flow, &case.field, &options)
+            .unwrap()
+            .with_step(case.dt)
+            .unwrap()
+    });
+    let whole = Partition::whole(case.problem.grid.dims);
+    let emulation = PartedSweep::new(&plan, &whole, Precision::Single).unwrap();
+    let mut state = match &case.start {
+        Some(start) => emulation.with_values(start.clone()),
+        None => emulation.initial(),
+    };
+    let mut transport = case.gpu(dev, Precision::Single);
+    let (_, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
+    assert!(amounts == state.amount, "{name}: the amounts at 0 s");
+    for k in 0..6 {
+        let t = k as f64 * case.dt;
+        state = on_threads(THREADS, || emulation.step(&state, t, case.dt))
+            .unwrap()
+            .0;
+        transport.advance(t + case.dt).unwrap();
+        let device = transport.state().unwrap();
+        let differing = (device.iter().zip(&state.u))
+            .filter(|(d, e)| d.to_bits() != e.to_bits())
+            .count();
+        assert_eq!(differing, 0, "{name}, step {k}: {differing} values differ");
+        let (_, amounts) = testing::fixed_amounts(&transport).unwrap().unwrap();
+        assert!(amounts == state.amount, "{name}, step {k}: the amounts");
     }
 }
 
@@ -584,23 +995,23 @@ fn a_single_sweep_past_its_fixed_point_fails_its_check() {
 fn a_single_sweep_with_a_value_gone_nan_fails_its_check() {
     // Set 10 trees at 1000 um in single, its inflow at 0.5 mM: a tissue cell's value set to NaN
     // on the device between two steps (`poison_a_value`, past `set_state`'s checks, as a value
-    // gone wrong in a step would be) fails the transport's check after the next step with
-    // `VoxelError::FixedPoint`; the steps before it passed.
+    // gone wrong in a step would be) fails the next step with `VoxelError::FixedPoint`, its
+    // diffusion's solve broken by the NaN naming the range it left and the step's times; the
+    // steps before it passed. The transport's check then fails alike.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let mut transport = single_inflow(&dev);
     transport.advance(2.0 * DEFAULT_DT).unwrap();
     transport.check_fixed_point().unwrap();
     testing::poison_a_value(&mut transport).unwrap();
-    transport.advance(3.0 * DEFAULT_DT).unwrap();
+    let advanced = transport.advance(3.0 * DEFAULT_DT);
+    let Err(VoxelError::FixedPoint { from, to, .. }) = advanced else {
+        panic!("the NaN went unnoticed by the step: {advanced:?}");
+    };
+    assert_eq!((from, to), (2.0 * DEFAULT_DT, 3.0 * DEFAULT_DT));
     match transport.check_fixed_point() {
-        Err(VoxelError::FixedPoint {
-            field, from, to, ..
-        }) => {
-            assert_eq!(field, "ged");
-            assert_eq!((from, to), (2.0 * DEFAULT_DT, 3.0 * DEFAULT_DT));
-        }
-        other => panic!("the NaN went unnoticed: {other:?}"),
+        Err(VoxelError::FixedPoint { field, .. }) => assert_eq!(field, "ged"),
+        other => panic!("the NaN went unnoticed by the check: {other:?}"),
     }
 }
 
@@ -735,15 +1146,37 @@ fn the_single_step_kernels_have_no_double_instruction() {
     let _shared = voxel::testing::device_shared();
     let single = testing::sweep_ptx(&dev, Precision::Single).unwrap();
     let double = testing::sweep_ptx(&dev, Precision::Double).unwrap();
-    // Double does not launch the single precision passes after the tissue, nor the one chain's
-    // kernels of single.
-    let single_alone = [
+    // The implicit diffusion's kernels of a step but its dot products' (whose products of two
+    // floats are exact in double, as the CPU's) and the V-cycle's levels' build (summed in
+    // double, as the CPU's), which run where the step changes.
+    let diffusion = [
+        "dif_samples",
+        "dif_gather",
+        "dif_fluxes",
+        "dif_direction",
+        "dif_apply",
+        "dif_book",
+        "dif_floored",
+        "dif_half_sweep",
+        "dif_residual_restrict",
+        "dif_prolong",
+        "dif_coarsest",
+        "half_sweep",
+        "residual_restrict",
+        "prolong",
+        "coarsest",
+    ];
+    // Kernels that compute in no double in either precision: the walked and the table's
+    // wavefronts and the single precision passes after the tissue, which double does not launch,
+    // and the voxels' samples, read from their words' floats.
+    let in_float = [
         "wavefront_walked",
         "wavefront_table",
         "links_after_table",
         "links_after_bins",
+        "dif_samples",
     ];
-    for kernel in [
+    let sweep = [
         "wavefront",
         "wavefront_walked",
         "wavefront_table",
@@ -753,7 +1186,8 @@ fn the_single_step_kernels_have_no_double_instruction() {
         "links_after_bins",
         "book_faces",
         "still",
-    ] {
+    ];
+    for kernel in sweep.into_iter().chain(diffusion) {
         let (single, double) = (double_lines(&single, kernel), double_lines(&double, kernel));
         eprintln!(
             "the kernel {kernel}'s lines with .f64: {} in single, {} in double",
@@ -761,7 +1195,7 @@ fn the_single_step_kernels_have_no_double_instruction() {
             double.len()
         );
         assert!(
-            !double.is_empty() || single_alone.contains(&kernel),
+            !double.is_empty() || in_float.contains(&kernel),
             "double's {kernel} computes in double"
         );
         assert!(
@@ -1138,6 +1572,44 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
         for (k, (t, b)) in table.iter().zip(&bins).enumerate() {
             assert!(t.0 == b.0, "{precision:?}, step {}: the values", k + 1);
             assert!(t.1 == b.1, "{precision:?}, step {}: the amounts", k + 1);
+        }
+    }
+}
+
+/// The names of the kernels of a CUDA source, each `extern "C" __global__ void` with or without
+/// its `__launch_bounds__`.
+fn kernel_names(source: &str) -> Vec<String> {
+    const GLOBAL: &str = "__global__ void";
+    let mut names = Vec::new();
+    for (i, _) in source.match_indices(GLOBAL) {
+        let mut rest = source[i + GLOBAL.len()..].trim_start();
+        if let Some(bounded) = rest.strip_prefix("__launch_bounds__(") {
+            rest = bounded[bounded.find(')').unwrap() + 1..].trim_start();
+        }
+        let end = rest.find('(').unwrap();
+        names.push(rest[..end].trim().to_string());
+    }
+    names
+}
+
+#[test]
+fn the_diffusions_kernels_take_no_local_memory() {
+    // Every kernel of the implicit diffusion, of `diffusion.cu` and the multigrid's coarse levels
+    // (`multigrid.cu`), as a sweep compiles them, in either precision, takes no local memory: the
+    // driver reserves it for every thread the device holds at once, outside the device pool the
+    // early check counts to the byte, so a run on a nearly full card would pass the check and fail
+    // at its first diffusion. `dif_apply` holds a batch of `APPLY_SLOTS` slots' words and sums per
+    // thread in registers, which a larger batch would spill.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut names = kernel_names(include_str!("../kernels/diffusion.cu"));
+    names.extend(kernel_names(include_str!("../kernels/multigrid.cu")));
+    assert_eq!(names.len(), 24, "{names:?}");
+    for precision in [Precision::Single, Precision::Double] {
+        for name in &names {
+            let (regs, local) = testing::sweep_kernel_resources(&dev, precision, name).unwrap();
+            eprintln!("{name} in {precision:?}: {regs} registers, {local} bytes of local memory");
+            assert_eq!(local, 0, "{name} in {precision:?}: {regs} registers");
         }
     }
 }
@@ -1537,8 +2009,11 @@ fn a_venous_ball_feeding_tissue_on_the_card() {
 /// biliary tree's lumen carved. Re-pinned with the trees apart and the well links off the chain
 /// on the card (`0x8fc1_1214_f76d_a1cc` before): a tissue cell sums its links' in-flows before its
 /// faces, as the CPU and its emulation do since the trees went apart, which moved 1 633 643 of the
-/// 2 971 674 values after the 40 steps by at most 2.7e-7 mM (of the field's 0.5 mM).
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x7b66_89a7_d33f_42ca;
+/// 2 971 674 values after the 40 steps by at most 2.7e-7 mM (of the field's 0.5 mM). Re-pinned
+/// with the implicit diffusion after the sweep (`0x7b66_89a7_d33f_42ca` before; with the implicit
+/// diffusion before the links went first `0x4d64_ec8c_828c_3eea`), in place of the explicit one
+/// in it.
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0xa99f_5a54_bbd5_ffb9;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
@@ -2002,7 +2477,8 @@ fn the_counted_sweep_bytes_include_the_source() {
     for precision in [Precision::Single, Precision::Double] {
         let room = FlowCounts::room(&without);
         let flows = flows_bytes(&with, &room, precision) - flows_bytes(&without, &room, precision);
-        let sweep = sweep_bytes(&with, 100, precision) - sweep_bytes(&without, 100, precision);
+        let sweep = |sizes: &PlanSizes| sweep_bytes(sizes, 100, Diffusing::Jacobi, precision);
+        let sweep = sweep(&with) - sweep(&without);
         eprintln!(
             "{precision:?}: the source adds {flows} bytes to the flows, {sweep} to the sweep"
         );
@@ -2069,11 +2545,16 @@ fn the_table_is_read_where_it_fits_with_a_tenth_free_and_the_bins_walked_where_n
         let blood = PhaseNeed {
             sizes: *sizes,
             solve: 0,
-            fields: &["ged"],
+            fields: &[FieldNeed {
+                id: "ged",
+                diffusing: Diffusing::Jacobi,
+            }],
         };
         ensure_run_fits(&blood, None, None, None, single, free, card)
     };
-    let need = |sizes: &PlanSizes, table: bool| early_need(sizes, 1, None, None, single, table);
+    let need = |sizes: &PlanSizes, table: bool| {
+        early_need(sizes, &[Diffusing::Jacobi], None, None, single, table)
+    };
     let (table, bins) = (need(&many, true), need(&many, false));
     let per_voxel = |bytes: u64| bytes as f64 / voxels as f64;
     eprintln!(
@@ -2620,6 +3101,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     let problem = on_threads(THREADS, || {
         PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap()
     });
+    let diffusing = diffusing_of(&field, spec.voxel_um, problem.grid.dims, DEFAULT_DT);
     // A second capture in the process takes the driver's memory the first graph gave back,
     // which the free memory does not show: the graphs are of the same launches, and the first's
     // memory counts for both.
@@ -2650,7 +3132,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
             Precision::Single,
         )
         .unwrap();
-        let buffers: u64 = transport_buffers(&sizes, &counts, Precision::Single)
+        let buffers: u64 = transport_buffers(&sizes, &counts, diffusing, Precision::Single)
             .iter()
             .sum();
         assert_eq!(
@@ -2668,7 +3150,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         let peak = buffers + graph;
         let (depth, launches) = (flows.depth() as u64, flows.launches());
         let estimate = flows_bytes(&sizes, &counts, Precision::Single)
-            + transport_bytes(&sizes, &counts, launches, Precision::Single);
+            + transport_bytes(&sizes, &counts, launches, diffusing, Precision::Single);
         let graph_estimate = sweep_graph_bytes(launches);
         let buffers_estimate = estimate - graph_estimate;
         eprintln!(
@@ -2717,7 +3199,13 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         let bins = FlowCounts::room_with(&sizes, false);
         assert!(!bins.table_links);
         let early = flows_bytes(&sizes, &bins, Precision::Single)
-            + transport_bytes(&sizes, &bins, early_depth(&sizes), Precision::Single);
+            + transport_bytes(
+                &sizes,
+                &bins,
+                early_depth(&sizes),
+                diffusing,
+                Precision::Single,
+            );
         assert!(
             early >= estimate,
             "the early check's {early} below the transport's {estimate}"
@@ -2765,19 +3253,20 @@ fn the_sweep_of_a_study_fits_its_estimate() {
             solve_bytes(&problem, false, single).unwrap(),
         )
     });
+    let diffusing = diffusing_of(&study.fields[0], spec.voxel_um, sizes.dims, study.time.dt);
     // An RTX 4090's memory, 24564 MiB.
     let card = 24564u64 << 20;
     let need = |table: bool| {
         let room = FlowCounts::room_with(&sizes, table);
-        let sweep =
-            flows_bytes(&sizes, &room, single) + transport_bytes(&sizes, &room, depth, single);
+        let sweep = flows_bytes(&sizes, &room, single)
+            + transport_bytes(&sizes, &room, depth, diffusing, single);
         (sweep, plan_build_bytes(&sizes, &room, single))
     };
     let per_voxel = |bytes: u64| bytes as f64 / sizes.voxels as f64;
     let ((with, build_with), (without, build_without)) = (need(true), need(false));
     let tabled = can_table_well_links(&sizes);
     assert_eq!(
-        sweep_bytes(&sizes, depth, single),
+        sweep_bytes(&sizes, depth, diffusing, single),
         if tabled { with } else { without }
     );
     let output = output_bytes(&sizes);
@@ -2786,7 +3275,10 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let blood = PhaseNeed {
         sizes,
         solve,
-        fields: &["field"],
+        fields: &[FieldNeed {
+            id: "field",
+            diffusing,
+        }],
     };
     let choice = ensure_run_fits(&blood, None, None, None, single, card, card);
     let table = choice
@@ -2837,4 +3329,134 @@ fn the_sweep_of_a_study_fits_its_estimate() {
         100.0 * free,
         100.0 * build_free
     );
+}
+
+/// The time of a step of `transport` in ms, the mean of `steps` steps of its step after one that
+/// warms, each waited for, and its diffusion's tally; `None` where a step's diffusion does not
+/// converge (Jacobi far above its crossover).
+fn timed_steps(transport: &mut Transport, steps: u32) -> Option<(f64, DiffusionTally)> {
+    let dt = transport.dt();
+    let converged = |result: Result<(), VoxelError>| match result {
+        Err(VoxelError::Diffusion { .. }) => None,
+        Err(other) => panic!("{other}"),
+        Ok(()) => Some(()),
+    };
+    converged(transport.advance(dt))?;
+    let begun = Instant::now();
+    for k in 0..steps {
+        let t = f64::from(k + 2) * dt;
+        converged(transport.advance_with(t, |_, _, wait| wait()))?;
+    }
+    let ms = 1e3 * begun.elapsed().as_secs_f64() / f64::from(steps);
+    let tally = transport.diffusion().unwrap().expect("the field diffuses");
+    Some((ms, tally))
+}
+
+/// A row of the table of `measure_the_device_preconditioners_cost_by_kappa`: the case, the
+/// precision, the diffusion number, and the time of a step and the mean iterations with Jacobi
+/// and with the V-cycle (`-` where it does not converge), `make` building the transport at its
+/// start. Asserts that the V-cycle converges, and Jacobi where the diffusion number takes it
+/// ([`voxel::transport::KAPPA_VCYCLE`]).
+fn preconditioners_row(name: &str, precision: Precision, make: impl Fn() -> Transport) {
+    let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(10, |s| s.parse().unwrap());
+    let timed = |preconditioner| {
+        let _forced = testing::force_device_preconditioner(preconditioner);
+        let mut transport = make();
+        let kappa = transport
+            .diffusion()
+            .unwrap()
+            .expect("the field diffuses")
+            .kappa;
+        (kappa, timed_steps(&mut transport, steps))
+    };
+    let (kappa, jacobi) = timed(Preconditioner::Jacobi);
+    let (_, vcycle) = timed(Preconditioner::VCycle);
+    let cell = |timed: &Option<(f64, DiffusionTally)>| match timed {
+        Some((ms, tally)) => format!("{ms:.2} ({:.1})", tally.mean_iterations),
+        None => "-".into(),
+    };
+    let ratio = match (&jacobi, &vcycle) {
+        (Some((j, _)), Some((v, _))) => format!("{:.2}", v / j),
+        _ => "-".into(),
+    };
+    eprintln!(
+        "| {name} | {precision:?} | {kappa:.3e} | {} | {} | {ratio} |",
+        cell(&jacobi),
+        cell(&vcycle)
+    );
+    assert!(vcycle.is_some(), "{name} in {precision:?}: the V-cycle");
+    assert!(
+        jacobi.is_some() || kappa > voxel::transport::KAPPA_VCYCLE,
+        "{name} in {precision:?}: Jacobi at kappa {kappa:e}"
+    );
+}
+
+#[test]
+#[ignore = "a measure of minutes on a card, for KAPPA_VCYCLE"]
+fn measure_the_device_preconditioners_cost_by_kappa() {
+    // The time of a step on the device with the diffusion's conjugate gradient preconditioned by
+    // Jacobi and by the V-cycle, by the diffusion number, the measure behind KAPPA_VCYCLE on the
+    // card that runs the heavy cases (rulings L4-a and L6-c): the cases of
+    // `gpu_sweep_timings_on_set_10` (SLIDESIM_TIMINGS_CASES, set 10 trees at 200 um by default)
+    // in single precision from the bolus at 20 s, at steps that give the vessel sets' diffusion
+    // numbers and above (kappa scaling with the step); and a pulse of 1 mM in a block of 64^3
+    // voxels of 5 um and in a flat one of 512 x 512 x 1 at the SPT's 700 um^2/s (the lobule's
+    // grids), in both precisions. Each step waited for, the mean of SLIDESIM_TIMINGS_STEPS (10)
+    // after one that warms; the sweep's part of a step is the same under either.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    eprintln!("| case | precision | kappa | Jacobi ms (its.) | V-cycle ms (its.) | ratio |");
+    eprintln!("| --- | --- | --- | --- | --- | --- |");
+    for (mode, voxel_um) in timing_cases() {
+        let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
+        let (problem, perfusion) = on_threads(32, || {
+            let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+            let perfusion = perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
+                .unwrap()
+                .1;
+            (problem, perfusion)
+        });
+        let flows = on_threads(32, || {
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Table).unwrap()
+        });
+        let on = |dt| {
+            on_threads(32, || {
+                Transport::on_device(&flows, &problem, &field, &options, dt, Precision::Single)
+                    .unwrap()
+            })
+        };
+        let mut bolus = on(DEFAULT_DT);
+        bolus.advance(20.0).unwrap();
+        let u = bolus.state().unwrap();
+        drop(bolus);
+        let short = mode.rsplit('/').next().unwrap_or(&mode);
+        for dt in [0.25, 1.0, 4.0, 16.0, 64.0, 256.0] {
+            let name = format!("{short} at {voxel_um} um, {dt} s");
+            preconditioners_row(&name, Precision::Single, || {
+                let mut transport = on(dt);
+                transport.set_state(&u).unwrap();
+                transport
+            });
+        }
+    }
+    for dims in [[64, 64, 64], [512, 512, 1]] {
+        let problem = block_of(dims, 5.0);
+        let flow = no_flow(&problem);
+        let field = still_field(D_SPT, 0.0, &[], 0.0);
+        let mut start = vec![0.0; problem.grid.len()];
+        start[problem.grid.index(dims.map(|n| n / 2))] = 1.0;
+        let options = VoxelOptions::default();
+        for precision in [Precision::Single, Precision::Double] {
+            for dt in [0.0005, 0.002, 0.005, 0.01, 0.05, 0.5, 10.0] {
+                let name = format!("pulse {dims:?} at 5 um, {dt} s");
+                preconditioners_row(&name, precision, || {
+                    let mut transport = on_threads(THREADS, || {
+                        on_cuda(&problem, &flow, &field, &options, dt, &dev, precision)
+                    });
+                    transport.set_state(&start).unwrap();
+                    transport
+                });
+            }
+        }
+    }
 }

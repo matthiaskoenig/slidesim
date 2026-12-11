@@ -331,7 +331,7 @@ pub const DEFAULT_CURVE_DT: f64 = 1.0;
 /// Where the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by
 /// the tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table
 /// for the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of
-/// the transport is the study's `time.dt`, which every field's diffusion bounds.
+/// the transport is the study's `time.dt`, at any length (its diffusion is implicit).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelOptions {

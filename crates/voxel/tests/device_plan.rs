@@ -19,8 +19,8 @@ use voxel::cuda::memory::{
 use voxel::fractions::SAMPLES;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
-    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
-    sweep_rates,
+    BoundaryKey, cuda_or_skip, device_boundary_order, keep_sweep_ball_chunks, plan_boundary_order,
+    sweep_ball_chunks, sweep_rates,
 };
 use voxel::transport::{DeviceFlows, PlanSizes, SweepOrder, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
@@ -142,8 +142,8 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // uploaded to the device. In double: the device's order (its cells by wavefront, so each
     // cell's depth and every wavefront's list) is the host's order's, every flow into each cell
     // (as the sweep holds it, with the cell or the boundary it comes from) and each cell's
-    // continuity residual are the host plan's bits, and a transport's diffusion bound and
-    // Courant number at the default step are the plan's bits. In single: the same order, every
+    // continuity residual are the host plan's bits, and a transport's Courant number at the
+    // default step is the plan's bits. In single: the same order, every
     // flow the host's rounded to `float` once, the well links' those of single precision
     // (`link_flow_single`, in float from the pressures split into pairs of floats), and each
     // residual summed from them the host's bits.
@@ -233,11 +233,6 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                         &flows, &problem, &field, &options, DEFAULT_DT, precision,
                     )
                     .unwrap();
-                    assert_eq!(
-                        transport.bound_dt().to_bits(),
-                        plan.bound_dt().to_bits(),
-                        "{name}: the diffusion bound"
-                    );
                     let courant = on_threads(THREADS, || plan.courant(DEFAULT_DT));
                     assert_eq!(
                         transport.courant().to_bits(),
@@ -349,7 +344,9 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     // its node from three segments and more, whose sums a device adding them in another order
     // (or whole rows) would round otherwise. In double, from concentrations over 16 decades, the
     // rate of every cell (the parts of the Courant number), the concentrations after each of three
-    // steps and the sums of the balls' tasks of each step are the CPU's bits.
+    // steps and the sums of the balls' tasks of each step are the CPU's bits, the field's
+    // implicit diffusion after each sweep included (the CPU keeps its sweep's sums before it,
+    // `keep_sweep_ball_chunks`).
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
@@ -368,6 +365,7 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
         .map(|u| u.abs())
         .collect();
     let mut cpu = Transport::new(plan, THREADS).unwrap();
+    keep_sweep_ball_chunks(&mut cpu);
     let mut gpu = on_threads(THREADS, || {
         on_cuda(
             &problem,
@@ -728,7 +726,6 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
         )
     });
     assert_eq!(gpu.depth(), cpu.depth(), "the depth");
-    assert_eq!(gpu.bound_dt().to_bits(), cpu.bound_dt().to_bits());
     assert_eq!(gpu.courant().to_bits(), cpu.courant().to_bits());
     for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
         cpu.advance(t).unwrap();
@@ -755,8 +752,7 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
     // Set 10 beads at 1000 um with the bolus in double, its field not advected (diffusion alone,
     // the flows unread, every cell stepped in one launch), 60 s at the default step: the
     // concentrations, the amounts and the boundaries' totals are the CPU's bits, as are the
-    // diffusion bound (the beads' links among its faces), the depth (one wavefront) and the
-    // Courant number (0).
+    // depth (one wavefront) and the Courant number (0).
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let (problem, flow, mut field, options) = perfused("beads", 1000.0);
@@ -781,7 +777,6 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
         )
     });
     assert_eq!(gpu.depth(), cpu.depth(), "the depth");
-    assert_eq!(gpu.bound_dt().to_bits(), cpu.bound_dt().to_bits());
     assert_eq!(gpu.courant().to_bits(), courant.to_bits());
     for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
         cpu.advance(t).unwrap();
@@ -982,9 +977,8 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
     // into each cell, each residual, the links into the nodes per segment and out of the cells,
     // the order) read a table either way, the bins' flows one built for the readback alone: they
     // show the two builds' order, residuals and tables alike, not the walk of the bins, which
-    // the transport's diffusion bound, Courant number, rates, states and sums over a minute
-    // compare. Each way the flows hold the bytes of the buffers counted, and the build's estimate
-    // counts its peak.
+    // the transport's Courant number, rates, states and sums over a minute compare. Each way the
+    // flows hold the bytes of the buffers counted, and the build's estimate counts its peak.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let (problem, flow, field, options) = perfused("trees", 400.0);
@@ -1029,7 +1023,7 @@ fn the_table_and_the_bins_step_alike_bit_for_bit() {
                 Transport::on_device(&flows, &problem, &field, &options, DEFAULT_DT, precision)
                     .unwrap();
             let mut run = vec![
-                bits(&[transport.bound_dt(), transport.courant()]),
+                bits(&[transport.courant()]),
                 bits(&sweep_rates(&transport).unwrap()),
             ];
             for t in [5.0, 20.0, 60.0] {

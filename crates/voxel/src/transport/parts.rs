@@ -9,7 +9,8 @@
 //! node, each cell's depth from the upwind cells of the part alone
 //! ([`SweepOrder::of_part_in_plan`]). What it reads of another part arrives across the cut:
 //!
-//! - the halo's values at the step's start, which the diffusion reads, at the step's begin;
+//! - the halo's values at the step's start, the first guess of the cut values, at the step's
+//!   begin;
 //! - in each pass, the new values of the cells upwind of one of its own across a cut (the cut
 //!   values), which a sweep reads as it reads its own cells' new values: they stand in `next` at
 //!   the cells they are of, which the part never sweeps;
@@ -439,13 +440,11 @@ impl LinkSums for PartSegments<'_> {
 }
 
 /// The boundaries' inflow during a step: its length in s and the inflow of each boundary at its
-/// start and at its end.
+/// end.
 #[derive(Debug, Default)]
 struct Inflows {
     /// The step in s.
     h: f64,
-    /// The inflow of each boundary at the step's start.
-    start: Vec<f64>,
     /// The inflow of each boundary at the step's end.
     end: Vec<f64>,
 }
@@ -647,7 +646,7 @@ impl CpuPart {
             received: &self.received,
             links: self.shared.apart.then_some(self.links.as_slice()),
         };
-        let Inflows { h, start, end } = &self.inflows;
+        let Inflows { h, end } = &self.inflows;
         self.shared.pool.install(|| {
             let plan = &self.shared.plan;
             sweep::sweep_fronts(
@@ -655,7 +654,6 @@ impl CpuPart {
                 &self.u,
                 &self.next,
                 *h,
-                start,
                 end,
                 &segments,
                 visit,
@@ -732,16 +730,16 @@ impl CpuPart {
     /// compensation, then commits the new values of its cells and the nodes.
     fn book(&mut self) {
         let plan = &*self.shared.plan;
-        let Inflows { h, start, end } = &self.inflows;
+        let Inflows { h, end } = &self.inflows;
         let h = *h;
-        let (u, next) = (&self.u, &self.next);
+        let next = &self.next;
         let new = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
         (self.faces.par_iter())
             .zip(self.inflow.par_iter_mut())
             .zip(self.outflow.par_iter_mut())
             .for_each(|((&f, i), o)| {
                 let face = &plan.boundary_faces[f as usize];
-                sweep::book_face(face, u, new, h, start, end, i, o);
+                sweep::book_face(face, new, h, end, i, o);
             });
         let (bricks, chunks) = self.continuity.split_at_mut(self.bricks.len());
         (bricks.par_iter_mut().zip(&self.bricks)).for_each(|(total, &b)| {
@@ -777,7 +775,6 @@ impl PartSweep for CpuPart {
         let boundaries = &self.shared.plan.boundaries;
         self.inflows = Inflows {
             h,
-            start: boundaries.iter().map(|b| b.inflow.at(t)).collect(),
             end: boundaries.iter().map(|b| b.inflow.at(t + h)).collect(),
         };
         let u = &self.u;

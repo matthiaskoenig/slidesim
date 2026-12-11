@@ -1,18 +1,18 @@
 //! The transport on the CPU and in a run: the implicit sweep through the tissue's blood and the
-//! trees at chosen steps, its inflow tables and the rest before a stop, and a run's step, the
-//! study's `time.dt`, which hits every output and curve time and which every field's diffusion
-//! bounds.
+//! trees and the implicit diffusion after it at chosen steps, its inflow tables and the rest
+//! before a stop, and a run's step, the study's `time.dt`, which hits every output and curve time
+//! at any length.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{Phase, Precision, Study, VoxelOptions};
+use contracts::{Phase, Precision, Study, VoxelOptions, VoxelPreconditioner};
 use serde_json::Value;
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::run::{DeviceChoice, RunOptions, run};
 use voxel::store::RESULT_STORE;
-use voxel::transport::{InflowTable, Transport, TransportPlan};
+use voxel::transport::{InflowTable, Preconditioner, Transport, TransportPlan};
 use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -135,8 +135,9 @@ fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_bala
 fn diffusion_alone_spreads_a_spike_symmetrically() {
     // A box of 41^3 voxels of 100 um without flow, every voxel tissue; a spike in the middle
     // voxel. The second moment of the semi-discrete heat equation grows by exactly 2 D t per axis
-    // (and the explicit diffusion's forward Euler steps keep it), until the spike reaches the
-    // walls; here at the diffusion bound, 2.5 s.
+    // (and so do backward Euler's steps, `sum x^2 L u = 2 sum u` on the lattice), until the
+    // spike reaches the walls; here in steps of 15 s, six times the explicit diffusion's bound,
+    // preconditioned by the V-cycle (kappa 2.7).
     let n = 41;
     let h = 100.0;
     let grid = Grid::new([[0.0; 3], [n as f64 * h; 3]], h).unwrap();
@@ -156,15 +157,8 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     let flow = no_flow(&problem);
     let field = field(0.0, false, &[], 0.0);
     let options = VoxelOptions::default();
-    let bound = TransportPlan::new(&problem, &flow, &field, &options)
-        .unwrap()
-        .bound_dt();
-    let expected_bound = 0.45 * h * h / (6.0 * 300.0);
-    assert!(
-        ((bound - expected_bound) / expected_bound).abs() < 1e-14,
-        "the bound {bound} s against {expected_bound} s"
-    );
-    let plan = plan_at(&problem, &flow, &field, &options, bound);
+    let dt = 15.0;
+    let plan = plan_at(&problem, &flow, &field, &options, dt);
     // Every voxel is a cell, the cells in the order of the voxels.
     assert_eq!(plan.cells(), grid.len());
     let centre = grid.index([n / 2; 3]);
@@ -174,6 +168,12 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     transport.set_state(&spike).unwrap();
     let t = 150.0;
     transport.advance(t).unwrap();
+    let diffusion = transport.diffusion().unwrap().expect("the field diffuses");
+    assert_eq!(
+        diffusion.preconditioner,
+        Preconditioner::VCycle,
+        "{diffusion:?}"
+    );
     let u = transport.state().unwrap();
     let mass: f64 = u.iter().sum();
     let mid = grid.centre_um([n / 2; 3]);
@@ -189,8 +189,8 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     });
     let expected = 2.0 * 300.0 * t;
     eprintln!(
-        "spike after {t} s in steps of {bound:.3e} s: second moments {moments:?} um^2, 2 D t \
-         {expected} um^2"
+        "spike after {t} s in steps of {dt} s ({diffusion:?}): second moments {moments:?} \
+         um^2, 2 D t {expected} um^2"
     );
     for (axis, m) in moments.iter().enumerate() {
         assert!(
@@ -198,7 +198,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
             "axis {axis}: {m} against {expected}"
         );
         assert!(
-            ((m - moments[0]) / expected).abs() < 1e-12,
+            ((m - moments[0]) / expected).abs() < 1e-10,
             "axis {axis}: {m} against axis 0's {}",
             moments[0]
         );
@@ -229,23 +229,16 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     let field = field(0.0, false, &[], 0.0);
     let flow = no_flow(&problem);
     let options = VoxelOptions::default();
-    let bound = TransportPlan::new(&problem, &flow, &field, &options)
-        .unwrap()
-        .bound_dt();
-    // The thin voxel bounds the step.
-    let expected = 0.45 * s[0] / g;
-    assert!(
-        ((bound - expected) / expected).abs() < 1e-14,
-        "the bound {bound} against {expected}"
-    );
-    let plan = plan_at(&problem, &flow, &field, &options, bound);
+    // Twice the step the thin voxel allowed the explicit diffusion, `0.45 S_0 / g`.
+    let dt = 0.9 * s[0] / g;
+    let plan = plan_at(&problem, &flow, &field, &options, dt);
     assert_eq!(plan.storage(), s);
-    // One forward Euler step of the diffusion from (1, 0): each voxel exchanges `h g (u_1 -
-    // u_0)`, the amount stays.
+    // One backward Euler step of the diffusion from (1, 0): the voxels exchange `dt g (u_0' -
+    // u_1')`, whose difference falls to `1 / (1 + dt g (1 / S_0 + 1 / S_1))`; the amount stays.
     let mut transport = Transport::new(plan, 1).unwrap();
     transport.set_state(&[1.0, 0.0]).unwrap();
-    transport.advance(bound).unwrap();
-    let exchanged = bound * g;
+    transport.advance(dt).unwrap();
+    let exchanged = dt * g / (1.0 + dt * g * (1.0 / s[0] + 1.0 / s[1]));
     let expected = [1.0 - exchanged / s[0], exchanged / s[1]];
     let u = transport.state().unwrap();
     for (c, (u, e)) in u.iter().zip(expected).enumerate() {
@@ -264,10 +257,7 @@ fn venous_bead_links_do_not_diffuse() {
     let field = field(0.5, false, &[], 0.0);
     let flow = no_flow(&beads);
     let options = VoxelOptions::default();
-    let bound = TransportPlan::new(&beads, &flow, &field, &options)
-        .unwrap()
-        .bound_dt();
-    let dt = 0.5 * bound;
+    let dt = 10.0;
     let plan = plan_at(&beads, &flow, &field, &options, dt);
     let tags: Vec<&str> = plan.boundaries().iter().map(|b| b.tag.as_str()).collect();
     assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
@@ -314,13 +304,11 @@ fn inflow_table_is_piecewise_linear_and_constant_after_the_end() {
 
 #[test]
 fn a_plan_takes_its_step_before_a_transport_runs_it() {
-    // A plan knows its diffusion bound without a step of its own (infinite in the tube, which
-    // has no tissue); a transport refuses it until with_step gives it one, which must be finite
-    // and above 0.
+    // A plan has no step of its own; a transport refuses it until with_step gives it one, which
+    // must be finite and above 0.
     let (problem, flow, transit) = tube_flow();
     let field = field(0.0, true, &["A_root"], 1.0);
     let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
-    assert_eq!(plan.bound_dt(), f64::INFINITY);
     assert!(plan.dt().is_nan());
     let error = Transport::new(plan.clone(), 1).unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
@@ -430,7 +418,7 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
     assert_eq!((transport.dt, transport.steps), (0.4, 9));
     assert!(transport.residual <= 1e-12, "{}", transport.residual);
     assert!(transport.depth >= 1 && transport.courant > 0.0);
-    assert!(transport.bound_dt.is_some_and(|bound| bound > transport.dt));
+    assert!(transport.diffusion.is_some(), "ged diffuses");
 
     // A step of 1 s to curve times every half second: each a step of half a second.
     let study = beads_study(&dir, |study| {
@@ -447,12 +435,12 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
 }
 
 #[test]
-fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
-    // Two fields, diffusing at 300 and 3e5 um^2/s, at a step of 1 s between their bounds (0.45 h^2
-    // / (6 d) in a full voxel of 1000 um, 250 s and 0.25 s, down to half that in a partial one):
-    // the run refuses the step naming the second field and its bound, before the perfusion is
-    // solved and any field steps (no store).
-    let dir = scratch("bound-per-field");
+fn a_step_past_the_old_diffusion_bound_runs() {
+    // Two fields, diffusing at 300 and 3e5 um^2/s, at a step of 1 s, four times the step the
+    // explicit diffusion of the second allowed (0.45 h^2 / (6 d) in a full voxel of 1000 um,
+    // 0.25 s, down to half that in a partial one): both run, the second preconditioned by the
+    // V-cycle, the first by Jacobi, both balances closed.
+    let dir = scratch("past-the-old-bound");
     let study = beads_study(&dir, |study| {
         let mut fast = study["fields"][0].clone();
         fast["id"] = Value::from("fast");
@@ -463,31 +451,88 @@ fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
         study["time"]["outputs"] = serde_json::json!([0.0, 3.0]);
     });
     let out = dir.join("out");
-    let error = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
-    eprintln!("{error}");
-    let VoxelError::Step {
-        field, dt, bound, ..
-    } = &error
-    else {
-        panic!("not a step error: {error}");
-    };
-    assert_eq!((field.as_str(), *dt), ("fast", 1.0));
-    assert!(*bound >= 0.125 && *bound <= 0.25, "the bound {bound} s");
-    assert!(error.to_string().contains("time.dt"), "{error}");
-    assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
-    // The slow field alone at the same step runs.
-    let study = beads_study(&dir, |study| {
-        study["time"]["dt"] = Value::from(1.0);
-        study["time"]["end"] = Value::from(3.0);
-        study["time"]["outputs"] = serde_json::json!([0.0, 3.0]);
-    });
     let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
-    let transport = &summary.transport[0];
-    assert!(
-        transport
-            .bound_dt
-            .is_some_and(|bound| (125.0..=250.0).contains(&bound)),
-        "the bound {:?} s",
-        transport.bound_dt
+    let [slow, fast] = summary.transport.as_slice() else {
+        panic!("two fields: {:?}", summary.transport);
+    };
+    for (transport, preconditioner) in [
+        (slow, VoxelPreconditioner::Jacobi),
+        (fast, VoxelPreconditioner::VCycle),
+    ] {
+        let diffusion = transport.diffusion.expect("the field diffuses");
+        eprintln!(
+            "{}: {diffusion:?}, residual {:e}",
+            transport.field, transport.residual
+        );
+        assert_eq!(
+            diffusion.preconditioner, preconditioner,
+            "{}",
+            transport.field
+        );
+        assert_eq!(transport.steps, 3, "{}", transport.field);
+        assert!(
+            transport.residual <= 1e-12,
+            "{}: {}",
+            transport.field,
+            transport.residual
+        );
+    }
+    assert!(fast.diffusion.unwrap().kappa > 1.0, "{:?}", fast.diffusion);
+}
+
+#[test]
+fn the_balance_closes_with_implicit_diffusion() {
+    // Set 10 in both modes at 1000 um, the shipped step, 60 s of the bolus: every curve time's
+    // balance residual of the field within 1e-13 of its amount and inflow.
+    for mode in ["beads", "trees"] {
+        let dir = scratch(&format!("balance-{mode}"));
+        let study = studies::shipped_study(&dir, mode, 1000.0, |study| {
+            study["time"]["end"] = Value::from(60.0);
+            study["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
+        });
+        let out = dir.join("out");
+        let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
+        let transport = &summary.transport[0];
+        let residuals = total(&out, &format!("{}.residual", transport.field));
+        let worst = residuals.iter().fold(0.0, |m: f64, r| m.max(r.abs()));
+        eprintln!(
+            "set 10 {mode}: {} steps, {:?}, worst residual {worst:e}",
+            transport.steps, transport.diffusion
+        );
+        assert!(transport.diffusion.is_some(), "{mode}: ged diffuses");
+        assert!(worst <= 1e-13, "{mode}: residual {worst:e}");
+        assert_eq!(transport.residual, worst, "{mode}");
+    }
+}
+
+#[test]
+#[ignore = "a measurement: run with --run-ignored only, alone, SLIDESIM_STUDY and SLIDESIM_OUT set"]
+fn measure_the_host_peak_of_a_study() {
+    // The peak resident memory of the run of the study SLIDESIM_STUDY on the CPU (its threads
+    // SLIDESIM_THREADS, else 32) into SLIDESIM_OUT, in bytes per voxel: what the figures of
+    // `voxel::host` are measured against.
+    let study = PathBuf::from(std::env::var("SLIDESIM_STUDY").expect("SLIDESIM_STUDY"));
+    let out = PathBuf::from(std::env::var("SLIDESIM_OUT").expect("SLIDESIM_OUT"));
+    let threads = std::env::var("SLIDESIM_THREADS").map_or(32, |t| t.parse().unwrap());
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(threads)),
+    )
+    .unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    let hwm: f64 = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<f64>()
+        .unwrap()
+        * 1024.0;
+    let voxels = summary.grid.dims.iter().product::<usize>() as f64;
+    eprintln!(
+        "{}: {voxels:e} voxels, peak {:.1} bytes per voxel",
+        study.display(),
+        hwm / voxels
     );
 }

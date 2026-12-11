@@ -4,11 +4,11 @@
 //! device's bits.
 //!
 //! A cell's new value follows from the values at the step's start and the new values upwind, its
-//! amount at the step's start and the flows and diffusive conductances rounded to float; the
-//! amounts are booked once the values are known: each amount a face or a link moves, `rint(k x)`
-//! of its float term `x` and `k = h 2^e`, added to the cell downwind and taken from the cell
-//! upwind, each cell's diffusion and continuity added to it, the blood leaving through a boundary
-//! face taken from its cell.
+//! amount at the step's start and the flows rounded to float; the amounts are booked once the
+//! values are known: each amount a face or a link moves, `rint(k x)` of its float term `x` and `k
+//! = h 2^e`, added to the cell downwind and taken from the cell upwind, each cell's continuity
+//! added to it, the blood leaving through a boundary face taken from its cell. The diffusion
+//! follows the sweep ([`crate::transport::Diffusion`]).
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -78,8 +78,6 @@ struct Sums {
     q_out: f32,
     /// The in-flows of a tissue cell times their upwind values.
     adv: f32,
-    /// The diffusion of a tissue cell.
-    dif: f32,
     /// The units a node's in-flows would carry at its value at the step's start, `rint(k q
     /// uc)` each (`sweep.cu`'s `node_even`).
     even: i64,
@@ -209,13 +207,12 @@ impl Fixed {
     }
 
     /// The sums of the cell `c`'s step in their order, `old` the value of a cell at the step's
-    /// start, `ahead` the new value of a cell upwind of it, `start` and `end` the boundaries'
-    /// inflow at the step's start and end, `links` a tissue cell's in-flows from its well links'
-    /// nodes ([`Fixed::links_in`]), summed first (links first), and `ball` a node's from its
-    /// balls ([`Fixed::ball_in`]); `moved(from, units)` with each other amount the cell takes in,
-    /// from the cell upwind (`None` for a boundary or the diffusion), at the scale `k`. A tissue
-    /// cell's sums in float; a node's even amount alone (its in-flows' sum is the build's,
-    /// [`Fixed::node_in_flow`]).
+    /// start, `ahead` the new value of a cell upwind of it, `end` the boundaries' inflow at the
+    /// step's end, `links` a tissue cell's in-flows from its well links' nodes
+    /// ([`Fixed::links_in`]), summed first (links first), and `ball` a node's from its balls
+    /// ([`Fixed::ball_in`]); `moved(from, units)` with each other amount the cell takes in, from
+    /// the cell upwind (`None` for a boundary), at the scale `k`. A tissue cell's sums in float; a
+    /// node's even amount alone (its in-flows' sum is the build's, [`Fixed::node_in_flow`]).
     #[allow(clippy::too_many_arguments)]
     fn sums(
         &self,
@@ -223,7 +220,6 @@ impl Fixed {
         c: usize,
         old: &impl Fn(usize) -> f32,
         ahead: &impl Fn(usize) -> f32,
-        start: &[f32],
         end: &[f32],
         k: f32,
         links: LinksIn,
@@ -233,7 +229,7 @@ impl Fixed {
         let uc = old(c);
         let node = c >= plan.tissue_cells;
         let (faces, bounds) = plan.row(c);
-        let (mut q_in, mut adv, mut dif, mut even) = (links.q, links.adv, 0.0f32, ball.even);
+        let (mut q_in, mut adv, mut even) = (links.q, links.adv, ball.even);
         // The tissue faces and the edges, in the order of the row.
         for &f in faces {
             let face = &plan.faces[f as usize];
@@ -247,13 +243,6 @@ impl Fixed {
                 if node {
                     even += units(flow * uc, k);
                 }
-            }
-            let d = face.diffusive as f32;
-            if d > 0.0 {
-                let other = if up == c { down } else { up };
-                let x = d * (old(other) - uc);
-                dif += x;
-                moved(None, units(x, k));
             }
         }
         // The boundary faces: a tissue cell's bead links, a node's roots.
@@ -271,24 +260,13 @@ impl Fixed {
                     even += units(flow * uc, k);
                 }
             }
-            let d = face.diffusive as f32;
-            if d > 0.0 {
-                let x = d * (start[b] - uc);
-                dif += x;
-                moved(None, units(x, k));
-            }
         }
         let q_out = match plan.source.get(c) {
             Some(&source) if source != 0.0 => q_in + self.src * self.tissue(plan, c),
             Some(_) => q_in + 0.0,
             None => q_in,
         };
-        Sums {
-            q_out,
-            adv,
-            dif,
-            even,
-        }
+        Sums { q_out, adv, even }
     }
 
     /// The least denominator `S + h q_out` in float of the tissue cells after the step `h`, as
@@ -296,27 +274,14 @@ impl Fixed {
     /// above 0 (infinite without tissue cells).
     pub(crate) fn least_denominator(&self, plan: &TransportPlan, h: f32) -> f32 {
         let zero = |_: usize| 0.0f32;
-        let (start, end) = (
-            vec![0.0f32; plan.boundaries.len()],
-            vec![0.0; plan.boundaries.len()],
-        );
+        let end = vec![0.0f32; plan.boundaries.len()];
         (0..plan.tissue_cells)
             .into_par_iter()
             .map(|c| {
                 let none = &mut |_: Option<usize>, _: i64| {};
                 let links = self.links_in(plan, c, &zero, 0.0, none);
-                let s = self.sums(
-                    plan,
-                    c,
-                    &zero,
-                    &zero,
-                    &start,
-                    &end,
-                    0.0,
-                    links,
-                    BallIn::default(),
-                    none,
-                );
+                let ball = BallIn::default();
+                let s = self.sums(plan, c, &zero, &zero, &end, 0.0, links, ball, none);
                 self.storage(plan, c) + h * s.q_out
             })
             .reduce(|| f32::INFINITY, f32::min)
@@ -335,7 +300,6 @@ impl Fixed {
         amount: i64,
         old: &impl Fn(usize) -> f32,
         ahead: &impl Fn(usize) -> f32,
-        start: &[f32],
         end: &[f32],
         h: f32,
         links: Option<LinksIn>,
@@ -347,7 +311,7 @@ impl Fixed {
         let ball = ball.unwrap_or_else(|| self.ball_in(plan, c, old(c), ahead, k, none));
         let mut num = amount + links.units + ball.units;
         let mut add = |_: Option<usize>, x: i64| num += x;
-        let s = self.sums(plan, c, old, ahead, start, end, k, links, ball, &mut add);
+        let s = self.sums(plan, c, old, ahead, end, k, links, ball, &mut add);
         let uc = old(c);
         let storage = self.storage(plan, c);
         let held = units(storage * uc, self.two_e);
@@ -359,7 +323,7 @@ impl Fixed {
             return if value < 0.0 { 0.0 } else { value };
         }
         let r = (amount - held) as f32 * self.inv_two_e;
-        let mut increment = h * ((s.adv + s.dif) - s.q_out * uc);
+        let mut increment = h * (s.adv - s.q_out * uc);
         increment += r;
         let den = storage + h * s.q_out;
         let value = uc + increment / den;
@@ -378,7 +342,6 @@ impl Fixed {
         old: &[f64],
         next: &[f64],
         amounts: &[i64],
-        start: &[f32],
         end: &[f32],
         h: f32,
     ) -> (Vec<i64>, i128) {
@@ -399,33 +362,23 @@ impl Fixed {
                 };
                 let links = self.links_in(plan, c, &next_of, k, &mut moved);
                 let ball = self.ball_in(plan, c, old_of(c), &next_of, k, &mut moved);
-                self.sums(
-                    plan, c, &old_of, &next_of, start, end, k, links, ball, &mut moved,
-                );
+                self.sums(plan, c, &old_of, &next_of, end, k, links, ball, &mut moved);
                 let value = next_of(c);
                 let continuity = units(self.residual[c] * value, k);
                 own += continuity;
-                // The units the cell's boundary faces move, booked apart: the blood entering and
-                // the beads' diffusion (as the sums take them in), the blood leaving
-                // (`book_face_fixed`).
+                // The units the cell's boundary faces move, booked apart: the blood entering (as
+                // the sums take it in), the blood leaving (`book_face_fixed`).
                 let mut external = i128::from(continuity);
-                let (uc, (_, bounds)) = (old_of(c), plan.row(c));
+                let (_, bounds) = plan.row(c);
                 for &f in bounds {
                     let face = &plan.boundary_faces[f as usize - n_faces];
-                    let (flow, d, b) = (
-                        face.flow as f32,
-                        face.diffusive as f32,
-                        face.boundary as usize,
-                    );
+                    let (flow, b) = (face.flow as f32, face.boundary as usize);
                     if flow > 0.0 {
                         external += i128::from(units(flow * end[b], k));
                     } else if flow < 0.0 {
                         let out = units((-flow) * value, k);
                         own -= out;
                         external -= i128::from(out);
-                    }
-                    if d > 0.0 {
-                        external += i128::from(units(d * (start[b] - uc), k));
                     }
                 }
                 delta[c].fetch_add(own, Ordering::Relaxed);

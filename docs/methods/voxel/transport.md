@@ -198,42 +198,40 @@ and 307 s for the order alone, at a peak of 69 and 90 bytes per voxel, below the
 
 ## The implicit step
 
-First-order upwind backward Euler takes the advection at the end of the step and the diffusion at
-its start. With \(u_c\) the value at \(t\), \(u_c'\) at \(t + \Delta t\) and \(v_f\) the value an
-in-flow \(Q_f > 0\) of the cell \(c\) carries (the new value of its upwind cell, or the inflow
-concentration at \(t + \Delta t\) at a boundary),
+A step is split in two (Lie splitting): the **sweep** takes the advection, first-order upwind
+backward Euler, then the **implicit diffusion** takes the diffusion, backward Euler too, from the
+sweep's values to the step's end ([Time step and the implicit
+diffusion](#time-step-and-the-implicit-diffusion)). With \(u_c\) the value at \(t\), \(u_c'\) after
+the sweep and \(v_f\) the value an in-flow \(Q_f > 0\) of the cell \(c\) carries (the new value of
+its upwind cell, or the inflow concentration at \(t + \Delta t\) at a boundary), the sweep solves
 
 \[
-S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, v_f - \Delta t\, q_{\text{out}}\, u_c'
-+ \Delta t \sum_{f} D_f\, (w_f - u_c),
+S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, v_f - \Delta t\, q_{\text{out}}\, u_c',
 \]
 
-with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration at
-\(t\) at an A or P bead link) and \(q_{\text{out}} = q_{\text{in}} + Q_c\) the volume the cell's
-out-flows carry: its in-flows \(q_{\text{in}} = \sum_{\text{in}} Q_f\) and its volume source
-\(Q_c\). The source is the agent-free water a phase gains or loses in the tissue: the bile's
-secretion adds it (\(Q_c > 0\)), the blood loses the same water (\(Q_c < 0\)) and leaves its agent
-behind; it is 0 in a study without bile, where the out-flows carry the in-flows. The flows balance
-it: a cell's out-flows exceed its in-flows by \(Q_c\), to the perfusion's residual. With the
-compensation of the continuity residual \(d_c\), the net outflow less the source, the cell's
-out-flows drop out: the flux form loses \(\text{out}_c\, u_c'\) to them and gains \(d_c u_c'\) from
-the compensation, and \(\text{out}_c - d_c = q_{\text{in}} + Q_c = q_{\text{out}}\), so its
-advective loss is \(q_{\text{out}}\, u_c'\), the term above. The source carries no agent: the agent
-the cell takes in leaves with \(q_{\text{out}}\). A cell depends on the cells of its in-flows only,
-which the earlier wavefronts hold: the system is lower triangular in the order of the graph and one
-sweep solves it exactly, with no iteration and no limit on \(\Delta t\) from the advection. With
-\(\text{adv} = \sum_{\text{in}} Q_f v_f\) and \(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
+with \(q_{\text{out}} = q_{\text{in}} + Q_c\) the volume the cell's out-flows carry: its in-flows
+\(q_{\text{in}} = \sum_{\text{in}} Q_f\) and its volume source \(Q_c\). The source is the
+agent-free water a phase gains or loses in the tissue: the bile's secretion adds it (\(Q_c > 0\)),
+the blood loses the same water (\(Q_c < 0\)) and leaves its agent behind; it is 0 in a study
+without bile, where the out-flows carry the in-flows. The flows balance it: a cell's out-flows
+exceed its in-flows by \(Q_c\), to the perfusion's residual. With the compensation of the
+continuity residual \(d_c\), the net outflow less the source, the cell's out-flows drop out: the
+flux form loses \(\text{out}_c\, u_c'\) to them and gains \(d_c u_c'\) from the compensation, and
+\(\text{out}_c - d_c = q_{\text{in}} + Q_c = q_{\text{out}}\), so its advective loss is
+\(q_{\text{out}}\, u_c'\), the term above. The source carries no agent: the agent the cell takes in
+leaves with \(q_{\text{out}}\). A cell depends on the cells of its in-flows only, which the earlier
+wavefronts hold: the system is lower triangular in the order of the graph and one sweep solves it
+exactly, with no iteration and no limit on \(\Delta t\). With \(\text{adv} = \sum_{\text{in}} Q_f
+v_f\) the cell takes
 
 \[
-u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{out}}\, u_c)}
-{S_c + \Delta t\, q_{\text{out}}},
+u_c' = u_c + \frac{\Delta t\, (\text{adv} - q_{\text{out}}\, u_c)}{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 the increment form of
 
 \[
-u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f
-+ \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{out}}},
+u_c' = \frac{S_c\, u_c + \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 floored at 0 (which only the rounding of a value of exactly 0 reaches). The increment form keeps a
@@ -242,10 +240,10 @@ cell that exchanges nothing at its value to the bit, which the weighted form doe
 it has \(q_{\text{out}}\), the same operations and bits as before sources existed.
 
 **A convex combination.** The numerator's weights add up to \(S_c + \Delta t\, q_{\text{in}}\),
-the denominator without a source: the new value is a weighted mean of \(u_c\), the neighbours'
-values \(w_f\) and the in-flows' values \(v_f\), with the weights \(S_c - \Delta t \sum_f D_f\),
-\(\Delta t D_f\) and \(\Delta t Q_f\). They are not negative where \(\Delta t \sum_f D_f \le S_c\),
-which the diffusion bound below keeps, and then, for any step and any flow:
+the denominator without a source: the new value is a weighted mean of \(u_c\) and the in-flows'
+values \(v_f\), with the weights \(S_c\) and \(\Delta t Q_f\), never negative. For any step and any
+flow, the sweep and the implicit diffusion after it (an M-matrix, [Time step and the implicit
+diffusion](#time-step-and-the-implicit-diffusion)) each keep:
 
 - **Positivity.** A cell is not negative if its values are not.
 - **The maximum principle.** Without a source, a new value lies between the least and the greatest
@@ -268,28 +266,64 @@ concentration by \(S_c / (S_c + \Delta t\, q_{\text{out}})\) a step without boun
 continuity: the perfusion with sources keeps the sink a cell's flows do not carry (its \(d_c\))
 small.
 
-## Time step and the diffusion bound
+## Time step and the implicit diffusion
 
 The advection allows any step: the Courant number of the step, \(\Delta t \max_c q_{\text{in},c} /
 S_c\), is 975 for set 10 with beads at 200 um at 0.25 s, 1203 in the trees mode, 4.0e4 for set 1000
-at 200 um and 8.1e4 at 100 um. The explicit diffusion bounds the step, at the share of 0.45 of the
-cell's diffusive time:
+at 200 um and 8.1e4 at 100 um. The diffusion allows any step too: after the sweep a field that
+diffuses takes one backward Euler step of its diffusion over the tissue cells (the nodes do not
+diffuse), from the sweep's values \(u'\) to the step's end \(u''\),
 
 \[
-\Delta t \le 0.45\, \min_c \frac{S_c}{\sum_f D_f},
+\frac{S_c}{\Delta t}\, u_c'' + \sum_f D_f\, (u_c'' - w_f) = \frac{S_c}{\Delta t}\, u_c',
 \]
 
-over the tissue cells, with the tissue faces and the A and P bead links of each (the nodes do not
-diffuse). In a full voxel \(\sum_f D_f / S_c = 6\, d / h^2\), so the bound is \(0.075\, h^2 / d\):
-10 s at 200 um and 2.5 s at 100 um for the diffusion coefficient of 300 um^2/s, falling with the
-square of the voxel (0.1 s at 20 um). In the partial voxels at a vessel's wall the harmonic means of
-the tissue fractions let \(\sum_f D_f / S_c\) reach \(12\, d / h^2\), twice a full voxel's: **1.25 s
-at 100 um and 0.05 s at 20 um** in the worst cell. The bound follows from the tissue fractions, the
-beads and the field alone: a run computes it for every field before the perfusion is solved and
-refuses a `time.dt` above it, the error naming the field, the bound and the voxel of the worst cell
-([In a run](#in-a-run)); a window of 20 um at the gadoxetate diffusion coefficient would need
-sub-cycling or implicit diffusion, left to a later stage. The shipped studies step with 0.25 s, far
-below the bounds of the grids they run on.
+with \(w_f\) the new value of the other cell across a tissue face and the inflow concentration at
+\(t + \Delta t\) across an arterial or portal bead link (a held link); a venous bead link has no
+term, as before. The system is symmetric and positive definite, and with its two-point fluxes an
+M-matrix: its solution is not negative where \(u'\) and the inflows are not, and lies within their
+range, at any step. It is solved by the conjugate gradient (`transport/diffusion.rs`) to a relative
+residual of 1e-12 in double (checked on the true residual, restarting where the recurrence's
+drifted) and 1e-6 in single, preconditioned by Jacobi or by one V-cycle of the tissue multigrid by
+the diffusion number \(\kappa = \Delta t \max_c \sum_f D_f / S_c\) ([The tissue
+multigrid](solver.md#the-tissue-multigrid)). The solution is applied in flux form: each cell's
+amount \(S_c u_c'\) less its faces' and held links' fluxes \(\Delta t\, D_f (u_c'' - w_f)\), its
+value that amount over its storage; a held link's flux is booked into its boundary's totals, so the
+balance closes ([Conservation](#conservation)). A value below 0 that the solve's tolerance leaves
+(at most \(2 \Delta t \|r\| / S_{\min}\) below) is set to 0 and counted. A field of diffusion 0
+skips the solve and keeps the sweep's bits.
+
+In a full voxel \(\sum_f D_f / S_c = 6\, d / h^2\), and in the partial voxels at a vessel's wall
+the harmonic means of the tissue fractions let it reach twice that. The shipped vessel studies at
+0.25 s run at small diffusion numbers (0.088 for set 1000 at 100 um, 0.022 for set 10 at 200 um,
+0.0008 at 1000 um) and converge by Jacobi in one to three iterations a step; the lobule at 5 um and
+the SPT's 700 um^2/s at its 10 s step runs at about 1700 (by the V-cycle, 4 to 10 iterations). The
+explicit diffusion this replaces bounded the step at \(0.45\, \min_c S_c / \sum_f D_f\), 1.25 s at
+100 um and 2.7 ms at 5 um in the worst cell, which made the lobule scale unreachable; that bound
+and its check are gone, and a run takes any `time.dt`.
+
+**The splitting error.** Splitting the diffusion from the advection is first order in the step,
+as the upwind backward Euler itself, and its error is part of the time error measured below
+([Accuracy and the default step](#accuracy-and-the-default-step)). At the default step it does not
+show: the diffusion number of a full voxel at 0.25 s is 4.5e-4 at 1000 um and 2.8e-3 at 400 um, and
+the time error and the agreement with the frozen extracts change by at most 1e-4 percentage points
+from the explicit diffusion's (measured on 2026-12-11, main c24c1fc2 against the implicit
+diffusion, at the default step against a 16th of it to 60 s):
+
+| Set 10 at the default step | Explicit diffusion | Implicit diffusion |
+| --- | --- | --- |
+| trees, bolus, 1000 um | 1.6715 % | 1.6715 % |
+| trees, infusion, 1000 um | 1.6076 % | 1.6076 % |
+| beads, bolus, 1000 um | 1.8055 % | 1.8056 % |
+| beads, infusion, 1000 um | 0.6801 % | 0.6801 % |
+| trees, bolus, 400 um | 2.2573 % | 2.2573 % |
+| trees, infusion, 400 um | 1.9470 % | 1.9469 % |
+
+At 400 um the table of the default step below is the same with either diffusion to its last digit
+on all four cases at 0.1, 0.25 and 0.5 s, the agreement with the frozen extracts included (the
+trees' bolus 2.5387 % of amounts and 1.2903 % of peak with either); at 1 s the boluses' time error
+is 0.001 points higher (6.534 % against 6.533 % on the trees, 5.981 % against 5.980 % on the
+beads).
 
 A short piece of a vessel (a sliver) no longer shortens the step: its limit was the volume over the
 flow, which the implicit advection does not have. The merging of pieces shorter than a quarter voxel
@@ -300,21 +334,21 @@ graph that holds almost nothing and carries the flow of its vessel.
 
 The amounts of a step are booked at the new values. The boundary faces take each its own
 ([Boundaries](#finite-volumes)): blood entering takes \(\Delta t\, Q\, c_{\text{in}}(t + \Delta
-t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the diffusion of an arterial or portal bead link
-\(\Delta t\, D\, (c_{\text{in}}(t) - u_c)\) in or out by its sign, summed per face over the steps in
-a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the cells and
-the steps, with \(d_c\) the residual net of the source (the net outflow less \(Q_c\)). The source
-itself books no amount: its water carries no agent. Every sum over the cells has a shape that does
-not depend on how the grid is cut between cards: the tissue cells are summed per fixed brick of
-\(16^3\) voxels of the grid (a brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from
-\(j\), the lanes merged in order), the nodes per chunk of 4096 in the same lanes, and the bricks'
-and chunks' compensated sums are combined in a fixed tree (aligned pairs, level by level). The
-continuity amount is such a sum per brick and chunk over the steps; a boundary's totals add its
-faces in the order of their keys (a bead link's cell's voxel, then the direction to the bead; the
-roots after the bead links). Summing the step's equation over all cells, the fluxes between cells
-cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the loss
-\(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the
-boundaries' amounts and the continuity amount:
+t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the implicit diffusion of an arterial or portal
+bead link \(\Delta t\, D\, (c_{\text{in}}(t + \Delta t) - u_c'')\) in or out by its sign, summed per
+face over the steps in a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c
+u_c'\) over the cells and the steps, with \(d_c\) the residual net of the source (the net outflow
+less \(Q_c\)). The source itself books no amount: its water carries no agent. Every sum over the
+cells has a shape that does not depend on how the grid is cut between cards: the tissue cells are
+summed per fixed brick of \(16^3\) voxels of the grid (a brick's voxels dealt to 32 lanes, lane
+\(j\) adding every 32nd from \(j\), the lanes merged in order), the nodes per chunk of 4096 in the
+same lanes, and the bricks' and chunks' compensated sums are combined in a fixed tree (aligned
+pairs, level by level). The continuity amount is such a sum per brick and chunk over the steps; a
+boundary's totals add its faces in the order of their keys (a bead link's cell's voxel, then the
+direction to the bead; the roots after the bead links). Summing the step's equation over all cells,
+the fluxes between cells cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f
+u'\)), the loss \(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains
+is the boundaries' amounts and the continuity amount:
 
 \[
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
@@ -378,9 +412,12 @@ device in the earlier scheme and was not made.
 **What stays a test.** The balance, positivity and range, the order, the equality of the bits on any
 number of threads, and the GPU's double equal to the CPU's to the bit, and the 1000 um results
 pinned in `testdata/voxels/sweep/` to 1e-12 relative, with the time error of the trees' and the
-beads' bolus at the default step held to 3 % (2.14 % and 1.81 %). The 400 um gates are a heavy test
-that is run by hand. The earlier scheme's results at 1000 um and 400 um stay as reference data only.
-The finite elements are not part of the validation.
+beads' bolus at the default step held to its measured value plus 10 % (1.84 % and 1.99 %, measured
+1.67 % and 1.81 % on the shipped studies). The 400 um gates, the design's limits above and each
+case's time error at the default step held to its measured value plus 10 % (2.48 %, 2.14 %, 1.59 %
+and 0.82 % for the trees' bolus and infusion and the beads'), are a heavy test that is run by hand.
+The earlier scheme's results at 1000 um and 400 um stay as reference data only. The finite elements
+are not part of the validation.
 
 **Why no second-order correction.** A second sweep with limited second-order fluxes was designed and
 rejected on a model of the scheme in one tube. A limiter that keeps the correction within the
@@ -408,21 +445,22 @@ beads at 100 um on an RTX 4090 (single, no booking):
 | slots in wavefront order, a face at both its cells | 80 ms | 92 B |
 | slots in wavefront order, a face once at its lower cell | 80 ms | 68 B |
 
-A face is kept once, at its lower cell (its flow signed from the lower to the upper cell and its
-diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its
-neighbours'. A slot holds a word (its tissue fraction, or the node's index), its voxel, the flow
-and conductance of its three faces towards \(+x\), \(+y\), \(+z\) and its value, its new value
-and, in single, its amount in fixed point (an `i64`). A cell's neighbours are the slots of its voxel's neighbours in the
-run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored. Gathered
-through the map, they cost a round of dependent loads per cell (a step 11 % longer with beads and
-5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
-cells it **stages the next wavefront's neighbours**, a thread per cell of the next wavefront of at
-most 131 072 cells writing its six neighbours' slots and its bead links' directions and first to a
-scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest wavefront, 2 MiB on set
-10 at 200 um), which the next wavefront reads side by side with
-its words, off the chain of the values. A tissue cell's word marks the cells with bead links (bit
-30, always 0 in a fraction of at most 1), so only those load their record. Medians of five
-alternating runs of 40 steps on an RTX 4090 in single:
+A face is kept once, at its lower cell (its flow signed from the lower to the upper cell), and a
+cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its neighbours'. A slot holds a
+word (its tissue fraction, or the node's index), its voxel, the flow of its three faces towards
+\(+x\), \(+y\), \(+z\) and its value, its new value and, in single, its amount in fixed point (an
+`i64`). The sweep carries no diffusion: the implicit diffusion follows it ([The implicit
+diffusion](#the-implicit-diffusion-on-the-device) below). A cell's neighbours are the slots of its
+voxel's neighbours in the run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six
+slots stored. Gathered through the map, they cost a round of dependent loads per cell (a step 11 %
+longer with beads and 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes
+back: beside its own cells it **stages the next wavefront's neighbours**, a thread per cell of the
+next wavefront of at most 131 072 cells writing its six neighbours' slots and its bead links'
+directions and first to a scratch of two halves (32 bytes a cell, 8 MiB at most: two of the largest
+wavefront, 2 MiB on set 10 at 200 um), which the next wavefront reads side by side with its words,
+off the chain of the values. A tissue cell's word marks the cells with bead links (bit 30, always 0
+in a fraction of at most 1), so only those load their record. Medians of five alternating runs of
+40 steps on an RTX 4090 in single:
 
 | Set 10 at 200 um | Six slots stored | Through the map | Staged | Staged, bead bit |
 | --- | --- | --- | --- | --- |
@@ -432,7 +470,8 @@ alternating runs of 40 steps on an RTX 4090 in single:
 The bead links are numbered by their cell's voxel and direction, and a record of 32 bytes per 28
 voxels (the first bead link of the 28, then per voxel a byte of the directions of its bead links)
 gives a cell its own from its voxel in one load; the face of a bead link is the boundary face's.
-Recomputing the conductances from the tissue fractions instead of storing them took 43 % more time.
+When the sweep still carried an explicit diffusion, recomputing its conductances from the tissue
+fractions instead of storing them took 43 % more time.
 
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
@@ -641,6 +680,126 @@ check counts them, and so does a run's check before the perfusion's solve, from 
 source (the secretion of the bile phase). The least free memory of set 1000's run, the minimum of
 samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph included), was
 about 3.3 GB of the card's 25.3 GB, 13 %.
+
+### The implicit diffusion on the device
+
+After the graph of a step, a field that diffuses solves its backward Euler diffusion on the device
+(`transport/diffusion_gpu.rs`, `kernels/diffusion.cu`), the CPU's solve operation for operation: the
+conjugate gradient with its scalars in double on the host, the same preconditioner by the same
+diffusion number (Jacobi up to `KAPPA_VCYCLE`, else one V-cycle of the tissue multigrid), the same
+stop rules. Every pass of the solve runs in the order of the voxels, a warp per brick of 16^3 voxels
+or a thread per voxel, so that a thread reads its voxel's and its neighbours' values side by side;
+the passes that read or write the slots' values run in the order of the slots. Its vectors are a
+value per voxel of the grid, read only at the tissue cells: the iterate, the residual and the search
+direction, and under the V-cycle the preconditioned residual (under Jacobi \(z = r / \text{diag}\)
+is recomputed where it is read). The iterate lives in the buffer of the values at the step's start,
+which the sweep is done with: where a field diffuses its two buffers of values hold a value per
+voxel rather than per cell (0.7 bytes per voxel more on set 1000 at 100 um, whose 1.8e8 cells fill
+91 % of its voxels), and the solve holds no copy of the field. The step's first pass takes each
+tissue cell's value after the sweep from its slot to its voxel, a thread per slot, the first
+iterate. The solution is applied in two passes: a thread per voxel sums its cell's fluxes into a
+scratch of 8 bytes per voxel (the buffer of the residual and the search direction, done with), then
+a thread per slot reads its cell's sum at its voxel and updates the slot's amount and value. The
+slots of a wavefront lie in Morton order, but the grid's neighbours lie in different wavefronts, so
+that the voxel of a slot and the slot of a voxel are each scattered over the other's array, and a
+pass that crosses between the two pays for it. On set 1000 at 100 um the first iterate's pass over
+the slots writes the voxels in 4.6 ms; the application's pass over the slots reads them in 25.6 ms a
+slot at a time and in 12.2 ms with 64 slots a thread whose loads are in flight together (20.5 ms by
+4, 15.2 by 16), and its pass over the voxels takes 3.5 ms; writing each voxel's sum to its slot
+instead took 25.2 ms, and one pass over the voxels that read and wrote each slot 74 ms (in single).
+A thread holds its slots' words and sums in registers, so the batch is the most that takes no local
+memory, which the driver would reserve for every thread of the card outside the early check's count
+(a test reads it for every kernel of the diffusion): 64 slots in single (222 registers), 48 in
+double, where 64 took all 255 registers and spilled 56 bytes a thread; in double the pass takes
+9.85 ms with 48 against 9.82 with 64 (Nsight Systems, 20 steps of set 1000 trees at 100 um,
+2026-12-11). The right-hand side and the product \(A p\) are recomputed where they are read.
+
+**The fine level stores no coefficient.** A byte per voxel holds its samples in the lumen (of 64,
+or none for a voxel without a tissue cell) and a bit for a cell with bead links. A face's
+conductance comes from a table per pair of samples, \(\text{open}\, \text{hmean}(t, t')\) in double
+rounded to `REAL` once, the CPU's; a cell's storage over the step from a table per samples,
+rebuilt when the step changes; its held links' conductances from its bead links, as the sweep
+reads them. A cell's diagonal is their sum in `REAL` in the CPU's order: the faces to the tissue
+cells beside it towards \(-x, +x, -y, +y, -z, +z\), then its held links in the order of its row,
+then its storage over the step. The CPU builds the same coefficients in single precision the same
+way, in `float`, so the two hold the same bits. The V-cycle's coarse levels hold their
+coefficients, built on the device from the finest level when the step changes (in double sums
+rounded to `REAL` once, as the CPU's), and its kernels are the perfusion's multigrid's
+(`kernels/multigrid.cu`), generic over the level they read.
+
+**The sums.** Every dot product is a plain sum in double of the products of two `REAL` values (exact
+for `float`), in the brick shape of `reduce::grid_sums`: a warp per brick of 16^3 voxels, lane \(j\)
+over the voxels \(j, j + 32, \ldots\) in ascending order, the lanes merged in order, the bricks
+combined in the fixed tree. The kernels fuse each vector update with the sums that follow it (the
+residual's norm and, under Jacobi, \(r \cdot z\) of the new residual in the pass that updates it).
+Under Jacobi the step's first pass gives the true residual, the search direction \(p = r /
+\text{diag}\) and all four sums of the first iteration, \(b \cdot b\), \(r \cdot r\), \(r \cdot z\)
+and \(p \cdot A p\), the last with each neighbour's \(p\) recomputed from its own row (a stencil of
+two rings, read from the cache): a step that converges in one iteration, as the vessel sets' do, is
+five passes (the first iterate, the first pass, the update and the application's two) and two reads
+of the sums by the host; each further iteration adds the direction's and \(p \cdot A p\)'s passes
+and a read. Every value is the one the CPU's separate passes compute, the same operations in the
+same order, so fusing changes no bit. In double the device's values, amounts, boundary totals and
+iteration counts equal the CPU's to the bit (set 10 in both modes at 1000 and 400 um at the default
+step; a pulse in a block of 32^3 voxels of 5 um, the same one voxel thick and a box between bead
+faces at 700 um^2/s, at 10 s under the V-cycle and at 0.25 ms under Jacobi, several iterations a
+step).
+
+**Its cost.** Set 1000 trees at 100 um (1000 x 1000 x 200 voxels, 1.8e8 cells, links stored) in
+single for 300 s in 1200 steps of 0.25 s on one RTX 4090 of hu-gpu, the release CLI on 32
+threads, three runs alternating with main c24c1fc2 (the explicit diffusion in the sweep), medians
+of `summary.json`'s phases, measured on 2026-12-11 at f9f75858: the steps take 176.7 s against
+138.1 s (+28 %), the transport phase 180.4 s against 141.9 s and the run 203.3 s against 161.8 s
+(+26 %), at a diffusion number of 0.088 by Jacobi in 1.06 iterations a step. This misses the
+design's bound of 5 % end to end: a step of the diffusion that converges in one iteration makes
+five passes over the grid or its slots (Nsight Systems, the first 20 steps): the first iterate
+4.6 ms, the first pass 9.4 ms, the update 9.1 ms, the application 3.5 ms and 12.2 ms, about 39 ms
+against the sweep's 97.6 ms; a further iteration adds the direction's 3.4 ms, \(p \cdot A p\)'s
+1.8 ms and the update's. The explicit diffusion cost no pass of its own, its fluxes read by the
+sweep beside the advection's.
+
+Rebased onto main fd157b96 (the well links read from their compact table, #84), the same case and
+harness, three runs alternating with main fd157b96, measured on 2026-12-11 at 53ade68c (both
+runs read the well links from the table):
+
+| Run | setup | perfusion | transport (plan / steps / output) | output | total |
+| --- | --- | --- | --- | --- | --- |
+| main fd157b96, median | 12.09 | 3.25 | 163.09 (3.93 / 159.33 / 0.99) | 6.01 | 186.76 |
+| branch 53ade68c, median | 10.07 | 3.02 | 189.35 (3.49 / 185.83 / 0.99) | 5.72 | 211.47 |
+
+The steps take 185.8 s against 159.3 s (+16.6 %, 22 ms a step), the transport phase +16.1 % and
+the run +13.2 %, at the same diffusion number of 0.088 by Jacobi in 1.06 iterations a step; each
+side's three runs lie within 0.3 s of their median in the steps. Against f9f75858 two things
+narrow the ratio: main's own steps take longer with the table than with the stored rows (159.3 s
+against 138.1 s), and the time the branch adds per step fell from 32 to 22 ms (not profiled
+here). It still misses the design's 5 %.
+
+**The balance in single.** The solution is applied in flux form: in double each cell's amount
+\(S u'\) less its faces' and its held links' fluxes \(\Delta t\, D\, (x_c - x_n)\), its value
+that amount over its storage; in single each face's flux is rounded once to the field's fixed
+point, \(\text{rint}(k\, D\, (x_c - x_n))\) in `float`, the same integer for the two cells it
+moves between, taken from each cell's amount, and a held link's units are booked into its boundary
+face's totals, so the balance closes exactly as the sweep's does. A cell's value moves by the units
+it gave and took over its storage, \(u' + m\, 2^{-e} / S\) in `float`, rather than becoming its
+amount over its storage: the sweep carries a cell's remainder, its amount less its storage times
+its value, from one step to the next, up to 1e-5 of the value at a front, and a value set from
+the amount lost that lag (set 10 trees at 400 um then drifted 1.7e-5 from double's over 20 s,
+8.3e-7 with the value moved). A value below 0, which only the solve's tolerance leaves, is set to
+0, in single the amount kept. The step's kernels in single,
+the V-cycle's smoothing, restriction, prolongation and coarsest solve among them, have no
+instruction in double but the dot products' and the coarse levels' build (a test reads the PTX).
+
+**Memory.** Under Jacobi the diffusion takes 9 bytes per voxel in single (two vectors in `float`,
+one buffer, and the byte of samples) and its field's values per voxel rather than per cell, and the
+sweep no longer keeps a field's diffusive conductances of three
+faces per cell (12 bytes a cell). Where a step takes the V-cycle, the preconditioned residual and
+the coarse levels add about 7.4 bytes per voxel in single, allocated at the first step that takes
+it. A run counts the V-cycle in its early check where twice a full voxel's diffusion number (a
+partial voxel's is up to twice it) is above `KAPPA_VCYCLE`. Measured on an RTX 4090 in single
+(2026-12-11, at 53ade68c, rebased onto the compact table of main fd157b96), set 10 trees at 200 um
+holds 61.9 bytes per voxel at the sweep's peak with the graph walking the bins (69.6 with the
+table), and set 1000 trees at 100 um 60.3 walking the bins (80.9 with the table; its perfusion's
+solve 61.8 and 83.3), the bins within the 64 of `BYTES_PER_VOXEL_MAX`.
 
 ### The wavefront chain
 
@@ -1147,7 +1306,8 @@ terminal reads the previous pass's value, as the crossing rule above counts).
 On the CPU the transport runs in double precision, and its tests hold: the balance closes to 1e-12
 of the total, with the continuity amount among the terms; no concentration is ever negative; a
 constant field stays constant to rounding; a field stays within the range of its initial and inflow
-values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front along a single vessel
+values, at steps of 1, 10 and 100 times the limit of the explicit diffusion that the implicit one
+replaced; a front along a single vessel
 arrives at its volume over its flow within a step; and a run gives the same bits on any number of
 threads: every sum has a fixed order (the cell's row, the bricks of the grid and the chunks of the
 nodes in 32 lanes combined in a tree, a ball's segments along its rows and the rows in a tree), no
@@ -1211,11 +1371,8 @@ moves between compute it from the same float operands:
   others (a node's edges and its links into the tissue cells)
   by the cell downwind's integer atomic on its amount, once the cell upwind has written its own in
   an earlier launch (the integers' sum has no order);
-- a diffusive face \(D_f (w_f - u_c)\): each cell adds its own, the other's is its negative to the
-  bit (a float difference and product are odd in their sign, and the rounding to the nearest
-  integer, ties to even, too);
-- a boundary face: its cell adds the blood entering and the diffusion, the booking of the face adds
-  the same integers to the face's totals (an `i128` each) and takes the blood leaving from the cell;
+- a boundary face: its cell adds the blood entering, the booking of the face adds the same integers
+  to the face's totals (an `i128` each) and takes the blood leaving from the cell;
 - the continuity \(d_c u_c'\): the cell adds it, and the warp's sum joins one of 1024 slots of the
   continuity amount (an integer atomic).
 
@@ -1241,6 +1398,13 @@ concentrations agree with double to 8.3e-7 of the highest (3.4e-7 with the sums 
 A cell whose value floors at 0 may keep an amount of a few units below 0 (the rounding of its
 diffusion); the cells read such an amount as 0.
 
+The implicit diffusion after the sweep moves amounts the same way: a diffusive face's flux \(D_f\,
+(u_c'' - u_{nb}'')\) is \(\text{rint}(k\, D_f (u_c'' - u_{nb}''))\) of its float terms, given by
+one cell and taken by the other to the bit (a float difference and product are odd in their sign,
+and the rounding to the nearest integer, ties to even, too), and a held link's units are booked
+into its boundary face's totals ([The implicit diffusion on the
+device](#the-implicit-diffusion-on-the-device)).
+
 The emulation of the partitioned sweep on the CPU (`partition::emulate`) computes the single
 precision sweep in `f32` and `i64` operation for operation, its values and amounts the device's bits
 (a test on a CUDA device), the amounts booked once from the values the passes settle on.
@@ -1253,11 +1417,12 @@ state exist for the whole run (on a GPU the fields of a phase share its flows). 
 phase the bile's solve follows the blood's, on a GPU once the blood's flows are built from the
 blood's solve, and the fields of each phase are planned on its problem and its flows; each phase's
 problem, solution and flows are freed once its last field is planned. Every step is `time.dt`: the
-summary records it with the diffusion bound, the steps taken, the depth of the sweep, the Courant
-number and the balance residual, and the run prints them in a line per field. Before the perfusion
-is solved the run checks every field's bound ([Time step and the diffusion
-bound](#time-step-and-the-diffusion-bound)) and refuses a step above one, so that no field has
-stepped before the study is refused; the voxel studies that ship step with 0.25 s.
+summary records it with the implicit diffusion (its diffusion number, preconditioner and
+iterations), the steps taken, the depth of the sweep, the Courant number and the balance residual,
+and the run prints them in a line per field. Before the perfusion is solved the run checks every
+field's coefficients and step (finite and positive; no bound limits the step, [Time step and the
+implicit diffusion](#time-step-and-the-implicit-diffusion)), so that no field has stepped before
+the study is refused; the voxel studies that ship step with 0.25 s.
 
 The transport stops at every output time and every curve time (every `voxel.curve_dt` from 0, and
 `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
@@ -1436,25 +1601,26 @@ carries along it. Dropping every face flow below \(10^{-4}\) of the largest on s
 along x: the downhill paths run along the cuts and cross them back and forth, through the tissue
 and through the balls of the terminals.
 
-**Passes on the data of a run.** `partition::emulate` emulates the sweep of a partition on the
-CPU with the flows, inflow and step of a run. In each step the values read across a cut (the cut
-values) start at the values at \(t\). Each pass sweeps every part in its own order and reads the
-cut values, and the ball sums into its copy of a node, as the previous pass left them. The passes
-repeat until no cut value changes in its bits; the diffusion reads the values at \(t\) and needs
-no pass. The upwind graph is acyclic, so the settled values are the one-card sweep's bit for bit by
-induction along the order: the tests check it on set 10 at 400 um for 2 to 5 slabs in double and
-single, and check the one-card emulation against the CPU sweep in double and against the device's
-sweep in single (a test on a CUDA device). A step's count includes its last pass, which changes
-nothing, so one part takes 1. Per step the emulation records the passes, the largest absolute and
-relative change of a cut value in each pass, and the pass at which the largest relative change
-first drops below \(2^{-24}\) (a stop at a tolerance, counted alike). The example `sweep_passes`
-measures a study. The count is an upper bound of a device's: a device exchanges each part's sum of
-its segment of a ball rather than the ball's values, and so a node's copy settles no later than in
-the emulation. In single precision a pass computes the values alone: a cell's new value reads its
-amount at the step's start, which no pass changes, so the passes settle as before, and the amounts
-are booked once from the settled values. A sweep on several cards in single precision books so too:
-the integer atomics that take an amount from the cell upwind are not to be repeated by a pass, so
-the cards book after the last pass (or in a pass known to be the last), not in every pass.
+**Passes on the data of a run.** `partition::emulate` emulates the sweep of a partition on the CPU
+with the flows, inflow and step of a run. In each step the values read across a cut (the cut values)
+start at the values at \(t\). Each pass sweeps every part in its own order and reads the cut values,
+and the ball sums into its copy of a node, as the previous pass left them. The passes repeat until
+no cut value changes in its bits; the sweep carries no diffusion, which the implicit diffusion
+solves on the whole grid after the passes have settled. The upwind graph is acyclic, so the settled
+values are the one-card sweep's bit for bit by induction along the order: the tests check it on set
+10 at 400 um for 2 to 5 slabs in double and single, and check the one-card emulation against the CPU
+sweep in double and against the device's sweep in single (a test on a CUDA device). A step's count
+includes its last pass, which changes nothing, so one part takes 1. Per step the emulation records
+the passes, the largest absolute and relative change of a cut value in each pass, and the pass at
+which the largest relative change first drops below \(2^{-24}\) (a stop at a tolerance, counted
+alike). The example `sweep_passes` measures a study. The count is an upper bound of a device's: a
+device exchanges each part's sum of its segment of a ball rather than the ball's values, and so a
+node's copy settles no later than in the emulation. In single precision a pass computes the values
+alone: a cell's new value reads its amount at the step's start, which no pass changes, so the passes
+settle as before, and the amounts are booked once from the settled values. A sweep on several cards
+in single precision books so too: the integer atomics that take an amount from the cell upwind are
+not to be repeated by a pass, so the cards book after the last pass (or in a pass known to be the
+last), not in every pass.
 
 **Two partitioned sweeps on the CPU.** The emulation and the pass loop below (`Transport::on_parts`)
 both cut the sweep by a partition, and both stay, for different ends. The pass loop is the

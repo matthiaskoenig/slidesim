@@ -206,15 +206,17 @@ fn apart_equals_the_chain(
     let mut most = vec![0u32; sweeps.len()];
     for k in 0..steps {
         let t = k as f64 * DT;
-        let (next, one) = whole.step(&state, t, DT).unwrap();
+        let (next, one, _) = whole.step(&state, t, DT).unwrap();
         assert_eq!(one.passes, 1, "{precision:?}: the chain, step {k}");
+        // the passes count the sweep's, which the chain's swept values decide
+        let (swept, _) = whole.sweep(&state, t, DT).unwrap();
         for (i, sweep) in sweeps.iter().enumerate() {
-            let (apart, full) = sweep.step(&state, t, DT).unwrap();
+            let (apart, full, _) = sweep.step(&state, t, DT).unwrap();
             assert!(
                 apart.same_bits(&next),
                 "{precision:?}: partition {i}, step {k}: not the chain's bits"
             );
-            let counted = sweep.passes(&mut scratch, &state, &next, t, DT).unwrap();
+            let counted = sweep.passes(&mut scratch, &state, &swept, t, DT).unwrap();
             assert_eq!(counted, full, "{precision:?}: partition {i}, step {k}");
             most[i] = most[i].max(full.passes);
         }
@@ -422,8 +424,8 @@ fn the_emulated_apart_equals_the_chain(
     let mut state = chain.initial();
     for k in 0..steps {
         let t = k as f64 * DT;
-        let (next, _) = chain.step(&state, t, DT).unwrap();
-        let (passes_apart, passes) = apart.step(&state, t, DT).unwrap();
+        let (next, _, _) = chain.step(&state, t, DT).unwrap();
+        let (passes_apart, passes, _) = apart.step(&state, t, DT).unwrap();
         assert!(
             passes_apart.same_bits(&next),
             "{what}, {precision:?}, step {k}: not the chain's bits"

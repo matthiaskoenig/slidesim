@@ -229,6 +229,46 @@ iterations on set 10 in the beads mode from 1000 to 100 um (200,000 to 200 M vox
 that grows only slowly with the voxel count
 ([Perfusion](perfusion.md#the-pressure-system), [On the GPU](#on-the-gpu)).
 
+**One operator, two systems.** The V-cycle reads its finest level through an operator
+(`multigrid::Operator`) of a value per voxel: the conductances of the faces towards \(+x, +y,
++z\), the diagonal terms of faces to held voxels, the diagonal volume terms and which voxels are
+unknowns. The perfusion's pressures give it the tissue's conductances, the faces to the beads as
+held and the wells as volume terms; the transport's implicit diffusion
+([Transport](transport.md#time-step-and-the-implicit-diffusion)) gives it the faces' diffusive
+conductances, the arterial and portal bead links as held faces and the storages over the step,
+\(S_c / \Delta t\), as volume terms. Both build their coarse levels from it by the rules above, so
+the two systems share one multigrid and its tests. The perfusion's pressures keep their bits in
+the trees mode; in the beads mode the sum of a cell's diagonal now takes its terms in the
+operator's order, which can move their last bits (no pin holds them; the device's pressures stay
+within 1e-10 of the CPU's).
+
+**A grid one voxel thick.** An axis of one voxel (the 2D lobule) stays one cell on every level,
+\(\lceil 1/2 \rceil = 1\): the other axes coarsen as before, and a coarse face across the thin
+axis does not exist, while a coarse face along it lies on two fine faces, whose half sum is again
+the conductance of the coarse cells' distance through the same thickness. On 256 x 256 x 1 voxels
+held at two edges each V-cycle shrinks the residual by a factor of 5 or more, as on a cube.
+
+**The diffusion's preconditioner.** The diffusion's system is \(S/\Delta t\) on the diagonal plus
+the diffusive Laplacian; its diffusion number \(\kappa = \Delta t \max_c \sum_f D_f / S_c\) bounds
+its condition by about \(1 + 2\kappa\). At a small \(\kappa\) the diagonal dominates and Jacobi (the
+diagonal) converges in a few iterations; at a large one Jacobi's iterations grow with
+\(\sqrt{\kappa}\) and fail to converge at the lobule's \(\kappa\) of about 1700 within 200, where
+one V-cycle per iteration keeps them at 4 to 10. The solve takes Jacobi up to `KAPPA_VCYCLE` and the
+V-cycle above it, on the CPU and the GPU alike (the two must take the same operations for the same
+bits). The constant is 1. On the card that runs the heavy cases (an RTX 4090 in single,
+`measure_the_device_preconditioners_cost_by_kappa`) the two cost a step alike from \(\kappa = 0.35\)
+to 1.4: set 10 trees at 200 um takes 27.5 ms a step by Jacobi (2.8 iterations) against 27.7 by the
+V-cycle (1) at 0.35, 34.2 (6.2) against 33.7 (2) at 1.4 and 83.7 (31.4) against 45.6 (3.9) at 22.5.
+On the CPU the crossover lies at 1 to 2, near 1 in double and near 2 in single. And the V-cycle's
+coarse levels and preconditioned residual take about 7.4 bytes per voxel on the device, which the
+early memory check counts where twice a full voxel's \(\kappa\) is above the constant: at 1, set
+1000 trees at 100 um counts Jacobi alone up to a step of about 2.8 s, where the V-cycle's bytes
+would take it past the 64 bytes per voxel of the card's rule (at 0.5 it would from 1.4 s). A pulse
+in a block of \(64^3\) voxels of 5 um, whose field holds the grid's highest frequencies, takes the
+V-cycle at about half Jacobi's time from 0.08 on in single and at a third in double (the same
+measure on the device's layout in the order of the voxels); the vessel fields are smooth on the
+grid's scale, and at their shipped step (0.088 at most) take Jacobi in one iteration or two.
+
 ## Determinism
 
 Two runs of the same build give the same bits, on any number of threads. Every reduction (dot
