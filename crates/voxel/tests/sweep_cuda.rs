@@ -2736,7 +2736,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
 fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
     // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
-    // perfusion, no order: the graph at the depth SLIDESIM_SWEEP_DEPTH, 0 by default), with the
+    // perfusion, no order: the graph at SLIDESIM_SWEEP_DEPTH launches, 0 by default), with the
     // well links read from their compact table and found walking the bins (the run's choice on
     // the card, `ensure_run_fits`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the
     // build of its flows on the device at its peak: the bytes per voxel and what is left of 24 GB
@@ -2800,11 +2800,11 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
-        "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
-         sweep with the table {with} bytes ({:.2} per voxel, the build {:.2}), with the bins \
-         {without} ({:.2} per voxel, the build {:.2}): {} on the card; the leaner sweep {bytes} \
-         with its output {output} ({:.2} per voxel), {:.1} % of 24564 MiB free; its build \
-         {build} at its peak, {:.1} % free",
+        "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel), the \
+         graph at {depth} launches: the sweep with the table {with} bytes ({:.2} per voxel, the \
+         build {:.2}), with the bins {without} ({:.2} per voxel, the build {:.2}): {} on the \
+         card; the leaner sweep {bytes} with its output {output} ({:.2} per voxel), {:.1} % of \
+         24564 MiB free; its build {build} at its peak, {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,
