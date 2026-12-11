@@ -66,6 +66,26 @@ const SWEEP_THREADS: u32 = 256;
 /// beads took 27 ms with blocks of 32 threads, 31 ms with 64, 38 ms with 128 and 52 ms with 256.
 pub(crate) const WAVEFRONT_THREADS: u32 = 32;
 
+/// The most wavefronts of a phase of the trees, with the trees apart, one launch sweeps in one
+/// block (`sweep.cu`'s `tree_wavefronts`, `TREE_FRONTS`): a node of the step's graph, some 7 kB of
+/// the card, in place of one per wavefront.
+pub(crate) const TREE_FRONTS: usize = 256;
+
+/// The threads of the block of a launch of the trees' wavefronts (`sweep.cu`'s `TREE_THREADS`).
+const TREE_THREADS: u32 = 256;
+
+/// The first slots of up to [`TREE_FRONTS`] wavefronts of the trees and the end of the last, an
+/// argument of a launch: `sweep.cu`'s `TreeFronts`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct TreeFrontsArg {
+    /// The first slot of each wavefront, then the end of the last.
+    start: [u32; TREE_FRONTS + 1],
+}
+
+// SAFETY: plain old data of the kernels' `TreeFronts`, an array of the same length.
+unsafe impl DeviceRepr for TreeFrontsArg {}
+
 /// Launches the kernel `$f` on `$stream` with `$cfg` and the arguments `$arg`.
 macro_rules! launch {
     ($stream:expr, $f:expr, $cfg:expr, $($arg:expr),+ $(,)?) => {{
@@ -413,6 +433,7 @@ fn sweep_source() -> (String, Vec<String>) {
     };
     let options = vec![
         format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}"),
+        format!("-DTREE_FRONTS={TREE_FRONTS}"),
         format!("-DSWEEP_WALKED_OUT={kept}"),
         format!("-DSWEEP_WALK_BATCH={WALK_BATCH}"),
         format!("-DSWEEP_TABLE_BATCH={TABLE_BATCH}"),
@@ -649,6 +670,9 @@ struct Kernels {
     /// chain's, which walks the well links (`wavefront_chain`, `wavefront_walked`,
     /// `wavefront_table`).
     wavefront: CudaFunction,
+    /// With the trees apart, up to [`TREE_FRONTS`] wavefronts of a phase of the trees in one
+    /// block (`tree_wavefronts`).
+    trees: CudaFunction,
     /// With the trees apart and wells, the passes before and after the tissue's wavefronts: the
     /// tissue cells' in-flows from their links' nodes (`links_before_table`, `links_before_bins`),
     /// and their links out (single, `links_after_table`, `links_after_bins`) or the draining
@@ -741,6 +765,35 @@ fn summed_parts(wavefronts: &[Wavefront], fronts: Range<usize>, most: u64) -> Ve
         }
     }
     parts
+}
+
+/// The parts of the tissue's wavefronts of `flows` whose cells' in-flows from their links' nodes
+/// the sweep of an advected field sums in a pass before each, with the trees apart and wells
+/// ([`summed_parts`]); none else.
+fn summed_parts_of<R: Real>(flows: &Flows<R>) -> Vec<SummedPart> {
+    match flows.apart.filter(|_| flows.wells.is_some()) {
+        Some([tissue, draining]) => {
+            summed_parts(&flows.wavefronts, tissue..draining, flows.counts.summed)
+        }
+        None => Vec::new(),
+    }
+}
+
+/// The kernel launches of a step of an advected field's sweep on `flows`, the nodes of its graph
+/// the wavefronts take: a launch per wavefront of the tissue (of every wavefront in the one
+/// chain), with the trees apart one per [`TREE_FRONTS`] wavefronts of each phase of the trees, one
+/// per part of the tissue's wavefronts summed before it ([`summed_parts_of`]) and the pass after.
+pub(crate) fn step_launches<R: Real>(flows: &Flows<R>) -> u64 {
+    let depth = flows.wavefronts.len();
+    let fronts = match flows.apart {
+        Some([tissue, draining]) => {
+            (draining - tissue)
+                + tissue.div_ceil(TREE_FRONTS)
+                + (depth - draining).div_ceil(TREE_FRONTS)
+        }
+        None => depth,
+    };
+    (fronts + summed_parts_of(flows).len() + 1) as u64
 }
 
 /// The implicit sweep of one field on a CUDA device in the precision of `R`, on its flows.
@@ -864,16 +917,14 @@ impl<R: Real> Sweep<R> {
         // With the trees apart and wells a pass before each part of the tissue's wavefronts and
         // one after them.
         let apart_wells = flows.apart.filter(|_| flows.wells.is_some());
-        let summed_parts = match apart_wells {
-            Some([tissue, draining]) if advect => {
-                summed_parts(&flows.wavefronts, tissue..draining, flows.counts.summed)
-            }
-            _ => Vec::new(),
+        let summed_parts = match advect {
+            true => summed_parts_of(&flows),
+            false => Vec::new(),
         };
         let launches = match advect {
-            true => flows.wavefronts.len() + summed_parts.len() + 1,
+            true => step_launches(&flows),
             false => 1,
-        } as u64;
+        };
         device.ensure_fits(
             &transport_part(field),
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
@@ -910,6 +961,7 @@ impl<R: Real> Sweep<R> {
         };
         let k = Kernels {
             wavefront: module.function(wavefront)?,
+            trees: module.function("tree_wavefronts")?,
             passes,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
@@ -1426,11 +1478,12 @@ impl<R: Real> Sweep<R> {
             let half = stage_words(&self.flows.counts) / 2;
             let stage = address(&self.stage, stream);
             let halves = [stage, stage + 4 * half];
-            // With the trees apart and wells: the pass after the tissue's wavefronts, before the
-            // draining trees'.
-            let after = (self.flows.apart)
-                .filter(|_| self.k.passes.is_some())
-                .map(|[_, draining]| draining);
+            // With the trees apart the inflow trees' wavefronts, the tissue's in launches of their
+            // own, then the draining trees'; else every wavefront in a launch of its own.
+            let (tissue, draining) = self.flows.apart.map_or((0, fronts.len()), |[t, d]| (t, d));
+            if self.flows.apart.is_some() {
+                self.record_trees(stream, 0..tissue)?;
+            }
             let summed = self
                 .balls
                 .as_ref()
@@ -1438,22 +1491,21 @@ impl<R: Real> Sweep<R> {
             let bits = self.link_bits(stream);
             let mut part = self.summed_parts.iter().peekable();
             let mut summed_first: Option<u64> = None;
-            for (d, w) in fronts.iter().enumerate() {
-                if after == Some(d) {
-                    self.record_after(stream)?;
-                    summed_first = None;
-                }
+            for d in tissue..draining {
+                let w = &fronts[d];
                 if let Some(p) = part.next_if(|p| p.front == d) {
                     self.record_before(stream, p, summed)?;
                     summed_first = Some(p.first);
                 }
-                let stage_in = if staged(fronts, d, stride) {
+                // The first of these wavefronts reads its neighbours unstaged: no launch of the
+                // trees' wavefronts stages them.
+                let stage_in = if d > tissue && staged(fronts, d, stride) {
                     halves[d % 2]
                 } else {
                     0
                 };
                 let (stage_out, next_start, next_cells) =
-                    if d + 1 < fronts.len() && staged(fronts, d + 1, stride) {
+                    if d + 1 < draining && staged(fronts, d + 1, stride) {
                         let next = &fronts[d + 1];
                         (halves[(d + 1) % 2], next.start, next.cells)
                     } else {
@@ -1499,8 +1551,13 @@ impl<R: Real> Sweep<R> {
                     )?;
                 }
             }
-            if after == Some(fronts.len()) {
-                self.record_after(stream)?;
+            // With the trees apart and wells: the pass after the tissue's wavefronts, before the
+            // draining trees'.
+            if self.flows.apart.is_some() {
+                if self.k.passes.is_some() {
+                    self.record_after(stream)?;
+                }
+                self.record_trees(stream, draining..fronts.len())?;
             }
         } else {
             launch!(
@@ -1540,6 +1597,33 @@ impl<R: Real> Sweep<R> {
                     &slots
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    /// Launches on `stream` the wavefronts `fronts` of a phase of the trees with the trees apart,
+    /// up to [`TREE_FRONTS`] of them in one block (`tree_wavefronts`).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch fails.
+    fn record_trees(&self, stream: &CudaStream, fronts: Range<usize>) -> Result<(), VoxelError> {
+        let wavefronts = &self.flows.wavefronts;
+        let cfg = LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (TREE_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        for from in fronts.clone().step_by(TREE_FRONTS) {
+            let these = &wavefronts[from..(from + TREE_FRONTS).min(fronts.end)];
+            let mut arg = TreeFrontsArg {
+                start: [0; TREE_FRONTS + 1],
+            };
+            for (start, w) in arg.start.iter_mut().zip(these) {
+                *start = w.start;
+            }
+            let last = &these[these.len() - 1];
+            arg.start[these.len()] = last.start + last.cells;
+            let count = these.len() as u32;
+            launch!(stream, self.k.trees, cfg, &self.arrays, &arg, &count)?;
         }
         Ok(())
     }

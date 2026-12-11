@@ -647,9 +647,9 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes, early_depth,
-        ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes, solve_bytes,
-        sweep_bytes, transport_bytes,
+        EARLY_DEPTH_PER_SPAN, FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed,
+        cells_bytes, early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes,
+        plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -691,13 +691,13 @@ mod tests {
             let sizes = PlanSizes::of(&problem);
             let depth = early_depth(&sizes);
             let span = sizes.dims.iter().sum::<usize>() as u64;
-            assert_eq!(depth, (8 * span).min(sizes.cells));
-            // Eight times the span below a wavefront per cell.
+            assert_eq!(depth, (EARLY_DEPTH_PER_SPAN * span).min(sizes.cells));
+            // Nine times the span below a wavefront per cell.
             let many = PlanSizes {
                 cells: 1 << 20,
                 ..sizes
             };
-            assert_eq!(early_depth(&many), 8 * span);
+            assert_eq!(early_depth(&many), EARLY_DEPTH_PER_SPAN * span);
             let room = FlowCounts::room(&sizes);
             let flows = flows_bytes(&sizes, &room, precision);
             let output = output_bytes(&sizes);

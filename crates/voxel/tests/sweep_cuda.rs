@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_table_well_links, early_depth, early_need,
-    ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes, solve_bytes,
-    sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
+    BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, PhaseNeed, can_table_well_links, early_depth,
+    early_need, ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
+    solve_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -2343,7 +2343,8 @@ fn gpu_sweep_timings_on_set_10() {
         let plan = built.elapsed().as_secs_f64();
         let (cells, depth, way) = (flows.cells(), flows.depth(), flows.well_links());
         // With the trees apart the cells whose sums the passes before the tissue's parts hold at
-        // once (a 64th of the tissue's cells, or its largest front).
+        // once (a 16th of the tissue's cells reading the table, a 256th walking the bins, or its
+        // largest front: `SUMMED_PARTS`).
         let (summed, flows_apart) = (flows.counts().summed, flows.apart());
         let mut transport = Transport::on_device(
             &flows,
@@ -2375,12 +2376,16 @@ fn gpu_sweep_timings_on_set_10() {
         times.sort_by(f64::total_cmp);
         let median = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
         let n = f64::from(steps);
+        // The grid's span, the voxels along x, y and z together, against which the early check
+        // bounds the depth (`EARLY_DEPTH_PER_SPAN`).
+        let span: usize = problem.grid.dims.iter().sum();
         eprintln!(
-            "{mode} at {voxel_um} um: {cells} cells, D {depth}, links {way:?}, apart {:?}, \
-             summed {summed}, setup {setup:.1} s, \
+            "{mode} at {voxel_um} um: {cells} cells, D {depth} ({:.2} spans of {span} voxels), \
+             links {way:?}, apart {:?}, summed {summed}, setup {setup:.1} s, \
              the build of the flows {plan:.2} s, the plan phase with the transport {build:.2} s, \
              graph {:.1} MB; a step {:.2} ms ({:.3} us per wavefront; the median {:.2} ms), its \
              launch {:.3} ms; 1200 steps {:.1} s",
+            depth as f64 / span as f64,
             flows_apart,
             transport.graph_memory().unwrap() as f64 / 1e6,
             1e3 * total / n,
@@ -2521,7 +2526,7 @@ fn region_curve(
 }
 
 #[test]
-#[ignore = "heavy: hu-gpu CUDA"]
+#[ignore = "heavy: hu-gpu CUDA, a release build"]
 fn the_default_step_at_100_um() {
     // Set 10 beads at 100 um with the bolus in single precision on CUDA, its perfusion on the
     // CPU's 32 threads (as the frozen extract's): the time error at the default step against the
@@ -2530,6 +2535,13 @@ fn the_default_step_at_100_um() {
     //
     //   CUDA_VISIBLE_DEVICES=<free> nice -n 10 taskset -c 0-31 cargo test -p voxel --release \
     //     --test sweep_cuda -- --ignored --exact the_default_step_at_100_um --nocapture
+    //
+    // A debug build skips it: some 16 minutes in release, it passes the slow timeout many times
+    // in debug (`--run-ignored all` of the suite).
+    if cfg!(debug_assertions) {
+        eprintln!("SKIP: the default step at 100 um measures a release build");
+        return;
+    }
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let case = Case::PRODUCTION[0];
@@ -2592,8 +2604,8 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     // other voxel, a `REAL` per cell), the well links found walking the bins, the way the limit
     // bounds: from the flows built through ten steps of a transport, the flows and the transport
     // (its buffers and its graph) take at most BYTES_PER_VOXEL_MAX bytes per voxel at their peak,
-    // beside the run's output (its images, which the flows hold). Their
-    // estimate (`flows_bytes` and `transport_bytes` at the flows' depth) counts their buffers at
+    // beside the run's output (its images, which the flows hold). Their estimate (`flows_bytes`
+    // and `transport_bytes` at the step's launches) counts their buffers at
     // most 2 % above, and its graph's (`sweep_graph_bytes`, with its spare for another driver)
     // the graph's; the transport holds the bytes of its buffers counted.
     let Some(dev) = cuda_or_skip() else { return };
@@ -2654,15 +2666,16 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         first_graph = graph;
         let buffers = dev.peak_bytes() - before - output;
         let peak = buffers + graph;
-        let depth = flows.depth() as u64;
+        let (depth, launches) = (flows.depth() as u64, flows.launches());
         let estimate = flows_bytes(&sizes, &counts, Precision::Single)
-            + transport_bytes(&sizes, &counts, depth, Precision::Single);
-        let graph_estimate = sweep_graph_bytes(depth);
+            + transport_bytes(&sizes, &counts, launches, Precision::Single);
+        let graph_estimate = sweep_graph_bytes(launches);
         let buffers_estimate = estimate - graph_estimate;
         eprintln!(
             "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
-             ({:?}), D {depth}, {} cells summed at once: the flows and the transport {peak} bytes at the peak with \
-             the graph's {graph} ({:.2} per voxel), the output's {output} beside; the estimate \
+             ({:?}), D {depth} in {launches} launches, {} cells summed at once: the flows and \
+             the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per voxel), \
+             the output's {output} beside; the estimate \
              {estimate} ({:.2} per voxel), of the buffers {buffers_estimate} ({:.4} of theirs, \
              {buffers}), of the graph {graph_estimate}",
             sizes.voxels,
@@ -2674,9 +2687,12 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
             estimate as f64 / voxels,
             buffers_estimate as f64 / buffers as f64,
         );
+        // Three steps of the free memory below the limit (a GRANULE each, 0.084 bytes per voxel
+        // here): a driver's page more, or a few more nodes of the graph, fails no run.
         assert!(
-            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-            "{:.2} bytes per voxel at the peak",
+            peak + 3 * GRANULE <= BYTES_PER_VOXEL_MAX * sizes.voxels,
+            "{:.2} bytes per voxel at the peak, less than three steps of the free memory below \
+             the limit",
             peak as f64 / voxels
         );
         // The estimate at the flows' depth, what the run checks, is not held to the limit:
@@ -2695,8 +2711,8 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         // The run's early check of the bins' way, before the depth is known, holds what the
         // transport's own check asks with the build's counts and depth.
         assert!(
-            depth <= early_depth(&sizes),
-            "the depth {depth} above the early one"
+            depth <= early_depth(&sizes) && launches <= early_depth(&sizes),
+            "the depth {depth} or the launches {launches} above the early depth"
         );
         let bins = FlowCounts::room_with(&sizes, false);
         assert!(!bins.table_links);

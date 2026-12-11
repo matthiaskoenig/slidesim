@@ -439,8 +439,8 @@ impl FlowCounts {
             in_flows: node_entries(sizes.edges, sizes.boundaries),
             table_links: table && can_table_well_links(sizes),
             // A part of the tissue's cells: above its largest wavefront on the plans measured
-            // (sets 10 and 1000 at 100 and 200 um); the transport checks again with the flows'
-            // own count.
+            // (set 10 trees at 200 um walking the bins 92 252 cells, its largest wavefront fewer
+            // than 32 768); the transport checks again with the flows' own count.
             summed: match sizes.wells.wells {
                 0 => 0,
                 _ => summed_slots(sizes.cells, 0, table && can_table_well_links(sizes)),
@@ -1024,11 +1024,13 @@ pub(crate) fn ball_tasks(sizes: &PlanSizes) -> u64 {
         .saturating_add(sizes.wells.wells)
 }
 
-/// The depths of the sweeps measured, at most 7.1 times the grid's `nx + ny + nz` (set 10
-/// trees at 200 um: 7818 for 1100; set 10 beads at 100 um 5.8 times), rounded up: the depth a
-/// run's early check ([`ensure_run_fits`]) gives the graph of a step before its order is
-/// known ([`early_depth`]).
-pub const EARLY_DEPTH_PER_SPAN: u64 = 8;
+/// The depths of the sweeps measured, at most 8.3 times the grid's `nx + ny + nz` (the trees
+/// apart, set 10 at 100 um: 18 205 for 2200; at 200 um 6.6 times, set 1000 at 100 um 7.1), rounded
+/// up: the depth a run's early check ([`ensure_run_fits`]) gives the order's wavefronts and the
+/// graph of a step before its order is known ([`early_depth`]). The step's launches are fewer than
+/// its wavefronts with the trees apart, the trees' fronts launched up to `TREE_FRONTS` at once
+/// (5.4 times the span on set 10 at 200 um).
+pub const EARLY_DEPTH_PER_SPAN: u64 = 9;
 
 /// The wavefronts a run's early check ([`ensure_run_fits`]) counts the graph of a step of a
 /// plan of `sizes` with, before its order is known: [`EARLY_DEPTH_PER_SPAN`] times the grid's
@@ -1040,35 +1042,33 @@ pub fn early_depth(sizes: &PlanSizes) -> u64 {
     span.saturating_mul(EARLY_DEPTH_PER_SPAN).min(sizes.cells)
 }
 
-/// The device memory in bytes the CUDA graph of a sweep of `wavefronts` wavefronts takes: a
-/// kernel per wavefront and at most three for the step's amounts (the boundary faces', and the
-/// compensation's or in single precision the folds of the continuity's and the exchange's slots)
-/// at [`GRAPH_NODE_BYTES`] each and a [`GRANULE`] for the graph itself, rounded up to the
-/// [`GRANULE`]; none for no wavefront.
-pub fn sweep_graph_bytes(wavefronts: u64) -> u64 {
-    if wavefronts == 0 {
+/// The device memory in bytes the CUDA graph of a sweep of `launches` launches of its wavefronts
+/// and passes takes ([`crate::transport::DeviceFlows::launches`]): a kernel per launch and at
+/// most three for the step's amounts (the boundary faces', and the compensation's or in single
+/// precision the folds of the continuity's and the exchange's slots) at [`GRAPH_NODE_BYTES`] each
+/// and a [`GRANULE`] for the graph itself, rounded up to the [`GRANULE`]; none for no launch.
+pub fn sweep_graph_bytes(launches: u64) -> u64 {
+    if launches == 0 {
         return 0;
     }
-    (wavefronts
-        .saturating_add(3)
-        .saturating_mul(GRAPH_NODE_BYTES))
-    .saturating_add(GRANULE)
-    .checked_next_multiple_of(GRANULE)
-    .unwrap_or(u64::MAX)
+    (launches.saturating_add(3).saturating_mul(GRAPH_NODE_BYTES))
+        .saturating_add(GRANULE)
+        .checked_next_multiple_of(GRANULE)
+        .unwrap_or(u64::MAX)
 }
 
 /// The device memory in bytes the transport of one field on the flows of a plan of `sizes`
-/// with the counts `counts` and `wavefronts` wavefronts needs in `precision`, beside the flows
+/// with the counts `counts` and `launches` launches a step needs in `precision`, beside the flows
 /// and the run's images ([`output_bytes`]): its buffers ([`transport_buffers`]) as the pool takes
 /// them and its graph ([`sweep_graph_bytes`]).
 pub fn transport_bytes(
     sizes: &PlanSizes,
     counts: &FlowCounts,
-    wavefronts: u64,
+    launches: u64,
     precision: Precision,
 ) -> u64 {
     (pool_bytes(&transport_buffers(sizes, counts, precision)))
-        .saturating_add(sweep_graph_bytes(wavefronts))
+        .saturating_add(sweep_graph_bytes(launches))
 }
 
 /// The most device memory the cells of a cell model may take per voxel in single precision, in

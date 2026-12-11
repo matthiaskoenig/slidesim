@@ -903,6 +903,18 @@ impl DeviceFlows {
         }
     }
 
+    /// The kernel launches of a step of an advected field's sweep on the flows, the nodes of the
+    /// step's graph its wavefronts and passes take ([`crate::cuda::memory::sweep_graph_bytes`]):
+    /// with the trees apart a launch per wavefront of the tissue, one per 256 wavefronts of each
+    /// phase of the trees, one per part of the tissue's wavefronts summed before it and the pass
+    /// after; in the one chain a launch per wavefront and one more.
+    pub fn launches(&self) -> u64 {
+        match &self.inner {
+            FlowsIn::Single(f) => super::gpu::step_launches(f),
+            FlowsIn::Double(f) => super::gpu::step_launches(f),
+        }
+    }
+
     /// With the trees apart from the tissue (the host's [`super::TreesApart`]) the first
     /// wavefront of the tissue and of the draining trees, the inflow trees' before them; `None`
     /// where the sweep keeps the trees in the one chain.

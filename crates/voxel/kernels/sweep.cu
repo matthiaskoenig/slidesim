@@ -50,6 +50,9 @@
 #ifndef WAVEFRONT_THREADS
 #error "the engine defines WAVEFRONT_THREADS, the threads of a block of a wavefront"
 #endif
+#ifndef TREE_FRONTS
+#error "the engine defines TREE_FRONTS, the trees' wavefronts of a launch of tree_wavefronts"
+#endif
 
 // Whether the values are in single precision, with a fixed-point amount per cell.
 constexpr bool SINGLE = sizeof(REAL) == 4;
@@ -1342,6 +1345,58 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
             node_balls(a, s, w & ~(NODE | BALL), h, u, next, (const double2*)a.ball_in);
         } else {
             node_cell<true>(a, s, w & ~NODE, h, u, next);
+        }
+    }
+}
+
+// The threads of the block of `tree_wavefronts`: the Rust `transport::gpu::TREE_THREADS`.
+constexpr u32 TREE_THREADS = 256;
+
+// The first slots of up to TREE_FRONTS wavefronts of the trees and the end of the last: the Rust
+// `transport::gpu::TreeFrontsArg`.
+struct TreeFronts {
+    u32 start[TREE_FRONTS + 1];
+};
+
+// The wavefronts `0..count` of `fronts` of a phase of the trees with the trees apart (the inflow
+// trees' before the tissue's wavefronts, the draining trees' after them), one after the other in
+// one block: each wavefront's nodes a thread each (TREE_THREADS apart), the block synchronised
+// between wavefronts, which makes a wavefront's values and amounts seen by the next's. Each node
+// as `wavefront` sweeps it. The trees' wavefronts are small (a few hundred nodes at most): one
+// launch of up to TREE_FRONTS of them takes a node of the step's graph (some 7 kB of the card)
+// where one per wavefront took one each, and no launch's latency between them.
+extern "C" __global__ void __launch_bounds__(TREE_THREADS)
+    tree_wavefronts(const Arrays a, const TreeFronts fronts, u32 count) {
+    if constexpr (SINGLE) {
+        Fixed x = fixed_of(a);
+        const float* u = (const float*)a.step[1];
+        float* next = (float*)a.step[2];
+        long long continuity = 0;
+        for (u32 f = 0; f < count; ++f) {
+            const u32 end = fronts.start[f + 1];
+            for (u32 s = fronts.start[f] + threadIdx.x; s < end; s += TREE_THREADS) {
+                const u32 w = a.word[s];
+                continuity += node_fixed<true>(a, x, s, w & ~(NODE | BALL), u, next);
+            }
+            __syncthreads();
+        }
+        flag_range(a, x);
+        book_warp(continuity, (long long*)a.continuity);
+    } else {
+        const double h = step_h(a);
+        const REAL* u = step_u(a);
+        REAL* next = step_next(a);
+        for (u32 f = 0; f < count; ++f) {
+            const u32 end = fronts.start[f + 1];
+            for (u32 s = fronts.start[f] + threadIdx.x; s < end; s += TREE_THREADS) {
+                const u32 w = a.word[s];
+                if (w & BALL) {
+                    node_balls(a, s, w & ~(NODE | BALL), h, u, next, (const double2*)a.ball_in);
+                } else {
+                    node_cell<true>(a, s, w & ~NODE, h, u, next);
+                }
+            }
+            __syncthreads();
         }
     }
 }
