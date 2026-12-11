@@ -420,7 +420,7 @@ test.describe('the totals', () => {
     await open(page, infoUrl, '&time=60', ['field:S@1'])
     const totals = page.locator('.totals-plot')
     await expect(totals.locator('.now')).toHaveAttribute('data-t', '1')
-    await expect(totals.locator('.line[data-total="S.amount"] .point.current')).toHaveAttribute(
+    await expect(totals.locator('.line[data-total="S.amount"] .current')).toHaveAttribute(
       'data-value',
       '1.05',
     )
