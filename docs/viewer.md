@@ -161,7 +161,8 @@ always of the time shown: a new time empties the row until its own value arrives
 the cursor keeps the last value until the next. The point is said wherever it lies within the
 grid's box, "no value" where the store holds none there (a vessel's lumen), "Off the grid" beside
 the grid. In the 3D view the probe reads the point the pointer picks ([The 3D view](#the-3d-view),
-Points). Unlike the mesh's, the other panels do not mark the probed point yet. The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
+Points); in the iso mode only a surface (an iso-surface, a tube) gives one, and the probe asks to
+"Point at a surface". Unlike the mesh's, the other panels do not mark the probed point yet. The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
 store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
@@ -249,8 +250,9 @@ stores, a menu picks one. The `i` beside a panel's image opens the image's descr
 units and kind, what it shows, and its derivation: the method, the level it is made at, its inputs
 and its parameters with their values, units and sources, each source once, numbered, a DOI a link.
 The legend's units are the description's. A store written before the engine recorded its runs
-says "Not recorded" in both places; a section of the record not of its contract's shape (a damaged
-store) says so alone, and a download that fails says why beside its link.
+says "Not recorded" in both places; a record which could not be read says why instead; a section of
+the record not of its contract's shape (a damaged store) says so alone, and a download that fails
+says why beside its link.
 
 The layers over a panel, from the panel's menu and boxes:
 
