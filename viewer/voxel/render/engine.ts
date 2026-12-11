@@ -216,6 +216,12 @@ interface PanelGpu {
   stale: boolean
   /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
   drawn: { pieces: number; tubes: number; resolved: boolean }
+  /**
+   * Whether the last frame that drew the view's picture drew tubes: what a pick sees. A frame
+   * which could not draw it (no table of the time yet) leaves it, so that the resting pointer
+   * does not pick without the tubes for a frame.
+   */
+  tubesShown: boolean
   last: string
   /** The view the panel last drew at rest (its JSON), '' where it drew it moving. */
   shown: string
@@ -640,6 +646,7 @@ export class VoxelEngine {
       refine: false,
       linesWithin: 0,
       drawn: { pieces: 0, tubes: 0, resolved: false },
+      tubesShown: false,
       last: '',
       shown: '',
       level: 0,
@@ -1049,7 +1056,7 @@ export class VoxelEngine {
           ? panel.iso
           : undefined
       const tubes =
-        view.vessels?.style === 'tubes' && panel.drawn.tubes > 0
+        view.vessels?.style === 'tubes' && panel.tubesShown
           ? this.#prepareTubes(panel, view, viewProj)
           : undefined
       return await pickAt(
@@ -1091,7 +1098,7 @@ export class VoxelEngine {
   pickable(id: number): string {
     const p = this.#panels.get(id)
     if (!p) return ''
-    return `${p.isoShown ? p.isoKey : ''}|${String(p.drawn.tubes > 0)}`
+    return `${p.isoShown ? p.isoKey : ''}|${String(p.tubesShown)}`
   }
 
   /**
@@ -1631,6 +1638,7 @@ export class VoxelEngine {
       ],
     })
     if (table && viewProj) {
+      p.tubesShown = p.drawn.tubes > 0
       if (view.view === 'slice') {
         p.slice.draw(pass, {
           table,
@@ -1899,6 +1907,7 @@ export class VoxelEngine {
         p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
         p.drawn.pieces = p.linesWithin
       }
+      p.tubesShown = p.drawn.tubes > 0
       this.#drawFlow(p, view, pass, viewProj, true)
     }
     pass.end()
