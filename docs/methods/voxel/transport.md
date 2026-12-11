@@ -283,15 +283,15 @@ with \(w_f\) the new value of the other cell across a tissue face and the inflow
 term, as before. The system is symmetric and positive definite, and with its two-point fluxes an
 M-matrix: its solution is not negative where \(u'\) and the inflows are not, and lies within their
 range, at any step. It is solved by the conjugate gradient (`transport/diffusion.rs`) to a relative
-residual of 1e-12 in double (checked on the true residual, restarting where the recurrence's drifted)
-and 1e-6 in single, preconditioned by Jacobi or by one V-cycle of the tissue multigrid by the
-diffusion number \(\kappa = \Delta t \max_c \sum_f D_f / S_c\) ([The tissue
+residual of 1e-12 in double (checked on the true residual, restarting where the recurrence's
+drifted) and 1e-6 in single, preconditioned by Jacobi or by one V-cycle of the tissue multigrid by
+the diffusion number \(\kappa = \Delta t \max_c \sum_f D_f / S_c\) ([The tissue
 multigrid](solver.md#the-tissue-multigrid)). The solution is applied in flux form: each cell's
 amount \(S_c u_c'\) less its faces' and held links' fluxes \(\Delta t\, D_f (u_c'' - w_f)\), its
-value that amount over its storage; a held link's flux is booked into its boundary's totals, so
-the balance closes ([Conservation](#conservation)). A value below 0 that the solve's tolerance
-leaves (at most \(2 \Delta t \|r\| / S_{\min}\) below) is set to 0 and counted. A field of
-diffusion 0 skips the solve and keeps the sweep's bits.
+value that amount over its storage; a held link's flux is booked into its boundary's totals, so the
+balance closes ([Conservation](#conservation)). A value below 0 that the solve's tolerance leaves
+(at most \(2 \Delta t \|r\| / S_{\min}\) below) is set to 0 and counted. A field of diffusion 0
+skips the solve and keeps the sweep's bits.
 
 In a full voxel \(\sum_f D_f / S_c = 6\, d / h^2\), and in the partial voxels at a vessel's wall
 the harmonic means of the tissue fractions let it reach twice that. The shipped vessel studies at
@@ -336,19 +336,19 @@ The amounts of a step are booked at the new values. The boundary faces take each
 ([Boundaries](#finite-volumes)): blood entering takes \(\Delta t\, Q\, c_{\text{in}}(t + \Delta
 t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the implicit diffusion of an arterial or portal
 bead link \(\Delta t\, D\, (c_{\text{in}}(t + \Delta t) - u_c'')\) in or out by its sign, summed per
-face over the steps in a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the cells and
-the steps, with \(d_c\) the residual net of the source (the net outflow less \(Q_c\)). The source
-itself books no amount: its water carries no agent. Every sum over the cells has a shape that does
-not depend on how the grid is cut between cards: the tissue cells are summed per fixed brick of
-\(16^3\) voxels of the grid (a brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from
-\(j\), the lanes merged in order), the nodes per chunk of 4096 in the same lanes, and the bricks'
-and chunks' compensated sums are combined in a fixed tree (aligned pairs, level by level). The
-continuity amount is such a sum per brick and chunk over the steps; a boundary's totals add its
-faces in the order of their keys (a bead link's cell's voxel, then the direction to the bead; the
-roots after the bead links). Summing the step's equation over all cells, the fluxes between cells
-cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the loss
-\(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the
-boundaries' amounts and the continuity amount:
+face over the steps in a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c
+u_c'\) over the cells and the steps, with \(d_c\) the residual net of the source (the net outflow
+less \(Q_c\)). The source itself books no amount: its water carries no agent. Every sum over the
+cells has a shape that does not depend on how the grid is cut between cards: the tissue cells are
+summed per fixed brick of \(16^3\) voxels of the grid (a brick's voxels dealt to 32 lanes, lane
+\(j\) adding every 32nd from \(j\), the lanes merged in order), the nodes per chunk of 4096 in the
+same lanes, and the bricks' and chunks' compensated sums are combined in a fixed tree (aligned
+pairs, level by level). The continuity amount is such a sum per brick and chunk over the steps; a
+boundary's totals add its faces in the order of their keys (a bead link's cell's voxel, then the
+direction to the bead; the roots after the bead links). Summing the step's equation over all cells,
+the fluxes between cells cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f
+u'\)), the loss \(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains
+is the boundaries' amounts and the continuity amount:
 
 \[
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
@@ -413,11 +413,11 @@ device in the earlier scheme and was not made.
 number of threads, and the GPU's double equal to the CPU's to the bit, and the 1000 um results
 pinned in `testdata/voxels/sweep/` to 1e-12 relative, with the time error of the trees' and the
 beads' bolus at the default step held to its measured value plus 10 % (1.84 % and 1.99 %, measured
-1.67 % and 1.81 % on the shipped studies). The 400 um gates, the design's
-limits above and each case's time error at the default step held to its measured value plus 10 %
-(2.48 %, 2.14 %, 1.59 % and 0.82 % for the trees' bolus and infusion and the beads'), are a heavy
-test that is run by hand. The earlier scheme's results at 1000 um and 400 um stay as reference data only.
-The finite elements are not part of the validation.
+1.67 % and 1.81 % on the shipped studies). The 400 um gates, the design's limits above and each
+case's time error at the default step held to its measured value plus 10 % (2.48 %, 2.14 %, 1.59 %
+and 0.82 % for the trees' bolus and infusion and the beads'), are a heavy test that is run by hand.
+The earlier scheme's results at 1000 um and 400 um stay as reference data only. The finite elements
+are not part of the validation.
 
 **Why no second-order correction.** A second sweep with limited second-order fluxes was designed and
 rejected on a model of the scheme in one tube. A limiter that keeps the correction within the
@@ -727,23 +727,23 @@ coefficients, built on the device from the finest level when the step changes (i
 rounded to `REAL` once, as the CPU's), and its kernels are the perfusion's multigrid's
 (`kernels/multigrid.cu`), generic over the level they read.
 
-**The sums.** Every dot product is a plain sum in double of the products of two `REAL` values
-(exact for `float`), in the brick shape of `reduce::grid_sums`: a warp per brick of 16^3 voxels,
-lane \(j\) over the voxels \(j, j + 32, \ldots\) in ascending order, the lanes merged in order,
-the bricks combined in the fixed tree. The kernels fuse each vector update with the sums that
-follow it (the residual's norm and, under Jacobi, \(r \cdot z\) of the new residual in the pass
-that updates it). Under Jacobi the step's first pass gives the true residual, the search direction
-\(p = r / \text{diag}\) and all four sums of the first iteration, \(b \cdot b\), \(r \cdot r\),
-\(r \cdot z\) and \(p \cdot A p\), the last with each neighbour's \(p\) recomputed from its own
-row (a stencil of two rings, read from the cache): a step that converges in one iteration, as the
-vessel sets' do, is five passes (the first iterate, the first pass, the update and the
-application's two) and two reads of the sums by the host; each further iteration adds the direction's
-and \(p \cdot A p\)'s passes and a read. Every value is the one the CPU's separate passes compute,
-the same operations in the same order, so fusing changes no bit. In double the device's values,
-amounts, boundary totals and iteration counts equal the CPU's to the bit (set 10 in both modes at
-1000 and 400 um at the default step; a pulse in a block of 32^3 voxels of 5 um, the same one voxel
-thick and a box between bead faces at 700 um^2/s, at 10 s under the V-cycle and at 0.25 ms under
-Jacobi, several iterations a step).
+**The sums.** Every dot product is a plain sum in double of the products of two `REAL` values (exact
+for `float`), in the brick shape of `reduce::grid_sums`: a warp per brick of 16^3 voxels, lane \(j\)
+over the voxels \(j, j + 32, \ldots\) in ascending order, the lanes merged in order, the bricks
+combined in the fixed tree. The kernels fuse each vector update with the sums that follow it (the
+residual's norm and, under Jacobi, \(r \cdot z\) of the new residual in the pass that updates it).
+Under Jacobi the step's first pass gives the true residual, the search direction \(p = r /
+\text{diag}\) and all four sums of the first iteration, \(b \cdot b\), \(r \cdot r\), \(r \cdot z\)
+and \(p \cdot A p\), the last with each neighbour's \(p\) recomputed from its own row (a stencil of
+two rings, read from the cache): a step that converges in one iteration, as the vessel sets' do, is
+five passes (the first iterate, the first pass, the update and the application's two) and two reads
+of the sums by the host; each further iteration adds the direction's and \(p \cdot A p\)'s passes
+and a read. Every value is the one the CPU's separate passes compute, the same operations in the
+same order, so fusing changes no bit. In double the device's values, amounts, boundary totals and
+iteration counts equal the CPU's to the bit (set 10 in both modes at 1000 and 400 um at the default
+step; a pulse in a block of 32^3 voxels of 5 um, the same one voxel thick and a box between bead
+faces at 700 um^2/s, at 10 s under the V-cycle and at 0.25 ms under Jacobi, several iterations a
+step).
 
 **Its cost.** Set 1000 trees at 100 um (1000 x 1000 x 200 voxels, 1.8e8 cells, links stored) in
 single for 300 s in 1200 steps of 0.25 s on one RTX 4090 of hu-gpu, the release CLI on 32
@@ -1601,25 +1601,26 @@ carries along it. Dropping every face flow below \(10^{-4}\) of the largest on s
 along x: the downhill paths run along the cuts and cross them back and forth, through the tissue
 and through the balls of the terminals.
 
-**Passes on the data of a run.** `partition::emulate` emulates the sweep of a partition on the
-CPU with the flows, inflow and step of a run. In each step the values read across a cut (the cut
-values) start at the values at \(t\). Each pass sweeps every part in its own order and reads the
-cut values, and the ball sums into its copy of a node, as the previous pass left them. The passes
-repeat until no cut value changes in its bits; the sweep carries no diffusion, which the implicit
-diffusion solves on the whole grid after the passes have settled. The upwind graph is acyclic, so the settled values are the one-card sweep's bit for bit by
-induction along the order: the tests check it on set 10 at 400 um for 2 to 5 slabs in double and
-single, and check the one-card emulation against the CPU sweep in double and against the device's
-sweep in single (a test on a CUDA device). A step's count includes its last pass, which changes
-nothing, so one part takes 1. Per step the emulation records the passes, the largest absolute and
-relative change of a cut value in each pass, and the pass at which the largest relative change
-first drops below \(2^{-24}\) (a stop at a tolerance, counted alike). The example `sweep_passes`
-measures a study. The count is an upper bound of a device's: a device exchanges each part's sum of
-its segment of a ball rather than the ball's values, and so a node's copy settles no later than in
-the emulation. In single precision a pass computes the values alone: a cell's new value reads its
-amount at the step's start, which no pass changes, so the passes settle as before, and the amounts
-are booked once from the settled values. A sweep on several cards in single precision books so too:
-the integer atomics that take an amount from the cell upwind are not to be repeated by a pass, so
-the cards book after the last pass (or in a pass known to be the last), not in every pass.
+**Passes on the data of a run.** `partition::emulate` emulates the sweep of a partition on the CPU
+with the flows, inflow and step of a run. In each step the values read across a cut (the cut values)
+start at the values at \(t\). Each pass sweeps every part in its own order and reads the cut values,
+and the ball sums into its copy of a node, as the previous pass left them. The passes repeat until
+no cut value changes in its bits; the sweep carries no diffusion, which the implicit diffusion
+solves on the whole grid after the passes have settled. The upwind graph is acyclic, so the settled
+values are the one-card sweep's bit for bit by induction along the order: the tests check it on set
+10 at 400 um for 2 to 5 slabs in double and single, and check the one-card emulation against the CPU
+sweep in double and against the device's sweep in single (a test on a CUDA device). A step's count
+includes its last pass, which changes nothing, so one part takes 1. Per step the emulation records
+the passes, the largest absolute and relative change of a cut value in each pass, and the pass at
+which the largest relative change first drops below \(2^{-24}\) (a stop at a tolerance, counted
+alike). The example `sweep_passes` measures a study. The count is an upper bound of a device's: a
+device exchanges each part's sum of its segment of a ball rather than the ball's values, and so a
+node's copy settles no later than in the emulation. In single precision a pass computes the values
+alone: a cell's new value reads its amount at the step's start, which no pass changes, so the passes
+settle as before, and the amounts are booked once from the settled values. A sweep on several cards
+in single precision books so too: the integer atomics that take an amount from the cell upwind are
+not to be repeated by a pass, so the cards book after the last pass (or in a pass known to be the
+last), not in every pass.
 
 **Two partitioned sweeps on the CPU.** The emulation and the pass loop below (`Transport::on_parts`)
 both cut the sweep by a partition, and both stay, for different ends. The pass loop is the

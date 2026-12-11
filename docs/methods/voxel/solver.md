@@ -237,7 +237,10 @@ held and the wells as volume terms; the transport's implicit diffusion
 ([Transport](transport.md#time-step-and-the-implicit-diffusion)) gives it the faces' diffusive
 conductances, the arterial and portal bead links as held faces and the storages over the step,
 \(S_c / \Delta t\), as volume terms. Both build their coarse levels from it by the rules above, so
-the two systems share one multigrid and its tests; the perfusion's pressures keep their bits.
+the two systems share one multigrid and its tests. The perfusion's pressures keep their bits in
+the trees mode; in the beads mode the sum of a cell's diagonal now takes its terms in the
+operator's order, which can move their last bits (no pin holds them; the device's pressures stay
+within 1e-10 of the CPU's).
 
 **A grid one voxel thick.** An axis of one voxel (the 2D lobule) stays one cell on every level,
 \(\lceil 1/2 \rceil = 1\): the other axes coarsen as before, and a coarse face across the thin

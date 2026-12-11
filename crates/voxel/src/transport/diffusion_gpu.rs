@@ -288,11 +288,11 @@ fn zero(device: &CudaDevice, at: u64, bytes: usize) -> Result<(), VoxelError> {
 
 impl<R: Real> DeviceDiffusion<R> {
     /// The diffusion of the field `field` of the tissue coefficients `coefficients` on a
-    /// transport's sweep of the arrays `arrays` (its flows of `bound_n` boundary faces on a grid
-    /// of `dims` voxels), its greatest diffusion rate `rate` (1/s) found
-    /// by the sweep, at the step `dt` s; its buffers in the order of
-    /// [`crate::cuda::memory::diffusion_buffers`], the V-cycle's after them where the step takes
-    /// it. `None` where nothing diffuses (a rate of 0), the CPU's [`super::Diffusion::new`].
+    /// transport's sweep of the arrays `arrays` (its flows of `bound_n` boundary faces on a grid of
+    /// `dims` voxels), its greatest diffusion rate `rate` (1/s) found by the sweep, at the step
+    /// `dt` s; its buffers in the order of [`crate::cuda::memory::diffusion_buffers`], the
+    /// V-cycle's after them where the step takes it. `None` where nothing diffuses (a rate of 0),
+    /// the CPU's [`super::Diffusion::new`].
     ///
     /// Errors: [`VoxelError::Memory`] where the V-cycle's buffers do not fit;
     /// [`VoxelError::Cuda`] where a kernel is missing, an allocation, a launch or a copy fails.
