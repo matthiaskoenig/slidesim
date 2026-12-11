@@ -305,9 +305,14 @@ export interface VoxelSource extends SourceBase {
   /** The image of the variable `key` (`cells:ged` is `cells.ged`); throws for one it has not. */
   imageOf(key: string): string
   /**
+   * Whether the store is written whole, so that no refresh can find more: the record of its run
+   * has ended (a store without the record: every output time is written).
+   */
+  complete(): boolean
+  /**
    * The range of the variable `key` at time index `t`, or over all times written: from the
-   * finest level written at every time written (a property: its finest level); undefined where
-   * there is none.
+   * finest level written at every written time at which the image is written (a property: its
+   * finest level); undefined where there is none, as at a time the image is not written at.
    */
   extent(key: string, t: number | 'all'): [number, number] | undefined
   vessels(): Promise<Vessels | undefined>

@@ -109,6 +109,15 @@ test.beforeAll(async () => {
       f.name === 'ged' ? { ...f, value: (_level, t, x) => (peak[t] ?? 0) * (1 + 0.01 * x) } : f,
     ),
   })
+  // a field written at the first time only, the store finished (`voxel-app.spec.ts`'s flow.zarr)
+  const gap = fixture(small)
+  await fixtureVoxel(join(dir, 'gap.zarr'), {
+    ...gap,
+    fields: [
+      ...gap.fields,
+      { name: 'early', levels: 2, value, written: (_level, t) => t === 0, units: 'mM' },
+    ],
+  })
   server = await serve(dir)
 })
 
@@ -895,6 +904,25 @@ test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
   expect(await stepCount(page)).toBeLessThanOrEqual(before + 1)
   // and plays on once it has arrived
   await expect.poll(() => stepCount(page), { timeout: 30_000 }).toBeGreaterThan(before + 2)
+})
+
+test('a_store_with_an_image_written_at_one_time_offers_every_time', async ({ page }) => {
+  // the store is written whole: its three times, though `early` is written at the first alone
+  await open(page, '&vars=early,ged&time=0', 'field:early@0 field:ged@0', 'gap.zarr')
+  await expect(timeSlider(page)).toHaveAttribute('max', '2')
+  // nothing more to look for: no refresh offered
+  await expect(page.locator('.state .status')).toHaveText('3 times')
+  await expect(page.locator('.state button')).toHaveCount(0)
+  await page.evaluate(() => window.voxelEngine?.setTime(1))
+  await settled(page, 'field:early@1 field:ged@1')
+  await expect(timeSlider(page)).toHaveAttribute('aria-valuetext', '60 s')
+  // `early` at a time it is not written at: nothing of the first time's values
+  const blank = await shot(page, 0)
+  await page.evaluate(() => window.voxelEngine?.setTime(0))
+  await settled(page, 'field:early@0 field:ged@0')
+  const drawn = await shot(page, 0)
+  const centre: [number, number] = [blank.width / 2, blank.height / 2]
+  expect(pixel(blank, centre)).not.toEqual(pixel(drawn, centre))
 })
 
 test('the_time_bar_reads_as_it_shows', async ({ page }) => {

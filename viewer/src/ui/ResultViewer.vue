@@ -978,10 +978,10 @@ const playback = usePlayback({
   what: source.kind === 'live' ? 'run' : 'store',
 })
 
-/** The run ended: every output time is written. */
-const complete = computed(() =>
-  meshMeta.value ? meshMeta.value.complete : written.value === source.times.length,
-)
+/** A voxel store is written whole (its run's record ended), as of the last refresh. */
+const voxelComplete = ref(voxelSource?.complete() ?? false)
+/** The run ended: every output time is written, and no refresh finds more. */
+const complete = computed(() => (meshMeta.value ? meshMeta.value.complete : voxelComplete.value))
 // a store which is still written: refresh on request, and every few seconds until complete
 const REFRESH_MS = 5000
 let refreshing: Promise<void> | undefined
@@ -990,6 +990,7 @@ let alive = true
 const offChange = source.on('change', () => {
   const was = written.value
   if (meshSource) meshMeta.value = meshSource.meta
+  if (voxelSource) voxelComplete.value = voxelSource.complete()
   written.value = source.written()
   // the time asked for once it is written; else, at the last written time, the view follows
   // the new ones

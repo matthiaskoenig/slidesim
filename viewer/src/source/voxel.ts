@@ -53,29 +53,105 @@ export function voxelLayers(meta: VoxelMeta): LayerOption[] {
   )
 }
 
+/** Whether the store's record says its run ended (`run.ended_utc`): every time is written. */
+function endedOf(meta: VoxelMeta): boolean {
+  return typeof meta.provenance?.run?.ended_utc === 'string'
+}
+
+/** Whether `a` and `b` are the same output time, s (each as the study and the store write it). */
+const sameTime = (a: number, b: number): boolean =>
+  Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a))
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+const isList = <T>(v: unknown, item: (x: unknown) => x is T): v is T[] =>
+  Array.isArray(v) && v.every(item)
+const isString = (x: unknown): x is string => typeof x === 'string'
+const isNumber = (x: unknown): x is number => typeof x === 'number'
+
 /**
- * The number of output times written: the leading times at which every field has a level
- * written (a store a run is still writing).
+ * Whether the study of the store's record writes image `name` at output time `seconds`
+ * (`voxel.images`, docs/methods/voxel/store.md: an entry holding both; without entries every image
+ * at every time); undefined where the record holds no study, or a schedule of another shape.
+ */
+function scheduleOf(meta: VoxelMeta): ((name: string, seconds: number) => boolean) | undefined {
+  const settings: unknown = meta.provenance?.settings
+  if (!isRecord(settings)) return undefined
+  const voxel = settings.voxel ?? {}
+  if (!isRecord(voxel)) return undefined
+  const entries = voxel.images ?? []
+  if (!Array.isArray(entries)) return undefined
+  const schedule: { images?: string[]; times?: number[] }[] = []
+  for (const entry of entries) {
+    if (!isRecord(entry)) return undefined
+    const { images, times } = entry
+    if (images !== undefined && !isList(images, isString)) return undefined
+    if (times !== undefined && !isList(times, isNumber)) return undefined
+    schedule.push({ ...(images ? { images } : {}), ...(times ? { times } : {}) })
+  }
+  if (schedule.length === 0) return () => true
+  return (name, seconds) =>
+    schedule.some(
+      (e) =>
+        (e.images?.includes(name) ?? true) && (e.times?.some((s) => sameTime(s, seconds)) ?? true),
+    )
+}
+
+/** Whether image `image` has a level written at time index `t`. */
+const heldAt = (image: VoxelImage, t: number): boolean =>
+  image.levels.some((l) => l.ranges[t] != null)
+
+/**
+ * The number of output times written: every time of a run whose record has ended; while it runs,
+ * the leading times at which every image the study writes there (`voxel.images`) has a level, so
+ * that an image the study writes at some times only holds back none; where the store has no record
+ * of its study, the leading times at which any image has a level.
  */
 function writtenOf(meta: VoxelMeta): number {
   const T = meta.times.length
+  if (endedOf(meta) || meta.fields.length === 0) return T
+  const scheduled = scheduleOf(meta)
   for (let t = 0; t < T; t++) {
-    if (!meta.fields.every((f) => f.levels.some((l) => l.ranges[t] != null))) return t
+    const seconds = meta.times[t] ?? 0
+    const whole = scheduled
+      ? meta.fields.every((f) => !scheduled(f.name, seconds) || heldAt(f, t))
+      : meta.fields.some((f) => heldAt(f, t))
+    if (!whole) return t
   }
   return T
 }
 
 /**
- * The finest level of `image` written at every time of the `written` first (a property: the
- * finest with a range); undefined where none is.
+ * Whether the store is written whole: its record's run ended; a store without the record of its
+ * run once every output time is written.
+ */
+function completeOf(meta: VoxelMeta): boolean {
+  return (
+    endedOf(meta) || (meta.provenance?.run === undefined && writtenOf(meta) === meta.times.length)
+  )
+}
+
+/**
+ * The time indices of the `written` first at which `image` is written: all of them for a
+ * property (one value for every time).
+ */
+function timesOf(image: VoxelImage, written: number): number[] {
+  const times = Array.from({ length: written }, (_, t) => t)
+  return image.kind === 'property' ? times : times.filter((t) => heldAt(image, t))
+}
+
+/**
+ * `L*` of `image`: its finest level written at every time of the `written` first at which it is
+ * written (a property: the finest with a range); undefined where none is.
  */
 function finestEverywhere(image: VoxelImage, written: number): number | undefined {
   if (image.kind === 'property') {
     const level = image.levels.findIndex((l) => l.ranges[0] != null)
     return level < 0 ? undefined : level
   }
-  if (written === 0) return undefined
-  const level = image.levels.findIndex((l) => l.ranges.slice(0, written).every((r) => r != null))
+  const times = timesOf(image, written)
+  if (times.length === 0) return undefined
+  const level = image.levels.findIndex((l) => times.every((t) => l.ranges[t] != null))
   return level < 0 ? undefined : level
 }
 
@@ -146,6 +222,7 @@ export async function openVoxelSource(
     },
     layers: () => layers,
     written: () => writtenOf(store.meta),
+    complete: () => completeOf(store.meta),
     imageOf,
     extent(key, t) {
       const name = images.get(key)
@@ -159,7 +236,8 @@ export async function openVoxelSource(
       if (t !== 'all') return t < written ? (ranges[t] ?? undefined) : undefined
       let lo = Infinity
       let hi = -Infinity
-      for (const r of ranges.slice(0, written)) {
+      for (const at of timesOf(image, written)) {
+        const r = ranges[at]
         if (!r) continue
         lo = Math.min(lo, r[0])
         hi = Math.max(hi, r[1])

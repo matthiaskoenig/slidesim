@@ -55,6 +55,35 @@ const WRITING = (times: number): VoxelFixture => ({
   },
 })
 
+/**
+ * The record of a run, ended or still running, of a study which writes `early` at t 0 only and
+ * every other image at every time (`voxel.images`).
+ */
+const RECORD = (ended: boolean, images?: unknown[]): VoxelFixture['provenance'] => {
+  const record = exampleProvenance(GRID)
+  return {
+    ...record,
+    settings: { ...record.settings, ...(images ? { voxel: { images } } : {}) },
+    run: { ...record.run, ended_utc: ended ? record.run.ended_utc : null },
+  }
+}
+/** The schedule of `early` at t 0 only, `ged` at every time. */
+const SCHEDULE = [{ images: ['early'], times: [0] }, { images: ['ged'] }]
+
+/**
+ * A store whose study writes `early` at t 0 only: `ged` at its first `times` times, the record
+ * `provenance` (none: a store written before the engine recorded its runs).
+ */
+const GAP = (times: number, provenance?: VoxelFixture['provenance']): VoxelFixture => ({
+  grid: GRID,
+  times: TIMES,
+  fields: [
+    { name: 'ged', levels: 2, value, written: (_level, t) => t < times },
+    { name: 'early', levels: 2, value, written: (_level, t) => t === 0 },
+  ],
+  ...(provenance ? { provenance } : {}),
+})
+
 /** The vessel trees of a store which has them: one piece of tree A. */
 const VESSELS: NonNullable<VoxelFixture['vessels']> = {
   start: [0, 0, 0],
@@ -91,6 +120,11 @@ beforeAll(async () => {
   await fixtureVoxel(join(dir, 'trees.zarr'), TREES(2))
   await fixtureVoxel(join(dir, 'unrecorded.zarr'), WRITING(2))
   await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture({ minUm: [0, 0, 50] }))
+  await fixtureVoxel(join(dir, 'gap-ended.zarr'), GAP(3, RECORD(true)))
+  await fixtureVoxel(join(dir, 'gap-running.zarr'), GAP(2, RECORD(false, SCHEDULE)))
+  await fixtureVoxel(join(dir, 'gap-unscheduled.zarr'), GAP(3, RECORD(false)))
+  await fixtureVoxel(join(dir, 'gap-unrecorded.zarr'), GAP(3))
+  await fixtureVoxel(join(dir, 'gap-unrecorded-writing.zarr'), GAP(2))
   server = await serve(dir, {
     status: (path) => (failing.delete(path) ? 500 : undefined),
   })
@@ -196,6 +230,56 @@ describe('the source of a result/3 store', () => {
     expect(source.store.meta.fields[0]?.levels[0]?.ranges[2]).toEqual([201, 310])
     await source.refresh()
     expect(changes).toBe(1)
+  })
+
+  test('a_finished_run_offers_every_time_also_of_an_image_written_at_some', async () => {
+    // the record's end: every time is written, whatever the images hold
+    const source = await openVoxelSource(`${server.url}gap-ended.zarr`)
+    expect(source.written()).toBe(3)
+    expect(source.complete()).toBe(true)
+    // `early` from level 0, the finest level written at every time it is written
+    const early = source.meta.fields[1]?.levels[0]?.ranges
+    expect(early?.[0]).toEqual([1, 110])
+    expect(source.extent('field:early', 0)).toEqual([1, 110])
+    expect(source.extent('field:early', 'all')).toEqual([1, 110])
+    // not written at t 1: no range there
+    expect(source.extent('field:early', 1)).toBeUndefined()
+    expect(source.extent('field:ged', 2)).toEqual([201, 310])
+  })
+
+  test('a_running_store_counts_a_time_once_every_image_its_study_writes_there_is', async () => {
+    // `early` is not written at t 1 by the study, `ged` is: t 1 counts, t 2 waits for `ged`
+    const running = await openVoxelSource(`${server.url}gap-running.zarr`)
+    expect(running.written()).toBe(2)
+    expect(running.complete()).toBe(false)
+    expect(running.extent('field:early', 'all')).toEqual([1, 110])
+    expect(running.extent('field:ged', 2)).toBeUndefined()
+    // the engine writes t 2: every time is written, and the run goes on until its record ends
+    await fixtureVoxel(join(dir, 'gap-running.zarr'), GAP(3, RECORD(false, SCHEDULE)))
+    await running.refresh()
+    expect(running.written()).toBe(3)
+    expect(running.complete()).toBe(false)
+    let changes = 0
+    running.on('change', () => changes++)
+    await fixtureVoxel(join(dir, 'gap-running.zarr'), GAP(3, RECORD(true, SCHEDULE)))
+    await running.refresh()
+    expect(changes).toBe(1)
+    expect(running.complete()).toBe(true)
+    // a study without a schedule writes every image at every time: `early` is still to come
+    const unscheduled = await openVoxelSource(`${server.url}gap-unscheduled.zarr`)
+    expect(unscheduled.written()).toBe(1)
+    expect(unscheduled.complete()).toBe(false)
+  })
+
+  test('a_store_without_a_record_counts_a_time_once_any_image_is_there', async () => {
+    const source = await openVoxelSource(`${server.url}gap-unrecorded.zarr`)
+    expect(source.written()).toBe(3)
+    expect(source.complete()).toBe(true)
+    expect(source.extent('field:early', 'all')).toEqual([1, 110])
+    // one still written: its times as far as any image holds them, until every time holds one
+    const writing = await openVoxelSource(`${server.url}gap-unrecorded-writing.zarr`)
+    expect(writing.written()).toBe(2)
+    expect(writing.complete()).toBe(false)
   })
 
   test('a_refresh_reads_the_totals_again', async () => {
