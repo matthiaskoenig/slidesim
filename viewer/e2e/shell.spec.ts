@@ -41,6 +41,10 @@ const decadesS = (x: number) => 1 + (999 * (x - GRID.x0)) / GRID_WIDTH
 /** S of the rising store at `x`: 0 on the left half of the grid, then up to 1000 at its right. */
 const risingS = (x: number) =>
   Math.max(0, (1000 * (x - GRID.x0 - GRID_WIDTH / 2)) / (GRID_WIDTH / 2))
+/** S of the flat store at `x`: from 1 at the grid's left edge to 1 + 5e-7 at its right. */
+const flatS = (x: number) => 1 + (5e-7 * (x - GRID.x0)) / GRID_WIDTH
+/** S of the tiny store at `x`: `risingS` times 1e-7, up to 1e-4. */
+const tinyS = (x: number) => 1e-7 * risingS(x)
 /** The times of a store of many: its range over all times takes a while. */
 const LONG_TIMES = Array.from({ length: 40 }, (_, k) => 60 * k)
 
@@ -74,6 +78,10 @@ let partialUrl: string
 let decadesUrl: string
 /** S over [0, 1000], `risingS`. */
 let risingUrl: string
+/** S over [1, 1 + 5e-7], `flatS`. */
+let flatUrl: string
+/** S over [0, 1e-4], `tinyS`. */
+let tinyUrl: string
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell-'))
@@ -100,6 +108,8 @@ test.beforeAll(async () => {
   for (const [name, S] of [
     ['decades', decadesS],
     ['rising', risingS],
+    ['flat', flatS],
+    ['tiny', tinyS],
   ] as const) {
     await writeFixtureResult(join(dir, name), {
       ...MESH,
@@ -112,6 +122,8 @@ test.beforeAll(async () => {
   partialUrl = `${server.url}partial/result.zarr`
   decadesUrl = `${server.url}decades/result.zarr`
   risingUrl = `${server.url}rising/result.zarr`
+  flatUrl = `${server.url}flat/result.zarr`
+  tinyUrl = `${server.url}tiny/result.zarr`
 })
 
 test.afterAll(async () => {
@@ -1790,29 +1802,83 @@ test.describe('a log colour scale', () => {
     ).toBeLessThanOrEqual(1)
   })
 
-  test('log_on_a_range_from_0_starts_at_the_least_positive_value', async ({ page }) => {
-    // S is 0 on the left half of the grid and rises to 1000 on the right: its range is [0, 1000];
-    // log starts at its least value above 0, and the values below take the first colour (P1
-    // between a vertex of 0 and one above: the part below the low end), never NaN's
+  test('log_on_a_range_from_0_starts_by_the_rule_of_its_mode', async ({ page }) => {
+    // S is 0 on the left half of the grid and rises to 1000 on the right: its range is [0, 1000].
+    // Over all times (the one time here) log starts six decades below the top, whatever was shown
+    // before; over this time at its least value above 0. The values below the low end take the
+    // first colour (P1 between a vertex of 0 and one above: the part below the low end), never
+    // NaN's.
     const viewer = await open(page, risingUrl)
+    const legend = page.locator('.legend').first()
     await expect(viewer).toHaveAttribute('data-drawn-range', '0,1000')
     await logBox(page).check()
     await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
+    const drawnRange = async () =>
+      ((await viewer.getAttribute('data-drawn-range')) ?? '').split(',').map(Number)
+    async function coloursFrom(lo: number) {
+      const place = (v: number) => (v > lo ? Math.log(v / lo) / Math.log(1000 / lo) : 0)
+      for (const x of [50, 250, 380, 450, 600, 700]) {
+        const { colour, um } = await pixelAt(page, [GRID.x0 + x, GRID.y0 + 200])
+        const expected = sampleColormap(colormaps.viridis, place(sAt(risingS, um)))
+        expect(worst(colour, expected), `at x = ${String(x)}`).toBeLessThanOrEqual(2)
+      }
+    }
+    expect(await drawnRange()).toEqual([1e-3, 1000])
+    await expect(legend.locator('.note')).toHaveText('Range of the one time, log over 6 decades')
+    await coloursFrom(1e-3)
+
+    await page.getByLabel('Range of S', { exact: true }).selectOption('time')
     const lo = Math.min(...nodal(risingS).filter((v) => v > 0))
-    const [low = NaN, high] = ((await viewer.getAttribute('data-drawn-range')) ?? '')
+    await expect(viewer).toHaveAttribute('data-drawn-range', `${String(lo)},1000`)
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    await expect(legend.locator('.note')).toHaveText(
+      'Range of this time, log from the least value above 0',
+    )
+    await coloursFrom(lo)
+  })
+
+  test('the_labels_of_a_log_scale_keep_apart', async ({ page }) => {
+    // over [1e-10, 1e-4] (six decades below 1e-4): long labels at the ends, the decades between
+    // thinned so that every label keeps 12 px from the next (TICK_GAP), measured in their font
+    const viewer = await open(page, tinyUrl)
+    await logBox(page).check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    const legend = page.locator('.legend').first()
+    await expect(legend.locator('.tick-lo')).toHaveText('1.00e\u221210 mM')
+    const boxes = await legend
+      .locator('.log-ticks > span')
+      .evaluateAll((spans) => spans.map((s) => s.getBoundingClientRect()))
+    expect(boxes.length).toBeGreaterThan(2)
+    boxes.sort((a, b) => a.left - b.left)
+    for (const [k, box] of boxes.entries()) {
+      if (k > 0) expect(box.left - (boxes[k - 1]?.right ?? 0)).toBeGreaterThanOrEqual(11.5)
+    }
+  })
+
+  test('a_nearly_flat_range_in_log_is_coloured_as_in_linear', async ({ page }) => {
+    // S spans [1, 1 + 5e-7]: the f32 log of so near 1 is noise, and log and linear differ by less
+    // than 1e-7 there; log draws the linear places, smooth
+    const viewer = await open(page, flatUrl)
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    const [lo = NaN, hi = NaN] = ((await viewer.getAttribute('data-drawn-range')) ?? '')
       .split(',')
       .map(Number)
-    relative1e6(low, lo)
-    expect(high).toBe(1000)
-    await expect(page.locator('.legend').first().locator('.note')).toHaveText(
-      'Range of the one time, log from the least value above 0',
-    )
-    const place = (v: number) => (v > lo ? Math.log(v / lo) / Math.log(1000 / lo) : 0)
-    for (const x of [50, 250, 380, 450, 600, 700]) {
-      const { colour, um } = await pixelAt(page, [GRID.x0 + x, GRID.y0 + 200])
-      const expected = sampleColormap(colormaps.viridis, place(sAt(risingS, um)))
-      expect(worst(colour, expected), `at x = ${String(x)}`).toBeLessThanOrEqual(2)
+    expect(hi / lo).toBeLessThan(1.000001)
+    const xs = [0.15, 0.3, 0.45, 0.6, 0.85].map((f) => GRID.x0 + f * GRID_WIDTH)
+    const linear = []
+    for (const x of xs) linear.push(await pixelAt(page, [x, GRID.y0 + 200]))
+    await logBox(page).check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    for (const [k, x] of xs.entries()) {
+      const { colour, um } = await pixelAt(page, [x, GRID.y0 + 200])
+      const place = (sAt(flatS, um) - lo) / (hi - lo)
+      expect(
+        worst(colour, sampleColormap(colormaps.viridis, place)),
+        `at x = ${String(x)}`,
+      ).toBeLessThanOrEqual(2)
+      expect(worst(colour, linear[k]?.colour ?? [])).toBeLessThanOrEqual(1)
     }
   })
 })

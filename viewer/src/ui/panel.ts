@@ -9,12 +9,11 @@ import { computed, effectScope, reactive, ref, shallowRef, watch, type Ref } fro
 import type { ColormapName } from '../gpu/colormap'
 import { perTriangle } from '../gpu/geometry'
 import type { LayerId, Property, MeshSource } from '../source/types'
-import { extent, frameKey as keyOfFrame, isSteady, type FrameLoader, type Layer } from './frames'
+import { frameKey as keyOfFrame, isSteady, spanOf, type FrameLoader, type Layer } from './frames'
 import { interpolate, type Hit } from './locate'
 import { placementOf } from './properties'
 import {
   allTimesNote,
-  leastPositive,
   logRange,
   rangeOfAllTimes,
   resolveRange,
@@ -176,13 +175,7 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
         return
       }
       const show = (values: Float64Array) => {
-        frame.value = {
-          layer,
-          t: time,
-          values,
-          extent: extent(values),
-          leastPositive: leastPositive(values),
-        }
+        frame.value = { layer, t: time, values, ...spanOf(values) }
       }
       const hit = loader.peek(layer, time)
       if (hit) {
@@ -257,12 +250,6 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
     { immediate: true },
   )
 
-  /** The least value above 0 of the frames shown so far: where a log scale of them starts. */
-  const leastShown = ref<number>()
-  watch(frame, (f) => {
-    const least = f?.leastPositive
-    if (least !== undefined && !(least >= (leastShown.value ?? Infinity))) leastShown.value = least
-  })
   /** The range of the mode, linear. */
   const linearRange = computed(() =>
     resolveRange({
@@ -272,19 +259,21 @@ function panelState(key: string, layer: Layer, ctx: PanelContext) {
       fixed: fixed.value,
     }),
   )
-  // in log, from 0 or below: from the least value above 0 of the frame shown (of this time), or
-  // of the frames shown so far (of all times, or fixed: the extents hold no such value)
-  const range = computed(() =>
-    log.value
-      ? logRange(
-          linearRange.value,
-          rangeMode.value === 'time' ? frame.value?.leastPositive : leastShown.value,
-        )
-      : linearRange.value,
+  // in log, from 0 or below: from the least value above 0 of the frame shown where the range is
+  // of that frame alone (of this time, or of a steady layer's one frame), else six decades below
+  // the high end (of all times, or fixed: no frame shown sets it, whatever was shown before)
+  const logScale = computed(() =>
+    logRange(
+      linearRange.value,
+      rangeMode.value === 'time' || (rangeMode.value === 'all' && isSteady(layer))
+        ? frame.value?.leastPositive
+        : undefined,
+    ),
   )
+  const range = computed(() => (log.value ? logScale.value.range : linearRange.value))
 
   const rangeNote = computed(() => {
-    const scale = scaleNote(linearRange.value, range.value, log.value, 'the least value above 0')
+    const scale = scaleNote(logScale.value, log.value, 'the least value above 0')
     const made = (() => {
       if (rangeMode.value === 'fixed') return 'Fixed range'
       if (isSteady(layer)) return 'Steady: the same at every time'

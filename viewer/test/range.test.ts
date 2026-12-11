@@ -2,13 +2,16 @@ import { describe, expect, test } from 'vitest'
 import type { MeshSource } from '../src/source/types'
 import {
   allTimesNote,
-  leastPositive,
+  LOG_DECADES,
   logApplies,
   logRange,
+  logRatio,
   normaliser,
   rangeOfAllTimes,
   resolveRange,
   round3,
+  scaleNote,
+  scaleOf,
   unionOf,
 } from '../src/ui/range'
 
@@ -88,10 +91,9 @@ describe('a log colour scale', () => {
   test('log_on_a_range_from_0_starts_at_the_smallest_positive_value', () => {
     // an FEM field of 0 somewhere (at t = 0 everywhere): log from 0 would put every value at the
     // top; its low end is the smallest positive value, and the values below it the first colour
-    const values = Float64Array.from([0, 1e-3, 1, 10])
-    const range = logRange([0, 10], leastPositive(values))
-    expect(range).toEqual([1e-3, 10])
-    const normalise = normaliser(range, true)
+    const scale = logRange([0, 10], 1e-3)
+    expect(scale).toEqual({ range: [1e-3, 10], low: 'least' })
+    const normalise = normaliser(scale.range, true)
     expect(normalise(0)).toBe(0)
     expect(Math.abs(normalise(1) - 0.75)).toBeLessThanOrEqual(1e-12)
     expect(normalise(1e-3)).toBe(0)
@@ -102,24 +104,73 @@ describe('a log colour scale', () => {
   })
 
   test('a_range_above_0_stays_as_it_is', () => {
-    expect(logRange([2, 10], 0.5)).toEqual([2, 10])
-    expect(logRange([2, 10], undefined)).toEqual([2, 10])
+    expect(logRange([2, 10], 0.5)).toEqual({ range: [2, 10], low: 'range' })
+    expect(logRange([2, 10], undefined)).toEqual({ range: [2, 10], low: 'range' })
   })
 
-  test('without_a_positive_value_log_starts_three_decades_below_the_high_end', () => {
-    expect(logRange([0, 10], undefined)).toEqual([0.01, 10])
-    // the smallest positive value at the high end: no width, the same
-    expect(logRange([0, 10], 10)).toEqual([0.01, 10])
+  test('without_a_least_value_log_starts_six_decades_below_the_high_end', () => {
+    // "Auto, all times" and a fixed range from 0: no value of the time shown sets the low end
+    expect(logRange([0, 10], undefined)).toEqual({ range: [1e-5, 10], low: 'decades' })
+    // the least positive value at the high end: no width, the same
+    expect(logRange([0, 10], 10)).toEqual({ range: [1e-5, 10], low: 'decades' })
+    expect(logRange([-4, 10], undefined)).toEqual({ range: [1e-5, 10], low: 'decades' })
+  })
+
+  test('every_log_range_spans_at_most_30_decades', () => {
+    expect(LOG_DECADES).toBe(30)
+    // a node at 1e-40 (a decay, a solver's underflow): as the low end of the range itself, or as
+    // the least positive value of a range from 0, it is lifted to 30 decades below the top
+    for (const scale of [logRange([1e-40, 1], undefined), logRange([0, 1], 1e-40)]) {
+      expect(scale.low).toBe('floor')
+      expect(Math.abs(scale.range[0] / 1e-30 - 1)).toBeLessThan(1e-12)
+      expect(scale.range[1]).toBe(1)
+      // the ratio the shaders take is finite in f32, the places never NaN
+      const ratio = logRatio(scale.range, true)
+      expect(Number.isFinite(Math.fround(ratio))).toBe(true)
+      const normalise = normaliser(scale.range, true)
+      for (const v of [0, 1e-40, 1e-30, 1e-15, 1, 2]) expect(Number.isNaN(normalise(v))).toBe(false)
+      expect(normalise(1e-15)).toBeCloseTo(0.5, 12)
+    }
+    expect(logRange([2e-39, 1000], undefined)).toEqual({ range: [1e-27, 1000], low: 'floor' })
   })
 
   test('a_range_without_positive_values_is_never_log', () => {
-    expect(logRange([-3, 0], undefined)).toEqual([-3, 0])
+    expect(logRange([-3, 0], undefined)).toEqual({ range: [-3, 0], low: 'range' })
     expect(logApplies([-3, 0])).toBe(false)
     expect(logApplies([0, 1])).toBe(false)
     expect(logApplies([1, 1])).toBe(false)
     expect(logApplies([1e-3, 10])).toBe(true)
     // a log asked for where it cannot be: the linear places
     expect(normaliser([-3, 0], true)(-1.5)).toBe(0.5)
+  })
+
+  test('the_shaders_take_the_ratio_of_the_ends_in_log_and_0_in_linear', () => {
+    expect(logRatio([1e-3, 10], true)).toBe(10 / 1e-3)
+    expect(logRatio([1e-3, 10], false)).toBe(0)
+    expect(logRatio([0, 10], true)).toBe(0)
+    expect(scaleOf([1e-3, 10], true)).toBe('log')
+    expect(scaleOf([0, 10], true)).toBe('linear')
+    expect(scaleOf([1e-3, 10], false)).toBe('linear')
+  })
+
+  test('a_nearly_flat_log_range_places_its_values_linearly', () => {
+    // hi / lo within 1e-3 of 1: log and linear differ by less than (hi / lo - 1) / 8, and a log
+    // of f32 so near 1 is noise (log-place.wgsl): the place is the linear one
+    const range: [number, number] = [1, 1.0005]
+    expect(normaliser(range, true)(1.00025)).toBe(normaliser(range, false)(1.00025))
+    expect(Math.abs(normaliser([1, 1.01], true)(1.005) - 0.5)).toBeGreaterThan(1e-4)
+  })
+
+  test('the_note_names_the_rule_which_set_the_low_end', () => {
+    const least = 'the least value above 0'
+    expect(scaleNote(logRange([0, 10], 1e-3), false, least)).toBe('')
+    expect(scaleNote(logRange([2, 10], undefined), true, least)).toBe('log')
+    expect(scaleNote(logRange([0, 10], 1e-3), true, least)).toBe('log from the least value above 0')
+    expect(scaleNote(logRange([0, 10], undefined), true, least)).toBe('log over 6 decades')
+    expect(scaleNote(logRange([0, 1], 1e-40), true, least)).toBe('log over 30 decades')
+    expect(scaleNote(logRange([-3, 0], undefined), true, least)).toBe(
+      'linear: no value above 0 for log',
+    )
   })
 
   test('linear_places_are_the_share_of_the_range', () => {
@@ -129,10 +180,5 @@ describe('a log colour scale', () => {
     expect(normalise(5)).toBe(1)
     // a range of no width puts its value in the middle, as the shaders do
     expect(normaliser([2, 2], false)(2)).toBe(0.5)
-  })
-
-  test('the_least_positive_value_skips_zeros_negatives_and_nan', () => {
-    expect(leastPositive(Float64Array.from([0, -1, NaN, 3, 0.5, Infinity]))).toBe(0.5)
-    expect(leastPositive(Float64Array.from([0, -1]))).toBeUndefined()
   })
 })

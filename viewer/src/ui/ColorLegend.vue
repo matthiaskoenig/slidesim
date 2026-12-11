@@ -15,7 +15,7 @@
   the vertices.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { colormaps, COLORMAP_NAMES, COLORMAP_SIZE, type ColormapName } from '../gpu/colormap'
 import { displayUnits, distinctDigits, formatNumber, formatQuantity } from './format'
 import { formatFixed, isoShown, levelText, spreadLabels, type IsoSlot } from './iso'
@@ -27,7 +27,7 @@ import {
   STEADY_RANGE_MODES,
   type RangeMode,
 } from './range'
-import { logTicks } from './ticks'
+import { logTicks, shownDecades } from './ticks'
 
 const props = defineProps<{
   /** The range drawn now: what the inputs show while the range is not fixed. */
@@ -161,13 +161,15 @@ onBeforeUnmount(() => barObserver?.disconnect())
 /** The ticks of a log scale. */
 const ticksBox = ref<HTMLDivElement>()
 /** Measures the width of a tick's text, CSS px, in the ticks' font. */
-let measure: ((text: string) => number) | undefined
+const measure = shallowRef<(text: string) => number>()
 onMounted(() => {
   const box = ticksBox.value
   const context = document.createElement('canvas').getContext('2d')
   if (!box || !context) return
-  context.font = getComputedStyle(box).font
-  measure = (text) => context.measureText(text).width
+  // from its parts: the shorthand `font` of a style it cannot tell whole (`tabular-nums`) is ''
+  const style = getComputedStyle(box)
+  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+  measure.value = (text) => context.measureText(text).width
 })
 /** The least gap between the labels of two ticks, CSS px. */
 const TICK_GAP = 12
@@ -182,7 +184,8 @@ const logLabels = computed(() => {
   const width = barWidth.value
   const [a, b] = props.range
   const ends = ticks.value
-  const textWidth = (text: string) => (measure ? measure(text) : 7 * text.length)
+  const measured = measure.value
+  const textWidth = (text: string) => (measured ? measured(text) : 7 * text.length)
   const loRight = textWidth(ends[0] ?? '') + TICK_GAP
   const hiLeft = width - textWidth(ends[2] ?? '') - TICK_GAP
   const decades = logTicks(a, b).map((v) => {
@@ -191,15 +194,7 @@ const logLabels = computed(() => {
     const half = textWidth(text) / 2
     return { v, at, text, from: at - half, to: at + half }
   })
-  const inside = decades.filter((d) => d.from >= loRight && d.to <= hiLeft)
-  let shown: typeof inside = []
-  for (let every = 1; every <= Math.max(inside.length, 1); every++) {
-    const picked = inside.filter((d) => Math.round(Math.log10(d.v)) % every === 0)
-    if (picked.every((d, k) => k === 0 || d.from - (picked[k - 1]?.to ?? 0) >= TICK_GAP)) {
-      shown = picked
-      break
-    }
-  }
+  const shown = shownDecades(decades, loRight, hiLeft, TICK_GAP)
   const middle = Math.sqrt(a * b)
   const between =
     shown.length > 0

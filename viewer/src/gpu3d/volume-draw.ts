@@ -329,7 +329,7 @@ export interface VolumeFrame {
   opacity: number
   /** The colour range. */
   range: readonly [number, number]
-  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (range.ts `logRatio`). */
+  /** The scale of the colours: hi / lo of the range in log, 0 linear (range.ts `logRatio`). */
   logRatio: number
   /** The clip (none: the whole box), as the surface's. */
   clip: { axis: Axis; position: number; side: 1 | -1 } | undefined

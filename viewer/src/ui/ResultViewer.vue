@@ -1172,12 +1172,13 @@ const panelNotices = computed(() => {
 
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
+const made = source.kind === 'live' ? 'computed' : 'written'
 const progressText = computed(() =>
   complete.value
     ? written.value === 1
       ? ' time'
       : ' times'
-    : ` of ${String(T)} ${T === 1 ? 'time' : 'times'} ${source.kind === 'live' ? 'computed' : 'written'}`,
+    : ` of ${String(T)} ${T === 1 ? 'time' : 'times'} ${made}`,
 )
 /** The time of the frames shown (the first panel's: they show the same). */
 const timeShown = computed(() =>

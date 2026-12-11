@@ -20,7 +20,11 @@ import surfaceShader from './shaders/surface.wgsl?raw'
 import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
-const surfaceCode = `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;\n${surfaceShader}\n${logPlace}`
+const surfaceCode = [
+  `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;`,
+  surfaceShader,
+  logPlace,
+].join('\n')
 const cutCode = `${cutShader}\n${logPlace}`
 
 /** The format of the depth buffer. */
@@ -81,7 +85,7 @@ export interface SurfaceFrame {
   toEye: readonly [number, number, number]
   opacity: number
   range: readonly [number, number]
-  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (range.ts `logRatio`). */
+  /** The scale of the colours: hi / lo of the range in log, 0 linear (range.ts `logRatio`). */
   logRatio: number
   /**
    * The clip plane (position relative to the mesh's centre) and the side it removes (1: above,

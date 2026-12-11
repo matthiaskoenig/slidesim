@@ -135,13 +135,13 @@ function panelState(key: string, ctx: VoxelPanelContext) {
   )
   // in log, from 0 or below: from the bulk's low end (the sample's 1st percentile above 0), at
   // most six decades below the high end
-  const range = computed(() => {
+  const logScale = computed(() => {
     const linear = linearRange.value
-    if (!log.value) return linear
     return logRange(linear, Math.max(logLow(linear, sample.value), linear[1] * 1e-6))
   })
+  const range = computed(() => (log.value ? logScale.value.range : linearRange.value))
   const rangeNote = computed(() => {
-    const scale = scaleNote(linearRange.value, range.value, log.value, "the bulk's low end")
+    const scale = scaleNote(logScale.value, log.value, "the bulk's low end")
     const made = (() => {
       if (rangeMode.value === 'fixed') return 'Fixed range'
       if (steady) return 'Steady: the same at every time'

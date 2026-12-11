@@ -1,8 +1,9 @@
 // The levels of the iso-surfaces of a panel in the 3D view's iso mode: three, each one of
 // - `auto`: the default, at 25, 50 or 75 % (its first, second or third) of the panel's colour
-//   range now (of its decades in a log scale), rounded to the digits which tell the three apart (`autoLevels`); it follows the
-//   range: fixed while the range is (of all times, the default, or entered), with the time when
-//   the range is of the time shown. A range of no width (`uniformSpan`) gives none;
+//   range now (of its decades in a log scale), rounded to the digits which tell the three apart
+//   (`autoLevels`); it follows the range: fixed while the range is (of all times, the default, or
+//   entered), with the time when the range is of the time shown. A range of no width
+//   (`uniformSpan`) gives none;
 // - a value in the variable's units, entered by the user, which stays as the range or the time
 //   changes;
 // - `off`: not drawn (the user emptied its field).

@@ -60,6 +60,19 @@ export function unionOf(
  */
 export const LOG_DECADES = 30
 
+/**
+ * The decades a log scale of a range from 0 or below spans where no value of the time shown sets
+ * its low end ("Auto, all times", a fixed range): the same whatever times were shown before.
+ */
+export const LOG_RANGE_DECADES = 6
+
+/**
+ * The least ratio of the ends of a log scale drawn in log: a range nearer flat is drawn linear,
+ * where log and linear differ by less than (hi / lo - 1) / 8 and a log of f32 so near 1 is noise
+ * (log-place.wgsl, which has the same bound).
+ */
+const LOG_FLAT = 1.001
+
 /** Whether a log scale can draw `range`: its low end above 0, its high end above that. */
 export function logApplies(range: readonly [number, number]): boolean {
   return range[0] > 0 && range[1] > range[0]
@@ -79,34 +92,48 @@ export function scaleOf(range: readonly [number, number], log: boolean): 'log' |
 }
 
 /**
- * The range of a log scale asked for on `range`: as it is where its low end is above 0, else from
- * the smallest positive value of the values (`smallestPositive`; a voxel store's is
- * `logLow(range, sample)`, the bulk's low), three decades below the high end where there is none
- * (or it is not below the high end), and at most `LOG_DECADES` below the high end. A range whose
- * high end is not above 0 has no log scale: it stays as it is (and is drawn linear).
+ * What set the low end of a log scale: the range's own low end (`range`), a least value above 0
+ * the caller gave (`least`), `LOG_RANGE_DECADES` below the high end (`decades`), or the
+ * `LOG_DECADES` cap (`floor`).
  */
-export function logRange(
-  range: readonly [number, number],
-  smallestPositive: number | undefined,
-): [number, number] {
+export type LogLow = 'range' | 'least' | 'decades' | 'floor'
+
+/** The range of a log scale and what set its low end. */
+export interface LogScale {
+  range: [number, number]
+  low: LogLow
+}
+
+/**
+ * The log scale asked for on `range`: its own low end where that is above 0; from 0 or below,
+ * `least` where it is above 0 and below the high end (the least value above 0 of the time shown,
+ * the bulk's low end of a voxel store), else `LOG_RANGE_DECADES` below the high end; in every
+ * case at most `LOG_DECADES` below the high end. A range whose high end is not above 0 has no log
+ * scale: it stays as it is (and is drawn linear).
+ */
+export function logRange(range: readonly [number, number], least: number | undefined): LogScale {
   const [lo, hi] = range
-  if (!(hi > 0) || lo > 0) return [lo, hi]
-  const low =
-    smallestPositive !== undefined && smallestPositive > 0 && smallestPositive < hi
-      ? smallestPositive
-      : hi * 1e-3
-  return [Math.max(low, hi * 10 ** -LOG_DECADES), hi]
+  if (!(hi > 0)) return { range: [lo, hi], low: 'range' }
+  const floor = hi / 10 ** LOG_DECADES
+  const [low, by]: [number, LogLow] =
+    lo > 0
+      ? [lo, 'range']
+      : least !== undefined && least > 0 && least < hi
+        ? [least, 'least']
+        : [hi / 10 ** LOG_RANGE_DECADES, 'decades']
+  return low < floor ? { range: [floor, hi], low: 'floor' } : { range: [low, hi], low: by }
 }
 
 /**
  * The place of a value in the colour range `range`, 0 at its low end and 1 at its high end,
  * clamped: linear, a range of no width putting its value in the middle (as the shaders do); in
- * log (`log`, where `logApplies`) `ln(v / lo) / ln(hi / lo)`, a value at or below the low end 0.
+ * log (`log`, where `logApplies` and the ends are not within `LOG_FLAT` of each other)
+ * `ln(v / lo) / ln(hi / lo)`, a value at or below the low end 0.
  */
 export function normaliser(range: readonly [number, number], log: boolean): (v: number) => number {
   const [lo, hi] = range
   const clamp = (t: number) => Math.min(Math.max(t, 0), 1)
-  if (log && logApplies(range)) {
+  if (log && logApplies(range) && hi / lo > LOG_FLAT) {
     const span = Math.log(hi / lo)
     return (v) => (v > lo ? clamp(Math.log(v / lo) / span) : 0)
   }
@@ -121,27 +148,24 @@ export function allTimesNote(written: number): string {
 }
 
 /**
- * What a legend says of the scale of a range, after how the range is made: nothing in linear;
- * `log`; `log from <lifted>` where the log scale raised the low end of the range (`linear`) to
- * `drawn`'s (`lifted`: whence, `the least value above 0`); and where log is asked for (`log`) of
- * a range with no value above 0, that it is drawn linear.
+ * What a legend says of the log scale `scale` (`logRange`) where log is asked for (`log`; else
+ * nothing): `log` where the range is its own, `log from <least>` where `least` set its low end
+ * (`the least value above 0`), `log over 6 decades` where the decades did, and where no value is
+ * above 0, that it is drawn linear.
  */
-export function scaleNote(
-  linear: readonly [number, number],
-  drawn: readonly [number, number],
-  log: boolean,
-  lifted: string,
-): string {
+export function scaleNote(scale: LogScale, log: boolean, least: string): string {
   if (!log) return ''
-  if (!logApplies(drawn)) return 'linear: no value above 0 for log'
-  return drawn[0] !== linear[0] ? `log from ${lifted}` : 'log'
-}
-
-/** The smallest of `values` above 0 (none: undefined); NaN and infinite values are not taken. */
-export function leastPositive(values: Iterable<number>): number | undefined {
-  let least = Infinity
-  for (const v of values) if (v > 0 && v < least) least = v
-  return Number.isFinite(least) ? least : undefined
+  if (!logApplies(scale.range)) return 'linear: no value above 0 for log'
+  switch (scale.low) {
+    case 'range':
+      return 'log'
+    case 'least':
+      return `log from ${least}`
+    case 'decades':
+      return `log over ${String(LOG_RANGE_DECADES)} decades`
+    case 'floor':
+      return `log over ${String(LOG_DECADES)} decades`
+  }
 }
 
 /** `v` to 3 significant digits as a number: what a fixed range starts from. */

@@ -469,13 +469,17 @@ store's `result.zarr` without a server.
   decade takes the same share of it, taken per pixel of the values the mesh interpolates (exact
   P1, as in linear), on the 2D slice and the 3D view's cut face, surface, iso-surfaces and volume
   alike. The legend's ticks are then its ends and the decades between them, and its note says
-  `log`. A range that starts at 0 or below (a field of 0 at the first time, say) starts at the
-  smallest value above 0 instead: of the frame shown for the range of this time, else of the
-  frames shown so far; the values at or below it take the first colour. A range with no value
-  above 0 stays linear, and says so. The default iso levels lie at 25, 50 and 75 % of the
-  decades. A voxel store's image opens in log where a sample of its values spans more than three
-  decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides it), and a log range from
-  0 there starts at the bulk's low end (the sample's 1st percentile above 0).
+  `log`. A range that starts at 0 or below (a field of 0 at the first time, say) starts above 0
+  instead: for the range of this time at the least value above 0 of that time, for the range of
+  all times and a fixed one six decades below its high end, the same whatever times were shown
+  before; the values at or below the low end take the first colour, and the note says which rule
+  set it (`log from the least value above 0`, `log over 6 decades`). No log range spans more than
+  30 decades (a value of 1e-40 does not stretch it), nor is one nearer flat than 1.001 drawn in
+  log. A range with no value above 0 stays linear, and says so. The default iso levels lie at 25,
+  50 and 75 % of the decades. A voxel store's image opens in log where a sample of its values
+  spans more than three decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides
+  it), and a log range from 0 there starts at the bulk's low end (the sample's 1st percentile
+  above 0, at most six decades below the high end) in every range mode.
 - **The session**: looping, the edges and each variable's colormap, range mode and scale (log or
   linear, once switched) stay as they were set when another store opens or another live run
   starts (a fixed range starts again from the new store's first frame: its values were those of

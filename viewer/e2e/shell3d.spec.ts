@@ -2794,9 +2794,10 @@ test.describe('the volume mode', () => {
     await open3d(page, lowUrl, '&mode=volume&clip=off', '3d:off')
     // S is 0 everywhere at 0 s, the low end of its range (0 to 1, of both times)
     const note = page.locator('.stage-notices')
-    await expect(note).toContainText(
-      /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, the low end of the colour range\.$/,
-    )
+    const told =
+      /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, /.source +
+      /the low end of the colour range\.$/.source
+    await expect(note).toContainText(new RegExp(told))
     await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', /\. No cloud of S at 0\ss/)
     // the outline of the box alone: the faint edges of its features
     const outline = covered(await belowNotes(page))

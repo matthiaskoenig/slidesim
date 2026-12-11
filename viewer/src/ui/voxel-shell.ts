@@ -216,7 +216,7 @@ export function useVoxelShell(
     return time === shared.t.value ? shownCoarser.value : (queued.get(time) ?? coarser)
   }
 
-  /** When each panel was first viewed with the engine there (`performance.now`): its hold's start. */
+  /** When each panel was first viewed with the engine (`performance.now`): its hold's start. */
   const firstViewed = new WeakMap<PanelModel, number>()
   /** Panel `p` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
   function held(p: PanelModel): boolean {
