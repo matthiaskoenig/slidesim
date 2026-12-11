@@ -51,6 +51,18 @@ pub fn set_lumen_samples(fractions: &mut crate::Fractions, v: usize, samples: u8
     fractions.set_lumen_samples(v, samples);
 }
 
+/// The well `w` of `problem` with its conductance (and the sum of its links') negated: its links'
+/// flows then run against the pressures, a test's flow that the order refuses as a cycle.
+///
+/// # Panics
+///
+/// Where `w` is no well of `problem`.
+pub fn negate_well_conductance(problem: &mut PerfusionProblem, w: usize) {
+    let well = &mut std::sync::Arc::make_mut(&mut problem.wells).wells[w];
+    well.conductance = -well.conductance;
+    well.total = -well.total;
+}
+
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
 /// parts do before they allocate ([`CudaDevice::free_memory`] then counts it).
 ///
@@ -614,6 +626,25 @@ impl Drop for RewalkGuard {
     }
 }
 
+/// While the guard lives, the CUDA sweeps record their steps' tissue wavefronts with the trees
+/// apart without the sums of their links' in-flows, as a wiring that forgot them would: a tissue
+/// cell launched so traps (`sweep.cu`'s `wavefront`), which fails the step, rather than drop its
+/// links. One test at a time in a process.
+pub fn forget_the_link_sums() -> ForgottenSums {
+    crate::transport::gpu::FORGET_LINK_SUMS.store(true, std::sync::atomic::Ordering::Relaxed);
+    ForgottenSums(())
+}
+
+/// The guard of [`forget_the_link_sums`].
+#[derive(Debug)]
+pub struct ForgottenSums(());
+
+impl Drop for ForgottenSums {
+    fn drop(&mut self) {
+        crate::transport::gpu::FORGET_LINK_SUMS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The most links out of a tissue cell the single precision walk of the bins keeps while it
 /// walks them (`sweep.cu`'s `WALKED_OUT`): a cell with more walks its balls again.
 pub const WALKED_OUT: u32 = crate::transport::gpu::WALKED_OUT;
@@ -701,6 +732,19 @@ pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelEr
     transport.ball_chunk_sums()
 }
 
+/// The transport of `plan` on the CPU at time 0 on `threads` threads with the trees in one chain
+/// with the tissue, the well links on it, whatever the plan's links ([`Transport::new`] takes
+/// the trees apart where the plan does, [`crate::transport::TransportPlan::trees_apart`]): the
+/// reference the trees apart equal bit for bit.
+///
+/// Errors: those of [`Transport::new`].
+pub fn transport_in_one_chain(
+    plan: TransportPlan,
+    threads: usize,
+) -> Result<Transport, VoxelError> {
+    Transport::in_one_chain(plan, threads)
+}
+
 /// The order the CPU's sweep cut by `partition` ([`Transport::on_parts`]) sweeps the part `part`
 /// in, built from `plan`'s own order without the pressures: the wavefronts of
 /// [`SweepOrder::of_part`].
@@ -708,6 +752,31 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
     let tissue_part = crate::transport::order::tissue_parts(plan, partition);
     let spatial = crate::transport::order::spatial_order(plan).expect("the plan took its keys");
     SweepOrder::of_part_in_plan(plan, &tissue_part, &spatial, part)
+}
+
+/// The sweep order of the nodes of the tree `tree` of `plan` alone, which `flow` drives: the
+/// reference of the trees' phases of an order with the trees apart.
+///
+/// Errors: [`VoxelError::Cycle`] for a flow against the pressures, [`VoxelError::Contract`] for
+/// pressures not of the plan's problem.
+pub fn tree_order(
+    plan: &TransportPlan,
+    flow: &PerfusionSolution,
+    tree: vessels::TreeId,
+) -> Result<SweepOrder, VoxelError> {
+    SweepOrder::of_tree(plan, flow, tree)
+}
+
+/// The sweep order of the tissue cells of `plan` alone, which `flow` drives: the reference of
+/// the tissue's phase of an order with the trees apart.
+///
+/// Errors: [`VoxelError::Cycle`] for a flow against the pressures, [`VoxelError::Contract`] for
+/// pressures not of the plan's problem.
+pub fn tissue_order(
+    plan: &TransportPlan,
+    flow: &PerfusionSolution,
+) -> Result<SweepOrder, VoxelError> {
+    SweepOrder::of_tissue(plan, flow)
 }
 
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange

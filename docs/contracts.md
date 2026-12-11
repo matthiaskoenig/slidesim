@@ -1160,18 +1160,22 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   solved together after the cells upwind of them), the way its sweep on a CUDA device came by the
   well links of the trees mode, `well_links`: `table`, their compact table, where the table holds
   the wells (fewer than 2^24) and the run with it leaves a tenth of the card free or takes no more
-  than with the bins, else `bins`,
-  walking the bins of the wells' balls at each use (fewer bytes per voxel, a slower step), the
-  same bits either way; `null` on the CPU and with beads, the `courant` number of the step (`dt
-  max (sum Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at
-  any value),
-  the largest balance `residual` over the output and curve times (the totals' `<id>.residual`) and
-  its `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its
-  device; on a CUDA device the first field of each phase with the build of the phase's flows, which
-  its fields share), `steps` (the steps with the totals) and `output` (the wall time the transport
-  waited for its output at the output times: the field's levels made, on a CUDA device only queued
-  there, and they and its lumen concentrations handed to the store's writer, which writes them on
-  threads of its own while the steps go on).
+  than with the bins, else `bins`, walking the bins of the wells' balls at each use (fewer bytes per
+  voxel, a slower step), the same bits either way; `null` on the CPU and with beads, the `order` of
+  the sweep: `trees_apart`, the vessel trees' inflow nodes first, then the tissue with its well
+  links' in-flows summed before it, then the draining nodes with their balls' in-flows summed after
+  it (on the CPU and on a CUDA device alike, wherever no tissue voxel drains into an arterial or
+  portal terminal and no venous terminal's ball feeds tissue, and with beads), else `chain`, the
+  trees in one chain with the tissue and the well links on it (the fallback for a perfusion with
+  such draining terminals, chosen as the plan is built), the same values either way, the `courant`
+  number of the step (`dt max (sum Q_in) / S` over the cells with the flows into each, which the
+  implicit sweep allows at any value), the largest balance `residual` over the output and curve
+  times (the totals' `<id>.residual`) and its `timings` in s: `plan` (the finite volumes, the order
+  of the sweep, the transport on its device; on a CUDA device the first field of each phase with the
+  build of the phase's flows, which its fields share), `steps` (the steps with the totals) and
+  `output` (the wall time the transport waited for its output at the output times: the field's
+  levels made, on a CUDA device only queued there, and they and its lumen concentrations handed to
+  the store's writer, which writes them on threads of its own while the steps go on).
 - `cells`: `null` for a study without cells; else the SBML `model` as the study names it, its
   `links` in the order of `cells.species`, each the `field` the cells exchange with, the model's
   `species` that is the field in the voxel's phase, its `phase` (`blood` or `bile`) and whether

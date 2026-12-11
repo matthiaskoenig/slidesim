@@ -20,9 +20,11 @@
 //! wavefront.
 
 use std::cmp::Ordering::Greater;
+use std::ops::Range;
 use std::time::Instant;
 
 use rayon::prelude::*;
+use vessels::TreeId;
 
 use super::plan::{NONE, TransportPlan};
 use crate::VoxelError;
@@ -79,16 +81,17 @@ impl SweepOrder {
     pub(crate) fn new(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
+        spatial: &Spatial,
     ) -> Result<SweepOrder, VoxelError> {
         let sorting = Instant::now();
         let pressures = pressures(plan, flow)?;
         let visit = visit_order(&pressures);
-        let sort = sorting.elapsed().as_secs_f64();
+        let sort = sorting.elapsed().as_secs_f64() + spatial.time;
         let deepening = Instant::now();
         let depth = depths(plan, &visit, Some(&pressures), |_| true)?;
         drop(visit);
         drop(pressures);
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
+        let (cells, offsets) = wavefronts(&depth, &spatial.cells);
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -111,7 +114,9 @@ impl SweepOrder {
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures of `flow`, as the plan's own
     /// order refuses it; [`VoxelError::Contract`] for pressures of `flow` that are not those of
-    /// the plan's problem, a partition of another grid or a part not below its parts.
+    /// the plan's problem, a partition of another grid, a part not below its parts and a
+    /// partition with the trees apart ([`Partition::trees_apart`]: its parts take the order of the
+    /// trees apart, [`TreesApart`], of their own cells).
     pub fn of_part(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
@@ -127,26 +132,10 @@ impl SweepOrder {
                 plan.dims
             ))));
         }
-        let sorting = Instant::now();
+        super::refuse_trees_apart(partition)?;
         let tissue_part = tissue_parts(plan, partition);
         let member = |c: usize| c >= plan.tissue_cells || tissue_part[c] as usize == part;
-        let pressures = pressures(plan, flow)?;
-        let mut visit = visit_order(&pressures);
-        visit.retain(|&c| member(c as usize));
-        let sort = sorting.elapsed().as_secs_f64();
-        let deepening = Instant::now();
-        let depth = depths(plan, &visit, Some(&pressures), member)?;
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
-        let times = OrderTimes {
-            sort,
-            depth: deepening.elapsed().as_secs_f64(),
-        };
-        Ok(SweepOrder {
-            depth,
-            cells,
-            offsets,
-            times,
-        })
+        SweepOrder::of_members(plan, flow, member, &spatial_order(plan)?)
     }
 
     /// [`SweepOrder::of_part`] of the part `part` whose tissue cells are those of `tissue_part`
@@ -176,6 +165,70 @@ impl SweepOrder {
                 depth: 0.0,
             },
         }
+    }
+
+    /// The sweep order of the nodes of the tree `tree` alone for the flows of `plan`, which `flow`
+    /// drives: each node's depth the longest upwind path into it through nodes of that tree, the
+    /// tissue and the other trees' nodes in no wavefront (depth `u32::MAX`), the wavefronts' nodes
+    /// ascending. The order of a tree swept apart from the tissue
+    /// ([`crate::partition::Partition::trees_apart`]).
+    ///
+    /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
+    /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
+    pub(crate) fn of_tree(
+        plan: &TransportPlan,
+        flow: &PerfusionSolution,
+        tree: TreeId,
+    ) -> Result<SweepOrder, VoxelError> {
+        let tissue_cells = plan.tissue_cells;
+        let member = |c: usize| c >= tissue_cells && plan.node_tree[c - tissue_cells] == tree;
+        let nodes: Vec<u32> = (tissue_cells..plan.cells()).map(|c| c as u32).collect();
+        SweepOrder::of_members(plan, flow, member, &nodes)
+    }
+
+    /// The sweep order of the tissue cells alone for the flows of `plan`, which `flow` drives:
+    /// each tissue cell's depth the longest upwind path into it through tissue cells, the nodes
+    /// in no wavefront (depth `u32::MAX`), each wavefront in the Morton order of its voxels. The
+    /// order of the tissue swept apart from the trees
+    /// ([`crate::partition::Partition::trees_apart`]).
+    ///
+    /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
+    /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.
+    pub(crate) fn of_tissue(
+        plan: &TransportPlan,
+        flow: &PerfusionSolution,
+    ) -> Result<SweepOrder, VoxelError> {
+        let tissue_cells = plan.tissue_cells;
+        let spatial = spatial_order(plan)?;
+        SweepOrder::of_members(plan, flow, |c| c < tissue_cells, &spatial)
+    }
+
+    /// The order of the cells `member` keeps, visited by the pressures of `flow`, each one's
+    /// depth from its upwind cells that `member` keeps, each wavefront in the order of `spatial`.
+    fn of_members(
+        plan: &TransportPlan,
+        flow: &PerfusionSolution,
+        member: impl Fn(usize) -> bool,
+        spatial: &[u32],
+    ) -> Result<SweepOrder, VoxelError> {
+        let sorting = Instant::now();
+        let pressures = pressures(plan, flow)?;
+        let mut visit = visit_order(&pressures);
+        visit.retain(|&c| member(c as usize));
+        let sort = sorting.elapsed().as_secs_f64();
+        let deepening = Instant::now();
+        let depth = depths(plan, &visit, Some(&pressures), member)?;
+        let (cells, offsets) = wavefronts(&depth, spatial);
+        let times = OrderTimes {
+            sort,
+            depth: deepening.elapsed().as_secs_f64(),
+        };
+        Ok(SweepOrder {
+            depth,
+            cells,
+            offsets,
+            times,
+        })
     }
 
     /// The order of no cells, which a plan holds until it has built its own.
@@ -223,6 +276,13 @@ impl SweepOrder {
         self.depth[c]
     }
 
+    /// The cells of each wavefront.
+    pub fn wavefront_sizes(&self) -> Vec<u64> {
+        (self.offsets.windows(2))
+            .map(|w| (w[1] - w[0]) as u64)
+            .collect()
+    }
+
     /// The number of cells of the largest wavefront.
     pub fn largest_wavefront(&self) -> usize {
         (self.offsets.windows(2))
@@ -234,6 +294,165 @@ impl SweepOrder {
     /// The wall-clock times of the passes that built the order.
     pub fn times(&self) -> OrderTimes {
         self.times
+    }
+}
+
+/// The phases of a sweep with the trees apart ([`TreesApart`]): the nodes of the inflow trees,
+/// the tissue, the nodes of the draining trees.
+const PHASES: usize = 3;
+
+/// The phase of the cell `c` of `plan` in a sweep with the trees apart: 0 for a node of an
+/// inflow tree (A or P, [`crate::partition::swept_before`]), 1 for a tissue cell, 2 for a node of
+/// a draining tree (V, and B in the bile phase).
+pub(crate) fn phase_of(plan: &TransportPlan, c: usize) -> usize {
+    if c < plan.tissue_cells {
+        1
+    } else if crate::partition::swept_before(plan.node_tree[c - plan.tissue_cells]) {
+        0
+    } else {
+        2
+    }
+}
+
+/// The order of a sweep with the trees apart from the tissue: the nodes of the inflow trees (A
+/// and P) first, each one's depth from the upwind nodes of those trees; then the tissue cells,
+/// each one's depth from its upwind tissue cells; then the nodes of the draining trees (V, and B
+/// in the bile phase), each one's depth from their upwind nodes. One [`SweepOrder`] holds the
+/// three in turn, the tissue's wavefronts after the inflow trees' and the draining trees' after
+/// the tissue's, each wavefront in the order of the plan's (the tissue cells by the Morton key of
+/// their voxel, the nodes ascending).
+///
+/// The well links run between the phases: a tissue cell's in-flows from the inflow trees' nodes
+/// are summed in a pass before the tissue's wavefronts, which then sweep without the links, and
+/// the draining trees' nodes' in-flows from their balls in a pass after them
+/// (`docs/methods/voxel/transport.md`, "The trees and the chain"). The order holds only where
+/// every flow runs from an earlier phase or the same one: no tissue cell drains into a node of
+/// an inflow tree, and no node of a draining tree feeds a tissue cell. Where one does, the sweep
+/// keeps the trees in the chain ([`TransportPlan::order`]), with the links on it.
+#[derive(Debug, Clone)]
+pub struct TreesApart {
+    /// The order: the inflow trees' wavefronts, the tissue's, the draining trees'.
+    order: SweepOrder,
+    /// The first wavefront of the tissue and of the draining trees in `order`.
+    starts: [usize; 2],
+}
+
+impl TreesApart {
+    /// The order of `plan`'s cells with the trees apart, built from its own order
+    /// ([`TransportPlan::order`]) without the pressures, each wavefront in the order of `spatial`
+    /// (the plan's own order's, its sort's time the order's); `None` where a flow runs against
+    /// the phases (a tissue cell draining into a node of an inflow tree, a node of a draining
+    /// tree feeding a tissue cell), whose sweep keeps the trees in the chain.
+    pub(crate) fn of_plan(plan: &TransportPlan, spatial: &Spatial) -> Option<TreesApart> {
+        TreesApart::of_members(plan, |_| true, spatial)
+    }
+
+    /// [`TreesApart::of_plan`] of the cells `member` keeps, each one's depth from its upwind cells
+    /// of its own phase that `member` keeps, each wavefront in the order of `spatial`; `None`
+    /// where a flow into one of them runs against the phases, from a cell `member` keeps or not.
+    pub(crate) fn of_members(
+        plan: &TransportPlan,
+        member: impl Fn(usize) -> bool,
+        spatial: &Spatial,
+    ) -> Option<TreesApart> {
+        TreesApart::build(plan, member, spatial, false)
+    }
+
+    /// [`TreesApart::of_plan`] where flows may run against the phases: a cell's upwind cell of a
+    /// later phase counts for no depth, its value arriving from the pass before, as the
+    /// emulation of a sweep cut into parts with the trees apart takes it
+    /// ([`crate::partition::emulate::PartedSweep`], which repeats the passes until such values
+    /// settle).
+    pub(crate) fn with_drains(plan: &TransportPlan, spatial: &Spatial) -> TreesApart {
+        TreesApart::build(plan, |_| true, spatial, true)
+            .expect("no flow against the phases refused")
+    }
+
+    /// The order of the cells `member` keeps with the trees apart ([`TreesApart::of_members`]);
+    /// a flow against the phases refused (`None`), or where `drains` counted for no depth
+    /// ([`TreesApart::with_drains`]).
+    fn build(
+        plan: &TransportPlan,
+        member: impl Fn(usize) -> bool,
+        spatial: &Spatial,
+        drains: bool,
+    ) -> Option<TreesApart> {
+        let started = Instant::now();
+        let mut depth = vec![NONE; plan.cells()];
+        let mut fronts = [0u32; PHASES];
+        // The plan's order visits each cell after the cells upwind of it.
+        for &c in plan.order.cells() {
+            let c = c as usize;
+            if !member(c) {
+                continue;
+            }
+            let phase = phase_of(plan, c);
+            let (mut deepest, mut against) = (None::<u32>, false);
+            each_upwind(plan, c, |u| {
+                let u = u as usize;
+                let up = phase_of(plan, u);
+                against |= up > phase;
+                if up == phase && member(u) {
+                    deepest = Some(deepest.map_or(depth[u], |d| d.max(depth[u])));
+                }
+            });
+            if against && !drains {
+                return None;
+            }
+            let d = deepest.map_or(0, |d| d + 1);
+            depth[c] = d;
+            fronts[phase] = fronts[phase].max(d + 1);
+        }
+        // Each phase's wavefronts after the earlier phases'.
+        let first = [0, fronts[0], fronts[0] + fronts[1]];
+        for (c, d) in depth.iter_mut().enumerate() {
+            if *d != NONE {
+                *d += first[phase_of(plan, c)];
+            }
+        }
+        let (cells, mut offsets) = wavefronts(&depth, &spatial.cells);
+        // A last phase without cells leaves its wavefronts out of `wavefronts`' count.
+        let all = (first[2] + fronts[2]) as usize;
+        offsets.resize(all + 1, cells.len());
+        let order = SweepOrder {
+            depth,
+            cells,
+            offsets,
+            times: OrderTimes {
+                sort: spatial.time,
+                depth: started.elapsed().as_secs_f64(),
+            },
+        };
+        Some(TreesApart {
+            order,
+            starts: [first[1] as usize, first[2] as usize],
+        })
+    }
+
+    /// The order: the inflow trees' wavefronts, then the tissue's, then the draining trees'.
+    pub fn order(&self) -> &SweepOrder {
+        &self.order
+    }
+
+    /// The wavefronts of the nodes of the inflow trees (A and P) in [`TreesApart::order`].
+    pub fn inflow_fronts(&self) -> Range<usize> {
+        0..self.starts[0]
+    }
+
+    /// The wavefronts of the tissue cells in [`TreesApart::order`].
+    pub fn tissue_fronts(&self) -> Range<usize> {
+        self.starts[0]..self.starts[1]
+    }
+
+    /// The wavefronts of the nodes of the draining trees (V, and B in the bile phase) in
+    /// [`TreesApart::order`].
+    pub fn draining_fronts(&self) -> Range<usize> {
+        self.starts[1]..self.order.depth()
+    }
+
+    /// The cells of the wavefronts `fronts` of [`TreesApart::order`], one after the other.
+    pub(crate) fn fronts(&self, fronts: Range<usize>) -> impl Iterator<Item = &[u32]> {
+        fronts.map(|d| self.order.wavefront(d))
     }
 }
 
@@ -305,20 +524,7 @@ fn depths(
                 deepest = Some(deepest.map_or(d, |e| e.max(d)));
             }
         };
-        let (faces, _) = plan.row(c);
-        for &f in faces {
-            let face = &plan.faces[f as usize];
-            if face.down as usize == c && face.flow > 0.0 {
-                upwind(face.up);
-            }
-        }
-        plan.well_links_of(c, |link, node| {
-            // Into the node where the flow runs from the voxel, into the voxel where it runs
-            // from the node.
-            if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                upwind(plan.other_cell(&link, node));
-            }
-        });
+        each_upwind(plan, c, &mut upwind);
         if let (Some(u), Some(p)) = (against, pressures) {
             return Err(VoxelError::Cycle {
                 up: name(plan, u as usize),
@@ -330,6 +536,26 @@ fn depths(
         depth[c] = deepest.map_or(0, |d| d + 1);
     }
     Ok(depth)
+}
+
+/// Calls `upwind` with each cell upwind of the cell `c` of `plan`, whose flow into `c` is above
+/// 0: over its tissue faces and edges, then over its well links (into a node from a voxel of its
+/// ball, into a voxel from a node), in the order of its row.
+fn each_upwind(plan: &TransportPlan, c: usize, mut upwind: impl FnMut(u32)) {
+    let (faces, _) = plan.row(c);
+    for &f in faces {
+        let face = &plan.faces[f as usize];
+        if face.down as usize == c && face.flow > 0.0 {
+            upwind(face.up);
+        }
+    }
+    plan.well_links_of(c, |link, node| {
+        // Into the node where the flow runs from the voxel, into the voxel where it runs from
+        // the node.
+        if (node && link.q < 0.0) || (!node && link.q > 0.0) {
+            upwind(plan.other_cell(&link, node));
+        }
+    });
 }
 
 /// The most voxels along an axis of a grid whose voxels take Morton keys ([`morton`]): 2^21,
@@ -395,6 +621,34 @@ pub(crate) fn check_morton(dims: [usize; 3]) -> Result<(), VoxelError> {
 /// Errors: [`VoxelError::Capacity`] for a grid of more voxels along an axis than [`MORTON_AXIS`]
 /// ([`check_morton`]).
 pub(crate) fn spatial_order(plan: &TransportPlan) -> Result<Vec<u32>, VoxelError> {
+    Ok(Spatial::of(plan)?.cells)
+}
+
+/// The order of a wavefront's cells ([`spatial_order`]) and the wall-clock time in s of its sort,
+/// which the orders built from it record ([`OrderTimes::sort`]).
+pub(crate) struct Spatial {
+    /// The cells.
+    pub(crate) cells: Vec<u32>,
+    /// The time of the sort.
+    pub(crate) time: f64,
+}
+
+impl Spatial {
+    /// The order of `plan`'s cells in a wavefront, timed.
+    ///
+    /// Errors: those of [`spatial_order`].
+    pub(crate) fn of(plan: &TransportPlan) -> Result<Spatial, VoxelError> {
+        let sorting = Instant::now();
+        let cells = spatial_cells(plan)?;
+        Ok(Spatial {
+            cells,
+            time: sorting.elapsed().as_secs_f64(),
+        })
+    }
+}
+
+/// [`spatial_order`].
+fn spatial_cells(plan: &TransportPlan) -> Result<Vec<u32>, VoxelError> {
     check_morton(plan.dims)?;
     let [nx, ny, _] = plan.dims;
     let key = |v: usize| morton([v % nx, (v / nx) % ny, v / (nx * ny)]);

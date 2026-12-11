@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Inflow, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_table_well_links, early_depth, early_need,
-    ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes, solve_bytes,
-    sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
+    BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, PhaseNeed, can_table_well_links, early_depth,
+    early_need, ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
+    solve_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -27,7 +27,10 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::balls::{CROWDED_TERMINALS, CROWDED_VOXEL_UM, crowded_wells};
+use common::balls::{
+    CROWDED_TERMINALS, CROWDED_VOXEL_UM, crowded_wells, overlapping_wells,
+    venous_ball_feeding_tissue,
+};
 use common::fnv1a;
 use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
@@ -722,20 +725,32 @@ fn double_lines(ptx: &str, entry: &str) -> Vec<String> {
 
 #[test]
 fn the_single_step_kernels_have_no_double_instruction() {
-    // The PTX of sweep.cu with REAL float: the kernels of every step, the wavefronts' (without
-    // wells, walking the bins and reading the compact table of the well links), the booking of
-    // the boundary faces' and that of a field not advected (`still`), and the device functions
-    // they call have no operand of type .f64. In double they have (but the wavefronts of the
-    // bins and of the table, which double does not launch), which shows the search finds their
-    // bodies.
+    // The PTX of sweep.cu with REAL float: the kernels of every step, the wavefronts' (with the
+    // trees apart, and in the one chain walking the bins and reading the compact table of the
+    // well links), the passes before and after the tissue's wavefronts, the booking of the
+    // boundary faces' and that of a field not advected (`still`), and the device functions they
+    // call have no operand of type .f64. In double they have (but the kernels of single alone,
+    // which double does not launch), which shows the search finds their bodies.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let single = testing::sweep_ptx(&dev, Precision::Single).unwrap();
     let double = testing::sweep_ptx(&dev, Precision::Double).unwrap();
+    // Double does not launch the single precision passes after the tissue, nor the one chain's
+    // kernels of single.
+    let single_alone = [
+        "wavefront_walked",
+        "wavefront_table",
+        "links_after_table",
+        "links_after_bins",
+    ];
     for kernel in [
         "wavefront",
         "wavefront_walked",
         "wavefront_table",
+        "links_before_table",
+        "links_before_bins",
+        "links_after_table",
+        "links_after_bins",
         "book_faces",
         "still",
     ] {
@@ -746,7 +761,7 @@ fn the_single_step_kernels_have_no_double_instruction() {
             double.len()
         );
         assert!(
-            !double.is_empty() || kernel == "wavefront_walked" || kernel == "wavefront_table",
+            !double.is_empty() || single_alone.contains(&kernel),
             "double's {kernel} computes in double"
         );
         assert!(
@@ -1038,14 +1053,24 @@ fn a_voxel_under_many_balls_walks_as_the_cpu_bit_for_bit() {
 #[test]
 fn the_kernels_of_the_found_links_keep_their_registers_without_spilling() {
     // The single precision kernels that find the well links from the balls, as a sweep compiles
-    // them: reading the compact table (`wavefront_table`) the thread keeps no link out and takes
-    // no local memory; walking the bins (`wavefront_walked`) only its lists of the links out it
-    // keeps (four values of 4 bytes each per one of `WALKED_OUT`, indexed at run time: 256 bytes),
-    // no spill; both within the 255 registers a thread may hold.
+    // them: in the one chain reading the compact table (`wavefront_table`) the thread keeps no
+    // link out and takes no local memory; walking the bins (`wavefront_walked`) only its lists of
+    // the links out it keeps (four values of 4 bytes each per one of `WALKED_OUT`, indexed at run
+    // time: 256 bytes), no spill; with the trees apart the tissue's wavefronts (`wavefront`, no
+    // link) and the passes before and after them none; all within the 255 registers a thread may
+    // hold.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let lists = 4 * 4 * testing::WALKED_OUT;
-    for (name, most) in [("wavefront_table", 0), ("wavefront_walked", lists)] {
+    for (name, most) in [
+        ("wavefront_table", 0),
+        ("wavefront_walked", lists),
+        ("wavefront", 0),
+        ("links_before_table", 0),
+        ("links_before_bins", 0),
+        ("links_after_table", 0),
+        ("links_after_bins", 0),
+    ] {
         let (regs, local) = testing::sweep_kernel_resources(&dev, Precision::Single, name).unwrap();
         eprintln!("{name}: {regs} registers, {local} bytes of local memory");
         assert!(regs <= 255, "{name}: {regs} registers");
@@ -1141,6 +1166,354 @@ fn two_gpu_runs_give_the_same_bits() {
     }
 }
 
+/// The sums of `transport` now: the blood's and the lumen's amounts, the inflows, the outflows,
+/// then the continuity.
+fn sums_now(transport: &Transport) -> Vec<f64> {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    let mut sums = vec![amounts.tissue, amounts.lumen];
+    sums.extend(totals.inflow.iter().chain(&totals.outflow));
+    sums.push(totals.continuity);
+    sums
+}
+
+/// The sweep of `problem` with its perfusion `flow` on `dev` in `precision`, the well links found
+/// the way `links` says, against the CPU's on the same flows, `steps` steps at [`DEFAULT_DT`]: the
+/// device sweeps the trees apart exactly where the CPU's plan does (else the one chain), each
+/// named alike, of the same depth; in double after every step the CPU's bits in every value and
+/// sum, in single its emulation's ([`PartedSweep`] of one part) in every value and amount, the
+/// fixed-point balance 0. `threads` threads for the host's work.
+#[allow(clippy::too_many_arguments)]
+fn the_device_steps_as_the_cpu(
+    name: &str,
+    dev: &CudaDevice,
+    (problem, flow, field, options): (
+        &PerfusionProblem,
+        &PerfusionSolution,
+        &FieldSpec,
+        &VoxelOptions,
+    ),
+    precision: Precision,
+    links: VoxelWellLinks,
+    steps: usize,
+    threads: usize,
+) -> contracts::VoxelSweepOrder {
+    let name = format!("{name} in {precision:?}, {links:?}");
+    let plan = on_threads(threads, || {
+        TransportPlan::new(problem, flow, field, options)
+            .unwrap()
+            .with_step(DEFAULT_DT)
+            .unwrap()
+    });
+    let mut gpu = on_threads(threads, || {
+        let perfusion = DevicePerfusion::upload(problem, flow, dev)
+            .unwrap()
+            .with_precision(precision);
+        let flows = DeviceFlows::build(problem, perfusion, dev, links).unwrap();
+        let apart = plan.trees_apart();
+        assert_eq!(
+            flows.apart(),
+            apart.map(|a| [a.tissue_fronts().start, a.draining_fronts().start]),
+            "{name}: the trees apart on the device where on the CPU, their phases' wavefronts"
+        );
+        Transport::on_device(&flows, problem, field, options, DEFAULT_DT, precision).unwrap()
+    });
+    let order = gpu.sweep_order();
+    let expected = match plan.trees_apart() {
+        Some(_) => contracts::VoxelSweepOrder::TreesApart,
+        None => contracts::VoxelSweepOrder::Chain,
+    };
+    assert_eq!(order, expected, "{name}: the order named");
+    match precision {
+        Precision::Double => {
+            let mut cpu = Transport::new(plan, threads).unwrap();
+            assert_eq!(cpu.sweep_order(), order, "{name}: the CPU's order named");
+            assert_eq!(gpu.depth(), cpu.depth(), "{name}: the depth");
+            for k in 1..=steps {
+                let t = k as f64 * DEFAULT_DT;
+                cpu.advance(t).unwrap();
+                gpu.advance(t).unwrap();
+                let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
+                let differing = (g.iter().zip(&c))
+                    .filter(|(g, c)| g.to_bits() != c.to_bits())
+                    .count();
+                assert_eq!(
+                    differing,
+                    0,
+                    "{name}, step {k}: {differing} of {} values differ, by up to {:e} of the \
+                     highest",
+                    c.len(),
+                    max_relative_difference(&g, &c)
+                );
+                assert_eq!(
+                    bits(&sums_now(&gpu)),
+                    bits(&sums_now(&cpu)),
+                    "{name}, step {k}: the amounts, boundaries and continuity"
+                );
+            }
+        }
+        Precision::Single => {
+            let whole = Partition::whole(problem.grid.dims);
+            let emulation = PartedSweep::new(&plan, &whole, Precision::Single).unwrap();
+            let mut state = emulation.initial();
+            let (scale, amounts) = testing::fixed_amounts(&gpu).unwrap().unwrap();
+            assert_eq!(
+                Some(scale),
+                emulation.scale(),
+                "{name}: the fixed point's scale"
+            );
+            assert!(amounts == state.amount, "{name}: the amounts at 0 s");
+            for k in 0..steps {
+                let t = k as f64 * DEFAULT_DT;
+                state = on_threads(threads, || emulation.step(&state, t, DEFAULT_DT))
+                    .unwrap()
+                    .0;
+                gpu.advance(t + DEFAULT_DT).unwrap();
+                let device = gpu.state().unwrap();
+                let differing = (device.iter().zip(&state.u))
+                    .filter(|(d, e)| d.to_bits() != e.to_bits())
+                    .count();
+                assert_eq!(
+                    differing,
+                    0,
+                    "{name}, step {k}: {differing} of {} values differ",
+                    state.u.len()
+                );
+                let (_, amounts) = testing::fixed_amounts(&gpu).unwrap().unwrap();
+                let differing = (amounts.iter().zip(&state.amount))
+                    .filter(|(d, e)| d != e)
+                    .count();
+                assert_eq!(differing, 0, "{name}, step {k}: {differing} amounts differ");
+                assert_eq!(gpu.fixed_balance().unwrap(), Some(0), "{name}, step {k}");
+            }
+        }
+    }
+    eprintln!(
+        "{name}: {steps} steps the same bits, {order:?}, {} wavefronts",
+        gpu.depth()
+    );
+    order
+}
+
+/// [`the_device_steps_as_the_cpu`] of set 10 in the mode `mode` at `voxel_um` with the bolus,
+/// each way to the well links of the trees.
+fn set_10_steps_as_the_cpu(dev: &CudaDevice, mode: &str, voxel_um: f64, precision: Precision) {
+    const STEPS: usize = 40;
+    const HOST_THREADS: usize = 32;
+    let case = cases()
+        .find(|c| c.mode == mode)
+        .map(|c| Case { voxel_um, ..c })
+        .unwrap();
+    let perfused = on_threads(HOST_THREADS, || Perfused::on(dev, &case));
+    let p = &perfused;
+    for &links in perfused.ways() {
+        let order = the_device_steps_as_the_cpu(
+            &case.name(),
+            dev,
+            (&p.problem, &p.flow, &p.field, &p.options),
+            precision,
+            links,
+            STEPS,
+            HOST_THREADS,
+        );
+        assert_eq!(
+            order,
+            contracts::VoxelSweepOrder::TreesApart,
+            "set 10 {mode} apart"
+        );
+    }
+}
+
+#[test]
+fn the_device_links_off_the_chain_equal_the_cpu_bit_for_bit() {
+    // Set 10 trees with the bolus, 40 steps, the well links read from their compact table and
+    // walked from the bins: with the trees apart (the inflow trees, the pass before the tissue,
+    // the tissue without its links, the pass after it, the draining trees) the CPU's bits in
+    // double at 400 um, the emulation's in single at 200 um; set 10 with beads, whose order is
+    // the tissue's alone, likewise.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    for mode in ["trees", "beads"] {
+        set_10_steps_as_the_cpu(&dev, mode, 400.0, Precision::Double);
+        set_10_steps_as_the_cpu(&dev, mode, 200.0, Precision::Single);
+    }
+}
+
+#[test]
+fn the_device_depths_apart_equal_the_cpu_orders() {
+    // The device's order with the trees apart, set 10 in both modes at 400 um and the wells of
+    // no portal tree, in both precisions: every cell's wavefront and every wavefront's cells
+    // those of the CPU's order with the trees apart (the inflow trees' nodes, the tissue, the
+    // draining trees' nodes, each phase's depths its own).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut studies: Vec<(String, PerfusionProblem, PerfusionSolution, FieldSpec)> = Vec::new();
+    for mode in ["trees", "beads"] {
+        let case = cases()
+            .find(|c| c.mode == mode && c.voxel_um == 400.0)
+            .unwrap();
+        let p = Perfused::on(&dev, &case);
+        studies.push((case.name(), p.problem, p.flow, p.field));
+    }
+    let problem = overlapping_wells();
+    let flow = perfusion::solve(
+        &problem,
+        &Device::Cpu { threads: 1 },
+        Precision::Double,
+        1e-10,
+    )
+    .unwrap();
+    studies.push((
+        "no portal tree".into(),
+        problem,
+        flow,
+        common::transport::field(0.0, true, &["A_root"], 1.0),
+    ));
+    for (name, problem, flow, field) in &studies {
+        let options = VoxelOptions::default();
+        let plan = on_threads(THREADS, || {
+            TransportPlan::new(problem, flow, field, &options)
+        })
+        .unwrap();
+        let apart = plan.trees_apart().expect("the trees apart");
+        let order = apart.order();
+        for precision in [Precision::Double, Precision::Single] {
+            let name = format!("{name} in {precision:?}");
+            let flows = on_threads(THREADS, || {
+                let perfusion = DevicePerfusion::upload(problem, flow, &dev)
+                    .unwrap()
+                    .with_precision(precision);
+                DeviceFlows::build(problem, perfusion, &dev, VoxelWellLinks::Table).unwrap()
+            });
+            assert_eq!(
+                flows.apart(),
+                Some([apart.tissue_fronts().start, apart.draining_fronts().start]),
+                "{name}: the phases' wavefronts"
+            );
+            assert_eq!(flows.depth(), order.depth(), "{name}: the depth");
+            let view = flows.view().unwrap();
+            assert_eq!(
+                view.offsets.len(),
+                order.depth() + 1,
+                "{name}: the wavefronts"
+            );
+            for d in 0..order.depth() {
+                let list = &view.cells[view.offsets[d]..view.offsets[d + 1]];
+                assert_eq!(list, order.wavefront(d), "{name}: wavefront {d}");
+            }
+            eprintln!(
+                "{name}: the inflow trees' {:?}, the tissue's {:?}, the draining trees' {:?} \
+                 wavefronts, the CPU's",
+                apart.inflow_fronts(),
+                apart.tissue_fronts(),
+                apart.draining_fronts()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_tree_part_takes_one_pass_on_the_card() {
+    // Phases without cells on the device: the beads (no node, no well: the tissue alone, no pass
+    // before or after it) and the wells of no portal tree (the arterial nodes the inflow trees'
+    // phase alone), each the CPU's bits in double and the emulation's in single, the trees apart.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let case = cases()
+        .find(|c| c.mode == "beads" && c.voxel_um == 400.0)
+        .unwrap();
+    let beads = Perfused::on(&dev, &case);
+    let problem = overlapping_wells();
+    let flow = perfusion::solve(
+        &problem,
+        &Device::Cpu { threads: 1 },
+        Precision::Double,
+        1e-10,
+    )
+    .unwrap();
+    let field = common::transport::field(0.0, true, &["A_root"], 1.0);
+    let options = VoxelOptions::default();
+    for precision in [Precision::Double, Precision::Single] {
+        let b = &beads;
+        let order = the_device_steps_as_the_cpu(
+            &case.name(),
+            &dev,
+            (&b.problem, &b.flow, &b.field, &b.options),
+            precision,
+            VoxelWellLinks::Table,
+            12,
+            THREADS,
+        );
+        assert_eq!(order, contracts::VoxelSweepOrder::TreesApart, "the beads");
+        for links in [VoxelWellLinks::Table, VoxelWellLinks::Bins] {
+            let order = the_device_steps_as_the_cpu(
+                "no portal tree",
+                &dev,
+                (&problem, &flow, &field, &options),
+                precision,
+                links,
+                12,
+                THREADS,
+            );
+            assert_eq!(
+                order,
+                contracts::VoxelSweepOrder::TreesApart,
+                "no portal tree"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_venous_ball_feeding_tissue_on_the_card() {
+    // The fallback on the device: a venous node feeding the tissue, and a ball draining into an
+    // inflow tree's node (the perfusion of the frozen references), keep the trees in the one
+    // chain with the links on it, as the CPU's plan does: its bits in double, the emulation's in
+    // single, both ways to the well links.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let problem = venous_ball_feeding_tissue();
+    let flow = perfusion::solve(
+        &problem,
+        &Device::Cpu { threads: 1 },
+        Precision::Double,
+        1e-10,
+    )
+    .unwrap();
+    let field = common::transport::field(0.0, true, &["A_root"], 1.0);
+    let (recorded, recorded_flow, recorded_field) =
+        common::transport::set_10_recorded_flow_at("trees", 1000.0);
+    let options = VoxelOptions::default();
+    for precision in [Precision::Double, Precision::Single] {
+        for links in [VoxelWellLinks::Table, VoxelWellLinks::Bins] {
+            for (name, problem, flow, field) in [
+                ("a venous ball feeding tissue", &problem, &flow, &field),
+                (
+                    "a ball draining into an inflow node",
+                    &recorded,
+                    &recorded_flow,
+                    &recorded_field,
+                ),
+            ] {
+                let order = the_device_steps_as_the_cpu(
+                    name,
+                    &dev,
+                    (problem, flow, field, &options),
+                    precision,
+                    links,
+                    12,
+                    THREADS,
+                );
+                assert_eq!(
+                    order,
+                    contracts::VoxelSweepOrder::Chain,
+                    "{name}: the fallback"
+                );
+            }
+        }
+    }
+}
+
 /// The hash of the state ([`fnv1a`]) of set 10 trees at 400 um after 40 steps of the bolus at
 /// [`DEFAULT_DT`] on the GPU in single precision, its perfusion solved on the GPU in double
 /// (`without_sources_the_float_sweep_keeps_its_bits`): recorded on an RTX 4090 with the NVRTC of
@@ -1161,8 +1534,11 @@ fn two_gpu_runs_give_the_same_bits() {
 /// (`0x8b9b_e191_4bed_5957` before), whose links' amounts the cells or the tasks book and whose
 /// in-flows' sum the build holds, the emulation alike. Re-pinned on the rebase onto the bile
 /// phase (#65, `0x6a43_1cec_4b87_cbb8` before): this sweep on the tissue fractions with the
-/// biliary tree's lumen carved.
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x8fc1_1214_f76d_a1cc;
+/// biliary tree's lumen carved. Re-pinned with the trees apart and the well links off the chain
+/// on the card (`0x8fc1_1214_f76d_a1cc` before): a tissue cell sums its links' in-flows before its
+/// faces, as the CPU and its emulation do since the trees went apart, which moved 1 633 643 of the
+/// 2 971 674 values after the 40 steps by at most 2.7e-7 mM (of the field's 0.5 mM).
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x7b66_89a7_d33f_42ca;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
@@ -1930,11 +2306,11 @@ fn timing_case(
 fn gpu_sweep_timings_on_set_10() {
     // Set 10 trees at 200 um with the bolus in single precision on CUDA: the time of a step (a
     // launch of the graph, waited for) and the host time of the launch alone, over
-    // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms. SLIDESIM_TIMINGS_CASES (`beads:100`
-    // or a study's `path.study.json:100`, say) runs other cases (set 10's perfusion on the CPU's
-    // 32 threads below 200 um, on CUDA from 200 um; a study's on CUDA). SLIDESIM_TIMINGS_LINKS
-    // `bins` walks the balls' bins for the well links, else they are read from their compact
-    // table.
+    // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms, their mean and median.
+    // SLIDESIM_TIMINGS_CASES (`beads:100` or a study's `path.study.json:100`, say) runs other
+    // cases (set 10's perfusion on the CPU's 32 threads below 200 um, on CUDA from 200 um; a
+    // study's on CUDA). SLIDESIM_TIMINGS_LINKS `bins` walks the balls' bins for the well links,
+    // else they are read from their compact table.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
@@ -1966,6 +2342,10 @@ fn gpu_sweep_timings_on_set_10() {
             on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev, links)).unwrap();
         let plan = built.elapsed().as_secs_f64();
         let (cells, depth, way) = (flows.cells(), flows.depth(), flows.well_links());
+        // With the trees apart the cells whose sums the passes before the tissue's parts hold at
+        // once (a 16th of the tissue's cells reading the table, a 256th walking the bins, or its
+        // largest front: `SUMMED_PARTS`).
+        let (summed, flows_apart) = (flows.counts().summed, flows.apart());
         let mut transport = Transport::on_device(
             &flows,
             &problem,
@@ -1978,7 +2358,7 @@ fn gpu_sweep_timings_on_set_10() {
         drop(flows);
         let build = built.elapsed().as_secs_f64();
         transport.advance(DEFAULT_DT).unwrap();
-        let (mut launches, mut total) = (0.0, 0.0);
+        let (mut launches, mut total, mut times) = (0.0, 0.0, Vec::new());
         for k in 0..steps {
             let t = f64::from(k + 2) * DEFAULT_DT;
             let begun = Instant::now();
@@ -1990,18 +2370,27 @@ fn gpu_sweep_timings_on_set_10() {
                 })
                 .unwrap();
             launches += launched;
-            total += begun.elapsed().as_secs_f64();
+            times.push(begun.elapsed().as_secs_f64());
+            total += times[times.len() - 1];
         }
+        times.sort_by(f64::total_cmp);
+        let median = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
         let n = f64::from(steps);
+        // The grid's span, the voxels along x, y and z together, against which the early check
+        // bounds the depth (`EARLY_DEPTH_PER_SPAN`).
+        let span: usize = problem.grid.dims.iter().sum();
         eprintln!(
-            "{mode} at {voxel_um} um: {cells} cells, D {depth}, links {way:?}, setup \
-             {setup:.1} s, \
+            "{mode} at {voxel_um} um: {cells} cells, D {depth} ({:.2} spans of {span} voxels), \
+             links {way:?}, apart {:?}, summed {summed}, setup {setup:.1} s, \
              the build of the flows {plan:.2} s, the plan phase with the transport {build:.2} s, \
-             graph {:.1} MB; a step {:.2} ms ({:.3} us per wavefront), its launch {:.3} ms; 1200 \
-             steps {:.1} s",
+             graph {:.1} MB; a step {:.2} ms ({:.3} us per wavefront; the median {:.2} ms), its \
+             launch {:.3} ms; 1200 steps {:.1} s",
+            depth as f64 / span as f64,
+            flows_apart,
             transport.graph_memory().unwrap() as f64 / 1e6,
             1e3 * total / n,
             1e6 * total / n / depth as f64,
+            1e3 * median,
             1e3 * launches / n,
             1200.0 * total / n
         );
@@ -2137,7 +2526,7 @@ fn region_curve(
 }
 
 #[test]
-#[ignore = "heavy: hu-gpu CUDA"]
+#[ignore = "heavy: hu-gpu CUDA, a release build"]
 fn the_default_step_at_100_um() {
     // Set 10 beads at 100 um with the bolus in single precision on CUDA, its perfusion on the
     // CPU's 32 threads (as the frozen extract's): the time error at the default step against the
@@ -2146,6 +2535,13 @@ fn the_default_step_at_100_um() {
     //
     //   CUDA_VISIBLE_DEVICES=<free> nice -n 10 taskset -c 0-31 cargo test -p voxel --release \
     //     --test sweep_cuda -- --ignored --exact the_default_step_at_100_um --nocapture
+    //
+    // A debug build skips it: some 16 minutes in release, it passes the slow timeout many times
+    // in debug (`--run-ignored all` of the suite).
+    if cfg!(debug_assertions) {
+        eprintln!("SKIP: the default step at 100 um measures a release build");
+        return;
+    }
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let case = Case::PRODUCTION[0];
@@ -2208,8 +2604,8 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     // other voxel, a `REAL` per cell), the well links found walking the bins, the way the limit
     // bounds: from the flows built through ten steps of a transport, the flows and the transport
     // (its buffers and its graph) take at most BYTES_PER_VOXEL_MAX bytes per voxel at their peak,
-    // beside the run's output (its images, which the flows hold). Their
-    // estimate (`flows_bytes` and `transport_bytes` at the flows' depth) counts their buffers at
+    // beside the run's output (its images, which the flows hold). Their estimate (`flows_bytes`
+    // and `transport_bytes` at the step's launches) counts their buffers at
     // most 2 % above, and its graph's (`sweep_graph_bytes`, with its spare for another driver)
     // the graph's; the transport holds the bytes of its buffers counted.
     let Some(dev) = cuda_or_skip() else { return };
@@ -2270,35 +2666,40 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         first_graph = graph;
         let buffers = dev.peak_bytes() - before - output;
         let peak = buffers + graph;
-        let depth = flows.depth() as u64;
+        let (depth, launches) = (flows.depth() as u64, flows.launches());
         let estimate = flows_bytes(&sizes, &counts, Precision::Single)
-            + transport_bytes(&sizes, &counts, depth, Precision::Single);
-        let graph_estimate = sweep_graph_bytes(depth);
+            + transport_bytes(&sizes, &counts, launches, Precision::Single);
+        let graph_estimate = sweep_graph_bytes(launches);
         let buffers_estimate = estimate - graph_estimate;
         eprintln!(
             "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
-             ({:?}), D {depth}: the flows and the transport {peak} bytes at the peak with \
-             the graph's {graph} ({:.2} per voxel), the output's {output} beside; the estimate \
+             ({:?}), D {depth} in {launches} launches, {} cells summed at once: the flows and \
+             the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per voxel), \
+             the output's {output} beside; the estimate \
              {estimate} ({:.2} per voxel), of the buffers {buffers_estimate} ({:.4} of theirs, \
              {buffers}), of the graph {graph_estimate}",
             sizes.voxels,
             sizes.cells,
             sizes.well_links,
             flows.well_links(),
+            counts.summed,
             peak as f64 / voxels,
             estimate as f64 / voxels,
             buffers_estimate as f64 / buffers as f64,
         );
+        // Three steps of the free memory below the limit (a GRANULE each, 0.084 bytes per voxel
+        // here): a driver's page more, or a few more nodes of the graph, fails no run.
         assert!(
-            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-            "{:.2} bytes per voxel at the peak",
+            peak + 3 * GRANULE <= BYTES_PER_VOXEL_MAX * sizes.voxels,
+            "{:.2} bytes per voxel at the peak, less than three steps of the free memory below \
+             the limit",
             peak as f64 / voxels
         );
-        // The estimate at the flows' depth, what the run checks, is not held to the limit:
-        // walking the bins, the voxels' pressures as pairs of floats (8 bytes per voxel) in place
-        // of the stored links' starts (4 per slot) put it at 64.6 bytes per voxel on set 10 trees
-        // at 200 um (the buffers' 1.3 % above theirs and the graph's spare), against the 63.4
-        // measured.
+        // The estimate at the step's launches, what the transport checks, is not held to the
+        // limit: walking the bins, the voxels' pressures as pairs of floats (8 bytes per voxel) in
+        // place of the stored links' starts (4 per slot) put it at 64.26 bytes per voxel on set 10
+        // trees at 200 um (the buffers' 1.3 % above theirs, the graph's 52.4 MB for 5950 launches
+        // against 41.9 measured), against the 63.04 measured, at eaac8e73.
         assert!(
             buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,
             "the buffers' estimate {buffers_estimate} against their peak {buffers}"
@@ -2310,8 +2711,8 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         // The run's early check of the bins' way, before the depth is known, holds what the
         // transport's own check asks with the build's counts and depth.
         assert!(
-            depth <= early_depth(&sizes),
-            "the depth {depth} above the early one"
+            depth <= early_depth(&sizes) && launches <= early_depth(&sizes),
+            "the depth {depth} or the launches {launches} above the early depth"
         );
         let bins = FlowCounts::room_with(&sizes, false);
         assert!(!bins.table_links);
@@ -2335,7 +2736,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
 fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
     // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
-    // perfusion, no order: the graph at the depth SLIDESIM_SWEEP_DEPTH, 0 by default), with the
+    // perfusion, no order: the graph at SLIDESIM_SWEEP_DEPTH launches, 0 by default), with the
     // well links read from their compact table and found walking the bins (the run's choice on
     // the card, `ensure_run_fits`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the
     // build of its flows on the device at its peak: the bytes per voxel and what is left of 24 GB
@@ -2399,11 +2800,11 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
-        "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
-         sweep with the table {with} bytes ({:.2} per voxel, the build {:.2}), with the bins \
-         {without} ({:.2} per voxel, the build {:.2}): {} on the card; the leaner sweep {bytes} \
-         with its output {output} ({:.2} per voxel), {:.1} % of 24564 MiB free; its build \
-         {build} at its peak, {:.1} % free",
+        "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel), the \
+         graph at {depth} launches: the sweep with the table {with} bytes ({:.2} per voxel, the \
+         build {:.2}), with the bins {without} ({:.2} per voxel, the build {:.2}): {} on the \
+         card; the leaner sweep {bytes} with its output {output} ({:.2} per voxel), {:.1} % of \
+         24564 MiB free; its build {build} at its peak, {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,

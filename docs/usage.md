@@ -302,15 +302,19 @@ output time, the vessel pieces with their flow and the fields' lumen concentrati
 at every output time and every `voxel.curve_dt`: the amounts, the inflow and outflow per tag and the
 balance) and the summary [`voxel-summary/2`](contracts.md#voxel-summary2). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
-with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
-in the trees mode with the way the sweep came by the well links, `(well links from their table)`
-wherever the run with their compact table leaves a tenth of the card free or takes no more than
-with the bins, else `(well links from the bins)`, walking the bins of the wells' balls at each
-use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at
-any value) and the balance residual:
+with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts, `with the
+trees apart` where the sweep takes the inflow trees' nodes first, the tissue, then the draining
+trees' nodes, on the CPU and on a GPU alike, and `in one chain` where it takes them in one chain
+with the tissue, the fallback for a perfusion with draining terminals ([The trees and the
+chain](methods/voxel/transport.md#the-trees-and-the-chain)); on a GPU in the trees mode with the
+way the sweep came by the well links, `(well links from their table)` wherever the run with their
+compact table leaves a tenth of the card free or takes no more than with the bins, else `(well
+links from the bins)`, walking the bins of the wells' balls at each use, fewer bytes and a slower
+step), the Courant number of the step (which the sweep allows at any value) and the balance
+residual. The whole 300 s of the beads study above on the CPU at eaac8e73:
 
 ```text
-transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16
+transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807 with the trees apart, Courant number 1.884e2, balance residual 5.479e-16
 ```
 
 A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree
@@ -420,33 +424,35 @@ all: `voxel.images` chooses per output time the images written and the level eac
 from, for example every image from level 1 every 10 s and from level 0 at a few times
 ([Store](methods/voxel/store.md#the-pyramids)).
 
-The memory a run needs grows with the voxels of its box. On a GPU in single precision every phase
-of a run takes at most 64 bytes per voxel of the card: the perfusion's solve, the build of the
+The memory a run needs grows with the voxels of its box. On a GPU in single precision every phase of
+a run takes at most 64 bytes per voxel of the card: the perfusion's solve, the build of the
 transport's flows and plan, the steps and the output, the graph of a step included and the CUDA
 context (0.4 GB) aside. The run logs the bytes its buffers held at the build's peak and during the
 steps (`the steps' peak on the device`). The well links of the trees mode are read from their
 compact table where the run with it leaves a tenth of the card free or takes no more than with the
 bins, else found walking the bins of the wells' balls at each use, with the same bits; the
 perfusion's solve chooses by the tenth alone for its own table
-([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins,
-the way of a card without room for the table. Measured on an RTX 4090 of hu-gpu
-(`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
-`crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one
-time, the solve and the sweep each way), in bytes per voxel with the graph's, and the least of the
-card free in any phase:
+([Transport](methods/voxel/transport.md#on-the-gpu)). The limit bounds the walk of the bins, the way
+of a card without room for the table. Measured at 46fd1adc (tag `measured/scale-pr2-trees`) on an
+RTX 4090 of hu-gpu (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
+`crates/voxel/tests/memory_cuda.rs`: the perfusion, the build, 20 steps and the output of one time,
+the solve and the sweep each way), in bytes per voxel with the graph's, and the least of the card
+free in any phase:
 
 | Case | Well links | Perfusion | Plan build | Sweep | Output | Least free |
 | --- | --- | --- | --- | --- | --- | --- |
-| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.8 | 63.8 | 63.8 | 92 % |
-| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 71.5 | 71.5 | 71.5 | 91 % |
-| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.5 | 61.5 | 61.5 | 49 % |
-| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 82.1 | 82.1 | 82.1 | 32 % |
+| set 10 trees, 200 um (2.5e7 voxels) | bins (the limit's way) | 60.5 | 63.4 | 63.4 | 63.4 | 92 % |
+| set 10 trees, 200 um | table (the run's choice on this card) | 68.6 | 72.0 | 72.0 | 72.0 | 91 % |
+| set 1000 trees, 100 um (2e8 voxels) | bins (the limit's way) | 61.8 | 61.4 | 61.4 | 61.4 | 49 % |
+| set 1000 trees, 100 um | table (the run's choice on this card) | 83.3 | 82.9 | 82.9 | 82.9 | 32 % |
 
 The transport makes all its arrays at its build, the output's 9.6 MB among them, so the steps and
-the output hold the build's peak and add nothing; the graph of a step takes 1.85 of these bytes per
-voxel at 200 um and 0.50 at 100 um. Set 1000 at 100 um reads the table of its 6.7e8 well links (3.35
-per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.4 GB at the sweep, and walks the bins on
-a card with less room, 12.3 GB, at about 1.4 times the step's time (163 ms against 117). At 64 bytes
+the output hold the build's peak and add nothing; the graph of a step takes 1.68 of these bytes per
+voxel at 200 um and 0.43 at 100 um (the sweep with the trees apart,
+[Transport](methods/voxel/transport.md#the-trees-and-the-chain)). Set 1000 at 100 um reads the table
+of its 6.7e8 well links (3.35 per voxel, from 3003 balls of 4000 um) on one RTX 4090, 16.6 GB at the
+sweep, and walks the bins on a card with less room, 12.3 GB, at about 1.12 times the step's time
+(100.0 ms against 89.2 at 46fd1adc, the median of 20 steps on an RTX 4090 of hu-gpu). At 64 bytes
 per voxel with a tenth of the card free, an RTX 4090 holds some 3.5e8 voxels. The cells of the
 gadoxetate model and the observation take their own budget of at most 30 bytes per voxel beside
 these (four stored states and the step in `float` per voxel of tissue): measured on set 10 with
@@ -454,9 +460,9 @@ beads at 200 um, they add 20.3 to the steps' 57.8 bytes per voxel, 78.1 in all, 
 with cells takes some 16 GB. A grid too large is refused right after the perfusion problem is
 assembled, before the solve, the error naming the bytes needed and free; that check counts the
 observation's arrays, which the run makes before the perfusion, with the build of the flows as well
-as with the sweep, and the graph of a step at a depth of eight times the grid's voxels along x, y
-and z together, above the depths measured (at most 7.1 times), and the transport checks again with
-its depth before it allocates. That check counts each part of the run in its order, the perfusion's
+as with the sweep, and the graph of a step at a depth of nine times the grid's voxels along x, y and
+z together, above the depths measured (at most 8.3 times), and the transport checks again with its
+depth before it allocates. That check counts each part of the run in its order, the perfusion's
 solve, the build of the flows and the sweep, and names the part that needs the most. With `bile` the
 bile's solve and the build of its flows come beside the blood's flows, and the steps hold both
 phases' flows: measured before the layout of 64 bytes per voxel, the bile phase with a field added
@@ -466,20 +472,25 @@ phases' flows: measured before the layout of 64 bytes per voxel, the bile phase 
 cells, regions and MRI measured 185 bytes per voxel in single precision on sets 10 and 100 (4.63 GB
 at 200 um, 37.0 and 37.1 GB at 100 um) and 218 on set 1000 at 100 um (43.6 GB) with the stored well
 links of 2026-12-08 ([The hepatobiliary runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs)).
-With the well links read from their compact table (commit 59358bed, tag `measured/set10000-a100`, an
-A100 80 GB of hu-hpc, the table on every phase), in bytes per voxel at each phase's peak (the
-solve's as its estimate, the builds' and the steps' as held):
+With the well links read from their compact table (the table on every phase, hu-hpc), in bytes per
+voxel at each phase's peak (the solve's as its estimate, the builds' and the steps' as held), sets
+10 and 1000 with the trees apart on the card (commit 4c6c50da, tag `measured/scale-t7-bile`, which
+differs from e616af98 only in the number of the bins' parts, a way these runs on the table do not
+take; set 10 on an H100 NVL, set 1000 on an A100 80 GB), set 10000 in one chain (commit 59358bed,
+tag `measured/set10000-a100`, an A100 80 GB):
 
 | Case | Blood's solve | Blood's build | Bile's solve | Bile's build | Steps |
 | --- | --- | --- | --- | --- | --- |
-| set 10, 200 um | 73.1 | 49.9 | 73.1 | 92.8 | 155.5 |
-| set 1000, 100 um (`bile_100um.study.json`) | 87.3 | 58.7 | 77.5 | 107.6 | 169.5 |
+| set 10, 200 um | 73.1 | 49.9 | 73.1 | 92.8 | 156.8 |
+| set 1000, 100 um (`bile_100um.study.json`) | 87.3 | 58.7 | 77.5 | 106.7 | 171.3 |
 | set 10000, 100 um | 220.2 | 192.1 | 121.8 | 286.8 | 346.9 |
 | set 10000, 100 um, L40S 48 GB, the bins but in the bile's solve | not logged | 112.0 | 121.8 | 146.9 | 155.5 |
 
 The bile's build comes beside the blood's flows and the steps hold both phases' flows with the
-cells and the observation, so the steps are the budget of a bile run: 155.5 to 169.5 bytes per
-voxel on sets 10 and 1000, 346.9 on set 10000 with the table, whose 6.7e9 and 2.2e9 well links of
+cells and the observation, so the steps are the budget of a bile run: 156.8 to 171.3 bytes per
+voxel on sets 10 and 1000 (155.5 and 169.5 in one chain: the trees apart add the sums of a part of
+the tissue and the flags of its links, and their wavefronts' nodes in the step's graph), 346.9 on
+set 10000 with the table, whose 6.7e9 and 2.2e9 well links of
 the blood and the bile take the rest. On an L40S of 48 GB (commit 2ff17baf, tag
 `measured/set10000-l40s`) set 10000 walks the bins of the wells' balls in the blood's solve, which
 logs only its need with the table (220.2 bytes per voxel), in both builds and in the steps, and its

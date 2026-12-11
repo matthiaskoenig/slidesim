@@ -16,11 +16,22 @@
 //! - in each pass, the sums of the segments of the balls ([`crate::wells::segments`]) whose links
 //!   flow into their nodes and that the other parts' voxels hold: a node, which every part holds
 //!   and sweeps alike, sums its own segments from their links and takes the others' sums received
-//!   ([`super::sweep::Segments`]), all of them combined in the shape of every ball sum.
+//!   ([`super::sweep::LinkSums`]), all of them combined in the shape of every ball sum.
 //!
 //! A node upwind of no tissue (the venous tree) is read by no tissue cell and by no node upwind
 //! of one: the parts sweep it once after the last pass, from the segment sums of its ball
 //! gathered then.
+//!
+//! With the trees apart ([`Partition::trees_apart`]) where the plan takes them apart
+//! ([`TransportPlan::trees_apart`]), a part's order is that of the trees apart over its own
+//! tissue cells and every node ([`TreesApart::of_members`]): each pass sweeps the inflow trees'
+//! nodes, then sums each of its tissue cells' in-flows from their nodes (the pass before the
+//! tissue, [`sweep::links_before`]) and sweeps its tissue without the links; the draining trees'
+//! nodes are those upwind of no tissue, swept once after the last pass. Each part holds the sums
+//! of every tissue cell, its own among them, and its pass before the tissue asks each tissue cell
+//! whether it is due: a pass costs the whole tissue's cells on every part, which the CPU's
+//! reference of a partition takes for the simplicity of one index; a device holds its own part's
+//! sums alone.
 //!
 //! The first pass of a step computes every cell of the part; a repeated pass only the cells one
 //! of whose inputs changed in its bits, a value or a segment sum received or the new value of a
@@ -39,10 +50,10 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::PassStats;
-use super::order::{SweepOrder, spatial_order, tissue_parts};
+use super::order::{Spatial, SweepOrder, TreesApart, tissue_parts};
 use super::pass_loop::{Buffers, PartSweep, step_on_rank};
 use super::plan::{NONE, TransportPlan};
-use super::sweep::{self, Every, Segments, Visit};
+use super::sweep::{self, Every, LinkSums, Visit};
 use crate::VoxelError;
 use crate::partition::{Exchange, Gathered, HostExchange, Partition, on_ranks};
 use crate::reduce::{Accumulator, BRICK, Neumaier, brick_count, bricks, chunks};
@@ -75,6 +86,9 @@ struct Shared {
     layout: Layout,
     /// The cells that read each cell's new value.
     downwind: Downwind,
+    /// Whether the parts sweep the trees apart ([`TreesApart`]): the partition's trees apart
+    /// where the plan takes them apart.
+    apart: bool,
 }
 
 impl Shared {
@@ -373,13 +387,31 @@ impl Fronts {
         fronts
     }
 
+    /// The cells of the wavefronts `range` of `order`, an empty one left out.
+    fn of_range(order: &SweepOrder, range: std::ops::Range<usize>) -> Fronts {
+        let mut fronts = Fronts {
+            cells: Vec::new(),
+            offsets: vec![0],
+        };
+        for d in range {
+            let wavefront = order.wavefront(d);
+            if !wavefront.is_empty() {
+                fronts.cells.extend_from_slice(wavefront);
+                fronts.offsets.push(fronts.cells.len());
+            }
+        }
+        fronts
+    }
+
     /// The wavefronts in their order.
     fn iter(&self) -> impl Iterator<Item = &[u32]> {
         (self.offsets.windows(2)).map(|w| &self.cells[w[0]..w[1]])
     }
 }
 
-/// The ball segments of a part: its own summed from their links, the others' as received.
+/// The links of a part: the ball segments its own summed from their links, the others' as
+/// received; with the trees apart its tissue cells' in-flows from their nodes as the pass before
+/// the tissue summed them.
 struct PartSegments<'a> {
     /// The part.
     part: usize,
@@ -387,15 +419,22 @@ struct PartSegments<'a> {
     shared: &'a Shared,
     /// The sums `[q, q u']` of each segment received.
     received: &'a [[f64; 2]],
+    /// With the trees apart the in-flows `[q, q u']` of each tissue cell from its nodes, its own
+    /// cells' summed in the pass before the tissue; `None` with the trees in the chain.
+    links: Option<&'a [[f64; 2]]>,
 }
 
-impl Segments for PartSegments<'_> {
+impl LinkSums for PartSegments<'_> {
     fn own(&self, voxel: u64) -> bool {
         self.shared.part_of_voxel(voxel) == self.part
     }
 
     fn received(&self, well: usize, k: usize) -> [f64; 2] {
         self.received[self.shared.layout.first[well] + k]
+    }
+
+    fn links(&self, c: usize) -> Option<[f64; 2]> {
+        self.links.map(|links| links[c])
     }
 }
 
@@ -428,8 +467,11 @@ pub(crate) struct CpuPart {
     cut: Vec<Route>,
     /// Its own tissue cells, ascending.
     cells: Vec<u32>,
-    /// The wavefronts of its own tissue cells and the nodes that feed the tissue, which each pass
-    /// sweeps.
+    /// With the trees apart the wavefronts of the inflow trees' nodes, which each pass sweeps
+    /// first; empty with the trees in the chain.
+    trees: Fronts,
+    /// The wavefronts of its own tissue cells and (with the trees in the chain) the nodes that
+    /// feed the tissue, which each pass sweeps.
     fronts: Fronts,
     /// The wavefronts of the nodes that feed no tissue, which the step's end sweeps.
     venous_fronts: Fronts,
@@ -447,6 +489,10 @@ pub(crate) struct CpuPart {
     first: bool,
     /// The sums `[q, q u']` of each ball segment of the other parts, as received.
     received: Vec<[f64; 2]>,
+    /// With the trees apart the in-flows `[q, q u']` of each tissue cell from its nodes, its own
+    /// cells' summed in the pass before the tissue ([`sweep::links_before`]); empty with the
+    /// trees in the chain or without wells.
+    links: Vec<[f64; 2]>,
     /// The sums of its segments of the balls whose nodes feed the tissue, sent in each pass.
     segments: Vec<u8>,
     /// The sums of its segments of the balls whose nodes feed no tissue, sent at the step's end.
@@ -473,16 +519,33 @@ pub(crate) struct CpuPart {
 impl CpuPart {
     /// The part `part` of the sweep that `shared` describes, every cell at the field's initial
     /// concentration.
-    fn new(shared: &Arc<Shared>, spatial: &[u32], part: usize) -> CpuPart {
+    fn new(shared: &Arc<Shared>, spatial: &Spatial, part: usize) -> CpuPart {
         let plan = &*shared.plan;
         let partition = &shared.partition;
         let (tissue, nodes) = (plan.tissue_cells, plan.cells() - plan.tissue_cells);
         let own = |c: usize| shared.tissue_part[c] as usize == part;
         let cells: Vec<u32> = (0..tissue as u32).filter(|&c| own(c as usize)).collect();
-        let order = SweepOrder::of_part_in_plan(plan, &shared.tissue_part, spatial, part);
-        let venous = |c: usize| c >= tissue && shared.venous[c - tissue];
-        let fronts = Fronts::of(&order, |c| !venous(c));
-        let venous_fronts = Fronts::of(&order, venous);
+        let (trees, fronts, venous_fronts) = if shared.apart {
+            let order = TreesApart::of_members(plan, |c| shared.holds(part, c), spatial)
+                .expect("the plan takes the trees apart, and so does each part");
+            let of = |range| Fronts::of_range(order.order(), range);
+            (
+                of(order.inflow_fronts()),
+                of(order.tissue_fronts()),
+                of(order.draining_fronts()),
+            )
+        } else {
+            let order =
+                SweepOrder::of_part_in_plan(plan, &shared.tissue_part, &spatial.cells, part);
+            let venous = |c: usize| c >= tissue && shared.venous[c - tissue];
+            let fronts = Fronts::of(&order, |c| !venous(c));
+            let venous_fronts = Fronts::of(&order, venous);
+            (Fronts::default(), fronts, venous_fronts)
+        };
+        let links = match shared.apart && plan.wells.is_some() {
+            true => vec![[0.0; 2]; tissue],
+            false => Vec::new(),
+        };
 
         let axis = partition.axis().index();
         let range = partition.part_range(part);
@@ -535,6 +598,7 @@ impl CpuPart {
             halo,
             cut,
             cells,
+            trees,
             fronts,
             venous_fronts,
             u: vec![plan.initial; plan.cells()],
@@ -543,6 +607,7 @@ impl CpuPart {
             pass: 0,
             first: false,
             received: vec![[0.0; 2]; layout.well.len()],
+            links,
             segments: vec![0; SEGMENT_BYTES * layout.fed[part].len()],
             venous_segments: vec![0; SEGMENT_BYTES * layout.venous[part].len()],
             segments_changed: false,
@@ -580,6 +645,7 @@ impl CpuPart {
             part: self.part,
             shared: &self.shared,
             received: &self.received,
+            links: self.shared.apart.then_some(self.links.as_slice()),
         };
         let Inflows { h, start, end } = &self.inflows;
         self.shared.pool.install(|| {
@@ -732,6 +798,20 @@ impl PartSweep for CpuPart {
             shared: &self.shared,
             stamps: &self.stamps,
         };
+        if self.shared.apart {
+            // The inflow trees' nodes, then the pass before the tissue: each of its own tissue
+            // cells that is due sums its in-flows from their new values.
+            self.sweep_fronts(&self.trees, &revisit);
+            if !self.links.is_empty() {
+                let (shared, part) = (&*self.shared, self.part);
+                let due = |c: usize| shared.holds(part, c) && revisit.due(c);
+                let links = &mut self.links;
+                let next = &self.next;
+                shared
+                    .pool
+                    .install(|| sweep::links_before(&shared.plan, next, due, links));
+            }
+        }
         self.sweep_fronts(&self.fronts, &revisit);
         let next = &self.next;
         for route in &mut self.cut {
@@ -884,7 +964,9 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Parts {
     /// The sweep of `plan` cut by `partition` on the threads of `pool`, every cell at the field's
-    /// initial concentration; built on the threads of the rayon pool it is called in.
+    /// initial concentration; built on the threads of the rayon pool it is called in. With the
+    /// partition's trees apart ([`Partition::trees_apart`]) the parts sweep them apart where the
+    /// plan does ([`TransportPlan::trees_apart`]), else in the chain.
     pub(crate) fn new(
         plan: &Arc<TransportPlan>,
         partition: &Partition,
@@ -902,11 +984,12 @@ impl Parts {
             venous: venous_nodes(plan),
             layout: Layout::default(),
             downwind: Downwind::of(plan),
+            apart: partition.has_trees_apart() && plan.trees_apart().is_some(),
         };
         shared.layout = Layout::of(&shared);
         let shared = Arc::new(shared);
         // The order of a wavefront's cells, the same for every part: sorted once.
-        let spatial = spatial_order(plan).expect("the plan's own order took its keys");
+        let spatial = Spatial::of(plan).expect("the plan's own order took its keys");
         let blocks = partition.blocks();
         let ranks = (0..partition.cards())
             .map(|card| {
@@ -928,6 +1011,11 @@ impl Parts {
             tally: Tally::default(),
             shared,
         }
+    }
+
+    /// Whether the parts sweep the trees apart from the tissue ([`TreesApart`]).
+    pub(crate) fn is_apart(&self) -> bool {
+        self.shared.apart
     }
 
     /// The values to set from outside: they reach the parts before the next step.

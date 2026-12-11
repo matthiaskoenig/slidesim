@@ -2,8 +2,12 @@
 //! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
 //! times the explicit scheme's stable step within the diffusion bound.
 
-use contracts::{Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions};
+use contracts::{
+    Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions, VoxelSweepOrder,
+};
 use vessels::TreeId;
+use voxel::partition::Partition;
+use voxel::partition::emulate::PartedSweep;
 use voxel::perfusion::{self, PerfusionSolution, VolumeSource};
 use voxel::reduce::{
     Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
@@ -20,7 +24,8 @@ use common::sweep::{
     random_state, residual, source_channel,
 };
 use common::transport::{
-    ONE, balance, field, on_one_thread, set_10_flow, set_10_recorded_flow_at, tube,
+    ONE, balance, field, on_one_thread, plan_at, set_10_flow, set_10_flow_at,
+    set_10_recorded_flow_at, tube,
 };
 use common::{box_with_bead_faces, fnv1a};
 
@@ -199,6 +204,66 @@ fn mass_balance_closes_to_1e_12_at_any_step() {
             );
         }
     }
+}
+
+/// The steps of the balance's tests at 400 um, of [`DEFAULT_DT`] each.
+const BALANCE_STEPS: usize = 20;
+
+#[test]
+fn the_links_first_sweep_keeps_the_balance_exact_in_single() {
+    // Set 10 trees and beads at 400 um in single precision, the trees apart and the well links
+    // summed in the passes before and after the tissue (the emulation of a device's sweep), the
+    // beads' links booked as the tissue's boundary faces: after every step the amounts in fixed
+    // point are the first's and the units booked, to the unit.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow_at(mode, 400.0);
+        let plan = plan_at(&problem, &flow, &field, &bolus(mode).options(), DEFAULT_DT);
+        let apart = Partition::whole(problem.grid.dims).trees_apart();
+        let sweep = PartedSweep::new(&plan, &apart, Precision::Single).unwrap();
+        let first = sweep.initial();
+        let mut state = first.clone();
+        pool.install(|| {
+            for k in 0..BALANCE_STEPS {
+                let t = k as f64 * DEFAULT_DT;
+                state = sweep.step(&state, t, DEFAULT_DT).unwrap().0;
+                assert_eq!(state.fixed_balance(&first), 0, "{mode}: step {k}");
+            }
+        });
+        assert!(
+            state.moved > 0,
+            "{mode}: the bolus entered: {} units",
+            state.moved
+        );
+    }
+}
+
+#[test]
+fn the_links_first_sweep_closes_to_rounding_in_double() {
+    // Set 10 trees at 400 um on the CPU in double, the trees apart and the well links summed in
+    // the passes before and after the tissue: the balance closes to the rounding of the sums.
+    let (problem, flow, field) = set_10_flow_at("trees", 400.0);
+    let plan = plan_at(
+        &problem,
+        &flow,
+        &field,
+        &bolus("trees").options(),
+        DEFAULT_DT,
+    );
+    let mut transport = Transport::new(plan, 4).unwrap();
+    assert_eq!(transport.sweep_order(), VoxelSweepOrder::TreesApart);
+    let start = transport.amounts().unwrap();
+    let start = start.tissue + start.lumen;
+    for k in 1..=BALANCE_STEPS {
+        transport.advance(k as f64 * DEFAULT_DT).unwrap();
+        let residual = balance(&transport, start);
+        assert!(residual.abs() <= 1e-12, "step {k}: balance {residual:e}");
+    }
+    let inflow: f64 = transport.boundary().unwrap().inflow.iter().sum();
+    assert!(inflow > 0.0, "the bolus entered");
 }
 
 #[test]
@@ -671,8 +736,11 @@ fn the_continuity_is_brick_sums_over_the_steps() {
 /// keep the beads', and again on the calibrated perfusion of #57 (`0x7f24_4321_0af0_7f6e`
 /// before): the sweep without the sources, on #58 and that perfusion, gives the same hashes.
 /// The trees' re-pinned when the biliary tree's lumen was carved from the tissue
-/// (`0x2f70_e48d_2a88_0ea0` before); the beads carve no lumen and keep theirs.
-const SWEEP_TREES_1000_BITS: u64 = 0xae7b_ebf9_c3ee_7728;
+/// (`0x2f70_e48d_2a88_0ea0` before); the beads carve no lumen and keep theirs. The trees'
+/// re-pinned when a tissue cell's sums took its well links first, for the trees apart
+/// (`0xae7b_ebf9_c3ee_7728` before, the state moved by at most 3.3e-16 mM); the beads have no
+/// well links and keep theirs.
+const SWEEP_TREES_1000_BITS: u64 = 0x4f62_ce1e_6833_f15b;
 /// See [`SWEEP_TREES_1000_BITS`].
 const SWEEP_BEADS_1000_BITS: u64 = 0x9ce3_bcaf_651c_f8fa;
 

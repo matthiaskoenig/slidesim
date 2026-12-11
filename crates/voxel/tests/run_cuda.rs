@@ -23,9 +23,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes,
-    early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers,
-    solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, POOL_CHUNK, PhaseNeed,
+    cells_bytes, early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes,
+    output_buffers, solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -688,10 +688,12 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
             peak as f64 / voxels,
             output as f64 / voxels,
         );
+        // Three steps of the free memory below the limit (a GRANULE each, 0.084 bytes per voxel
+        // here): a driver's page more, or a few more nodes of the graph, fails no run.
         assert!(
-            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            peak + 3 * GRANULE <= BYTES_PER_VOXEL_MAX * problem.grid.len() as u64,
             "source {sourced}: {:.2} bytes per voxel at the peak, the engine's buffers {:.2} and \
-             the driver's graph {:.2}",
+             the driver's graph {:.2}, less than three steps of the free memory below the limit",
             peak as f64 / voxels,
             (peak - graph) as f64 / voxels,
             graph as f64 / voxels

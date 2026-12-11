@@ -11,7 +11,7 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, compact_link_bytes, flows_buffers, output_buffers,
     plan_build_bytes,
@@ -22,7 +22,7 @@ use voxel::testing::{
     BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
     sweep_rates,
 };
-use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
+use voxel::transport::{DeviceFlows, PlanSizes, SweepOrder, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -121,6 +121,21 @@ fn sums(transport: &Transport) -> Vec<u64> {
     bits(&sums)
 }
 
+/// The order of `plan` the device's `flows` take: the trees apart where the plan takes them
+/// apart, the device alike ([`DeviceFlows::apart`]), else the one chain.
+fn order_of<'a>(plan: &'a TransportPlan, flows: &DeviceFlows, name: &str) -> &'a SweepOrder {
+    let apart = plan.trees_apart();
+    assert_eq!(
+        flows.apart(),
+        apart.map(|a| [a.tissue_fronts().start, a.draining_fronts().start]),
+        "{name}: the trees apart on the device where on the host"
+    );
+    match apart {
+        Some(apart) => apart.order(),
+        None => plan.order(),
+    }
+}
+
 #[test]
 fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // Set 10 in its trees and its beads mode at 1000 and 400 um from a perfusion on the CPU
@@ -141,12 +156,12 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
             let plan = on_threads(THREADS, || {
                 TransportPlan::new(&problem, &flow, &field, &options).unwrap()
             });
-            let order = plan.order();
             for precision in [Precision::Double, Precision::Single] {
                 let name = format!("{name} in {precision:?}");
                 let host = on_threads(THREADS, || plan.upwind_flows_in(precision));
                 let segment_links = on_threads(THREADS, || plan.ball_segment_links_in(precision));
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
+                let order = order_of(&plan, &flows, &name);
                 let view = flows.view().unwrap();
                 // The boundary faces in the order of their totals: the bead links by the keys
                 // the device wrote (their cells' voxels, then the directions), then the roots.
@@ -267,8 +282,8 @@ fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
     let plan = on_threads(THREADS, || {
         TransportPlan::new(&problem, &flow, &field, &options).unwrap()
     });
-    let order = plan.order();
     let flows = flows_of(&problem, &flow, &dev).unwrap();
+    let order = order_of(&plan, &flows, name);
     let view = flows.view().unwrap();
     eprintln!("{name}: widest row {widest}, D {}", order.depth());
     assert_eq!(flows.depth(), order.depth(), "{name}: the depth");
@@ -597,6 +612,93 @@ fn a_negative_conductance_is_refused_as_a_cycle() {
             flow.tissue_pa[high].to_bits()
         )
     );
+}
+
+#[test]
+fn a_well_link_against_the_pressures_is_refused_as_the_cpu_refuses_it() {
+    // Set 10 trees at 1000 um with the trees apart: the links of one feeding ball made to run
+    // against the pressures (its conductance negated, its node's pressure 1 Pa below its lowest
+    // voxel's: the flows still run out of the node into the tissue) and those of one draining
+    // ball (its conductance negated, its node's pressure 1 Pa above its highest voxel's: the
+    // flows still run from the tissue into the node). Neither drains against the phases, so the
+    // device orders the trees apart; its build refuses each in both precisions as a cycle, the
+    // cells and the pressures the CPU's order names.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (problem, flow, field, options) = perfused("trees", 1000.0);
+    // The lowest and the highest pressure of the voxels of each well's links.
+    let range = |w: usize| {
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        problem.wells.for_each_link(w, &problem.fractions, |v, _| {
+            low = low.min(flow.tissue_pa[v]);
+            high = high.max(flow.tissue_pa[v]);
+        });
+        (low, high)
+    };
+    let node_pa = |w: usize| flow.node_pa[problem.wells.wells()[w].node as usize];
+    let wells = 0..problem.wells.len();
+    let feeding = (wells.clone())
+        .find(|&w| node_pa(w) > range(w).1)
+        .expect("a feeding ball");
+    let draining = (wells.clone())
+        .find(|&w| node_pa(w) < range(w).0)
+        .expect("a draining ball");
+    for (what, w, pa) in [
+        ("feeding", feeding, range(feeding).0 - 1.0),
+        ("draining", draining, range(draining).1 + 1.0),
+    ] {
+        let mut problem = problem.clone();
+        let mut flow = flow.clone();
+        voxel::testing::negate_well_conductance(&mut problem, w);
+        flow.node_pa[problem.wells.wells()[w].node as usize] = pa;
+        let cpu = on_threads(THREADS, || {
+            TransportPlan::new(&problem, &flow, &field, &options)
+        })
+        .unwrap_err();
+        assert!(matches!(cpu, VoxelError::Cycle { .. }), "{what}: {cpu:?}");
+        for precision in [Precision::Double, Precision::Single] {
+            let device = flows_in(&problem, &flow, &dev, precision).unwrap_err();
+            assert_eq!(
+                format!("{device:?}"),
+                format!("{cpu:?}"),
+                "{what} in {precision:?}"
+            );
+        }
+    }
+}
+
+/// Set 10 trees at 400 um in `precision` on the device with the trees apart, its step graph
+/// recorded without the tissue's sums of the links' in-flows ([`voxel::testing::
+/// forget_the_link_sums`]): the first step fails (its tissue cells trap) instead of sweeping on
+/// without their links.
+fn a_tissue_cell_without_its_link_sums_fails_the_step(precision: Precision) {
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (problem, flow, field, options) = perfused("trees", 400.0);
+    let _forget = voxel::testing::forget_the_link_sums();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem, &flow, &field, &options, DEFAULT_DT, &dev, precision,
+        )
+    });
+    assert_eq!(gpu.sweep_order(), VoxelSweepOrder::TreesApart);
+    let stepped = gpu.advance(DEFAULT_DT).and_then(|()| gpu.state().map(drop));
+    let error = stepped.expect_err("a step without the links' sums");
+    // A trap ends the launch (the driver's CUDA_ERROR_LAUNCH_FAILED).
+    assert!(
+        error.to_string().contains("CUDA_ERROR_LAUNCH_FAILED"),
+        "{precision:?}: {error}"
+    );
+}
+
+#[test]
+fn a_tissue_cell_without_its_link_sums_fails_the_step_in_single() {
+    a_tissue_cell_without_its_link_sums_fails_the_step(Precision::Single);
+}
+
+#[test]
+fn a_tissue_cell_without_its_link_sums_fails_the_step_in_double() {
+    a_tissue_cell_without_its_link_sums_fails_the_step(Precision::Double);
 }
 
 #[test]

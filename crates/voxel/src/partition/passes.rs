@@ -3,14 +3,17 @@
 //! Each part sweeps its own cells in the order of the upwind graph; what flows into a part from
 //! another reaches it only after the other part's sweep, so a cell whose upwind paths cross the
 //! cuts `x` times at most is final after `x + 1` passes of all the parts. A node of the trees
-//! has a copy on every part, finished from what reaches that part. The count reads the upwind
-//! graph from the perfusion's own arrays, as the transport's plan does, without the plan: it
-//! fits set 1000 trees at 50 um on the host.
+//! has a copy on every part, finished from what reaches that part; with the trees apart
+//! ([`Partition::trees_apart`]) one copy, swept before (A and P) or after (V) the tissue of every
+//! part, so that a ball voxel draining into an A or P node and a V node feeding a ball voxel
+//! cross to the next pass ([`FlowOrder::crossings`], [`FlowOrder::tree_links`]). The count reads
+//! the upwind graph from the perfusion's own arrays, as the transport's plan does, without the
+//! plan: it fits set 1000 trees at 50 um on the host.
 
 use contracts::ContractError;
 use rayon::prelude::*;
 
-use super::Partition;
+use super::{Partition, swept_before};
 use crate::perfusion::PerfusionSolution;
 use crate::transport::order::visit_order;
 use crate::transport::plan::{NONE, cells_of_voxels};
@@ -24,7 +27,8 @@ pub struct Crossings {
     /// cells).
     pub tissue: Vec<u8>,
     /// The crossings of each node's copy on each part: node `n`'s copy on part `q` at
-    /// `n * parts + q`.
+    /// `n * parts + q`; with the trees apart ([`Partition::trees_apart`]) the one copy of node
+    /// `n` at `n`.
     pub nodes: Vec<u8>,
 }
 
@@ -71,6 +75,23 @@ pub fn count_crossings(
     partition: &Partition,
 ) -> Result<Crossings, VoxelError> {
     FlowOrder::new(problem, flow)?.crossings(partition)
+}
+
+/// The well links that run against the order of the trees swept apart from the tissue
+/// ([`Partition::trees_apart`], [`FlowOrder::tree_links`]): those whose value crosses to the
+/// next pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TreeLinks {
+    /// The well links between a node and a tissue cell.
+    pub links: u64,
+    /// The links of a ball voxel draining into an A or P node.
+    pub into_inflow_nodes: u64,
+    /// The A and P nodes a ball voxel drains into.
+    pub inflow_nodes_drained: u64,
+    /// The links of a V (or B) node feeding a ball voxel.
+    pub from_draining_nodes: u64,
+    /// The V (or B) nodes that feed a ball voxel.
+    pub draining_nodes_feeding: u64,
 }
 
 /// The cells of a problem's transport in the order a sweep visits them for a perfusion, with
@@ -157,6 +178,49 @@ impl<'a> FlowOrder<'a> {
         self.voxel_of.len()
     }
 
+    /// The well links that run against the order of the trees swept apart: a ball voxel's into
+    /// an A or P node, a V node's into a ball voxel, counted over the nodes on the threads of the
+    /// rayon pool.
+    pub fn tree_links(&self) -> TreeLinks {
+        let (problem, flow) = (self.problem, self.flow);
+        let nodes = problem.graph.nodes.len();
+        (0..nodes)
+            .into_par_iter()
+            .map(|n| {
+                let before = swept_before(problem.graph.nodes[n].tree);
+                let p_n = flow.node_pa[n];
+                let (mut links, mut into, mut out) = (0u64, 0u64, 0u64);
+                let own = self.well_offsets[n] as usize..self.well_offsets[n + 1] as usize;
+                for &w in &self.node_wells[own] {
+                    problem
+                        .wells
+                        .for_each_link(w as usize, &problem.fractions, |v, g| {
+                            if self.voxel_cell[v] == NONE {
+                                return;
+                            }
+                            links += 1;
+                            let q = g * (p_n - flow.tissue_pa[v]);
+                            into += u64::from(q < 0.0 && before);
+                            out += u64::from(q > 0.0 && !before);
+                        });
+                }
+                TreeLinks {
+                    links,
+                    into_inflow_nodes: into,
+                    inflow_nodes_drained: u64::from(into > 0),
+                    from_draining_nodes: out,
+                    draining_nodes_feeding: u64::from(out > 0),
+                }
+            })
+            .reduce(TreeLinks::default, |a, b| TreeLinks {
+                links: a.links + b.links,
+                into_inflow_nodes: a.into_inflow_nodes + b.into_inflow_nodes,
+                inflow_nodes_drained: a.inflow_nodes_drained + b.inflow_nodes_drained,
+                from_draining_nodes: a.from_draining_nodes + b.from_draining_nodes,
+                draining_nodes_feeding: a.draining_nodes_feeding + b.draining_nodes_feeding,
+            })
+    }
+
     /// The pressure of the cell `c` in Pa.
     fn pressure(&self, c: usize) -> f64 {
         let tissue_cells = self.voxel_of.len();
@@ -168,7 +232,7 @@ impl<'a> FlowOrder<'a> {
     }
 
     /// The crossings of the cuts of `partition` along the upwind paths into each cell. In the
-    /// order of the visit
+    /// order of the visit, with the trees in the chain
     ///
     /// ```text
     /// tissue v in part Q:   x_v     = max over upwind u: x_u + [part(u) != Q] (tissue u),
@@ -177,8 +241,21 @@ impl<'a> FlowOrder<'a> {
     ///                                 x_v + [part(v) != Q] (ball link from voxel v)
     /// ```
     ///
-    /// 0 without an upwind cell. A node upwind of no tissue (the venous tree) counts through no
-    /// tissue cell and adds no pass. The visit runs on one thread.
+    /// and with the trees apart ([`Partition::trees_apart`]), one copy of each node, the A and P
+    /// nodes swept before every part's tissue and the V nodes after it
+    /// ([`super::swept_before`])
+    ///
+    /// ```text
+    /// A or P node n:        x_n = max over upwind: x_m (edge from node m),
+    ///                             x_v + 1 (ball link from voxel v), 0 (root)
+    /// tissue v in part Q:   x_v = max over upwind: x_u + [part(u) != Q] (tissue u),
+    ///                             x_n (A or P node n), x_n + 1 (V node n: a venous ball
+    ///                             feeding tissue, which puts the V tree in the passes)
+    /// V node n:             x_n = max over upwind: x_m (edge), x_v (ball link from voxel v)
+    /// ```
+    ///
+    /// 0 without an upwind cell. A node upwind of no tissue (the venous tree in the chain)
+    /// counts through no tissue cell and adds no pass. The visit runs on one thread.
     ///
     /// Errors: [`VoxelError::Contract`] for a partition of another grid;
     /// [`VoxelError::Capacity`] for more than 255 crossings into a cell; [`VoxelError::Cycle`]
@@ -206,10 +283,15 @@ impl<'a> FlowOrder<'a> {
         let part = |v: usize| layer_part[v / stride[a] % grid.dims[a]];
         let wells = problem.wells.wells();
         let tissue = &problem.fractions;
+        // With the trees apart a node has one copy, read the same from every part; the A and P
+        // nodes are swept before the tissue, the others after it.
+        let apart = partition.has_trees_apart();
+        let copies = if apart { 1 } else { parts };
+        let before = |n: usize| swept_before(problem.graph.nodes[n].tree);
 
         let mut x_tissue = vec![0u8; tissue_cells];
-        let mut x_nodes = vec![0u8; nodes * parts];
-        let mut x_node = vec![0u32; parts];
+        let mut x_nodes = vec![0u8; nodes * copies];
+        let mut x_node = vec![0u32; copies];
         for &c in &self.visit {
             let c = c as usize;
             let p_c = self.pressure(c);
@@ -252,7 +334,11 @@ impl<'a> FlowOrder<'a> {
                         if g * (flow.node_pa[n] - flow.tissue_pa[v]) > 0.0
                             && upwind(tissue_cells + n)
                         {
-                            x = x.max(u32::from(x_nodes[n * parts + q]));
+                            let x_n = match apart {
+                                false => u32::from(x_nodes[n * parts + q]),
+                                true => u32::from(x_nodes[n]) + u32::from(!before(n)),
+                            };
+                            x = x.max(x_n);
                         }
                     });
                 if let Some(u) = against {
@@ -265,21 +351,29 @@ impl<'a> FlowOrder<'a> {
                 for &m in &self.up_nodes[self.up_offsets[n]..self.up_offsets[n + 1]] {
                     let m = m as usize;
                     if upwind(tissue_cells + m) {
-                        let copies = &x_nodes[m * parts..(m + 1) * parts];
-                        for (x, &y) in x_node.iter_mut().zip(copies) {
+                        let ups = &x_nodes[m * copies..(m + 1) * copies];
+                        for (x, &y) in x_node.iter_mut().zip(ups) {
                             *x = (*x).max(u32::from(y));
                         }
                     }
                 }
                 let p_n = flow.node_pa[n];
+                // With the trees apart a ball voxel draining into an A or P node is read from
+                // the pass before, into a V node from this pass.
+                let drained = u32::from(apart && before(n));
                 let own = self.well_offsets[n] as usize..self.well_offsets[n + 1] as usize;
                 for &w in &self.node_wells[own] {
                     problem.wells.for_each_link(w as usize, tissue, |v, g| {
                         let u = voxel_cell[v];
                         if g * (p_n - flow.tissue_pa[v]) < 0.0 && u != NONE && upwind(u as usize) {
-                            let (x_v, p_v) = (u32::from(x_tissue[u as usize]), part(v));
-                            for (q, x) in x_node.iter_mut().enumerate() {
-                                *x = (*x).max(x_v + u32::from(p_v != q));
+                            let x_v = u32::from(x_tissue[u as usize]);
+                            if apart {
+                                x_node[0] = x_node[0].max(x_v + drained);
+                            } else {
+                                let p_v = part(v);
+                                for (q, x) in x_node.iter_mut().enumerate() {
+                                    *x = (*x).max(x_v + u32::from(p_v != q));
+                                }
                             }
                         }
                     });
@@ -287,7 +381,10 @@ impl<'a> FlowOrder<'a> {
                 if let Some(u) = against {
                     return Err(self.cycle(u, c));
                 }
-                for (out, &x) in x_nodes[n * parts..(n + 1) * parts].iter_mut().zip(&x_node) {
+                for (out, &x) in x_nodes[n * copies..(n + 1) * copies]
+                    .iter_mut()
+                    .zip(&x_node)
+                {
                     *out = byte(x)?;
                 }
             }

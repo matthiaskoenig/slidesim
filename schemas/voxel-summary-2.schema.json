@@ -795,6 +795,21 @@
       ],
       "type": "object"
     },
+    "VoxelSweepOrder": {
+      "description": "How the sweep of a voxel run ordered the nodes of the vessel trees and the tissue cells; each\ncell is swept after every cell whose flow runs into it either way, with the same bits.",
+      "oneOf": [
+        {
+          "const": "trees_apart",
+          "description": "The trees apart from the tissue: the nodes of the inflow trees (arterial and portal)\nfirst, then the tissue with its in-flows from the terminals' balls summed in a pass before\nit, then the nodes of the draining trees (hepatic vein, bile) with their in-flows from\ntheir balls summed in a pass after it. The order of every run where no tissue drains into\nan inflow tree's terminal and no draining tree's terminal feeds tissue, and of every run\nwithout trees (the beads mode: the tissue alone).",
+          "type": "string"
+        },
+        {
+          "const": "chain",
+          "description": "The trees in one chain with the tissue, the well links on it: the cells in the wavefronts\nof the whole upwind graph. The order of a run where some tissue drains into an inflow\ntree's terminal or a draining tree's terminal feeds tissue, against the order of the\ntrees apart; the CPU's and a CUDA device's alike.",
+          "type": "string"
+        }
+      ]
+    },
     "VoxelTerminals": {
       "description": "How the terminals of the vessel trees meet the tissue of a voxel grid.",
       "oneOf": [
@@ -828,7 +843,7 @@
           "type": "number"
         },
         "depth": {
-          "description": "The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of\ncells solved together after the cells upwind of them.",
+          "description": "The depth of the sweep: the wavefronts of the order `order` names, each a set of cells\nsolved together after the cells upwind of them (with the trees apart the inflow trees',\nthe tissue's and the draining trees' wavefronts together).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -841,6 +856,10 @@
         "field": {
           "description": "The field, its `id` in the study.",
           "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/VoxelSweepOrder",
+          "description": "How the sweep ordered the trees' nodes and the tissue, chosen before the run from the\nperfusion's well links; the same bits either way."
         },
         "phase": {
           "$ref": "#/$defs/Phase",
@@ -879,6 +898,7 @@
         "dt",
         "steps",
         "depth",
+        "order",
         "courant",
         "residual",
         "timings"

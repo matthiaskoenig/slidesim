@@ -24,9 +24,10 @@ use contracts::{
     voxel_field,
 };
 use rayon::prelude::*;
+use vessels::TreeId;
 
 use super::device_plan::Upwind;
-use super::order::SweepOrder;
+use super::order::{SweepOrder, TreesApart};
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::{PerfusionSolution, VolumeSource};
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
@@ -273,6 +274,8 @@ pub struct TransportPlan {
     pub(crate) boundaries: Vec<Boundary>,
     /// The well links of the trees mode, `None` without wells.
     pub(crate) wells: Option<PlanWells>,
+    /// The tree of each node, in the order of the nodes.
+    pub(crate) node_tree: Vec<TreeId>,
     /// The faces of each cell, in compressed rows over `links`: the cell `c`'s are
     /// `links[offsets[c]..offsets[c + 1]]` (its well links are not among them).
     pub(crate) offsets: Vec<usize>,
@@ -303,6 +306,10 @@ pub struct TransportPlan {
     /// The cells in the wavefronts of the upwind graph of the flows, the order of the implicit
     /// sweep.
     pub(crate) order: SweepOrder,
+    /// The order with the trees apart from the tissue, which the CPU's sweep takes; `None` where
+    /// a flow runs against it (a tissue cell draining into a node of an inflow tree, a node of a
+    /// draining tree feeding a tissue cell) and the sweep keeps the trees in the chain.
+    pub(crate) apart: Option<TreesApart>,
     /// The id of the field.
     pub(crate) field: String,
 }
@@ -748,6 +755,7 @@ impl TransportPlan {
             boundary_faces,
             boundaries,
             wells,
+            node_tree: problem.graph.nodes.iter().map(|n| n.tree).collect(),
             offsets,
             links,
             continuity: Vec::new(),
@@ -756,10 +764,14 @@ impl TransportPlan {
             bound_voxel,
             dt: f64::NAN,
             order: SweepOrder::empty(),
+            apart: None,
             field: field.id.clone(),
         };
         plan.continuity = plan.net_outflows();
-        plan.order = SweepOrder::new(&plan, flow)?;
+        // The order of a wavefront's cells, sorted once for the one chain and the trees apart.
+        let spatial = super::order::Spatial::of(&plan)?;
+        plan.order = SweepOrder::new(&plan, flow, &spatial)?;
+        plan.apart = TreesApart::of_plan(&plan, &spatial);
         Ok(plan)
     }
 
@@ -1013,6 +1025,15 @@ impl TransportPlan {
         &self.order
     }
 
+    /// The order of the implicit sweep with the trees apart from the tissue, which the CPU's
+    /// sweep takes ([`crate::transport::Transport::sweep_order`]): `None` where a flow runs
+    /// against it (a tissue cell draining into a node of an inflow tree, a node of a draining
+    /// tree feeding a tissue cell), and the sweep keeps the trees in the chain
+    /// ([`TransportPlan::order`]).
+    pub fn trees_apart(&self) -> Option<&TreesApart> {
+        self.apart.as_ref()
+    }
+
     /// The step in s of the sweep ([`TransportPlan::with_step`]); NaN before it is set.
     pub fn dt(&self) -> f64 {
         self.dt
@@ -1084,6 +1105,15 @@ impl TransportPlan {
     /// The number of tissue cells, the first [`TransportPlan::cells`].
     pub fn tissue_cells(&self) -> usize {
         self.tissue_cells
+    }
+
+    /// The tree of the node `n` (the cell `tissue_cells + n`).
+    ///
+    /// # Panics
+    ///
+    /// Where `n` is no node of the plan.
+    pub fn node_tree(&self, n: usize) -> TreeId {
+        self.node_tree[n]
     }
 
     /// The cell of voxel `voxel` (its linear index, [`crate::Grid::index`]), `None` for a voxel
@@ -1505,7 +1535,6 @@ fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<
 #[cfg(test)]
 pub(crate) mod tests {
     use contracts::{FieldSpec, Phase, VoxelOptions};
-    use vessels::TreeId;
 
     use super::*;
     use std::sync::Arc;

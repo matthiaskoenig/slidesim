@@ -15,7 +15,7 @@ use std::time::Instant;
 use contracts::{FieldSpec, MeshSource, Precision, Scene, Study, VoxelOptions, VoxelWellLinks};
 use vessels::VesselTrees;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, PhaseNeed, ensure_run_fits, run_need, solve_bytes, table_fits,
+    BYTES_PER_VOXEL_MAX, GRANULE, PhaseNeed, ensure_run_fits, run_need, solve_bytes, table_fits,
 };
 use voxel::testing::{self, WellLinks, cuda_or_skip};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
@@ -325,10 +325,13 @@ fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
     );
     for phase in &gated {
         let per_voxel = |bytes: u64| bytes as f64 / voxels as f64;
+        // Three steps of the free memory below the limit (a GRANULE each, by which the free
+        // memory the phases are measured by moves): a driver's page more, or a few more nodes of
+        // the graph, fails no run.
         assert!(
-            phase.bytes() <= BYTES_PER_VOXEL_MAX * voxels,
+            phase.bytes() + 3 * GRANULE <= BYTES_PER_VOXEL_MAX * voxels,
             "{}, {bounded:?}, {}: {:.2} bytes per voxel (the engine's {:.2}, the graph's {:.2}), \
-             above {BYTES_PER_VOXEL_MAX}",
+             less than three steps of the free memory below {BYTES_PER_VOXEL_MAX}",
             case.name,
             phase.name,
             per_voxel(phase.bytes()),

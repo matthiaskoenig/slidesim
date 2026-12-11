@@ -276,14 +276,18 @@ pub struct VoxelTransportSummary {
     pub bound_dt: Option<f64>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
-    /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
-    /// cells solved together after the cells upwind of them.
+    /// The depth of the sweep: the wavefronts of the order `order` names, each a set of cells
+    /// solved together after the cells upwind of them (with the trees apart the inflow trees',
+    /// the tissue's and the draining trees' wavefronts together).
     pub depth: u64,
     /// How the sweep on a CUDA device came by the well links of the trees mode: from their
     /// compact table where the table holds the wells and the run with it leaves a tenth of the
     /// card free or takes no more than with the bins, else walking the bins of the wells' balls,
     /// with the same bits; `None` (`null`) on the CPU and without wells (the beads mode).
     pub well_links: Option<VoxelWellLinks>,
+    /// How the sweep ordered the trees' nodes and the tissue, chosen before the run from the
+    /// perfusion's well links; the same bits either way.
+    pub order: VoxelSweepOrder,
     /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
     /// each: how many times its own blood volume the fastest cell takes in during a step, which
     /// the implicit sweep allows at any value.
@@ -311,6 +315,25 @@ pub enum VoxelWellLinks {
     Table,
     /// Found walking the bins of the wells' balls: fewer bytes per voxel, a slower step.
     Bins,
+}
+
+/// How the sweep of a voxel run ordered the nodes of the vessel trees and the tissue cells; each
+/// cell is swept after every cell whose flow runs into it either way, with the same bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoxelSweepOrder {
+    /// The trees apart from the tissue: the nodes of the inflow trees (arterial and portal)
+    /// first, then the tissue with its in-flows from the terminals' balls summed in a pass before
+    /// it, then the nodes of the draining trees (hepatic vein, bile) with their in-flows from
+    /// their balls summed in a pass after it. The order of every run where no tissue drains into
+    /// an inflow tree's terminal and no draining tree's terminal feeds tissue, and of every run
+    /// without trees (the beads mode: the tissue alone).
+    TreesApart,
+    /// The trees in one chain with the tissue, the well links on it: the cells in the wavefronts
+    /// of the whole upwind graph. The order of a run where some tissue drains into an inflow
+    /// tree's terminal or a draining tree's terminal feeds tissue, against the order of the
+    /// trees apart; the CPU's and a CUDA device's alike.
+    Chain,
 }
 
 /// The wall time in s of the transport of one field.
