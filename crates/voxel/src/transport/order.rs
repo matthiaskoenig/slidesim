@@ -117,7 +117,8 @@ impl SweepOrder {
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures of `flow`, as the plan's own
     /// order refuses it; [`VoxelError::Contract`] for pressures of `flow` that are not those of
-    /// the plan's problem, a partition of another grid or a part not below its parts.
+    /// the plan's problem, a partition of another grid, a part not below its parts and a
+    /// partition with the trees apart ([`Partition::trees_apart`], not swept yet).
     pub fn of_part(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
@@ -133,27 +134,10 @@ impl SweepOrder {
                 plan.dims
             ))));
         }
-        let sorting = Instant::now();
+        super::refuse_trees_apart(partition)?;
         let tissue_part = tissue_parts(plan, partition);
         let member = |c: usize| c >= plan.tissue_cells || tissue_part[c] as usize == part;
-        let pressures = pressures(plan, flow)?;
-        let mut visit = visit_order(&pressures);
-        visit.retain(|&c| member(c as usize));
-        let sort = sorting.elapsed().as_secs_f64();
-        let deepening = Instant::now();
-        let depth = depths(plan, &visit, Some(&pressures), member)?;
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
-        let times = OrderTimes {
-            sort,
-            depth: deepening.elapsed().as_secs_f64(),
-        };
-        Ok(SweepOrder {
-            depth,
-            cells,
-            offsets,
-            runs: Vec::new(),
-            times,
-        })
+        SweepOrder::of_members(plan, flow, member, &spatial_order(plan)?)
     }
 
     /// [`SweepOrder::of_part`] of the part `part` whose tissue cells are those of `tissue_part`
@@ -259,12 +243,13 @@ impl SweepOrder {
     /// depth(n) = max(depth(m), max over other upwind u: depth(u) + 1)
     /// ```
     ///
-    /// and starts a run of its own where one does (`depth(n) > depth(m)`); every other cell's
-    /// depth is that of [`TransportPlan::order`]. A run holds every node reached from its first
-    /// over such links (a node whose only upwind node branches continues it too), in the order of
-    /// the pressures, which sweeps each after its upwind nodes. A wavefront holds its tissue
-    /// cells in the Morton order of their voxels, then its runs by their first node ascending
-    /// ([`SweepOrder::node_runs`]).
+    /// and starts a run of its own where one does (`depth(n) > depth(m)`); every other cell's depth
+    /// is one more than its deepest upwind cell's (0 without one), the runs' depths counted, so the
+    /// cells below a run lie shallower than in [`TransportPlan::order`]: that is the gain. A run
+    /// holds every node reached from its first over such links (a node whose only upwind node
+    /// branches continues it too), in the order of the pressures, which sweeps each after its
+    /// upwind nodes. A wavefront holds its tissue cells in the Morton order of their voxels, then
+    /// its runs by their first node ascending ([`SweepOrder::node_runs`]).
     ///
     /// Errors: those of [`TransportPlan::new`]'s order: [`VoxelError::Cycle`] for a flow against
     /// the pressures, [`VoxelError::Contract`] for pressures not of the plan's problem.

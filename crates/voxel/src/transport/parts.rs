@@ -885,11 +885,15 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Parts {
     /// The sweep of `plan` cut by `partition` on the threads of `pool`, every cell at the field's
     /// initial concentration; built on the threads of the rayon pool it is called in.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a partition with the trees apart
+    /// ([`Partition::trees_apart`]), whose sweep is not built yet.
     pub(crate) fn new(
         plan: &Arc<TransportPlan>,
         partition: &Partition,
         pool: &Arc<ThreadPool>,
-    ) -> Parts {
+    ) -> Result<Parts, VoxelError> {
+        super::refuse_trees_apart(partition)?;
         let [nx, ny, _] = plan.dims;
         let axis = partition.axis().index();
         let mut shared = Shared {
@@ -919,7 +923,7 @@ impl Parts {
                 })
             })
             .collect();
-        Parts {
+        Ok(Parts {
             exchange: HostExchange::new(partition.cards()),
             ranks,
             u: vec![plan.initial; plan.cells()],
@@ -927,7 +931,7 @@ impl Parts {
             face_order: plan.boundary_order(),
             tally: Tally::default(),
             shared,
-        }
+        })
     }
 
     /// The values to set from outside: they reach the parts before the next step.

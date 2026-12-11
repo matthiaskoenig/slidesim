@@ -888,15 +888,15 @@ chain with whole-part repeats is the mean passes on data times the A and P trees
 fronts, plus the V tree's once; the partial one starts each repeat at the first front of each part
 that a cell computed in this pass or the one before (an upper bound of what reads a changed value).
 
-**Measured** with the example `tree_split` (32 threads of hu-gpu, the perfusion and the states
-before the measured steps on one RTX 4090 in single) on the calibrated perfusion, the shipped
-study `testdata/studies/voxels/vessels_10_ged_trees.study.json` (its terminal conductances per
-tree, \(k_{across}\) 2000), its vessels swapped for sets 1000 and 10000
-(`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of the
-first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit
-(the share against today's in brackets), and the serial cost per node at which the runs take
-today's time; set 10000 (a `gpu_a100` job of hu-hpc, the passes at 0, 5 and 30 s) waits in the
-queue:
+**Measured** with the example `tree_split` at commit 21785d66 (tag `measured/scale-t5`; 32 threads
+of hu-gpu, the perfusion and the states before the measured steps on one RTX 4090 in single) on the
+calibrated perfusion, the shipped study `testdata/studies/voxels/vessels_10_ged_trees.study.json`
+(its terminal conductances per tree, \(k_{across}\) 2000), its vessels swapped for sets 1000 and
+10000 (`scripts/slurm/derive_study.py --vessels`), at 100 um; the passes on data at every step of
+the first 5 s and at 30 and 120 s (\(\Delta t\) 0.25 s). The chains modelled with the walked fit
+(the share against today's in brackets), and the serial cost per node at which the runs take today's
+time. Set 10000's row is not measured yet: its job (1701251, `gpu_a100` on hu-hpc, the passes at 0,
+5 and 30 s) was still queued when this was written, and its row is added here when it has run.
 
 | | Set 10 | Set 1000 |
 | --- | --- | --- |
@@ -908,11 +908,14 @@ queue:
 | Run cells beyond the first of each front's longest: runs, chains | 7798, 7643 | 112 569, 60 980 |
 | Ball voxels draining into A and P nodes, V nodes feeding tissue | 0, 0 (of 6 158 655 links) | 0, 0 (of 672 763 228) |
 | Passes: structural; on data max, mean | 1; 1, 1.000 (22 steps) | 1; 1, 1.000 (22 steps) |
-| Today (ms) | 216.0 | 191.8 (traced 191.8) |
+| Today (ms) | 216.0 | 191.8 |
 | Split, whole-part repeats = from the first front read | 227.0 (+5.1 %) | 202.9 (+5.8 %) |
 | Node runs; break-even \(s\) | 201.1 (-6.9 %); 1.9 us | 170.8 (-11.0 %); 254 ns |
 | Node chains; break-even \(s\) | 201.2 (-6.9 %); 1.95 us | 171.5 (-10.6 %); 478 ns |
 | The same with the table's fit: today, split, runs, chains | 146.2, 153.9, 135.7, 135.7 | 129.3, 137.2, 114.5, 114.9 |
+
+Today's chain on set 1000 is the traced one (191.8 and 129.3 ms): a least-squares fit with an
+intercept reproduces the traced sum by construction, so the row checks nothing.
 
 The study the earlier measurements of this page took for set 1000 trees at 100 um
 (`trees1000_100.study.json`: \(k_{across}\) 107.4 and the arterial terminal conductance alone, the
@@ -924,21 +927,30 @@ the first 5 s at \(\Delta t\) 0.5 s), and its chain is 7348 fronts (tissue alone
 chain 156.7 ms) the split models 659.9 ms against today's 156.6, node runs 143.2 and node chains
 143.5 ms: the same ranking.
 
-**The decision (Task 5's checkpoint, proposed).** The split (branch S) is not taken: on the
-calibrated perfusion no link crosses it (one pass by structure and on every measured step), yet its
-chain is longer than today's, since the trees' own chains (the A and P trees together 2126 fronts,
-the V tree 1847, on set 1000) are longer than what the trees add to today's (14 218 - 11 607 = 2611
-fronts): +5.8 % on set 1000 and +5.1 % on set 10. Even with the trees' small fronts at their
-measured 3.3 us in place of \(a\), the split (183.7 ms on set 1000) stays above the runs. Node
-runs (branch R) are below today's on both sets in the model, by 11.0 % on set 1000 and 6.9 % on
-set 10, as long as a node on a run's thread costs less than the break-even \(s\). The runs as
-Ruling R5 words them put the A tree whole (59 964 nodes) on one thread in the first front, and
-break even at 254 ns a node; the runs along the chains of the trees (`with_node_chains`) keep
-nearly all of the gain (-10.6 %) with runs of at most 241 nodes, and break even at 478 ns. Branch
-R with the chains' runs is proposed; its gate, the modelled chain within 10 %: the traced chain of
-set 1000 trees at 100 um on the calibrated perfusion at most 188.6 ms walking the bins (171.5 ms
-modelled, 191.8 ms today) and at most 126.4 ms reading the table (114.9 modelled, 129.3 today).
-Set 10000's row is to come from its job before Task 6 starts.
+**The decision (Task 5's checkpoint).** The model ranks the node runs (branch R, -11 % on set
+1000) above the split (branch S, +5.8 %), but both keep the well links on the chain, and the links
+are about half of every step: a spike (round 3, outside the repository, 2026-12-11) took them off
+it. It sweeps the trees apart in this section's order, the A and P nodes first, the tissue, the V
+nodes last, and sums the well links in passes before and after the sweep, so that the chain runs a
+tissue kernel without links (74 registers against 174). The step reading the table, the median of
+three alternating rounds of 20 timed steps on one RTX 4090 of hu-gpu, single, on the calibrated
+perfusion at 100 um:
+
+| Step (ms) | Set 1000 | Set 10 |
+| --- | --- | --- |
+| Today | 128.6 | 109.3 |
+| Trees apart, links in passes, an atomic per link | 115.1 | 68.9 |
+| The same, the atomics combined within a warp | 90.0 (-30 %) | 67.5 (-38 %) |
+| The same without the nodes' atomics (the floor) | 90.0 | 67.7 |
+| The passes after step \(n\) and before \(n + 1\) fused (timing only) | 83.6 | 67.6 |
+
+Its values equal a sweep that sums each cell's link in-flows before its faces bit for bit, and
+today's to 4.9e-7 mM on a 0.5 mM field, the fixed-point balance exact. Tasks 6 and 7 build this
+order with the warp-combined passes (the controller's ruling S5-b); the runs of nodes are measured
+on top of it for the trees' own fronts there, and kept only where they gain on the card. The goal's
+gate is set from the spike's row within 10 % (ruling S5-d): on the calibrated perfusion at 100 um,
+single, one RTX 4090, table links, a step of set 1000 trees at most 99 ms (90.0 measured) and of
+set 10 at most 74 ms (67.5 measured), with an end-to-end time measured in Task 7.
 
 ## Precision, balance and determinism
 

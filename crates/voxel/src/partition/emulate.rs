@@ -320,7 +320,9 @@ impl<'a> PartedSweep<'a> {
         EmulatedState { u, amount }
     }
 
-    /// The tissue cells another part reads.
+    /// The cut values: the slots a cell reads from the pass before. The tissue cells another part
+    /// reads, and with the trees apart also the ball voxels draining into an A or P node and the
+    /// V nodes feeding a voxel.
     pub fn cut_values(&self) -> usize {
         self.cut.len()
     }

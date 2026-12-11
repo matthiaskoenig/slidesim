@@ -7,16 +7,16 @@ mod common;
 use std::collections::HashSet;
 
 use common::balls::venous_ball_feeding_tissue;
-use common::transport::{field, on_one_thread, plan_at, set_10_flow_at};
+use common::transport::{field, on_one_thread, plan_at, set_10_flow_at, set_10_recorded_flow_at};
 use contracts::Precision;
 use rayon::ThreadPoolBuilder;
 use vessels::TreeId;
 use voxel::partition::emulate::{PartedSweep, PassScratch};
-use voxel::partition::passes::{Crossings, PassCount, count_crossings};
+use voxel::partition::passes::{Crossings, FlowOrder, PassCount, count_crossings};
 use voxel::partition::{Axis, Partition, layer_weights, swept_before};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::transport::{SweepOrder, TransportPlan, Upwind, chain_model};
-use voxel::{Device, PerfusionProblem};
+use voxel::transport::{SweepOrder, Transport, TransportPlan, Upwind, chain_model};
+use voxel::{Device, PerfusionProblem, VoxelError};
 
 /// The study's step in s.
 const DT: f64 = 0.25;
@@ -29,10 +29,10 @@ fn set_10_trees_1000() -> (PerfusionProblem, PerfusionSolution, TransportPlan) {
     (problem, flow, plan)
 }
 
-/// The cells upwind of each cell of `plan` ([`TransportPlan::upwind_flows`]), the boundaries
-/// left out.
+/// The cells upwind of each cell of `plan` ([`TransportPlan::upwind_flows`], on one thread), the
+/// boundaries left out.
 fn upwind_cells(plan: &TransportPlan) -> Vec<Vec<usize>> {
-    (plan.upwind_flows().into_iter())
+    (on_one_thread(|| plan.upwind_flows()).into_iter())
         .map(|ups| {
             (ups.into_iter())
                 .filter_map(|(u, _)| match u {
@@ -240,6 +240,12 @@ fn a_venous_ball_feeding_tissue_puts_the_v_tree_in_the_passes() {
             .any(|&u| u >= tissue_cells && plan.node_tree(u - tissue_cells) == TreeId::V)
     });
     assert!(fed, "a venous node feeds the tissue");
+    let links = on_one_thread(|| FlowOrder::new(&problem, &flow).map(|o| o.tree_links())).unwrap();
+    assert!(
+        links.from_draining_nodes > 0 && links.draining_nodes_feeding > 0,
+        "{links:?}"
+    );
+    assert_eq!(links.into_inflow_nodes, 0, "{links:?}");
     let partition = Partition::whole(problem.grid.dims).trees_apart();
     let crossings = on_one_thread(|| count_crossings(&problem, &flow, &partition)).unwrap();
     let count = PassCount::of(&crossings);
@@ -250,7 +256,38 @@ fn a_venous_ball_feeding_tissue_puts_the_v_tree_in_the_passes() {
         let dims = problem.grid.dims;
         let parts = [partition.clone()];
         let most = on_one_thread(|| apart_equals_the_chain(&plan, dims, &parts, precision, 12));
-        assert!(most[0] >= 2, "{precision:?}: {most:?} passes");
+        assert!(
+            2 <= most[0] && most[0] <= count.passes,
+            "{precision:?}: {most:?} passes, {} counted",
+            count.passes
+        );
+    }
+}
+
+#[test]
+fn a_ball_draining_into_an_inflow_node_puts_the_a_and_p_trees_in_the_passes() {
+    // The perfusion of the frozen references: a terminal of an inflow tree drains the tissue.
+    let (problem, flow, field) = set_10_recorded_flow_at("trees", 1000.0);
+    let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
+    let links = on_one_thread(|| FlowOrder::new(&problem, &flow).map(|o| o.tree_links())).unwrap();
+    assert!(
+        links.into_inflow_nodes > 0 && links.inflow_nodes_drained > 0,
+        "{links:?}"
+    );
+    let partition = Partition::whole(problem.grid.dims).trees_apart();
+    let crossings = on_one_thread(|| count_crossings(&problem, &flow, &partition)).unwrap();
+    assert_eq!(crossings, crossings_apart(&problem, &plan, &partition));
+    let count = PassCount::of(&crossings);
+    assert!(count.passes >= 2, "{} passes", count.passes);
+    for precision in [Precision::Double, Precision::Single] {
+        let dims = problem.grid.dims;
+        let parts = [partition.clone()];
+        let most = on_one_thread(|| apart_equals_the_chain(&plan, dims, &parts, precision, 12));
+        assert!(
+            2 <= most[0] && most[0] <= count.passes,
+            "{precision:?}: {most:?} passes, {} counted",
+            count.passes
+        );
     }
 }
 
@@ -364,6 +401,19 @@ fn the_emulated_trees_apart_on_three_slabs_equals_the_chain_bit_for_bit() {
         Partition::new(problem.grid.dims, Axis::X, 3, 1, &weights).unwrap()
     };
     set_10_apart_equals_the_chain(cut, 6, 2);
+}
+
+#[test]
+fn a_partition_with_the_trees_apart_is_refused_until_its_sweep_is_built() {
+    let (problem, flow, field) = set_10_flow_at("trees", 1000.0);
+    let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
+    let apart = Partition::whole(problem.grid.dims).trees_apart();
+    let refused = |e: VoxelError| {
+        let message = e.to_string();
+        assert!(message.contains("trees apart"), "{message}");
+    };
+    refused(on_one_thread(|| SweepOrder::of_part(&plan, &flow, &apart, 0)).unwrap_err());
+    refused(Transport::on_parts(plan, &apart, 1).unwrap_err());
 }
 
 #[test]
