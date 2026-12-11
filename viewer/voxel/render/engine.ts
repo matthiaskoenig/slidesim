@@ -226,6 +226,8 @@ interface PanelGpu {
   isoShown: boolean
   /** Why the iso-surfaces are not whole, where they are not. */
   isoNote: string
+  /** Why the panel's view draws nothing of its store (`flatNote`), or ''. */
+  flatNote: string
   /** What of the flow and the lines the atlas holds only in part (`#order`), or ''. */
   overlayNote: string
   /**
@@ -319,14 +321,20 @@ export function gridBox(meta: VoxelMeta): Box3 {
 }
 
 /**
- * Why panel view `v` draws nothing of the store of `meta`: a volume or iso-surfaces of a store one
- * voxel thick (a 2D lobule's), which only a slice shows; '' where it draws.
+ * Why panel view `v` draws nothing of the store of `meta`, one voxel thick along an axis
+ * (`flatAxis`, a 2D lobule's z), which only the slice across that axis shows: a volume,
+ * iso-surfaces, or a slice across another axis (one line of voxels, not drawn); '' where it
+ * draws.
  */
-export function flatNote(v: Pick<PanelView, 'view'>, meta: VoxelMeta | undefined): string {
+export function flatNote(v: Pick<PanelView, 'view' | 'axis'>, meta: VoxelMeta | undefined): string {
   const axis = meta ? flatAxis(meta.grid) : undefined
-  if (v.view === 'slice' || axis === undefined) return ''
+  if (axis === undefined || (v.view === 'slice' && v.axis === axis)) return ''
+  const along = 'xyz'[axis] ?? ''
+  if (v.view === 'slice') {
+    return `this store is one voxel thick along ${along}: the slice across ${along} shows it, not one across ${'xyz'[v.axis] ?? ''}`
+  }
   const what = v.view === 'iso' ? 'iso-surfaces need' : 'the volume view needs'
-  return `${what} more than one layer, and this store is one voxel thick along ${'xyz'[axis] ?? ''}: the slice view shows it`
+  return `${what} more than one layer, and this store is one voxel thick along ${along}: the slice view shows it`
 }
 
 /** The images panel view `v` draws over its own: the flow's velocity, the lines' image. */
@@ -611,6 +619,7 @@ export class VoxelEngine {
       isoKey: '',
       isoShown: false,
       isoNote: '',
+      flatNote: '',
       overlayNote: '',
       restCut: 0,
       flowKey: '',
@@ -696,6 +705,8 @@ export class VoxelEngine {
     const store = this.stores[view.store]
     if (!store) return { keys: [], finest: 0 }
     const meta = store.meta
+    // a volume or iso-surfaces of a flat store draw nothing (`flatNote`): no brick to wait for
+    if (flatNote(view, meta) !== '') return { keys: [], finest: 0 }
     const img = imageOf(meta, view.image)
     const time = img?.kind === 'property' ? 0 : view.time
     let keys: BrickKey[]
@@ -990,8 +1001,10 @@ export class VoxelEngine {
         const brick = brickId(k)
         if (this.#awaited(k, brick) === 'missing') return false
       }
-      const lumen = view.vessels?.colour === 'lumen' && view.view !== 'slice'
       const meta = this.stores[view.store]?.meta
+      // a flat store's volume or iso-surfaces: nothing drawn, its note shown (`flatNote`)
+      if (flatNote(view, meta) !== '') continue
+      const lumen = view.vessels?.colour === 'lumen' && view.view !== 'slice'
       const field = meta !== undefined && imageOf(meta, view.image)?.kind === 'field'
       if (
         lumen &&
@@ -1419,7 +1432,8 @@ export class VoxelEngine {
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean, playing: boolean): void {
     this.#release(p, view)
     p.drawn = { pieces: 0, tubes: 0, resolved: false }
-    if (flatNote(view, this.stores[view.store]?.meta) !== '') {
+    p.flatNote = flatNote(view, this.stores[view.store]?.meta)
+    if (p.flatNote !== '') {
       // a volume or iso-surfaces of one layer would show a faint sheet: nothing (the panel says
       // why)
       this.#dropTargets(p)
@@ -1669,10 +1683,13 @@ export class VoxelEngine {
     return this.#panels.get(id)?.isoShown ?? false
   }
 
-  /** What panel `id`'s layers have to say (a cut iso-surface, a flow or lines held in part). */
+  /**
+   * What panel `id`'s layers have to say: why it draws nothing of a flat store (`flatNote`), a cut
+   * iso-surface, a flow or lines held in part.
+   */
   notesOf(id: number): string[] {
     const p = this.#panels.get(id)
-    return [p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '')
+    return [p?.flatNote ?? '', p?.isoNote ?? '', p?.overlayNote ?? ''].filter((n) => n !== '')
   }
 
   /** `notesOf`, in one clause. */

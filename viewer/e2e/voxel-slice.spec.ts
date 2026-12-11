@@ -21,7 +21,10 @@ let errors: string[] = []
 test.beforeEach(({ page }) => {
   errors = []
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    // a store without vessels (a lobule's): the browser logs the 404 of their group, which the
+    // viewer reads as none
+    const absent = message.location().url.includes('/vessels/') && /\b404\b/.test(message.text())
+    if (message.type() === 'error' && !absent) errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(String(error)))
 })
@@ -248,8 +251,10 @@ test.describe('a flat store', () => {
         `${says}, and this store is one voxel thick along z: the slice view shows it`,
       )
     }
-    // a lobule's store has no vessels: the browser logs the 404 of their group, which the viewer
-    // reads as none
-    errors = errors.filter((e) => !/404|Failed to load resource/.test(e))
+    // a slice across x or y, one line of voxels: not drawn, said
+    await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'slice', axis: 0 }))
+    await expect(viewer.locator('.panel-note')).toHaveText(
+      'this store is one voxel thick along z: the slice across z shows it, not one across x',
+    )
   })
 })

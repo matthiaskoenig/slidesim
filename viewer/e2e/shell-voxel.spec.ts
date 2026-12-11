@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { fixtureVoxel, type VoxelFixture } from '../scripts/fixture-voxel'
+import { fixtureVoxel, flatFixture, type VoxelFixture } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { colormaps, sampleColormap, tableStep } from '../src/gpu/colormap'
 import { View } from '../src/gpu/view'
@@ -118,6 +118,10 @@ test.beforeAll(async () => {
       { name: 'early', levels: 2, value, written: (_level, t) => t === 0, units: 'mM' },
     ],
   })
+  // a 2D lobule's store, one voxel thick along z and without vessels; a store one voxel thick
+  // along x
+  await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture())
+  await fixtureVoxel(join(dir, 'flat-x.zarr'), fixture([1, 64, 8]))
   server = await serve(dir)
 })
 
@@ -130,7 +134,10 @@ let errors: string[] = []
 test.beforeEach(({ page }) => {
   errors = []
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    // a store without vessels (a lobule's): the browser logs the 404 of their group, which the
+    // viewer reads as none
+    const absent = message.location().url.includes('/vessels/') && /\b404\b/.test(message.text())
+    if (message.type() === 'error' && !absent) errors.push(message.text())
   })
   page.on('pageerror', (error) => errors.push(String(error)))
 })
@@ -852,6 +859,28 @@ async function nextSteps(
     return { early, cut, budget: [...budget] }
   }, n)
 }
+
+test('a_flat_store_opens_as_a_2d_result_on_its_one_layer', async ({ page }) => {
+  // a 2D lobule's store (`flatAxis`: one voxel thick along z) is a 2D result: its slice through
+  // its one layer, no 3D view; drawn without a note, its tissue in the middle of the picture
+  await open(page, '', 'field:S@1', 'flat.zarr')
+  await expect(page.getByRole('radio', { name: '3D view' })).toHaveCount(0)
+  await expect(page.locator('.stage-notice')).toHaveCount(0)
+  const png = await shot(page)
+  const background = pixel(png, [1, 1])
+  const middle = pixel(png, [png.width / 2, png.height / 2])
+  expect(Math.max(...middle.map((c, k) => Math.abs(c - (background[k] ?? 0))))).toBeGreaterThan(16)
+})
+
+test('a_store_flat_along_x_says_why_its_volume_draws_nothing', async ({ page }) => {
+  // one voxel thick along x: a 3D result, whose volume and iso-surfaces cannot draw it
+  await open(page, '&view=3d&mode=volume', 'field:ged@2', 'flat-x.zarr')
+  const says = (what: string) =>
+    `${what} more than one layer, and this store is one voxel thick along x: the slice view shows it.`
+  await expect(page.locator('.stage-notice')).toContainText(says('The volume view needs'))
+  await page.getByLabel('3D mode').selectOption('iso')
+  await expect(page.locator('.stage-notice')).toContainText(says('Iso-surfaces need'))
+})
 
 test('a_panel_the_atlas_holds_in_part_at_rest_says_so', async ({ page }) => {
   // four slices of level 0 in an atlas of 40 MiB: some panels drawn coarser in part, said as
