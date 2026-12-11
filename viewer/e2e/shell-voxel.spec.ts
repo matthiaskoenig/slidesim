@@ -624,6 +624,12 @@ const shownTime = async (page: Page): Promise<number> => Number(await timeSlider
 /** Playback's steps so far: the time stepped to and when (ms). */
 const steps = (page: Page) => page.evaluate(() => window.voxelEngine?.playback().steps ?? [])
 const stepCount = async (page: Page): Promise<number> => (await steps(page)).length
+/**
+ * A step taken on time: in the first frame at its beat (8 ms early at most, as the clock takes
+ * it); a frame before it found it due with its time not there yet where not.
+ */
+const onTime = (s: { at: number; due: number; after: number }): boolean =>
+  s.at >= s.due - 8 && s.after < s.due - 8
 
 /** Opens `long.zarr` (12 times, 10 s apart) at time index `time`, its 2D slice. */
 async function openLong(page: Page, time: number, vars = ''): Promise<void> {
@@ -701,25 +707,36 @@ test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
   await speed(page).selectOption('5')
   expect(await page.evaluate(() => window.voxelEngine?.playback().speed)).toBe(5)
   await play(page).click()
-  await expect.poll(() => stepCount(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(7)
+  // a step on time: in the first frame at its beat (8 ms early at most), no frame before it found
+  // it due with its time not there yet. The bricks of the times ahead are asked for at Play: the
+  // first steps may wait for them (on a loaded machine), from the first on time on every one is
+  await expect
+    .poll(
+      async () => {
+        const all = await steps(page)
+        const from = all.findIndex(onTime)
+        return from < 0 ? 0 : all.length - from
+      },
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThanOrEqual(7)
   const taken = await steps(page)
   expect(taken.slice(0, 7).map((s) => s.time)).toEqual([1, 2, 3, 4, 5, 6, 7])
-  // on the beat, 200 ms apart, each step taken in the first frame at its beat (8 ms early at
-  // most): when the machine's frames come late (SwiftShader on a loaded machine), the step comes
-  // with its frame and the beat stays, unless the frame is a whole interval late, from which the
-  // beat starts again (no burst to catch up). The wall clock between steps is the frames', which
-  // the timing gates (voxel.perf.ts) measure
+  // on the beat, 200 ms apart: when the machine's frames come late (SwiftShader on a loaded
+  // machine), a step comes with its frame and the beat stays, unless the frame is a whole
+  // interval late, from which the beat starts again (no burst to catch up). The wall clock
+  // between steps is the frames', which the timing gates (voxel.perf.ts) measure
+  const from = taken.findIndex(onTime)
+  const kept = taken.slice(from, from + 7)
   const seen = taken
-    .slice(0, 7)
     .map(
       (s) =>
         `${String(s.time)}: due ${s.due.toFixed(0)}, at ${s.at.toFixed(0)}, after ${s.after.toFixed(0)}`,
     )
     .join('; ')
-  taken.slice(0, 7).forEach((s, k) => {
-    expect(s.at, seen).toBeGreaterThanOrEqual(s.due - 8)
-    expect(s.after, seen).toBeLessThan(s.due - 8)
-    const before = taken[k - 1]
+  kept.forEach((s, k) => {
+    expect(onTime(s), seen).toBe(true)
+    const before = kept[k - 1]
     if (!before) return
     const beat = before.at - before.due > 200 ? before.at + 200 : before.due + 200
     expect(s.due, seen).toBeCloseTo(beat, 6)

@@ -65,7 +65,8 @@ const PLAY_TOLERANCE = 0.1
 const PLAY_WARMUP_STEPS = 40
 /**
  * The fastest speed: the viewer keeps it (at coarser levels) with no note, or slows and its note
- * says so. The slowing itself is the e2e test `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
+ * says so. The slowing itself is the e2e test
+ * `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
  */
 const PLAY_FAST = 10
 /**
