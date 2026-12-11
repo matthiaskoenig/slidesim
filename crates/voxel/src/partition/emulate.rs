@@ -335,6 +335,7 @@ impl<'a> PartedSweep<'a> {
 
     /// The slot of the cell `c` as part `q` reads it: a tissue cell's own, a node's copy on `q`
     /// (its one copy with the trees apart).
+    #[inline]
     fn slot_of(&self, c: usize, q: usize) -> usize {
         let tissue_cells = self.plan.tissue_cells;
         if c < tissue_cells || self.copies == 1 {
@@ -361,8 +362,13 @@ impl<'a> PartedSweep<'a> {
     /// by the tissue, a tissue cell read by a V node), not one swept after it (a tissue cell of
     /// another part; with the trees apart a tissue cell draining into an A or P node, a V node
     /// feeding a tissue cell).
+    #[inline]
     fn reads_ahead(&self, c: usize, q: usize, u: usize) -> bool {
         let tissue_cells = self.plan.tissue_cells;
+        if self.node_phase.is_empty() {
+            // The trees in the chain: every cell in one phase.
+            return u >= tissue_cells || self.part[u] as usize == q;
+        }
         let (pc, pu) = (self.phase(c), self.phase(u));
         if pc != pu {
             pu < pc
