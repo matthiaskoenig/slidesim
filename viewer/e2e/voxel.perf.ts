@@ -13,7 +13,7 @@
 // through the viewer element's attributes, as a page embedding it does.
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
 
@@ -290,21 +290,31 @@ async function cuts(page: Page): Promise<number[]> {
  * A new time three times: from the step to every panel showing a brick of it (coarse), then to
  * every brick wanted arrived (`cut`: what the atlas left out of each panel then); the fetches and
  * the decoding run on the CPU, so the best of three is gated (another process's burst is not the
- * viewer's).
+ * viewer's). `reads`: the range requests of each new time (a brick each, and a shard's index the
+ * first time it is read), which tell what a scene fetches.
  */
 async function newTimes(
   page: Page,
-): Promise<{ coarse: number[]; full: number[]; cut: number[][] }> {
+): Promise<{ coarse: number[]; full: number[]; cut: number[][]; reads: number[] }> {
   const coarse: number[] = []
   const full: number[] = []
   const cut: number[][] = []
+  const reads: number[] = []
+  let ranges = 0
+  const count = (request: Request): void => {
+    if (request.headers().range !== undefined) ranges++
+  }
+  page.on('request', count)
   for (const t of NEW_TIMES) {
+    const before = ranges
     await page.evaluate((t) => window.voxelEngine?.setTime(t), t)
     coarse.push(await until(page, { shownAt: t }, 30_000))
     full.push(await until(page, 'loaded', 60_000))
     cut.push(await cuts(page))
+    reads.push(ranges - before)
   }
-  return { coarse, full, cut }
+  page.off('request', count)
+  return { coarse, full, cut, reads }
 }
 
 for (const [name, store] of [
@@ -378,9 +388,9 @@ for (const [name, store] of [
           await until(page, 'loaded', 60_000)
         }
 
-        const { coarse, full, cut } = await newTimes(page)
+        const { coarse, full, cut, reads } = await newTimes(page)
         console.log(
-          `new times ${NEW_TIMES.join(', ')} (${scene.name}): coarse ${coarse.map((ms) => ms.toFixed(1)).join(', ')} ms, full ${full.map((ms) => ms.toFixed(1)).join(', ')} ms; bricks left out per panel ${cut.map((c) => c.join('/')).join(', ')}`,
+          `new times ${NEW_TIMES.join(', ')} (${scene.name}): coarse ${coarse.map((ms) => ms.toFixed(1)).join(', ')} ms, full ${full.map((ms) => ms.toFixed(1)).join(', ')} ms; range reads ${reads.join(', ')}; bricks left out per panel ${cut.map((c) => c.join('/')).join(', ')}`,
         )
         gate(scene.name, Math.min(...coarse), NEW_TIME_COARSE_MS, 'new time, coarse (best of 3)')
         gate(scene.name, Math.min(...full), NEW_TIME_FULL_MS, 'new time, full (best of 3)')
