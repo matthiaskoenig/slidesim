@@ -1064,37 +1064,38 @@ the vessels' lumen and the tissue fill; in the beads mode and for lobules `held_
 the voxels held at a pressure, 0 none and `k` the `k`-th name of the group's attribute `tags`
 (the beads' `A_terminal`, `P_terminal`, `V_terminal`; a lobule's `portal_wall`, `central_wall`);
 for lobules `zonation`, a voxel's position from 0 on the portal walls to 1 at the central vein
-(NaN in a voxel without a cell: no tissue, or held by a vein), the map of the cells' tables. Each coarse level of these is the plain mean.
+(NaN in a voxel without a cell: no tissue, or held by a vein), the map of the cells' tables. Each
+coarse level of these is the plain mean.
 A 2D lobule's store is one voxel thick at every level; a lobule's has no `vessels`.
 Then `velocity_x`, `velocity_y` and `velocity_z`, the tissue's Darcy velocity along each axis at
 the voxel's centre (um/s, positive along the axis: the mean of the flows through the voxel's two
 faces along the axis over a face's area `h^2`; NaN outside the tissue and in a held voxel, a
-bead's or a vein's); and with the study's `bile` `pressure_bile`, the bile's steady pressure (Pa, NaN where
-the bile has no tissue), and `velocity_bile_x`, `velocity_bile_y` and `velocity_bile_z`, the
-bile's Darcy velocity. Each coarse level of a velocity is the mean weighted by
-`tissue_fraction`; of `pressure_bile` the plain mean.
+bead's or a vein's); and with the study's `bile` `pressure_bile`, the bile's steady pressure (Pa,
+NaN where the bile has no tissue), and `velocity_bile_x`, `velocity_bile_y` and
+`velocity_bile_z`, the bile's Darcy velocity. Each coarse level of a velocity is the mean
+weighted by `tissue_fraction`; of `pressure_bile` the plain mean.
 
 The fields of a run are the study's, by their `id` (none may be named `start`, `end`, `radius`,
 `tree` or `flow`, the arrays of `vessels` beside which `vessels/<field>` lies): the concentration
 of each in its phase of the tissue at every output time, in mM, NaN in a voxel outside it (one
-held by a bead or a vein, or without tissue): the blood, or for a field of the bile phase the bile. A coarse
-level is the mean weighted by the phase's volume of the voxels, `porosity * tissue_fraction` (the
-bile's `bile.fraction * tissue_fraction`), so a coarse voxel holds the concentration of the phase
-of its block. Each image (a field's and the ones below) is written at an output time from the level
-`voxel.images` gives it to the coarsest; at a level finer than that, and at every level where
-`voxel.images` does not write the image at the time, no chunk is stored, the values read NaN
-and the range is `null`. Without `voxel.images` every image has every level at every output
-time.
+held by a bead or a vein, or without tissue): the blood, or for a field of the bile phase the
+bile. A coarse level is the mean weighted by the phase's volume of the voxels,
+`porosity * tissue_fraction` (the bile's `bile.fraction * tissue_fraction`), so a coarse voxel
+holds the concentration of the phase of its block. Each image (a field's and the ones below) is
+written at an output time from the level `voxel.images` gives it to the coarsest; at a level
+finer than that, and at every level where `voxel.images` does not write the image at the time, no
+chunk is stored, the values read NaN and the range is `null`. Without `voxel.images` every image
+has every level at every output time.
 
 After the study's fields, with cells, an image `cells.<state>` per species state the cells store,
 in the order of the model's states: the state's concentration in its compartment at every output
-time (mM in the model's units, NaN in a voxel without a cell: a bead, no tissue), each coarse
+time (mM in the model's units, NaN in a voxel without a cell: a held one, no tissue), each coarse
 level weighted by the compartment's volume in the voxels (the hepatocytes `(1 - porosity -
 bile.fraction) * tissue_fraction`, the blood `porosity * tissue_fraction`, the voxel's bile
 `cells.volumes.bile` `bile.fraction * tissue_fraction`; plain for a compartment of a fixed size,
 the bile and the intestinal lumen of the plain gadoxetate model). Then with `voxel.mri` the image
 `mri`, the MRI signal of each voxel, and with `voxel.ct` the image `ct`, its attenuation in HU,
-both NaN in a bead voxel, each coarse level the plain mean of the finite values: level `mri_level`
+both NaN in a held voxel, each coarse level the plain mean of the finite values: level `mri_level`
 is the MRI volume, a voxel of `2^m` voxels on a side holding the mean signal of its voxels, as a
 scanner averages the signal and not the concentrations. Both are written from at most level
 `mri_level` wherever `voxel.images` writes them, so the MRI volume and the CT at its resolution

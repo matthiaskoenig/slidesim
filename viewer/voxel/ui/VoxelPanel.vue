@@ -74,7 +74,10 @@ const axisRange = computed(() => {
   return { min: lo, max: lo + m.grid.dims[a] * step, step, one: m.grid.dims[a] === 1 }
 })
 
-/** Why the panel's view draws nothing: a volume or iso-surfaces of a store of one layer. */
+/**
+ * Why the panel's view draws nothing of a store one voxel thick: a volume, iso-surfaces, or a
+ * slice across another axis than the flat one.
+ */
 const flat = computed(() => flatNote(props.panel, meta.value))
 
 const note = computed(() => {
