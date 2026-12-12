@@ -495,7 +495,7 @@ describe('the source of a result/4 store', () => {
     )
   })
 
-  test('zarr_source_refuses_what_is_not_result_2', async () => {
+  test('zarr_source_refuses_what_is_not_result_4', async () => {
     await expect(openZarrResult(`${server.url}missing/result.zarr`)).rejects.toThrow(
       /no result\/4 store at .*missing\/result\.zarr/,
     )

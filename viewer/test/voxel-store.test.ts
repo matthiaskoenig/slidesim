@@ -428,7 +428,7 @@ describe('voxel store', () => {
     }
   })
 
-  test('the_source_of_result_2_refuses_result_3_naming_it', async () => {
+  test('the_source_of_result_4_refuses_result_5_naming_it', async () => {
     // openResult opens a result/5 store as a voxel source: the mesh source names what it found,
     // and no other page
     const refused = openZarrResult(url)

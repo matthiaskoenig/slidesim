@@ -1046,7 +1046,7 @@ fn extents_match_the_values() {
     }
 }
 
-/// Set in the runs of [`three_d_run_writes_result_2`] and
+/// Set in the runs of [`three_d_run_writes_result_4`] and
 /// [`three_d_refined_store_is_partition_independent`] under `mpiexec`: the directory of the store
 /// of one process.
 const REFERENCE_3D: &str = "VOXSTRATA_TEST_RESULT_3D_REFERENCE";
@@ -1103,13 +1103,13 @@ fn run_to_end(petsc: &Petsc, inputs: Inputs, study: &Path, out: &Path) {
 /// mesher's tolerance of that surface; the fields, the cell values and their extents at every
 /// output time. On 2 processes the attributes and the mesh are those of one, bitwise.
 #[test]
-fn three_d_run_writes_result_2() {
+fn three_d_run_writes_result_4() {
     c_cache();
     if let Ok(dir) = std::env::var(REFERENCE_3D) {
         tiny_3d_against_one_process(&dir, 0);
         return;
     }
-    let dir = scratch("three_d_run_writes_result_2", None);
+    let dir = scratch("three_d_run_writes_result_4", None);
     {
         let petsc = Petsc::init(&[]).unwrap();
         let (inputs, study) = tiny_3d(0);
@@ -1198,7 +1198,7 @@ fn three_d_run_writes_result_2() {
     }
     test_support::parallel_with_env(
         2,
-        &["three_d_run_writes_result_2"],
+        &["three_d_run_writes_result_4"],
         &[(REFERENCE_3D, dir.to_str().unwrap())],
     );
 }

@@ -2314,8 +2314,8 @@ fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
 /// that does not exist, which would fail its initialization. The run writes `summary.json` of
 /// `voxel-summary/2` and the store `result/5`; the device is the one asked for.
 #[test]
-fn voxel_study_runs_without_petsc_and_writes_result_3() {
-    let dir = scratch("voxel_study_runs_without_petsc_and_writes_result_3");
+fn voxel_study_runs_without_petsc_and_writes_result_5() {
+    let dir = scratch("voxel_study_runs_without_petsc_and_writes_result_5");
     let study = voxel_beads_study(&dir, 1000.0);
     let out = dir.join("out");
     let no_petsc = PathBuf::from(format!(
