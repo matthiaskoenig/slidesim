@@ -572,14 +572,21 @@ with the same coefficients gives the first pass's bits, trees included.
 
 ### Contracts and schemas
 
-- **`VoxelTransportSummary`** (`crates/contracts/src/voxel_summary.rs`,
-  `schemas/voxel-summary-2.schema.json`): `order` and `VoxelSweepOrder` go; `depth` is the
-  tissue's wavefronts; `courant` is over the tissue cells; a new `trees` (`null` with beads and
-  lobules) lists per tree its `tree` letter, `inlets`, `outlets`, `routes`, `lagged`, `tau_s`
-  (`min`, `median`, `max`) and `ring_slots`. The version follows the scale design's ruling R7:
-  in place in `voxel-summary/2` while no release carried it since, else `/3`. Consumers move: the
-  CLI's transport line (`crates/slidesim/src/main.rs`), the CLI and contract tests, the
-  provenance record if it lists the order (it does not today).
+- **The summary** (`crates/contracts/src/voxel_summary.rs`). On top of the batched transport the
+  summary is its `voxel-summary/3`, whose `transport_batches[]` (`VoxelTransportBatch`) carry the
+  sweep's `depth` and `order`: `order` and `VoxelSweepOrder` go; `depth` is the tissue's
+  wavefronts; each field's `courant` (on `VoxelTransportSummary`) is over the tissue cells; a new
+  `trees` on the batch (`null` with beads and lobules; the trees are the batch's phase's) lists
+  per tree its `tree` letter, `inlets`, `outlets`, `routes`, `lagged`, `tau_s` (`min`, `median`,
+  `max`) and `ring_slots`. The version follows the scale design's ruling R7: in place in
+  `voxel-summary/3` while no release carried it since, else `/4`; the schema is regenerated
+  (`schemas/voxel-summary-3.schema.json`). Consumers move: the CLI's transport line
+  (`crates/slidesim/src/main.rs`), the CLI and contract tests, the provenance record if it lists
+  the order (it does not today).
+- **The terminals' rows.** The batched transport makes the terminals' interface `[node][K]` rows
+  of values and amounts (its Task 9). Here the nodes are no cells: the rows become the trees'
+  `[outlet][K]` (value, units, taken) and `[inlet slot][K]` arrays, indexed by the well's outlet
+  and inlet, with the same lane addressing and the same warp-combined integer atomics.
 - **`result/3`**: no layout change. `vessels/<field>` becomes each piece's mean concentration;
   `<id>.amount.lumen` the trees' content; the region lumen amounts from the pieces' contents.
   The contract text in `docs/contracts.md` says so.
