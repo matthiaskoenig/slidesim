@@ -121,9 +121,13 @@ def cross(
     )
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    """A repository at the branch `feat`, forked one commit before the rename."""
+def make_repo(
+    tmp_path: Path,
+    fork_files: dict[str, str] | None = None,
+    main_files: dict[str, str] | None = None,
+) -> Path:
+    """A repository at the branch `feat`, forked one commit before the rename: with the files
+    `fork_files` at the fork (old paths) and `main_files` written by the squash (new paths)."""
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -134,6 +138,8 @@ def repo(tmp_path: Path) -> Path:
     (repo / "crates/slidesim/assets").mkdir()
     (repo / LOGO).write_bytes(LOGO_BASE)
     write(repo, "README.md", "# The project\n\nIt simulates.\n")
+    for rel, text in (fork_files or {}).items():
+        write(repo, rel, text)
     fork = commit(repo, "feat: the start")
     write(repo, "README.md", "# The project\n\nIt simulates tissue.\n")
     base = commit(repo, "docs: what it simulates")
@@ -149,6 +155,8 @@ def repo(tmp_path: Path) -> Path:
     write(repo, "crates/voxstrata/src/lib.rs", LIB_MAIN)
     git(repo, "rm", "-q", "crates/voxstrata/src/old.rs")
     (repo / "crates/voxstrata/assets/logo.bin").write_bytes(LOGO_MAIN)
+    for rel, text in (main_files or {}).items():
+        write(repo, rel, text)
     commit(repo, "chore: slidesim becomes voxstrata")
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     squash = git(repo, "commit-tree", tree, "-p", base, "-m", "chore: voxstrata (#1)")
@@ -159,6 +167,12 @@ def repo(tmp_path: Path) -> Path:
 
     git(repo, "switch", "-q", "-c", "feat", fork)
     return repo
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A repository at the branch `feat`, forked one commit before the rename."""
+    return make_repo(tmp_path)
 
 
 def crossed(repo: Path) -> bool:
@@ -219,7 +233,10 @@ def test_a_conflicting_line_takes_the_branch_and_the_new_name(repo):
 
     result = cross(repo, "feat")
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    # A hunk which took the branch's side is left for review: crossed, exit 1.
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert crossed(repo)
+    assert "left for you to finish" in result.stdout
     assert "resolved crates/voxstrata/src/main.rs" in result.stdout
     main_rs = read(repo, "crates/voxstrata/src/main.rs")
     # The rebase's "theirs" is the replayed commit, the branch's side: with the
@@ -359,6 +376,7 @@ def test_a_conflict_before_the_rename_leaves_the_branch_as_it_was(repo):
 
     assert result.returncode == 1
     assert "hop 1" in result.stdout + result.stderr
+    assert "git rebase voxstrata/base" in result.stderr
     assert git(repo, "rev-parse", "HEAD") == tip
     assert git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
     assert git(repo, "branch", "--list", "backup/*") == ""
@@ -530,3 +548,64 @@ def test_a_hop_3_stop_reports_the_losses_so_far_and_keeps_the_markers(repo, tmp_
     assert "crates/voxstrata/src/main.rs" in git(
         repo, "diff", "--name-only", "--diff-filter=U"
     )
+
+
+CONSTS = "pub const LEVEL: u8 = 1;\n"
+CONSTS_MAIN = (
+    CONSTS + 'pub const PRE_VOXSTRATA_REFUSED: &str = "rerun it with voxstrata";\n'
+)
+TESTS = "#[test]\nfn levels() {}\n"
+TESTS_MAIN = TESTS + "\n#[test]\nfn refused() {}\n"
+
+
+def test_lines_both_sides_append_to_the_end_of_a_file_are_all_kept(tmp_path):
+    # Main appends a constant and a test, the branch another of each, at the
+    # same place (the end): conflicts with an empty base, which keep main's
+    # lines, then the branch's, and leave nothing for review.
+    repo = make_repo(
+        tmp_path,
+        fork_files={
+            "crates/slidesim/src/consts.rs": CONSTS,
+            "crates/slidesim/tests/levels.rs": TESTS,
+        },
+        main_files={
+            "crates/voxstrata/src/consts.rs": CONSTS_MAIN,
+            "crates/voxstrata/tests/levels.rs": TESTS_MAIN,
+        },
+    )
+    write(repo, "crates/slidesim/src/consts.rs", CONSTS + "pub const STEPS: u32 = 9;\n")
+    write(repo, "crates/slidesim/tests/levels.rs", TESTS + "\n#[test]\nfn steps() {}\n")
+    commit(repo, "feat: steps")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "review" not in result.stdout
+    assert read(repo, "crates/voxstrata/src/consts.rs") == (
+        CONSTS_MAIN + "pub const STEPS: u32 = 9;\n"
+    )
+    assert read(repo, "crates/voxstrata/tests/levels.rs") == (
+        TESTS_MAIN + "\n#[test]\nfn steps() {}\n"
+    )
+    assert_clean(repo)
+
+
+def test_a_mod_line_each_side_adds_at_one_spot_keeps_both(tmp_path):
+    mods = "mod alpha;\nmod omega;\n"
+    repo = make_repo(
+        tmp_path,
+        fork_files={"crates/slidesim/src/mods.rs": mods},
+        main_files={
+            "crates/voxstrata/src/mods.rs": "mod alpha;\nmod refusal;\nmod omega;\n"
+        },
+    )
+    write(repo, "crates/slidesim/src/mods.rs", "mod alpha;\nmod delay;\nmod omega;\n")
+    commit(repo, "feat: delay")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert read(repo, "crates/voxstrata/src/mods.rs") == (
+        "mod alpha;\nmod refusal;\nmod delay;\nmod omega;\n"
+    )
+    assert_clean(repo)

@@ -8,7 +8,7 @@
 # branch's own tree has no such script before it crosses). It needs the local tags of C4:
 # voxstrata/base (the main the rename was built on), voxstrata/moves (its pure-move commit) and
 # voxstrata/squash (the rename squash-merged on main). Its rename script is the voxstrata.py
-# beside it, copied away at the start.
+# beside it, copied away at the start with hunks.py, which resolves the conflicting hunks.
 #
 # 1. Refuses (exit 2): a dirty tree ("commit or stash first"), another branch checked out, a
 #    rebase or merge in progress, a missing tag, a branch which already holds voxstrata/squash
@@ -24,11 +24,13 @@
 #    directory land in the new one (see 7). A conflict (a moved file the branch deleted or
 #    renamed) takes the branch's side; if the hop still stops, the branch goes back as in hop 1.
 # 6. Hop 3, `git rebase --onto voxstrata/squash voxstrata/moves`: only content changes lie
-#    between. Each conflicted file takes the branch's side, renamed: the three versions of the
-#    file (the common base, main's and the branch's) pass the rename script, are merged again
-#    with every conflicting hunk taken from the branch (`git merge-file --theirs`), and the
-#    result is added; main's other changes in that file stay, and the hunks where main's change
-#    lost are counted for review. A file the branch deleted is deleted; a binary file, a link,
+#    between. Each conflicted file is merged again, renamed: the three versions of the file (the
+#    common base, main's and the branch's) pass the rename script and are merged again
+#    (`git merge-file --diff3`); a conflicting hunk where the base has no lines (both sides
+#    inserted at one place, such as a test appended to the end of a file on each side) keeps
+#    main's lines, then the branch's; any other conflicting hunk takes the branch's lines and is
+#    counted for review (hunks.py). The result is added; main's other changes in that file stay.
+#    A file the branch deleted is deleted; a binary file, a link,
 #    or a file added or deleted on one side only is the branch's version (`git checkout
 #    --theirs`), renamed. Where such a resolution drops a change of main (main's version,
 #    renamed, differs from the base's and the result does not hold it: a file main changed and
@@ -39,8 +41,9 @@
 #    rename detection leaves at the old path, move to the new one; then the rename script over
 #    the tree. What these changed (paths and names the branch added) is one commit
 #    "chore: voxstrata names".
-# 8. `voxstrata.py --check`. Exit 0 when it passes and no change of main was lost, 1 otherwise
-#    (the branch crossed, left for the session to finish: the findings and the lost files).
+# 8. `voxstrata.py --check`. Exit 0 when it passes, no change of main was lost and no hunk took
+#    the branch's side; 1 otherwise (the branch crossed, left for the session to finish: the
+#    findings, the hunks to review and the lost files).
 #
 # Any other failure exits 1, naming the status, the command and the backup branch. Every rebase
 # runs with git's defaults pinned (merge backend, rename detection, no rerere, no update-refs, so
@@ -178,13 +181,33 @@ remove_made_dirs() {
     MADE_DIRS=()
 }
 
+# The size of the conflict markers of the merges: longer than any line of '<', '|', '=' or '>'
+# a source file holds.
+MARKER=31
+
+# merge_hunks: stages 2 (main), 1 (the base) and 3 (the branch) merged into $WORK/merged, each
+# conflicting hunk resolved by hunks.py; BOTH and TAKEN are its counts (both sides kept, the
+# branch's side taken). 1 when git or hunks.py fails.
+BOTH=0 TAKEN=0
+merge_hunks() {
+    local status=0 counts
+    git merge-file -q -p --diff3 --marker-size="$MARKER" -L main -L base -L branch \
+        "$WORK/stage2" "$WORK/stage1" "$WORK/stage3" >"$WORK/diff3" 2>>"$WORK/git.log" ||
+        status=$?
+    # The status is the number of conflicting hunks; above 127 an error.
+    ((status < 128)) || return 1
+    counts=$(python3 -I "$WORK/hunks.py" "$MARKER" "$WORK/diff3" "$WORK/merged" \
+        2>>"$WORK/git.log") || return 1
+    read -r BOTH TAKEN <<<"$counts"
+}
+
 # same <a> <b>: two stage copies are equal, or both absent.
 same() { [[ ! -e $1 && ! -e $2 ]] || cmp -s -- "$1" "$2"; }
 
 # resolve <path> <rename>: the branch's side of one conflicted file (see 6 above). Every
 # command is checked: errexit does not hold in a function called in a condition.
 resolve() {
-    local path=$1 rename=$2 how result hunks=0 before
+    local path=$1 rename=$2 how result before
     local m1=${MODE[1,$path]-} m2=${MODE[2,$path]-} m3=${MODE[3,$path]-}
     stage_copy 1 "$path" "$rename" || return 1
     stage_copy 2 "$path" "$rename" || return 1
@@ -202,22 +225,17 @@ resolve() {
             how="main's name of a file renamed on the branch, this name goes"
         fi
         result=$WORK/absent
-    elif regular "$m1" && regular "$m2" && regular "$m3" &&
-        git merge-file -q -p --theirs -L main -L base -L branch \
-            "$WORK/stage2" "$WORK/stage1" "$WORK/stage3" >"$WORK/merged" 2>>"$WORK/git.log"; then
-        # Without --theirs the status is the number of conflicting hunks.
-        git merge-file -q -p "$WORK/stage2" "$WORK/stage1" "$WORK/stage3" >/dev/null 2>&1 ||
-            hunks=$?
+    elif regular "$m1" && regular "$m2" && regular "$m3" && merge_hunks; then
         # The branch's file first, for its mode.
         git checkout -q --theirs -- "$path" || return 1
         cp -- "$WORK/merged" "$path" || return 1
         git add -- "$path" || return 1
-        how="the branch's side of each conflicting hunk"
+        how="merged: $BOTH conflicting hunks kept both sides, $TAKEN took the branch's"
         ((rename)) && how="$how, renamed"
-        if ((hunks == 1)); then
+        if ((TAKEN == 1)); then
             REVIEW+=("1 hunk took the branch's side in $path: review")
-        elif ((hunks > 1 && hunks < 128)); then
-            REVIEW+=("$hunks hunks took the branch's side in $path: review")
+        elif ((TAKEN > 1)); then
+            REVIEW+=("$TAKEN hunks took the branch's side in $path: review")
         fi
         say "  resolved $path ($how)"
         return 0
@@ -345,7 +363,11 @@ back_to_old_tip() {
         log_tail >&2
         printf 'cross.sh: %s is back at its old tip %s and %s is gone;' "$BRANCH" "${TIP:0:12}" \
             "$BACKUP" >&2
-        printf ' resolve hop %s by hand, then run it again\n' "$n" >&2
+        if ((n == 1)); then
+            printf ' resolve hop 1 by hand (git rebase %s), then run it again\n' "$BASE" >&2
+        else
+            printf ' resolve hop %s by hand, then run it again\n' "$n" >&2
+        fi
     else
         printf 'cross.sh: hop %s stopped and %s could not go back: its old tip is %s\n' \
             "$n" "$BRANCH" "$BACKUP" >&2
@@ -426,6 +448,7 @@ main() {
 
     WORK=$(mktemp -d -t voxstrata-cross.XXXXXXXX)
     cp -- "$HERE/voxstrata.py" "$WORK/voxstrata.py"
+    cp -- "$HERE/hunks.py" "$WORK/hunks.py"
     : >"$WORK/git.log"
     read_moved_dirs
 
@@ -482,12 +505,13 @@ main() {
     fi
     for line in "${REVIEW[@]}"; do say "$line"; done
     for line in "${LOST[@]}"; do say "lost: main's change in $line"; done
-    if ((status == 0 && ${#LOST[@]} == 0)); then
+    if ((status == 0 && ${#LOST[@]} == 0 && ${#REVIEW[@]} == 0)); then
         say "crossed: $BRANCH is on $SQUASH; its old tip is $BACKUP"
         finish 0
     fi
     local left=() joined
     ((${#LOST[@]} == 0)) || left+=("${LOST[@]}")
+    ((${#REVIEW[@]} == 0)) || left+=("the hunks to review above")
     ((status == 0)) || left+=("the check's findings above")
     joined=$(printf '%s, ' "${left[@]}")
     say "crossed, left for you to finish: ${joined%, } (its old tip is $BACKUP)"
