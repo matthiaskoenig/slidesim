@@ -449,9 +449,7 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
 fn the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point() {
     // Set 10's frozen references' perfusion, whose arterial terminals drain their balls (lagged
     // routes at dt = 1 s), full at c0 and fed at c0 in fixed point: the pieces tile the content
-    // to the unit, every outlet carries c0 to the bit and every piece reads c0 within the 32-bit
-    // time fractions' cut of its packets (within 1e-9 in double:
-    // `the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow`).
+    // to the unit, every outlet carries c0 to the bit and every piece reads c0 within 1e-9.
     let (dt, c0) = (1.0, 0.1);
     let (problem, flow, _) = set_10_recorded_flow_at("trees", 1000.0);
     let graph = on_threads(THREADS, || TreeGraph::of(&problem, &flow));
@@ -470,12 +468,6 @@ fn the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point() {
         (units(i, dt), c0 as f32)
     });
     let mut random = SplitMix64(11);
-    let routes_through: Vec<usize> = (routes.block_offsets.windows(2))
-        .map(|w| {
-            let blocks = &routes.blocks[w[0] as usize..w[1] as usize];
-            blocks.iter().map(|b| b.routes.len()).sum()
-        })
-        .collect();
     let mut worst: f64 = 0.0;
     for s in 0..200 {
         let h = if s % 2 == 0 {
@@ -508,17 +500,7 @@ fn the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point() {
         for (p, value) in delays.piece_values(0, scale, c0).into_iter().enumerate() {
             let off = (value - c0).abs() / c0;
             worst = worst.max(off);
-            // The 32-bit time fractions cut each packet `x` to `x 2^-32` units: over a window of
-            // `own` s the packets in it and the two it cuts are off by up to `2^-31 (1 + 2 dt /
-            // own)` of the piece's amount, and each term's floors by a unit.
-            let own = routes.pieces[p].own;
-            let fractions = (-31.0f64).exp2() * (1.0 + 2.0 * dt / own);
-            let terms = routes_through[p] as f64 * (own * 64.0 / dt + 3.0);
-            let bound = 1e-9 + 2.0 * fractions + 2.0 * terms / amounts[p].max(1) as f64;
-            assert!(
-                off <= bound,
-                "step {s}, piece {p}: {value}, bound {bound:e}"
-            );
+            assert!(off <= 1e-9, "step {s}, piece {p}: {value}");
         }
     }
     eprintln!("the worst piece of the draining perfusion is off by {worst:e} relative");

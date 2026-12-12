@@ -4,11 +4,19 @@
 //! (docs/superpowers/specs/2026-12-12-voxel-delay-trees-design.md, "The pieces' values: the
 //! store and the observation").
 //!
-//! The windows of a route's pieces tile `[0, tau)` to the bit on the routes' grid of delays
-//! ([`crate::trees::Routes::build`]), and each piece cuts a packet with the delivery's floors at
-//! the same doubles, `t - age`, the last piece at the route's delivered cut: the pieces' amounts
-//! sum to the trees' content exactly in fixed point and to rounding in double.
+//! Two cuts of the packets, one for the balance and one for display:
+//!
+//! - **Amounts** ([`Delays::piece_amounts`]) cut a packet with the delivery's floors at the same
+//!   doubles, `t - age`, the last piece at the route's delivered cut. The windows of a route's
+//!   pieces tile `[0, tau)` to the bit on the routes' grid of delays
+//!   ([`crate::trees::Routes::build`]), so the amounts sum to the trees' content exactly in
+//!   fixed point and to rounding in double: what the books and `amount.lumen` read.
+//! - **Values** ([`Delays::piece_values`]) cut a packet in double by its ages, the length of
+//!   its ages in the window over its step, in both precisions: no 32-bit fraction floors a
+//!   sliver of a window, so a value's error is double rounding whatever the piece's own transit.
+//!   What the store and the observation read.
 
+use crate::trees::delay::window_ages;
 use crate::trees::{Delays, Packet};
 
 impl<P: Packet> Delays<P> {
@@ -28,6 +36,11 @@ impl<P: Packet> Delays<P> {
     /// its packets from the newest back: the same bits on every run. The work is the routes
     /// through each piece times the packets in its window, summed over the pieces; meant for
     /// curve and output times.
+    ///
+    /// The headroom of the fixed point: a piece holds about `(own + wait) / h` steps of its
+    /// routes' inflow (`wait = max(tau, dt) - tau` on a lagged route's last piece, else 0), in
+    /// one `i64`. The transport's scale (Task 6 on) must keep `log2(max(own + wait) / h)` bits
+    /// free above a step's packets for the largest piece.
     ///
     /// Panics: within a step, or on a lane out of range.
     pub fn piece_amounts(&self, k: usize) -> Vec<P> {
@@ -60,32 +73,50 @@ impl<P: Packet> Delays<P> {
     }
 
     /// The value of each piece in lane `k` after the last step run, in the order of
-    /// [`crate::trees::Routes::pieces`]: its mean concentration, its amount
-    /// ([`Delays::piece_amounts`]) over `scale` times the storage its routes fill, `scale` the
-    /// units per mM um^3 (the fixed point's `2^e`, 1 in double); `initial`, the field's initial
-    /// value, on a piece of no route (a dead end, a piece no flow reaches) and on a piece
-    /// without storage.
+    /// [`crate::trees::Routes::pieces`]: its mean concentration, the parts of its routes'
+    /// pending packets in its window over `scale` times the storage its routes fill, `scale`
+    /// the units per mM um^3 (the fixed point's `2^e`, 1 in double); `initial`, the field's
+    /// initial value, on a piece of no route (a dead end, a piece no flow reaches) and on a
+    /// piece without storage. For display: not the amounts of the balance.
     ///
-    /// The storage its routes fill is the sum over them of each one's flow times its window,
-    /// the last piece of a lagged route's longer by the route's wait (`max(tau, dt) - tau`),
-    /// whose packets it holds: a constant inflow at `c0` reads `c0` in every piece, where the
-    /// lumen's storage would read a lagged route's last piece above `c0`. In double within the
-    /// cuts' rounding (1.2e-11 relative at worst on set 10's routes); in fixed point within the
-    /// 32-bit time fractions' cut of its packets, up to about `2^-31 (1 + 2 h / own)` relative
-    /// (2e-7 on set 10's draining perfusion at 1 s for its pieces of the shortest own transits).
+    /// The parts are cut in double by the packets' ages ([`Delays::piece_amounts`] cuts them by
+    /// the delivery's floors), in both precisions: the route's part of each packet (exact in
+    /// fixed point) times the length of its ages in the window over its step. The storage its
+    /// routes fill is the sum over them of each one's flow times its window, the last piece of a
+    /// lagged route's longer by the route's wait (`max(tau, dt) - tau`), whose packets it holds.
+    /// So a constant inflow at `c0` reads `c0` in every piece to double rounding and the
+    /// packets' own rounding to units, whatever the piece's own transit: a sliver of 1e-9 of a
+    /// step within 1e-9 relative, a lagged route's last piece too.
     ///
     /// Panics: within a step, or on a lane out of range.
     pub fn piece_values(&self, k: usize, scale: f64, initial: f64) -> Vec<f64> {
+        assert!(
+            self.step.is_none(),
+            "the pieces' values are taken within a step"
+        );
+        assert!(k < self.lanes, "lane {k} of {}", self.lanes);
         let routes = &*self.routes;
-        (self.piece_amounts(k).into_iter().enumerate())
-            .map(|(p, amount)| {
+        let (newest, t) = (self.head - 1, self.time(self.head - 1).end());
+        (0..routes.pieces.len())
+            .map(|p| {
                 let storage = self.storage[p];
-                let on_a_route = routes.block_offsets[p] < routes.block_offsets[p + 1];
-                if on_a_route && storage > 0.0 {
-                    amount.to_f64() / (scale * storage)
-                } else {
-                    initial
+                let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
+                let fills = storage > 0.0;
+                if blocks.is_empty() || !fills {
+                    return initial;
                 }
+                let own = routes.pieces[p].own;
+                let mut amount = 0.0;
+                for block in &routes.blocks[blocks] {
+                    for r in block.routes.clone() {
+                        let r = r as usize;
+                        let tau = routes.routes[r].tau;
+                        let start = block.window.start(tau);
+                        let (from, to) = window_ages(start, own, tau, self.read_tau(r));
+                        amount += self.in_ages(r, k, newest, t, from, to);
+                    }
+                }
+                amount / (scale * storage)
             })
             .collect()
     }
@@ -97,7 +128,7 @@ mod tests {
 
     use crate::reduce::Accumulator;
     use crate::trees::delay::tests::{
-        Step, cases, draining, drive, inlets, lagged, pipe, unequal_run,
+        SplitMix64, Step, cases, draining, drive, inlets, lagged, pipe, unequal_run,
     };
     use crate::trees::routes::tests::{graph, random_tree};
     use crate::trees::{Delays, Routes};
@@ -209,8 +240,8 @@ mod tests {
 
     #[test]
     fn a_piece_of_no_route_keeps_the_initial_value() {
-        // Piece 3 hangs off piece 1 by an edge without flow, which the graph leaves out: on no
-        // route, it holds no packet and keeps the field's initial value.
+        // Piece 3 has no edge, no root and no well: on no route, it holds no packet and keeps
+        // the field's initial value.
         let g = graph(
             &[1.0, 2.0, 1.0, 1.0],
             &[(0, 1, 4.0), (1, 2, 4.0)],
@@ -287,6 +318,56 @@ mod tests {
                 drive(&mut delays, &routes, 1, step);
                 check(&delays, &format!("step {s}"));
             }
+        }
+    }
+
+    #[test]
+    fn a_sliver_piece_reads_a_constant_inflow_in_fixed_point_and_in_double() {
+        // The pipe's middle piece of 1e-9 um^3 at 4 um^3/s: an own transit of 2.5e-10 s, 1e-9
+        // of the step. Full at c0 and fed at c0 over steps of random lengths, every piece reads
+        // c0 within 1e-9 in both paths: the values cut the packets in double, by their ages.
+        let (dt, c0, scale) = (0.25, 0.3, (40.0f64).exp2());
+        let routes = pipe(1e-9);
+        assert!(
+            (routes.pieces[1].own / dt - 1e-9).abs() <= 1e-15,
+            "{:?}",
+            routes.pieces
+        );
+        let units = |h: f64| (c0 * 4.0 * h * scale).round() as i64;
+        let mut double =
+            Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (c0 * dt * 4.0, c0));
+        let mut fixed =
+            Delays::<i64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (units(dt), c0 as f32));
+        let mut random = SplitMix64(17);
+        for s in 0..400 {
+            let h = dt / 64.0 + random.uniform() * (dt - dt / 64.0);
+            let step = Step {
+                h,
+                roots: vec![(c0 * 4.0 * h, c0)],
+                collects: vec![],
+            };
+            drive(&mut double, &routes, 1, &step);
+            let step = Step {
+                h,
+                roots: vec![(units(h), c0 as f32)],
+                collects: vec![],
+            };
+            drive(&mut fixed, &routes, 1, &step);
+            let values = [
+                double.piece_values(0, 1.0, c0),
+                fixed.piece_values(0, scale, c0),
+            ];
+            for (path, values) in ["double", "fixed"].iter().zip(values) {
+                for (p, value) in values.into_iter().enumerate() {
+                    assert!(
+                        (value - c0).abs() <= 1e-9 * c0,
+                        "{path}: step {s}, piece {p}: {value}"
+                    );
+                }
+            }
+            // The amounts still tile the content to the unit.
+            let sum: i128 = fixed.piece_amounts(0).iter().map(|&x| i128::from(x)).sum();
+            assert_eq!(sum, fixed.content(0), "step {s}");
         }
     }
 }

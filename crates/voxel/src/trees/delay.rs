@@ -191,6 +191,15 @@ fn layout(
     (rings, at, values_at)
 }
 
+/// The ages `[from, to)` a piece's window `[start, start + own)` holds of a route's packets, the
+/// route's delay `tau` and the delay it is read at `read_tau` (`max(tau, dt)` on a lagged route):
+/// every age of `tau` or more taken as `read_tau`, so that the route's last piece holds its
+/// packets older than `tau` and a piece past it none. Exact on the routes' grid of delays.
+pub(super) fn window_ages(start: f64, own: f64, tau: f64, read_tau: f64) -> (f64, f64) {
+    let age = |a: f64| if a >= tau { read_tau } else { a };
+    (age(start), age(start + own))
+}
+
 /// The storage of each piece the routes fill in um^3, the fluid its windows hold: over its
 /// blocks' routes in their order, each route's flow (`share` times its inlet's flow) times the
 /// ages of its window, `[a, a + own)` with every age of the route's delay `tau` or more taken
@@ -208,9 +217,8 @@ fn storages(routes: &Routes, reads: &[Read]) -> Vec<f64> {
             for block in &routes.blocks[blocks] {
                 for r in block.routes.clone() {
                     let (tau, read) = (routes.routes[r as usize].tau, reads[r as usize]);
-                    let age = |a: f64| if a >= tau { read.tau } else { a };
-                    let young = block.window.start(tau);
-                    storage += read.weight * (age(young + own) - age(young));
+                    let (from, to) = window_ages(block.window.start(tau), own, tau, read.tau);
+                    storage += read.weight * (to - from);
                 }
             }
             storage
@@ -763,6 +771,55 @@ impl<P: Packet> Delays<P> {
             let at = ring.at + slot(j, ring.len) * self.lanes + k;
             let part = self.packets[at].route_part(read.share, read.before, read.upto);
             sum = sum + part.time_part(time.start, time.h, lo, hi);
+            j -= 1;
+        }
+        sum
+    }
+
+    /// The delay route `r` is read at in s: `max(tau, dt)` on a lagged route, else `tau`.
+    pub(super) fn read_tau(&self, r: usize) -> f64 {
+        self.reads[r].tau
+    }
+
+    /// The parts of route `r`'s packets of lane `k` up to step `newest` whose ages at `t` lie in
+    /// `[from, to)`, in double, for display: each packet's route part times the length of the
+    /// ages it spans in the window, `min(to, t - start) - max(from, t - end)`, over its step's
+    /// length, summed from the newest packet back. The lengths are taken in ages, not as
+    /// differences of times `t - age`: on the routes' grid a window inside one packet spans its
+    /// own transit to the bit and the two parts a packet's end cuts sum to it (each a
+    /// difference of nearby doubles, exact), so a sliver of a window reads its share of a
+    /// packet to double rounding whatever `t` is.
+    pub(super) fn in_ages(
+        &self,
+        r: usize,
+        k: usize,
+        newest: i64,
+        t: f64,
+        from: f64,
+        to: f64,
+    ) -> f64 {
+        let mut sum = 0.0;
+        if to <= from {
+            return sum;
+        }
+        let read = self.reads[r];
+        let ring = self.rings[read.inlet];
+        let oldest = self.high - ring.len as i64 + 1;
+        // The newest packet older than `from` at its start, one newer for the rounding of
+        // `t - from`: the newer ones lie younger than the window.
+        let mut j = (self.step_at(oldest, newest, t - from) + 1).min(newest);
+        while j >= oldest {
+            let time = self.time(j);
+            let (young, old) = (t - time.end(), t - time.start);
+            if young >= to {
+                break;
+            }
+            let span = old.min(to) - young.max(from);
+            if span > 0.0 {
+                let at = ring.at + slot(j, ring.len) * self.lanes + k;
+                let part = self.packets[at].route_part(read.share, read.before, read.upto);
+                sum += part.to_f64() * (span / time.h);
+            }
             j -= 1;
         }
         sum

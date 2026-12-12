@@ -714,13 +714,29 @@ impl Routes {
     ///
     /// Errors: a [`VoxelError::Contract`] where a walk reaches a piece twice (the flows make no
     /// tree), where it reaches a piece without an out-flow, where an item names a piece the
-    /// graph does not hold, or where the routes exceed 32-bit indices.
+    /// graph does not hold, where a route from the tissue to the tissue has no delay (its
+    /// pieces of no storage), or where the routes exceed 32-bit indices.
     pub fn build(graph: &TreeGraph) -> Result<Routes, VoxelError> {
         let n = graph.pieces.len();
         let flows = Flows::of(graph)?;
         let mut ends = Ends::of(graph, &flows)?;
         let mut walks = Walks::of(graph, &flows, &mut ends)?;
         let own = walks.on_grid(&flows.own);
+        // A route from the tissue to the tissue without a delay: its every age is its delay or
+        // more, so no piece's window would hold its packets and the pieces would not tile the
+        // content.
+        let instant = (walks.routes.iter()).position(|r| r.tissue_to_tissue && r.tau == 0.0);
+        if let Some(r) = instant {
+            let route = &walks.routes[r];
+            return Err(invalid(format!(
+                "route {r} from inlet {} ({:?}) to outlet {} ({:?}) runs from the tissue to the \
+                 tissue with no delay: its pieces hold no blood or bile",
+                route.inlet,
+                ends.inlets[route.inlet as usize].end,
+                route.outlet,
+                ends.outlets[route.outlet as usize].end
+            )));
+        }
         let by_outlet = ByPiece::new(
             ends.outlets.len(),
             (0u32..)
@@ -1073,7 +1089,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_piece_without_flow_is_on_no_route() {
-        // Piece 3 hangs off piece 1 by an edge without flow, which the graph leaves out.
+        // Piece 3 has no edge, no root and no well: no flow reaches it.
         let g = graph(
             &[1.0, 2.0, 1.0, 1.0],
             &[(0, 1, 4.0), (1, 2, 4.0)],
@@ -1166,5 +1182,19 @@ pub(super) mod tests {
             }
         }
         assert!(to_outlet > 100, "{to_outlet} routes in blocks by outlet");
+    }
+
+    #[test]
+    fn the_route_build_refuses_a_route_from_the_tissue_to_the_tissue_without_a_delay() {
+        // A terminal of no storage whose ball both feeds it and drains into it: its route from
+        // the tissue back to the tissue has no delay.
+        let g = graph(&[0.0], &[], &[], &[(0, 1.0, 1.0)]);
+        let error = Routes::build(&g).unwrap_err();
+        assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("route 0") && message.contains("no delay"),
+            "{message}"
+        );
     }
 }
