@@ -25,7 +25,10 @@ tissue's amount, the lumen's and what left through the venous root
 (`testdata/voxels/trees_pde`): the shipped 0.5 mM infusion at 1000 um to 300 s on set 10 and on
 set 1000, which the delays' accuracy is measured against, and a 1 mM bolus of 20 s to 60 s on
 set 10's draining perfusion (that of the frozen explicit references, whose arterial terminals
-drain their balls), which the delays' lagged routes must follow within a step.
+drain their balls), which the delays' lagged routes must follow within a step. The extracts hold
+main's transport as of aa99423a: the commit they record, 19630ce5, is a branch commit from before
+a rebase whose transport is that of aa99423a (it only made one function of the transport visible
+to the trees' module), and main's `crates/voxel/src` is unchanged from aa99423a to 08b5251b.
 
 ## The routes
 
@@ -77,18 +80,30 @@ table serves single and double precision, so the two take the same delays and sh
    value leaving a piece is the value at its outflow end). Each piece's own transit \(S_n/q_n\)
    is rounded once onto a grid of powers of two (about \(2^{-51}\) of the longest delay), so the
    sums along a route are exact and a piece's window ends where the next one's starts to the bit.
-4. **Contiguity.** In depth-first order the routes through any piece are one contiguous range of
-   its inlet's routes, and for the converging trees (V, B) the inlets upstream of a piece are one
-   contiguous range too. Each piece keeps its blocks of routes and the delay at which its window
-   starts: from the inlet where its routes share their inlet, to the outlet where they share
-   their outlet. Its window holds the packets of a route aged from that start to the start plus
-   its own transit.
+4. **Contiguity.** In depth-first order the routes through any piece from one inlet are one
+   contiguous range of that inlet's routes. In the converging trees (V, B) the inlets upstream
+   of a piece are one contiguous range of the inlets, and each outlet lists its routes in the
+   order of their inlets, so the piece's routes to one outlet are one contiguous range of that
+   outlet's routes, also where a terminal's inlet takes a second route back to its own ball (set
+   10000's biliary tree). Each piece keeps its blocks, as few as either grouping gives (by inlet
+   on a tie): ranges of an inlet's routes, whose windows start at the delay from the inlet to
+   the piece, or ranges of an outlet's routes, whose windows start at each route's delay less
+   the delay from the piece to the outlet. Its window holds the packets of a route aged from that
+   start to the start plus its own transit. On set 10000's biliary tree at 1000 um every piece
+   on a route takes one block, 36 537 in all; ranges of the routes themselves, broken by every
+   route back to a ball, would take 347 451. A piece's routes are read in one fixed order, its
+   blocks in turn and each block's routes in the order of its range, so its amount and its value
+   are the same bits on every run.
 5. **Shares in fixed point.** Each inlet's routes take prefix weights \(P_r\), the cumulative
    shares in depth-first order times \(2^{63}\) (the double sum rounded once, the last one the
    whole). A packet \(X\) is split as
    \(X_r = \lfloor X P_r / 2^{63} \rfloor - \lfloor X P_{r-1} / 2^{63} \rfloor\) on the magnitude,
    with the packet's sign, so the parts sum to \(X\) exactly and each route computes its own part
-   without the others. In double the part is \(X w_r\).
+   without the others. In double the part is \(X c_r - X c_{r-1}\), \(c_r = P_r / 2^{63}\):
+   the first \(c\) is exactly 0 and the last exactly 1, so the parts telescope to \(X\) to
+   their rounding even where the shares in double do not sum to exactly 1, and the content keeps
+   no part of a packet that no piece shows (over an hour of steps of 0.25 s, measured, the
+   pieces stay within 4e-15 of the content, relative).
 6. **Lagged routes.** A route from a tissue inlet to a tissue outlet would need, at a delay below
    one step, the tissue's new values of the same step: a cycle the implicit sweep solves in one
    chain. Such a route takes \(\max(\tau_r, \Delta t)\): its packet arrives in the next step at
@@ -101,7 +116,12 @@ table serves single and double precision, so the two take the same delays and sh
 A piece's amount is its part of the packets in its window, summed over its blocks of routes; in
 fixed point the parts are floors of the exact integer split, so the pieces' amounts tile the
 trees' content to the unit. A piece's value, its mean concentration for the result store and the
-observation, is its amount over its storage.
+observation, is what its window holds over the storage its routes fill: the packets are cut in
+double by their ages (not by the amounts' floors, so a sliver of a piece reads its share to
+double rounding), and the storage is the effective one, each route's flow times its window. That
+is the piece's lumen volume to rounding, except on the last piece of a lagged route, which holds
+the route's packets older than \(\tau_r\) up to \(\max(\tau_r, \Delta t)\): its storage is
+stretched by the route's wait, so a constant inflow reads its value there too.
 
 ### The delays of every tree
 
@@ -186,8 +206,10 @@ at most \(\Delta t/2\) (variance \(f(1-f)\,\Delta t^2\)), against the sweep's
 - **Unequal steps.** A run shortens the step before an output or a curve time that \(\Delta t\)
   does not divide. Each inlet's ring keeps its packets' end times, the value is the same linear
   interpolation in time and the amounts the same cumulative fractions, which then may cover more
-  than two packets; with equal steps it is the two taps. The ring's length is set from the run's
-  schedule of steps, known before the first.
+  than two packets; with equal steps it is the two taps. Each inlet's ring starts with
+  \(\lfloor \tau_{\max}/\Delta t \rfloor + 2\) slots plus the steps a restored pass may go back
+  (the driven coupling's window), and grows by a slot at the start of a step that would
+  otherwise overwrite a packet a route still reads, as a step shortened before an output can.
 - **Dispersion later.** An n-tap kernel with integer weights summing to \(2^{32}\) is the same
   split with more cut points. Not built.
 
@@ -215,8 +237,9 @@ interpolation is never worse than rounding by more than the noise (set 1000 at 1
 
 ## Memory
 
-All arrays are structures of arrays, a batch's fields interleaved last (`[i][K]`) as the
-transport lays out its cells.
+The planned device layout: the transport on the delays is not built yet, and the CPU's
+`Delays` keeps its own arrays. All arrays are structures of arrays, a batch's fields interleaved
+last (`[i][K]`) as the transport lays out its cells.
 
 | What | Per | Bytes | Shared by the K fields |
 | --- | --- | --- | --- |
@@ -228,7 +251,7 @@ transport lays out its cells.
 | Inlet ring: units (i64 single, f64 double) | ring slot | 8 | no |
 | Inlet ring: value (REAL), for inlets with routes to tissue outlets (roots, drains) | ring slot | 4 or 8 | no |
 | Outlet: value (REAL), units and taken (i64) | outlet | 20 or 24 | no |
-| Content counter (i128) and the outlets' booking | tree | 16 | no |
+| Content counter (i128) | lane | 16 | no |
 
 The rings per field in single at 0.25 s, from the measured delays at 1000 um (400 000 terminals
 per tree extrapolated from set 10000 by 40; delays grow with the depth of a tree, so a lower
@@ -239,23 +262,25 @@ bound), and the static tables:
 | A and P root rings | 42 slots, 0.5 kB | 88, 1 kB | 94, 1.1 kB | about 100, 1.2 kB |
 | V terminal rings | 105, 0.8 kB | 15 213, 122 kB | 182 610, 1.5 MB | 7.3e6, 58 MB |
 | B terminal rings (bile field) | 739, 5.9 kB | 148 336, 1.2 MB | 2 243 541, 18 MB | 9.0e7, 0.72 GB |
-| The driven coupling's window (20 more slots per draining terminal at a split step of 5 s) | 3.5 kB | 0.32 MB | 3.2 MB | 128 MB |
+| The driven coupling's window (\(m - 1 = 19\) more slots per draining terminal, \(m = 20\) steps in a split step of 5 s) | 3.3 kB | 0.30 MB | 3.0 MB | 122 MB |
 | Routes (static, all trees) | 1.8 kB | 160 kB | 1.7 MB | 64 MB |
 | Pieces at 100 um (static, the blood's) | 0.35 MB (11 067) | 5.7 MB (179 449) | 27 MB (841 515) | scales with the pieces |
 
-Under the driven coupling a pass restored to the start of a split step rewrites the slots of
-its \(m\) steps while the routes still read back to \(d + 1\) steps before it, so a draining
-terminal's ring takes \(m - 1\) more slots; a root's ring needs none, its packets a function of
-the inflow table rewritten with the same bits. At 0.5 s the rings halve. Against today's sweep every piece stops being a cell (its value, next
-value, amount, storage, row and links), and the trees' wavefronts leave the step. On set 10000 at
-100 um the blood's trees take under 0.2 bytes per voxel. The biliary rings at 400 000 terminals
-are the largest item, 0.72 GB per bile field; should they bind, a draining tree's history can live
-in host memory, copied up per step, since only the root's outflow and the pieces' amounts read it.
+At 0.5 s the rings halve. Under the driven coupling a pass restored to the start of a split step
+rewrites the slots of its \(m\) steps while the routes still read back to \(d + 1\) steps before
+it, so a draining terminal's ring takes \(m - 1\) more slots; a root's ring needs none, its
+packets a function of the inflow table rewritten with the same bits. Against today's sweep every
+piece stops being a cell (its value, next value, amount, storage, row and links), and the trees'
+wavefronts leave the step. On set 10000 at 100 um the blood's trees take under 0.2 bytes per
+voxel. The biliary rings at 400 000 terminals are the largest item, 0.72 GB per bile field;
+should they bind, a draining tree's history can live in host memory, copied up per step, since
+only the root's outflow and the pieces' amounts read it.
 
-The rings count in the transport's memory rule (\(40 + 16\,F + s_m F_D\) bytes per voxel in
-single for one advective phase). The draining trees' rings are per field, so they count in its
-per-field term: the early check adds each batch's ring bytes (the slots of every draining inlet
-times 8 bytes times its lanes, and the outlets' 20 bytes a lane) to the need it tests, and the
-measured peak of every gate includes them. On the shipped sets they stay far below a byte per
-voxel (set 1000 at 100 um with 8 fields, about 1 MB against 1.8e8 voxels); a study whose rings
-would break the rule is refused by the early check, naming the fields and the ring bytes.
+The rings will count in the transport's memory rule (\(40 + 16\,F + s_m F_D\) bytes per voxel
+in single for one advective phase). The draining trees' rings are per field, so they count in
+its per-field term: the early check, once the transport runs on the delays, is to add each
+batch's ring bytes (the slots of every draining inlet times 8 bytes times its lanes, and the
+outlets' 20 bytes a lane) to the need it tests, and the measured peak of every gate is to include
+them. On the shipped sets they stay far below a byte per voxel (set 1000 at 100 um with 8 fields,
+about 1 MB against 1.8e8 voxels); a study whose rings would break the rule is to be refused by
+the early check, naming the fields and the ring bytes.
