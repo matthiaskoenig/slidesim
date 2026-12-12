@@ -22,6 +22,7 @@
 - Tests run on hu-gpu, never on the workstation:
   - `SYNC`: `rsync -a --checksum --exclude=/.git --exclude=/target --exclude=/.superpowers --exclude=node_modules /datam2/worktrees/slidesim-delay-trees/ hu-gpu:slidesim-work/check/slidesim-delay-trees/`
   - `HG <args>`: `ssh hu-gpu 'cd ~/slidesim-work/check/slidesim-delay-trees && source ~/.cargo/env && export CARGO_TARGET_DIR=$PWD/target && nice -n 10 taskset -c 0-31 cargo nextest run <args>'` (after `SYNC`; the CLI's tests add `source deps/install/native-check/env.sh &&`).
+  - A name filter applies to every test binary of one run: `--lib <module>::` and `--test <binary>` without a filter that matches the binary's tests go in two runs.
   - `HGC <args>`: `HG` with `CUDA_VISIBLE_DEVICES=<a card nvidia-smi shows free> SLIDESIM_REQUIRE_CUDA=1` exported; plain, then with `SLIDESIM_POISON_FREED=1` where a task says "poisoned".
   - `FAST`: `/datam2/workspaces/slidesim-remote/remote-check.sh /datam2/worktrees/slidesim-delay-trees --fast`; `FULL`: the same without `--fast`. Pass: the last line reads `==> remote-check slidesim-delay-trees on hu-gpu: status 0`.
   - Per task: focused runs and `FAST`; `FULL` only before a PR. A test on more than one thread gets an entry in `.config/nextest.toml`. Long descriptive snake_case test names; doc comments on every public item.
@@ -97,9 +98,9 @@ Of batched PR 2, Tasks 11 and 12 (the diffusion) touch no file of this plan; the
   - `two_roots_of_one_tree_split_their_own_packets`: two inlets of one tree, each with its routes' prefixes ending at `PREFIX_ONE`.
   - `the_route_build_refuses_a_piece_reached_twice_on_one_walk` (a hand-built cycle): `VoxelError::Contract` naming the piece.
   In `tests/trees.rs`: `the_tree_graph_of_set_10_balances_each_piece` (set 10 trees at 1000 um, CPU double: for every piece `|in - out| <= 1e-6 * max(in, out)`); `every_inlet_s_shares_sum_to_one` (set 10 trees and the bile study at 1000 um: per inlet `|sum(share) - 1| <= 1e-12` and the last prefix `== PREFIX_ONE`).
-- [ ] **Step 2: Run** `SYNC`; `HG -p voxel --lib trees:: --test trees`. Expected: FAIL to compile (`trees` missing).
+- [ ] **Step 2: Run** `SYNC`; `HG -p voxel --lib trees::`, then `HG -p voxel --test trees` (two runs: a name filter applies to every binary of a run, so `--lib trees:: --test trees` would filter out the integration tests). Expected: FAIL to compile (`trees` missing).
 - [ ] **Step 3: Implement** `graph.rs` and `routes.rs`. Orientation by the flows' signs; a depth-first walk from each inlet along the flow, children in edge order; `tau` accumulates `S / q_in` per piece, the outlet's piece included; V and B inlets ordered depth-first from their root so each piece's upstream inlets are contiguous; prefixes from the double cumulative sum rounded once, the last set to `PREFIX_ONE`.
-- [ ] **Step 4: Run** the same. Expected: PASS (9 tests).
+- [ ] **Step 4: Run** the same two. Expected: PASS (9 tests: 7 unit, 2 in `tests/trees.rs`).
 - [ ] **Step 5: Commit** `feat(voxel): the vessel trees' routes from the perfusion, for the delay trees`.
 
 ### Task 2: Delays in double (may start before the batched transport)
