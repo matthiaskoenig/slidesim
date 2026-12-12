@@ -7,9 +7,11 @@
 //! from a perfusion; [`Routes::build`] walks them into the routes, their shares, prefixes and
 //! delays, and each piece's blocks of the routes through it.
 
+mod delay;
 mod graph;
 mod routes;
 
+pub use delay::{Delays, Packet, StepBooks};
 pub use graph::{GraphEdge, GraphPiece, GraphRoot, GraphWell, TreeGraph};
 pub use routes::{
     End, Inlet, Outlet, PREFIX_ONE, PieceBlock, Route, RoutePiece, Routes, TreeStats, Window,

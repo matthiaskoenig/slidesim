@@ -750,7 +750,7 @@ impl Routes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::trees::{GraphEdge, GraphPiece, GraphRoot, GraphWell, TreeGraph};
     use vessels::TreeId;
@@ -758,7 +758,7 @@ mod tests {
     /// A graph of the arterial tree by hand: the pieces' storages in um^3, the edges `(a, b,
     /// flow)`, the roots `(piece, flow)` (each its own boundary) and the wells `(piece, out,
     /// into)`.
-    fn graph(
+    pub(in crate::trees) fn graph(
         storages: &[f64],
         edges: &[(u32, u32, f64)],
         roots: &[(u32, f64)],

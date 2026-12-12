@@ -1,9 +1,10 @@
-//! The vessel trees as pure delays on the shipped studies: the trees' graph of a perfusion and
-//! the routes built from it.
+//! The vessel trees as pure delays on the shipped studies: the trees' graph of a perfusion, the
+//! routes built from it and the delays over them.
 
 mod common;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use common::balls::overlapping_wells;
 use common::bile::on_threads;
@@ -12,7 +13,8 @@ use contracts::{MeshSource, PERFUSION_RTOL, Precision, Scene, Study};
 use vessels::TreeId;
 use vessels::VesselTrees;
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::trees::{GraphEdge, PREFIX_ONE, Routes, TreeGraph};
+use voxel::reduce::Accumulator;
+use voxel::trees::{Delays, End, GraphEdge, PREFIX_ONE, Routes, TreeGraph};
 use voxel::{Device, PerfusionProblem, bile};
 
 /// The threads of these tests.
@@ -245,11 +247,11 @@ fn the_tree_graph_of_set_10_balances_each_piece() {
     eprintln!("set 10 trees at 1000 um: {n} pieces, worst imbalance of a piece {worst:.3e}");
 }
 
-#[test]
-fn every_inlet_s_shares_sum_to_one() {
+/// The routes of the shipped trees at 1000 um: set 10's, those of the frozen references'
+/// perfusion (whose arterial terminals drain their balls) and the bile study's blood and bile.
+fn shipped_routes() -> Vec<(&'static str, Routes)> {
     let (problem, flow, _) = set_10_flow_on("trees", 1000.0, THREADS);
     let mut cases = vec![("set 10 trees", problem, flow)];
-    // The frozen references' perfusion, whose arterial terminals drain their balls.
     let (problem, flow, _) = set_10_recorded_flow_at("trees", 1000.0);
     cases.push(("set 10 trees, draining", problem, flow));
     for (k, (problem, flow)) in bile_study_1000().into_iter().enumerate() {
@@ -259,9 +261,17 @@ fn every_inlet_s_shares_sum_to_one() {
             flow,
         ));
     }
-    for (what, problem, flow) in &cases {
-        let graph = on_threads(THREADS, || TreeGraph::of(problem, flow));
-        let routes = Routes::build(&graph).unwrap();
+    (cases.into_iter())
+        .map(|(what, problem, flow)| {
+            let graph = on_threads(THREADS, || TreeGraph::of(&problem, &flow));
+            (what, Routes::build(&graph).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn every_inlet_s_shares_sum_to_one() {
+    for (what, routes) in &shipped_routes() {
         assert!(!routes.inlets.is_empty(), "{what}: no inlet");
         for (i, inlet) in routes.inlets.iter().enumerate() {
             let mine = &routes.routes[inlet.routes.start as usize..inlet.routes.end as usize];
@@ -275,6 +285,152 @@ fn every_inlet_s_shares_sum_to_one() {
         }
         for stats in routes.stats(0.25) {
             eprintln!("{what}: {stats:?}");
+        }
+    }
+}
+
+/// SplitMix64: uniform numbers in `[0, 1)`.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn uniform(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+#[test]
+fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow() {
+    let (dt, lanes, c0) = (1.0, 2, 0.1);
+    for (what, routes) in shipped_routes() {
+        let routes = Arc::new(routes);
+        let tissue: Vec<usize> = (0..routes.inlets.len())
+            .filter(|&i| routes.inlets[i].tissue)
+            .collect();
+        let roots: Vec<usize> = (0..routes.inlets.len())
+            .filter(|&i| !routes.inlets[i].tissue)
+            .collect();
+        let longest = (routes.routes.iter())
+            .map(|r| {
+                if r.tissue_to_tissue {
+                    r.tau.max(dt)
+                } else {
+                    r.tau
+                }
+            })
+            .fold(0.0, f64::max);
+        // The outlets whose routes all start at a root: their value stays at c0 to the bit; a
+        // tissue inlet's value is its packet over its flow times the step, c0 to rounding.
+        let from_roots: Vec<bool> = (0..routes.outlets.len())
+            .map(|o| {
+                let range =
+                    routes.outlet_offsets[o] as usize..routes.outlet_offsets[o + 1] as usize;
+                routes.outlet_routes[range]
+                    .iter()
+                    .all(|&r| !routes.inlets[routes.routes[r as usize].inlet as usize].tissue)
+            })
+            .collect();
+        // Random packets while `busy`, then the full step until every packet has left; and a
+        // constant inflow at c0 from trees full at c0.
+        for constant in [false, true] {
+            let prefill = |i: usize, _| {
+                let c = if constant { c0 } else { 0.0 };
+                (c * routes.inlets[i].flow * dt, c)
+            };
+            let mut delays = Delays::<f64>::new(Arc::clone(&routes), lanes, dt, 0, prefill);
+            let mut random = SplitMix64(5);
+            let (mut entered, mut delivered) = (vec![0.0; lanes], vec![0.0; lanes]);
+            let initial: Vec<f64> = (0..lanes).map(|k| delays.content(k).value()).collect();
+            let (busy, mut t, mut s) = (60.0, 0.0, 0);
+            while t < busy + longest + 2.0 * dt {
+                let h = if t < busy {
+                    dt / 64.0 + random.uniform() * (dt - dt / 64.0)
+                } else {
+                    dt
+                };
+                let mut packet = |q: f64| -> (f64, f64) {
+                    if constant {
+                        (c0 * q * h, c0)
+                    } else if t < busy {
+                        let c = random.uniform();
+                        (c * q * h, c)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                };
+                let root_packets: Vec<(f64, f64)> = (roots.iter())
+                    .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow)))
+                    .collect();
+                let collects: Vec<f64> = (tissue.iter())
+                    .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow).0))
+                    .collect();
+                delays.begin(t, h, &root_packets);
+                for (o, outlet) in routes.outlets.iter().enumerate() {
+                    if !outlet.tissue {
+                        continue;
+                    }
+                    for (k, delivered) in delivered.iter_mut().enumerate() {
+                        let (value, units) = delays.outlet(o, k);
+                        delays.take(o, k, units);
+                        *delivered += units;
+                        if constant && from_roots[o] {
+                            assert_eq!(value.to_bits(), c0.to_bits(), "{what}: outlet {o}");
+                        } else if constant {
+                            assert!((value - c0).abs() <= 1e-15, "{what}: outlet {o}: {value}");
+                        }
+                    }
+                }
+                for (n, &i) in tissue.iter().enumerate() {
+                    for k in 0..lanes {
+                        delays.collect(i, k, collects[n * lanes + k]);
+                    }
+                }
+                for (k, entered) in entered.iter_mut().enumerate() {
+                    *entered += (root_packets.iter().skip(k).step_by(lanes))
+                        .map(|p| p.0)
+                        .sum::<f64>()
+                        + collects.iter().skip(k).step_by(lanes).sum::<f64>();
+                }
+                let books = delays.finish();
+                for (k, delivered) in delivered.iter_mut().enumerate() {
+                    assert_eq!(books.continuity(k), 0.0, "{what}");
+                    for outlet in routes.outlets.iter() {
+                        if let End::Root { boundary } = outlet.end {
+                            *delivered += books.root_outflow(boundary as usize, k);
+                        }
+                    }
+                }
+                for k in 0..lanes {
+                    let content = delays.content(k).value();
+                    let pending = initial[k] + entered[k] - delivered[k];
+                    let scale = initial[k] + entered[k];
+                    assert!(
+                        (content - pending).abs() <= 1e-12 * scale,
+                        "{what}: step {s}, lane {k}: content {content}, pending {pending}"
+                    );
+                }
+                t += h;
+                s += 1;
+            }
+            if !constant {
+                for k in 0..lanes {
+                    assert!(entered[k] > 0.0, "{what}");
+                    let left = (delivered[k] - entered[k]).abs();
+                    assert!(
+                        left <= 1e-12 * entered[k],
+                        "{what}: lane {k}: {left:e} left"
+                    );
+                }
+            }
+            eprintln!(
+                "{what}: {} inlets, {} outlets, longest delay {longest:.2} s, {s} steps, constant {constant}",
+                routes.inlets.len(),
+                routes.outlets.len()
+            );
         }
     }
 }
