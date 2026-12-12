@@ -516,6 +516,75 @@ fn the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point() {
     eprintln!("the worst piece of the draining perfusion is off by {worst:e} relative");
 }
 
+#[test]
+fn the_pieces_keep_the_content_over_an_hour_on_set_10_s_arterial_tree_in_double() {
+    // Set 10's arterial tree at 1000 um fed at its root with random packets for an hour of steps
+    // of 0.25 s: its root inlet's shares do not sum to exactly 1, yet the route parts of every
+    // packet sum to it (the cumulative prefix weights telescope), so the content keeps no part
+    // of a packet that no piece shows. The pieces' amounts against the content, relative to the
+    // content (not to the hour's throughput, which is ~1000 times it), within 1e-13.
+    let (dt, hour) = (0.25, 3600.0);
+    let (problem, flow, _) = set_10_flow_on("trees", 1000.0, THREADS);
+    let graph = on_threads(THREADS, || TreeGraph::of(&problem, &flow));
+    let routes = Arc::new(Routes::build(&graph).unwrap());
+    let arterial: Vec<bool> = (routes.inlets.iter())
+        .map(|i| i.tree == TreeId::A && !i.tissue)
+        .collect();
+    assert_eq!(
+        arterial.iter().filter(|&&a| a).count(),
+        1,
+        "the arterial root"
+    );
+    let a = arterial.iter().position(|&a| a).unwrap();
+    let inlet = &routes.inlets[a];
+    let shares: f64 = (routes.routes[inlet.routes.start as usize..inlet.routes.end as usize])
+        .iter()
+        .map(|r| r.share)
+        .sum();
+    eprintln!(
+        "the arterial root's {} routes: shares sum to 1 {:+e}",
+        inlet.routes.len(),
+        shares - 1.0
+    );
+    let (tissue, roots): (Vec<usize>, Vec<usize>) =
+        (0..routes.inlets.len()).partition(|&i| routes.inlets[i].tissue);
+    let mut delays = Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (0.0, 0.0));
+    let mut random = SplitMix64(23);
+    let steps = (hour / dt) as usize;
+    let mut worst: f64 = 0.0;
+    for s in 0..steps {
+        let root_packets: Vec<(f64, f64)> = (roots.iter())
+            .map(|&i| {
+                let c = if arterial[i] { random.uniform() } else { 0.0 };
+                (c * routes.inlets[i].flow * dt, c)
+            })
+            .collect();
+        delays.begin(dt, &root_packets);
+        for (o, outlet) in routes.outlets.iter().enumerate() {
+            if outlet.tissue {
+                let (_, units) = delays.outlet(o, 0);
+                delays.take(o, 0, units);
+            }
+        }
+        for &i in &tissue {
+            delays.collect(i, 0, 0.0);
+            delays.set_value(i, 0, 0.0);
+        }
+        delays.finish();
+        if (s + 1) % 1200 == 0 {
+            let content = delays.content(0).value();
+            let pieces: f64 = delays.piece_amounts(0).iter().sum();
+            let off = (pieces - content).abs() / content;
+            worst = worst.max(off);
+            assert!(
+                off <= 1e-13,
+                "step {s}: pieces {pieces}, content {content}, off {off:e} relative"
+            );
+        }
+    }
+    eprintln!("over {steps} steps the pieces are off the content by {worst:e} relative");
+}
+
 /// The step of the measured delays' ring slots in s, the study's.
 const MEASURED_DT: f64 = 0.25;
 
@@ -607,6 +676,17 @@ fn set_10000_s_biliary_tree_has_feeding_terminals() {
         }
     }
     assert_eq!(back, wells, "the routes from a ball back to it");
+    // One block per piece: a feeding terminal's inlet has two routes (back to its ball, then to
+    // the root), so the root's routes are no contiguous range of the routes, but they are of
+    // the root outlet's routes, the inlets upstream of a piece contiguous in depth-first order.
+    let on_route = (0..routes.pieces.len())
+        .filter(|&p| routes.block_offsets[p] < routes.block_offsets[p + 1])
+        .count();
+    eprintln!(
+        "{} blocks over {on_route} pieces on a route",
+        routes.blocks.len()
+    );
+    assert_eq!(routes.blocks.len(), on_route, "the blocks of the pieces");
     to_root.sort_by(f64::total_cmp);
     let measured = [
         to_root[0],

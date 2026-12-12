@@ -14,6 +14,8 @@ pub const FRACTION_ONE: u64 = 1 << 32;
 /// The cumulative fraction of the step from `start` for `h` s at the time `x`:
 /// `clamp((x - start) / h, 0, 1)`, exactly 0 up to `start` and exactly 1 from `start + h` on.
 pub(super) fn elapsed(x: f64, start: f64, h: f64) -> f64 {
+    // A NaN would compare false both ways and read as a whole packet.
+    debug_assert!(!x.is_nan(), "the time {x} in a step from {start} for {h} s");
     if x <= start {
         0.0
     } else if x >= start + h {
@@ -65,10 +67,14 @@ pub fn left_by(x: i64, phi: u64) -> i64 {
 /// The mixing-cup value of an inlet's slot from its integer packet sum `sum` at `scale` units
 /// per mM um^3 (the lane's `2^e`, as [`crate::trees::Delays::piece_values`] takes it) over the
 /// fluid of the step that carried it, `q_h_um3 = q h` um^3 (above 0): `sum / (scale q h)` in
-/// mM, the product `scale q h` and the quotient in double (the product exact for a power of 2),
-/// the quotient rounded to single. The device's consumer sums the links' units into the slot
-/// with integer atomics; the sum, an integer, is the same in any order of the atomics, so the
-/// value is too.
+/// mM. The device's consumer sums the links' units into the slot with integer atomics; the sum,
+/// an integer, is the same in any order of the atomics, so the value is too.
+///
+/// The exact order, which the device's consumer repeats operation for operation (the contract
+/// of the slot's value): `sum as f64` (exact up to 2^53, rounded to nearest above), the
+/// product `scale * q_h_um3` in double (exact for a power of 2 `scale`), the quotient of the
+/// two in double, then the quotient `as f32` (rounded to nearest). Two roundings where `sum`
+/// exceeds 2^53, one where it does not.
 pub fn value_of(sum: i64, q_h_um3: f64, scale: f64) -> f32 {
     debug_assert!(q_h_um3 > 0.0, "a slot of {q_h_um3} um^3");
     (sum as f64 / (scale * q_h_um3)) as f32

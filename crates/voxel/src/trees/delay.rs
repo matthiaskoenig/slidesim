@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::reduce::{Accumulator, Neumaier};
 use crate::trees::split::{elapsed, fraction, left_by, part};
-use crate::trees::{End, Routes};
+use crate::trees::{End, PREFIX_ONE, Routes};
 
 /// An amount the trees carry: a packet an inlet takes in during one step, a route's part of it,
 /// an outlet's delivery. Its parts sum to it: in double to rounding, in fixed point exactly.
@@ -28,9 +28,12 @@ pub trait Packet:
     /// A sum of packets: the trees' content of a lane.
     type Total: Default + Clone + Send;
 
-    /// The part of the packet on a route of share `share` whose inlet's prefix weights before it
-    /// and up to it are `before` and `upto` ([`crate::trees::Route::prefix`]).
-    fn route_part(self, share: f64, before: u64, upto: u64) -> Self;
+    /// The part of the packet on a route whose inlet's prefix weights before it and up to it are
+    /// `before` and `upto` ([`crate::trees::Route::prefix`]), `before <= upto`: the parts of an
+    /// inlet's routes, `before` of each the last one's `upto` from 0 to
+    /// [`crate::trees::PREFIX_ONE`], sum to the packet, exactly in fixed point and to the
+    /// rounding of the parts in double, whatever the routes' shares sum to.
+    fn route_part(self, before: u64, upto: u64) -> Self;
 
     /// The part of a route's part of the packet of the step from `start` for `h` s that leaves
     /// while the inlet's time seen at the outlet, `t - tau`, runs from `from` to `to`: the
@@ -56,8 +59,13 @@ impl Packet for f64 {
     type Value = f64;
     type Total = Neumaier;
 
-    fn route_part(self, share: f64, _before: u64, _upto: u64) -> f64 {
-        self * share
+    /// `x c_upto - x c_before`, `c = prefix / 2^63` in double (the prefix rounded to double
+    /// once, the division by a power of 2 exact): the first route's `c_before` is exactly 0 and
+    /// the last one's `c_upto` exactly 1, so the parts of a packet telescope to it and the
+    /// content keeps no remainder `x (1 - sum share)` that no piece shows.
+    fn route_part(self, before: u64, upto: u64) -> f64 {
+        let c = |prefix: u64| prefix as f64 / PREFIX_ONE as f64;
+        self * c(upto) - self * c(before)
     }
 
     fn time_part(self, start: f64, h: f64, from: f64, to: f64) -> f64 {
@@ -90,7 +98,10 @@ impl Packet for i64 {
     type Value = f32;
     type Total = i128;
 
-    fn route_part(self, _share: f64, before: u64, upto: u64) -> i64 {
+    fn route_part(self, before: u64, upto: u64) -> i64 {
+        // `part` needs `before <= upto` (checked in debug only): an inlet's prefixes never
+        // decrease, its shares above 0 summed in order and rounded once each, the last one
+        // [`PREFIX_ONE`] ([`crate::trees::Route::prefix`]), and `before` is the route before's.
         part(self, before, upto)
     }
 
@@ -138,8 +149,6 @@ struct Read {
     inlet: usize,
     /// The delay in s, `max(tau, dt)` for a lagged route.
     tau: f64,
-    /// The share of the inlet's packets.
-    share: f64,
     /// The inlet's prefix weight before the route.
     before: u64,
     /// The prefix weight up to it.
@@ -212,10 +221,9 @@ fn storages(routes: &Routes, reads: &[Read]) -> Vec<f64> {
     (0..routes.pieces.len())
         .map(|p| {
             let own = routes.pieces[p].own;
-            let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
             let mut storage = 0.0;
-            for block in &routes.blocks[blocks] {
-                for r in block.routes.clone() {
+            for block in routes.piece_blocks(p) {
+                for r in routes.block_routes(block) {
                     let (tau, read) = (routes.routes[r as usize].tau, reads[r as usize]);
                     let (from, to) = window_ages(block.window.start(tau), own, tau, read.tau);
                     storage += read.weight * (to - from);
@@ -334,7 +342,6 @@ impl<P: Packet> Delays<P> {
                     } else {
                         route.tau
                     },
-                    share: route.share,
                     before: if first {
                         0
                     } else {
@@ -441,7 +448,7 @@ impl<P: Packet> Delays<P> {
                 let time = self.time(j);
                 let at = ring.at + slot(j, ring.len) * lanes;
                 for k in 0..lanes {
-                    let part = self.packets[at + k].route_part(read.share, read.before, read.upto);
+                    let part = self.packets[at + k].route_part(read.before, read.upto);
                     let left = part.time_part(time.start, time.h, f64::NEG_INFINITY, from);
                     (part - left).add_to(&mut self.content[k]);
                 }
@@ -454,10 +461,11 @@ impl<P: Packet> Delays<P> {
         self.times[slot(j, self.times.len())]
     }
 
-    /// Begins the next step, of `h` s (`0 < h <= dt`): the root
-    /// inlets' packets and values `roots[root inlet][K]` (the inlets fed by a root, in their
-    /// order) into their slots, the tissue inlets' slots cleared for [`Delays::collect`], every
-    /// well outlet's delivery and value; the content gains the packets and loses the delivery.
+    /// Begins the next step, of `h` s (`0 < h <= dt`): the root inlets' packets and values
+    /// `roots[n * K + k]`, `n` an inlet's place in [`Delays::root_inlets`] (the inlets fed by a
+    /// root in the order of [`crate::trees::Routes::inlets`]), into their slots, the tissue
+    /// inlets' slots cleared for [`Delays::collect`], every well outlet's delivery and value;
+    /// the content gains the packets and loses the delivery.
     /// Where the step would overwrite a packet a route still reads, in this step or in a pass
     /// restored up to `window` steps back, the ring grows first.
     ///
@@ -619,6 +627,20 @@ impl<P: Packet> Delays<P> {
         self.content[k].clone()
     }
 
+    /// The inlets fed by a root (not [`crate::trees::Inlet::tissue`]), by their indices in
+    /// [`crate::trees::Routes::inlets`], ascending: the order of the packets
+    /// [`Delays::begin`] takes, `roots[n * K + k]` for the `n`-th of them in lane `k`.
+    pub fn root_inlets(&self) -> &[usize] {
+        &self.root_inlets
+    }
+
+    /// The inlets fed by the tissue ([`crate::trees::Inlet::tissue`]), by their indices in
+    /// [`crate::trees::Routes::inlets`], ascending: those a consumer collects into
+    /// ([`Delays::collect`]).
+    pub fn tissue_inlets(&self) -> &[usize] {
+        &self.tissue_inlets
+    }
+
     /// The slots of inlet `i`'s ring.
     pub fn ring_len(&self, i: usize) -> usize {
         self.rings[i].len
@@ -703,7 +725,7 @@ impl<P: Packet> Delays<P> {
                 }
                 let at = ring.at + slot(j, ring.len) * lanes;
                 for k in 0..lanes {
-                    let part = self.packets[at + k].route_part(read.share, read.before, read.upto);
+                    let part = self.packets[at + k].route_part(read.before, read.upto);
                     let delivered = part.time_part(time.start, time.h, lo, hi);
                     self.units[base + k] = self.units[base + k] + delivered;
                 }
@@ -769,7 +791,7 @@ impl<P: Packet> Delays<P> {
                 break;
             }
             let at = ring.at + slot(j, ring.len) * self.lanes + k;
-            let part = self.packets[at].route_part(read.share, read.before, read.upto);
+            let part = self.packets[at].route_part(read.before, read.upto);
             sum = sum + part.time_part(time.start, time.h, lo, hi);
             j -= 1;
         }
@@ -786,9 +808,11 @@ impl<P: Packet> Delays<P> {
     /// ages it spans in the window, `min(to, t - start) - max(from, t - end)`, over its step's
     /// length, summed from the newest packet back. The lengths are taken in ages, not as
     /// differences of times `t - age`: on the routes' grid a window inside one packet spans its
-    /// own transit to the bit and the two parts a packet's end cuts sum to it (each a
-    /// difference of nearby doubles, exact), so a sliver of a window reads its share of a
-    /// packet to double rounding whatever `t` is.
+    /// own transit to the bit, and where a packet's end cuts a window the two parts' lengths sum
+    /// to the window's exactly (each a difference of nearby doubles, exact). The boundary's
+    /// position itself, the age `t - end`, carries the rounding of that subtraction, about 1e-16
+    /// of the age: it moves the cut between the two packets, never the sum. So a sliver of a
+    /// window reads its share of a packet to double rounding whatever `t` is.
     pub(super) fn in_ages(
         &self,
         r: usize,
@@ -817,7 +841,7 @@ impl<P: Packet> Delays<P> {
             let span = old.min(to) - young.max(from);
             if span > 0.0 {
                 let at = ring.at + slot(j, ring.len) * self.lanes + k;
-                let part = self.packets[at].route_part(read.share, read.before, read.upto);
+                let part = self.packets[at].route_part(read.before, read.upto);
                 sum += part.to_f64() * (span / time.h);
             }
             j -= 1;
@@ -1058,7 +1082,10 @@ pub(super) mod tests {
                 }
             }
         }
-        let (_, tissue) = inlets(routes);
+        let (roots, tissue) = inlets(routes);
+        // The orders `begin` and the collects take, as the delays expose them.
+        assert_eq!(delays.root_inlets(), roots);
+        assert_eq!(delays.tissue_inlets(), tissue);
         for (n, &i) in tissue.iter().enumerate() {
             for k in 0..lanes {
                 let (packet, value) = step.collects[n * lanes + k];
@@ -1316,10 +1343,10 @@ pub(super) mod tests {
         for (what, routes) in all {
             // Packets of up to 2^20 units times 2^z, `z` the bits of the routes' prefixes above
             // their lowest set one: each route part is then the packet times its prefixes'
-            // difference over 2^63 without a floor (the share to a rounding), and the fixed point
-            // differs from the double by the time split alone. Per route a step delivers the
-            // newest packet's part up to one cut and the oldest's from another: two floors, each
-            // below `1 + x 2^-32` units and of opposite signs.
+            // difference over 2^63 without a floor (the double's part to a rounding), and the
+            // fixed point differs from the double by the time split alone. Per route a step
+            // delivers the newest packet's part up to one cut and the oldest's from another: two
+            // floors, each below `1 + x 2^-32` units and of opposite signs.
             let z = (routes.routes.iter())
                 .map(|r| 63 - r.prefix.trailing_zeros().min(63))
                 .max()
@@ -1342,8 +1369,9 @@ pub(super) mod tests {
                 &exact,
                 1.0 + largest / 2f64.powi(32),
             );
-            // Any packets at equal steps: a route part is below one unit off the packet times the
-            // share, and a step delivers at most one packet's worth of parts: below two units.
+            // Any packets at equal steps: a route part is below one unit off the double's, the
+            // packet times its prefixes' difference over 2^63, and a step delivers at most one
+            // packet's worth of parts: below two units.
             let mut hs = vec![dt; 200];
             hs.extend([dt; 40]);
             let any: Vec<Step<i64>> =

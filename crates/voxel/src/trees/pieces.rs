@@ -54,10 +54,9 @@ impl<P: Packet> Delays<P> {
         (0..routes.pieces.len())
             .map(|p| {
                 let own = routes.pieces[p].own;
-                let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
                 let mut amount = P::default();
-                for block in &routes.blocks[blocks] {
-                    for r in block.routes.clone() {
+                for block in routes.piece_blocks(p) {
+                    for r in routes.block_routes(block) {
                         let r = r as usize;
                         let tau = routes.routes[r].tau;
                         let young = block.window.start(tau);
@@ -82,8 +81,10 @@ impl<P: Packet> Delays<P> {
     /// The parts are cut in double by the packets' ages ([`Delays::piece_amounts`] cuts them by
     /// the delivery's floors), in both precisions: the route's part of each packet (exact in
     /// fixed point) times the length of its ages in the window over its step. The storage its
-    /// routes fill is the sum over them of each one's flow times its window, the last piece of a
-    /// lagged route's longer by the route's wait (`max(tau, dt) - tau`), whose packets it holds.
+    /// routes fill (the effective storage, not the geometric
+    /// [`crate::trees::RoutePiece::storage_um3`]) is the sum over them of each one's flow times
+    /// its window, the last piece of a lagged route's longer by the route's wait
+    /// (`max(tau, dt) - tau`), whose packets it holds.
     /// So a constant inflow at `c0` reads `c0` in every piece to double rounding and the
     /// packets' own rounding to units, whatever the piece's own transit: a sliver of 1e-9 of a
     /// step within 1e-9 relative, a lagged route's last piece too.
@@ -100,15 +101,15 @@ impl<P: Packet> Delays<P> {
         (0..routes.pieces.len())
             .map(|p| {
                 let storage = self.storage[p];
-                let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
+                let blocks = routes.piece_blocks(p);
                 let fills = storage > 0.0;
                 if blocks.is_empty() || !fills {
                     return initial;
                 }
                 let own = routes.pieces[p].own;
                 let mut amount = 0.0;
-                for block in &routes.blocks[blocks] {
-                    for r in block.routes.clone() {
+                for block in blocks {
+                    for r in routes.block_routes(block) {
                         let r = r as usize;
                         let tau = routes.routes[r].tau;
                         let start = block.window.start(tau);
@@ -209,6 +210,63 @@ mod tests {
                 tiles(&delays, &format!("step {s}"));
             }
         }
+    }
+
+    #[test]
+    fn the_pieces_keep_the_content_over_an_hour_where_the_shares_miss_one() {
+        // A root splitting three ways three times over (27 terminals, shares of 1/3 per split):
+        // the 27 shares in double sum to 1 less a few 1e-17, the same every step. Fed for an
+        // hour of steps of 0.25 s with random packets, the route parts of each packet still sum
+        // to it (their cumulative prefix weights telescope from 0 to 1), so the content keeps
+        // no part that no piece shows: the pieces' amounts against the content, relative to the
+        // content (a few packets, not the hour's 14 400), within 1e-13.
+        let (mut storages, mut edges, mut wells) = (vec![2.7], Vec::new(), Vec::new());
+        let mut level = vec![0u32];
+        for depth in 1..=3 {
+            let q = 27.0 / 3f64.powi(depth);
+            let mut next = Vec::new();
+            for &parent in &level {
+                for _ in 0..3 {
+                    let p = storages.len() as u32;
+                    storages.push(0.1 * q);
+                    edges.push((parent, p, q));
+                    next.push(p);
+                }
+            }
+            level = next;
+        }
+        for &p in &level {
+            wells.push((p, 1.0, 0.0));
+        }
+        let routes =
+            Arc::new(Routes::build(&graph(&storages, &edges, &[(0, 27.0)], &wells)).unwrap());
+        assert_eq!(routes.routes.len(), 27);
+        let shares: f64 = routes.routes.iter().map(|r| r.share).sum();
+        assert_ne!(shares, 1.0, "the shares sum to 1 to the bit");
+        let dt = 0.25;
+        let mut delays = Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (0.0, 0.0));
+        let mut random = SplitMix64(29);
+        let mut worst: f64 = 0.0;
+        for s in 0..14_400 {
+            let c = 0.5 + 0.5 * random.uniform();
+            let step = Step {
+                h: dt,
+                roots: vec![(c * 27.0 * dt, c)],
+                collects: vec![],
+            };
+            drive(&mut delays, &routes, 1, &step);
+            if (s + 1) % 1200 == 0 {
+                let content = delays.content(0).value();
+                let pieces: f64 = delays.piece_amounts(0).iter().sum();
+                let off = (pieces - content).abs() / content;
+                worst = worst.max(off);
+                assert!(
+                    off <= 1e-13,
+                    "step {s}: pieces {pieces}, content {content}, off {off:e}"
+                );
+            }
+        }
+        eprintln!("the pieces are off the content by {worst:e} relative at worst");
     }
 
     #[test]

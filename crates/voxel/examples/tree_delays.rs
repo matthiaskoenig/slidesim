@@ -66,6 +66,9 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             "--voxel-um" => voxel_um = Some(number("--voxel-um", value()?)?),
             "--threads" => {
                 threads = value()?.parse().map_err(|e| format!("--threads: {e}"))?;
+                if threads == 0 {
+                    return Err("--threads: 0 is not above 0".into());
+                }
             }
             "--dt" => dt.push(number("--dt", value()?)?),
             _ => return Err(usage.into()),
@@ -177,6 +180,13 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn no_threads_is_an_argument_error() {
+        let args = ["--study", "s.json", "--voxel-um", "1000", "--threads", "0"];
+        let error = parse(args.map(String::from).to_vec()).err();
+        assert_eq!(error.as_deref(), Some("--threads: 0 is not above 0"));
+    }
 
     #[test]
     fn the_bile_study_of_set_10_gives_a_line_per_phase_tree_and_step() {

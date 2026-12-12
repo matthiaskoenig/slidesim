@@ -110,11 +110,14 @@ impl Window {
     }
 }
 
-/// A contiguous range of the routes through a piece that share an inlet or an outlet.
+/// A contiguous range of the routes through a piece that share an inlet or an outlet
+/// ([`Routes::block_routes`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PieceBlock {
-    /// The routes, by their indices in [`Routes::routes`].
-    pub routes: Range<u32>,
+    /// The block's routes as a range of one of two lists, by its window: by inlet
+    /// ([`Window::FromInlet`]) a range of [`Routes::routes`], routes of one inlet; by outlet
+    /// ([`Window::ToOutlet`]) a range of [`Routes::outlet_routes`], routes of one outlet.
+    pub span: Range<u32>,
     /// Where each route's window in the piece starts.
     pub window: Window,
 }
@@ -122,7 +125,12 @@ pub struct PieceBlock {
 /// A piece of the routes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoutePiece {
-    /// The piece's lumen volume in um^3 ([`crate::trees::GraphPiece::storage_um3`]).
+    /// The piece's lumen volume in um^3 ([`crate::trees::GraphPiece::storage_um3`]): the
+    /// geometric storage. Not what a piece's value divides by:
+    /// [`crate::trees::Delays::piece_values`] divides by the effective storage the routes fill,
+    /// the sum over its routes of each one's flow times its window, which a lagged route
+    /// stretches on its last piece by its wait `max(tau, dt) - tau`. Where no lagged route ends in the piece the two agree to the
+    /// rounding of its own transit onto the routes' grid and of the shares.
     pub storage_um3: f64,
     /// Its own transit in s, its storage over its in-flow `S / q_in` rounded to the nearest
     /// multiple of the routes' grid of delays ([`Routes::build`]); [`f64::INFINITY`] where no
@@ -151,10 +159,19 @@ pub struct Routes {
     pub outlet_offsets: Vec<u32>,
     /// The pieces, in the order of [`TreeGraph::pieces`].
     pub pieces: Vec<RoutePiece>,
-    /// The blocks of each piece, piece after piece ([`Routes::block_offsets`]): the routes
-    /// through it, ascending, in as few contiguous ranges sharing an inlet
-    /// ([`Window::FromInlet`]) or an outlet ([`Window::ToOutlet`]) as either gives, by inlet
-    /// where both give as many; none for a piece on no route.
+    /// The blocks of each piece, piece after piece ([`Routes::block_offsets`],
+    /// [`Routes::piece_blocks`]): the routes through it in as few contiguous ranges as either
+    /// grouping gives, by inlet where both give as many; none for a piece on no route. By inlet
+    /// ([`Window::FromInlet`]) a block is a range of [`Routes::routes`] sharing an inlet, the
+    /// blocks ascending; by outlet ([`Window::ToOutlet`]) a range of
+    /// [`Routes::outlet_routes`] sharing an outlet, the blocks ascending in that list. A
+    /// converging tree's piece takes one block by outlet per outlet its routes reach (its
+    /// upstream inlets contiguous in each outlet's routes), whatever routes its inlets also
+    /// take back to their own balls.
+    ///
+    /// The order of a piece's routes, in which every reader cuts and sums their packets (the
+    /// pieces' amounts, values and storages): its blocks in their order, each block's routes in
+    /// the order of its range ([`Routes::block_routes`]).
     pub blocks: Vec<PieceBlock>,
     /// Where each piece's blocks start in [`Routes::blocks`], and their end: one more than the
     /// pieces.
@@ -629,46 +646,66 @@ impl Walks {
     }
 
     /// The blocks of each piece of the `n` pieces with the own transits `own`, and where each
-    /// piece's start ([`Routes::blocks`], [`Routes::block_offsets`]): the routes through it in as
-    /// few contiguous ranges sharing an inlet or an outlet as either gives, by inlet on a tie;
-    /// a block's window start the delay over its first route's path before the piece (by inlet)
-    /// or from the piece on (by outlet), summed in the walk's order or from the outlet back.
+    /// piece's start ([`Routes::blocks`], [`Routes::block_offsets`]), the routes of each outlet
+    /// `by_outlet` ([`Routes::outlet_routes`]): the routes through a piece in as few contiguous
+    /// ranges as either gives, by inlet on a tie. By inlet the runs of its routes, ascending,
+    /// that are consecutive in the routes and share an inlet; by outlet the runs of its routes'
+    /// positions in the outlets' routes, ascending, that are consecutive there and share an
+    /// outlet. A block's window start is the delay over its first route's path before the piece
+    /// (by inlet) or from the piece on (by outlet), summed in the walk's order or from the outlet
+    /// back.
     ///
     /// Errors: a [`VoxelError::Contract`] where the blocks exceed 32-bit indices.
-    fn blocks(&self, n: usize, own: &[f64]) -> Result<(Vec<PieceBlock>, Vec<u32>), VoxelError> {
+    fn blocks(
+        &self,
+        n: usize,
+        own: &[f64],
+        by_outlet: &ByPiece,
+    ) -> Result<(Vec<PieceBlock>, Vec<u32>), VoxelError> {
         let routes = &self.routes;
         let through = ByPiece::new(
             n,
             (0..routes.len() as u32).flat_map(|r| self.path(r).iter().map(move |&p| (p, r))),
         );
+        // Each route's position in the outlets' routes.
+        let mut position = vec![0u32; routes.len()];
+        for (at, &r) in by_outlet.items.iter().enumerate() {
+            position[r as usize] = at as u32;
+        }
+        // The runs of the ascending `items`, consecutive and of one `key`.
+        let runs = |items: &mut dyn Iterator<Item = u32>, key: &dyn Fn(u32) -> u32| {
+            let mut runs: Vec<Range<u32>> = Vec::new();
+            for x in items {
+                match runs.last_mut() {
+                    Some(run) if run.end == x && key(x) == key(run.start) => run.end = x + 1,
+                    _ => runs.push(x..x + 1),
+                }
+            }
+            runs
+        };
         let mut blocks = Vec::new();
         let mut block_offsets = Vec::with_capacity(n + 1);
         block_offsets.push(0);
+        let mut positions = Vec::new();
         for p in 0..n {
             let mine = through.of(p);
-            let runs = |key: &dyn Fn(&Route) -> u32| -> Vec<Range<u32>> {
-                let mut runs: Vec<Range<u32>> = Vec::new();
-                for &r in mine {
-                    match runs.last_mut() {
-                        Some(run)
-                            if run.end == r
-                                && key(&routes[r as usize]) == key(&routes[run.start as usize]) =>
-                        {
-                            run.end = r + 1
-                        }
-                        _ => runs.push(r..r + 1),
-                    }
-                }
-                runs
-            };
-            let by_inlet = runs(&|r| r.inlet);
-            let by_outlet = runs(&|r| r.outlet);
-            let to_outlet = by_outlet.len() < by_inlet.len();
-            for run in if to_outlet { by_outlet } else { by_inlet } {
-                let path = self.path(run.start);
+            let by_inlet = runs(&mut mine.iter().copied(), &|r| routes[r as usize].inlet);
+            positions.clear();
+            positions.extend(mine.iter().map(|&r| position[r as usize]));
+            positions.sort_unstable();
+            let outlet_of = |at: u32| routes[by_outlet.items[at as usize] as usize].outlet;
+            let to_outlet = runs(&mut positions.iter().copied(), &outlet_of);
+            let by_outlet_wins = to_outlet.len() < by_inlet.len();
+            for span in if by_outlet_wins { to_outlet } else { by_inlet } {
+                let first = if by_outlet_wins {
+                    by_outlet.items[span.start as usize]
+                } else {
+                    span.start
+                };
+                let path = self.path(first);
                 let k = (path.iter().position(|&q| q as usize == p))
                     .expect("a piece lies on the paths of its routes");
-                let window = if to_outlet {
+                let window = if by_outlet_wins {
                     let mut after = 0.0;
                     for &q in path[k..].iter().rev() {
                         after += own[q as usize];
@@ -681,10 +718,7 @@ impl Walks {
                     }
                     Window::FromInlet(before)
                 };
-                blocks.push(PieceBlock {
-                    routes: run,
-                    window,
-                });
+                blocks.push(PieceBlock { span, window });
             }
             block_offsets.push(index(blocks.len(), "blocks")?);
         }
@@ -743,7 +777,7 @@ impl Routes {
                 .zip(&walks.routes)
                 .map(|(r, route)| (route.outlet, r)),
         );
-        let (blocks, block_offsets) = walks.blocks(n, &own)?;
+        let (blocks, block_offsets) = walks.blocks(n, &own, &by_outlet)?;
         let pieces = (0..n)
             .map(|p| RoutePiece {
                 storage_um3: graph.pieces[p].storage_um3,
@@ -768,12 +802,30 @@ impl Routes {
         })
     }
 
+    /// The blocks of the piece `p` ([`Routes::blocks`]), in their order.
+    pub fn piece_blocks(&self, p: usize) -> &[PieceBlock] {
+        &self.blocks[self.block_offsets[p] as usize..self.block_offsets[p + 1] as usize]
+    }
+
+    /// The routes of `block`, by their indices in [`Routes::routes`], in the order every reader
+    /// cuts them ([`Routes::blocks`]): by inlet ([`Window::FromInlet`]) its range of the routes,
+    /// ascending; by outlet ([`Window::ToOutlet`]) the routes at its range of
+    /// [`Routes::outlet_routes`], in that order (ascending too, one outlet's).
+    pub fn block_routes(&self, block: &PieceBlock) -> impl Iterator<Item = u32> + '_ {
+        let span = block.span.start as usize..block.span.end as usize;
+        let (direct, listed) = match block.window {
+            Window::FromInlet(_) => (span, 0..0),
+            Window::ToOutlet(_) => (0..0, span),
+        };
+        (direct.map(|r| r as u32)).chain(self.outlet_routes[listed].iter().copied())
+    }
+
     /// The routes of each tree at the step `dt` s, the trees in the order of [`TreeId::ALL`],
     /// those with an inlet or an outlet.
     pub fn stats(&self, dt: f64) -> Vec<TreeStats> {
         let mut path_pieces = vec![0u32; self.routes.len()];
         for block in &self.blocks {
-            for r in block.routes.clone() {
+            for r in self.block_routes(block) {
                 path_pieces[r as usize] += 1;
             }
         }
@@ -920,10 +972,43 @@ pub(super) mod tests {
         graph(&storages, &edges, &[(0, root)], &wells)
     }
 
+    /// A random biliary tree of `n` pieces from `seed`, as [`random_tree`] draining but with its
+    /// wells at its leaves alone: each leaf's terminal drains its ball into the tree, and about
+    /// every third also feeds its ball with 0.4 of that (set 10000's biliary tree's feeding
+    /// terminals), so its inlet has two routes, back to its ball and on to the root.
+    pub(in crate::trees) fn biliary_tree(seed: u64, n: usize) -> TreeGraph {
+        let mut random = SplitMix64(seed);
+        let parent: Vec<usize> = (0..n)
+            .map(|p| (random.uniform() * p as f64) as usize)
+            .collect();
+        let storages: Vec<f64> = (0..n).map(|_| 0.05 + random.uniform()).collect();
+        let mut leaf = vec![true; n];
+        for p in 1..n {
+            leaf[parent[p]] = false;
+        }
+        let mut wells = Vec::new();
+        let mut q = vec![0.0; n];
+        for p in (0..n).filter(|&p| leaf[p]) {
+            let into = 0.1 + random.uniform();
+            let out = if random.uniform() < 0.35 {
+                0.4 * into
+            } else {
+                0.0
+            };
+            wells.push((p as u32, out, into));
+            q[p] += into - out;
+        }
+        for p in (1..n).rev() {
+            q[parent[p]] += q[p];
+        }
+        let edges: Vec<(u32, u32, f64)> =
+            (1..n).map(|p| (p as u32, parent[p] as u32, q[p])).collect();
+        graph(&storages, &edges, &[(0, -q[0])], &wells)
+    }
+
     /// The blocks of the piece `p`.
     fn blocks(routes: &Routes, p: usize) -> &[PieceBlock] {
-        let range = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
-        &routes.blocks[range]
+        routes.piece_blocks(p)
     }
 
     #[test]
@@ -976,21 +1061,21 @@ pub(super) mod tests {
         assert_eq!(
             blocks(&routes, 0),
             [PieceBlock {
-                routes: 0..2,
+                span: 0..2,
                 window: Window::FromInlet(0.0),
             }]
         );
         assert_eq!(
             blocks(&routes, 1),
             [PieceBlock {
-                routes: 0..1,
+                span: 0..1,
                 window: Window::FromInlet(0.25),
             }]
         );
         assert_eq!(
             blocks(&routes, 2),
             [PieceBlock {
-                routes: 1..2,
+                span: 1..2,
                 window: Window::FromInlet(0.25),
             }]
         );
@@ -1027,7 +1112,7 @@ pub(super) mod tests {
         assert_eq!(
             blocks(&routes, 0),
             [PieceBlock {
-                routes: 0..2,
+                span: 0..2,
                 window: Window::ToOutlet(own_0),
             }]
         );
@@ -1071,11 +1156,11 @@ pub(super) mod tests {
             blocks(&routes, 1),
             [
                 PieceBlock {
-                    routes: 0..2,
+                    span: 0..2,
                     window: Window::FromInlet(0.25),
                 },
                 PieceBlock {
-                    routes: 2..4,
+                    span: 2..4,
                     window: Window::FromInlet(1.0),
                 },
             ]
@@ -1085,6 +1170,59 @@ pub(super) mod tests {
         assert_eq!(stats[0].tree, TreeId::A);
         assert_eq!(stats[0].lagged, 2);
         assert_eq!(routes.stats(1.0)[0].lagged, 0);
+    }
+
+    #[test]
+    fn a_draining_tree_with_feeding_terminals_keeps_one_block_per_piece() {
+        // A feeding terminal's inlet has two routes, back to its ball and on to the root, so
+        // below it the routes to the root are no contiguous range of the routes; they are one of
+        // the root outlet's routes, the inlets upstream of a piece contiguous in depth-first
+        // order. Every piece on a route keeps a single block, the root's piece too.
+        //
+        // By hand: the terminals of pieces 2 and 3 drain their balls (1 um^3/s each) and feed
+        // them back 0.4 and 0.5, through piece 1 to the root's piece 0; the terminal of piece 4
+        // only drains. Routes: inlet 0 (well 0) to its ball (route 0) and to the root (1), inlet
+        // 1 (well 1) likewise (2, 3), inlet 2 (well 2) to the root (4).
+        let g = graph(
+            &[1.0; 5],
+            &[(1, 0, 1.1), (2, 1, 0.6), (3, 1, 0.5), (4, 0, 1.0)],
+            &[(0, -2.1)],
+            &[(2, 0.4, 1.0), (3, 0.5, 1.0), (4, 0.0, 1.0)],
+        );
+        let routes = Routes::build(&g).unwrap();
+        let outlets: Vec<u32> = routes.routes.iter().map(|r| r.outlet).collect();
+        assert_eq!(outlets, [1, 0, 2, 0, 0]);
+        assert_eq!(routes.outlet_routes, [1, 3, 4, 0, 2]);
+        let own: Vec<f64> = routes.pieces.iter().map(|p| p.own).collect();
+        let block = |span: Range<u32>, window: Window| [PieceBlock { span, window }];
+        assert_eq!(blocks(&routes, 0), block(0..3, Window::ToOutlet(own[0])));
+        assert_eq!(
+            blocks(&routes, 1),
+            block(0..2, Window::ToOutlet(own[0] + own[1]))
+        );
+        assert_eq!(blocks(&routes, 2), block(0..2, Window::FromInlet(0.0)));
+        assert_eq!(blocks(&routes, 3), block(2..4, Window::FromInlet(0.0)));
+        assert_eq!(blocks(&routes, 4), block(4..5, Window::FromInlet(0.0)));
+        let order: Vec<u32> = routes.block_routes(&blocks(&routes, 0)[0]).collect();
+        assert_eq!(order, [1, 3, 4]);
+        let order: Vec<u32> = routes.block_routes(&blocks(&routes, 3)[0]).collect();
+        assert_eq!(order, [2, 3]);
+        for seed in 0..20 {
+            let g = biliary_tree(seed, 200);
+            let feeding = g.wells.iter().filter(|w| w.out > 0.0).count();
+            assert!(feeding > 10, "seed {seed}: {feeding} feeding terminals");
+            let routes = Routes::build(&g).unwrap();
+            for (p, piece) in routes.pieces.iter().enumerate() {
+                if piece.own.is_finite() {
+                    assert_eq!(
+                        blocks(&routes, p).len(),
+                        1,
+                        "seed {seed}, piece {p}: {:?}",
+                        blocks(&routes, p)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1145,13 +1283,17 @@ pub(super) mod tests {
         // are the same doubles on both sides of every boundary.
         let mut to_outlet = 0;
         for seed in 0..20 {
-            for draining in [false, true] {
-                let routes = Routes::build(&random_tree(seed, 60, draining)).unwrap();
+            for kind in ["feeding", "draining", "biliary"] {
+                let g = match kind {
+                    "biliary" => biliary_tree(seed, 60),
+                    _ => random_tree(seed, 60, kind == "draining"),
+                };
+                let routes = Routes::build(&g).unwrap();
                 let n = routes.routes.len();
                 let (mut young, mut old) = (vec![Vec::new(); n], vec![Vec::new(); n]);
                 for (p, piece) in routes.pieces.iter().enumerate() {
                     for block in blocks(&routes, p) {
-                        for r in block.routes.clone() {
+                        for r in routes.block_routes(block) {
                             let a = match block.window {
                                 Window::FromInlet(d) => d,
                                 Window::ToOutlet(d) => {
@@ -1167,7 +1309,7 @@ pub(super) mod tests {
                 for r in 0..n {
                     young[r].sort_by(f64::total_cmp);
                     old[r].sort_by(f64::total_cmp);
-                    let what = format!("seed {seed}, draining {draining}, route {r}");
+                    let what = format!("seed {seed}, {kind}, route {r}");
                     let bits = |x: &[f64]| x.iter().map(|a| a.to_bits()).collect::<Vec<_>>();
                     assert_eq!(young[r][0], 0.0, "{what}");
                     assert_eq!(old[r].last(), Some(&routes.routes[r].tau), "{what}");
