@@ -15,11 +15,13 @@ def main():
     parser.add_argument("store", type=Path, help="the downloaded result.zarr directory")
     args = parser.parse_args()
     root = json.loads((args.store / "zarr.json").read_text())["attributes"]
-    if "slidesim" in root and "voxstrata" not in root:  # voxstrata-rename: keep
-        raise SystemExit(
-            "the root attribute slidesim: written by slidesim: rerun it with voxstrata"  # voxstrata-rename: keep
-        )
     run = json.loads((args.store / "run/zarr.json").read_text())["attributes"]
+    # A store written before the rename: its root's version, its run record's build key. The
+    # root of a FEM store carries no build key (that is in run/zarr.json).
+    if root.get("version") == "result/2" or "slidesim" in run:  # voxstrata-rename: keep
+        raise SystemExit(
+            "result/2, written by slidesim: rerun it with voxstrata"  # voxstrata-rename: keep
+        )
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     engine = next(p["version"] for p in packages if p["name"] == "sbmlsim-abi")
     simulator = tomllib.loads((ROOT / "crates/voxstrata/Cargo.toml").read_text())[
