@@ -12,7 +12,8 @@
 # 1. the format, the width of the comments rustfmt does not rewrap
 #    (scripts/tests/comment_width.py), the process hygiene of the scripts
 #    (scripts/tests/proc_kill.sh), the CPUs of the tests in .config/nextest.toml
-#    (scripts/tests/nextest_config.py), the lint of the workflows of CI (actionlint, with
+#    (scripts/tests/nextest_config.py), no old name outside the records
+#    (scripts/rename/voxstrata.py --check), the lint of the workflows of CI (actionlint, with
 #    ShellCheck on their scripts), the tests of the Python scripts (pytest), the generated cell
 #    model of the bile phase against its generator (scripts/tests/bile_variant_current.sh), Clippy
 #    and the dependencies of the voxel engine and of the lobule geometry, free of the finite

@@ -210,6 +210,11 @@ def test_a_cited_record_path_keeps_its_name():
         == "`docs/superpowers/x-slidesim.md` voxstrata result/4"
     )
     assert rename.rename_text("mydocs/results/slidesim") == "mydocs/results/voxstrata"
+    for stop in [",", ";", "]", ">", "}"]:
+        assert (
+            rename.rename_text(f"docs/results/x.md{stop}slidesim")
+            == f"docs/results/x.md{stop}voxstrata"
+        ), stop
 
 
 def test_escaped_formats_move():
@@ -218,7 +223,8 @@ def test_escaped_formats_move():
         rename.rename_text(r"/a result\/3 store of the voxel engine, not result\/2$/")
         == r"/a result\/5 store of the voxel engine, not result\/4$/"
     )
-    for same in [r"result\/1", r"result\/3d", r"myresult\/2", r"result\\/2"]:
+    assert rename.rename_text(r"'result\\/2'") == r"'result\\/4'"
+    for same in [r"result\/1", r"result\/3d", r"myresult\/2", r"result\\\/2"]:
         assert rename.rename_text(same) == same
 
 

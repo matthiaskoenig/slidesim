@@ -36,11 +36,11 @@ SKIPPED_FILES = {
 }
 
 # Machine-local paths and the paths of records, cited anywhere, are records: matched
-# first and returned as they are. A record's path ends at whitespace, `)`, a backtick or
-# a quote.
+# first and returned as they are. A record's path ends at whitespace, a closing bracket
+# (`)`, `]`, `>`, `}`), a backtick, a quote, `,` or `;`.
 PROTECTED = (
     r"(?P<keep>"
-    r"(?<![\w-])docs/(?:results|superpowers)/[^\s)`'\"]*"
+    r"(?<![\w-])docs/(?:results|superpowers)/[^\s)\]>}`'\",;]*"
     r"|"
     r"/data/slidesim[\w./-]*"
     r"|/work/slidesim[\w./-]*"
@@ -53,19 +53,19 @@ PROTECTED = (
 # Each rule is (compiled pattern, replacement). Order matters: identifiers,
 # then formats, then the name. A rule never matches inside a protected span.
 # Formats need a non-word character before and after (`result/3d`, `myresult/2`
-# stay), and their slash may be escaped as in a regex literal (`result\/2`); the
-# anchors `#result2` and `#result3` only need one after.
+# stay), and their slash may be escaped once or twice, as in a regex or a string literal
+# (`result\/2`, `result\\/2`); the anchors `#result2` and `#result3` only need one after.
 RULES = [
     (re.compile(PROTECTED + r"|RESULT_3_CONTRACT"), "RESULT_VOXEL_CONTRACT"),
     (re.compile(PROTECTED + r"|Result3Meta"), "VoxelResultMeta"),
     (re.compile(PROTECTED + r"|schema_result3"), "schema_result_voxel"),
     (re.compile(PROTECTED + r"|(?<!#)result3(?![0-9d])"), "result_voxel"),
     (
-        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\?/)2(?!\w)"),
+        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\{0,2}/)2(?!\w)"),
         r"result\g<slash>4",
     ),
     (
-        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\?/)3(?!\w)"),
+        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\{0,2}/)3(?!\w)"),
         r"result\g<slash>5",
     ),
     (re.compile(PROTECTED + r"|(?<!\w)result-2(?!\w)"), "result-4"),
