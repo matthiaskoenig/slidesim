@@ -63,7 +63,9 @@ def bars(ax, labels, values, colors, title, units):
 
 
 def draw(report, output):
-    plt.rcParams.update({"font.size": 10, "svg.hashsalt": "slidesim-followup"})
+    # the salt of the records' SVGs, which stay byte-reproducible
+    salt = "slidesim-followup"  # voxstrata-rename: keep
+    plt.rcParams.update({"font.size": 10, "svg.hashsalt": salt})
     device = report["device"]["cases"]
     large, tight = device["large-1"], device["large-tight-ilu-1"]
     coarse, init = report["coarse"]["coarse"], report["initializer"]

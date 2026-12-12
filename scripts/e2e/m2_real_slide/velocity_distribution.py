@@ -23,7 +23,7 @@ import numpy as np
 from matplotlib.lines import Line2D
 from scipy.spatial import cKDTree
 
-from slidesim_io import Run, weighted_quantiles
+from voxstrata_io import Run, weighted_quantiles
 
 COLORS = ["#1b6ca8", "#c2410c", "#4d7c0f", "#7e22ce"]
 SHARED = "0.35"

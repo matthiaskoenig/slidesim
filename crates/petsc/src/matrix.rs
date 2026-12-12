@@ -31,7 +31,7 @@ const COO_BLOCK: usize = 4096;
 
 /// The name of the threads ([`Parallel`]) of a block of an AIJ matrix whose multiply is
 /// [`Matrix::set_mult`]'s, composed with the block.
-const PARALLEL: &CStr = c"slidesim_parallel";
+const PARALLEL: &CStr = c"voxstrata_parallel";
 
 /// The calls of the multiply of [`Matrix::set_mult`] in this process, and its blocks of rows
 /// which ran on a thread other than PETSc's owner, for the tests (see [`threaded_mults`]); with

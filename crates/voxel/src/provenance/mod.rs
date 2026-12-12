@@ -291,8 +291,8 @@ pub fn vessel_set(dir: &Path) -> io::Result<InputFile> {
 }
 
 /// The command line `args` as a record holds it, which names no directory of the machine: each
-/// argument with a `/` cut to what follows its last `/` (`/usr/bin/slidesim` is `slidesim`,
-/// `--out=/home/u/out/` is `out`), as the PETSc options of `result/2`
+/// argument with a `/` cut to what follows its last `/` (`/usr/bin/voxstrata` is `voxstrata`,
+/// `--out=/home/u/out/` is `out`), as the PETSc options of `result/4`
 /// ([`contracts::without_directories`]).
 pub fn command_line(args: &[String]) -> Vec<String> {
     (args.iter())

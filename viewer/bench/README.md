@@ -4,7 +4,7 @@ Which renderer shows a slice of a large 3D result fastest: the viewer's own WebG
 the slice computed on the CPU or on the GPU, or vtk.js. The results and the decision are in
 `docs/results/2026-12-viewer-3d-benchmark.md`.
 
-The candidates, each fed the same result/2 store of the Kuhn box (`scripts/fixture-result.ts`
+The candidates, each fed the same result/4 store of the Kuhn box (`scripts/fixture-result.ts`
 `fixtureBox3d`, `6 n^3` tetrahedra, S and P linear, one cell value per tetrahedron, the facet
 tags `portal_wall` and `central_wall`):
 
@@ -41,7 +41,7 @@ confined node bench/run.ts --backends hardware --n 70 --candidates A,B --loads 5
 The runner type-checks with `bench/tsconfig.json` (`npm run typecheck`): it runs under Node's type
 stripping, which takes its imports with their `.ts` extensions.
 
-It writes the stores once into `--cache` (default `$TMPDIR/slidesim-bench-box3d`, about 250 MB for
+It writes the stores once into `--cache` (default `$TMPDIR/voxstrata-bench-box3d`, about 250 MB for
 n = 70 and 55), serves them and the page (`bench/slice.html`, Vite's dev server on port 5187, not
 part of the build), runs each candidate in a fresh headless Chromium per adapter, prints the
 medians as a table and writes every sample to `--out` (default `bench-results.json`).

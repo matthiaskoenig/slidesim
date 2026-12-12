@@ -1,5 +1,5 @@
 <!--
-  The record of a voxel store's run (`slidesim.provenance`, run-record.ts) in a dialog, which
+  The record of a voxel store's run (`voxstrata.provenance`, run-record.ts) in a dialog, which
   RunAbout.vue opens: in sections, the inputs (each stored one downloadable), the grid and what it
   is made of, the run and its runtimes, the engine and the machine, and the study as the run loaded
   it. A store written before the engine recorded its runs says so. With several stores, a menu

@@ -1,4 +1,4 @@
-//! Tests of `result/2`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
+//! Tests of `result/4`, the store `result.zarr` of a run ([`ResultWriter`], [`read_result`]): the
 //! mesh is the canonical mesh (triangles or tetrahedra, the tags of the cells and of the facets),
 //! every field and cell value at every output time is the value the simulation had, bitwise,
 //! with its extent, the steady flow is there, each output time is a chunk of its own, the root
@@ -26,7 +26,7 @@ const TIMES: [f64; 4] = [0.0, 60.0, 120.0, 240.0];
 
 /// Set in the runs of [`result_is_partition_independent`] under `mpiexec`: the directory of the
 /// store of one process.
-const REFERENCE: &str = "SLIDESIM_TEST_RESULT_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_RESULT_REFERENCE";
 
 fn studies(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -223,13 +223,13 @@ fn result_round_trip() {
 }
 
 /// The root attributes of the store are a valid `ResultMeta`: by the committed schema
-/// `schemas/result-2.schema.json` and by `ResultMeta::check`, also before the first output.
+/// `schemas/result-4.schema.json` and by `ResultMeta::check`, also before the first output.
 #[test]
 fn result_metadata_is_schema_valid() {
     c_cache();
     let petsc = Petsc::init(&[]).unwrap();
     let out = scratch("result_metadata_is_schema_valid", None);
-    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/result-2.schema.json");
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/result-4.schema.json");
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(schema).unwrap()).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
@@ -395,7 +395,7 @@ fn reader_checks_the_shapes() {
     std::fs::write(&root, doc.to_string()).unwrap();
     let e = read_result(&store).unwrap_err();
     assert!(
-        format!("{e:#}").ends_with("result/1 is no longer read: rerun with this slidesim"),
+        format!("{e:#}").ends_with("result/1 is no longer read: rerun with this voxstrata"),
         "{e:#}"
     );
 }
@@ -1046,10 +1046,10 @@ fn extents_match_the_values() {
     }
 }
 
-/// Set in the runs of [`three_d_run_writes_result_2`] and
+/// Set in the runs of [`three_d_run_writes_result_4`] and
 /// [`three_d_refined_store_is_partition_independent`] under `mpiexec`: the directory of the store
 /// of one process.
-const REFERENCE_3D: &str = "SLIDESIM_TEST_RESULT_3D_REFERENCE";
+const REFERENCE_3D: &str = "VOXSTRATA_TEST_RESULT_3D_REFERENCE";
 
 /// The linear study of the tiny 3D lobule (`lobules3d/linear.study.json`: perfusion, the
 /// substrate, cells), to 10 s with 3 output times, its mesh refined `refinements` times.
@@ -1096,20 +1096,20 @@ fn run_to_end(petsc: &Petsc, inputs: Inputs, study: &Path, out: &Path) {
     }
 }
 
-/// A run on the tiny 3D lobule writes `result/2`: `dimension` 3, `mesh/vertices` `[V, 3]`,
+/// A run on the tiny 3D lobule writes `result/4`: `dimension` 3, `mesh/vertices` `[V, 3]`,
 /// `mesh/cells` `[N, 4]` (tetrahedra of positive volume), the tag of the tetrahedra
 /// `mesh/tags/tissue` (every cell) and the tags of their faces `mesh/facets/portal_wall` and
 /// `central_wall` `[k, 3]`, every vertex of each face on the surface of its wall within the
 /// mesher's tolerance of that surface; the fields, the cell values and their extents at every
 /// output time. On 2 processes the attributes and the mesh are those of one, bitwise.
 #[test]
-fn three_d_run_writes_result_2() {
+fn three_d_run_writes_result_4() {
     c_cache();
     if let Ok(dir) = std::env::var(REFERENCE_3D) {
         tiny_3d_against_one_process(&dir, 0);
         return;
     }
-    let dir = scratch("three_d_run_writes_result_2", None);
+    let dir = scratch("three_d_run_writes_result_4", None);
     {
         let petsc = Petsc::init(&[]).unwrap();
         let (inputs, study) = tiny_3d(0);
@@ -1198,7 +1198,7 @@ fn three_d_run_writes_result_2() {
     }
     test_support::parallel_with_env(
         2,
-        &["three_d_run_writes_result_2"],
+        &["three_d_run_writes_result_4"],
         &[(REFERENCE_3D, dir.to_str().unwrap())],
     );
 }
@@ -1249,7 +1249,7 @@ fn three_d_refined_store_is_partition_independent() {
 }
 
 /// Set in the run of [`stored_cells_are_where_the_solver_has_them`] under `mpiexec`.
-const CELLS_RUN: &str = "SLIDESIM_TEST_STORED_CELLS";
+const CELLS_RUN: &str = "VOXSTRATA_TEST_STORED_CELLS";
 
 /// The centroid of each local cell of the finest level of `mesh`, in the order of the local
 /// cells.

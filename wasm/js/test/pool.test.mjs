@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createKernelPool, createSimulation, lobuleScene } from "../slidesim.mjs";
+import { createKernelPool, createSimulation, lobuleScene } from "../voxstrata.mjs";
 import { TAGS, modules, sptStudy } from "./artifacts.mjs";
 import { nodeSpawn } from "./node-worker.mjs";
 

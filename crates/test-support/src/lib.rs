@@ -1,4 +1,4 @@
-//! Support for slidesim's tests (a dev-dependency only).
+//! Support for voxstrata's tests (a dev-dependency only).
 //!
 //! [`parallel`] runs selected tests of the current test binary again under `mpiexec`, for the
 //! code paths a single process does not take. nextest runs each test in its own process, so each
@@ -35,25 +35,25 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// Set in the runs [`parallel`] starts under `mpiexec`: the number of processes.
-pub const MPI_RANKS: &str = "SLIDESIM_TEST_MPI_RANKS";
+pub const MPI_RANKS: &str = "VOXSTRATA_TEST_MPI_RANKS";
 
 /// Set in the runs [`on_threads`] starts: the number of threads of each process.
-pub const TEST_THREADS: &str = "SLIDESIM_TEST_THREADS";
+pub const TEST_THREADS: &str = "VOXSTRATA_TEST_THREADS";
 
 /// Set in the runs [`on_threads`] starts: the file of the results of the run.
-const TEST_OUT: &str = "SLIDESIM_TEST_OUT";
+const TEST_OUT: &str = "VOXSTRATA_TEST_OUT";
 
 /// The least factor of [`timeout`], a whole number of at least 1 (default 1), to give the runs
 /// more time than the load asks for. `scripts/check.sh` sets it to the factor of its backstops,
 /// so that a run has room for a load which rises after it started.
-pub const TIMEOUT_SCALE: &str = "SLIDESIM_TEST_TIMEOUT_SCALE";
+pub const TIMEOUT_SCALE: &str = "VOXSTRATA_TEST_TIMEOUT_SCALE";
 
 /// The most [`timeout`] gives a run, in seconds (default 540): below nextest's `terminate-after`
 /// of the test (10 min, scaled by `scripts/check.sh`, which sets this a minute below its
 /// backstop), so that the run's own kill, of its whole process group, comes first.
-pub const TIMEOUT_MAX: &str = "SLIDESIM_TEST_TIMEOUT_MAX";
+pub const TIMEOUT_MAX: &str = "VOXSTRATA_TEST_TIMEOUT_MAX";
 
-/// How long a run of a program (a test under `mpiexec`, the `slidesim` binary) which starts now
+/// How long a run of a program (a test under `mpiexec`, the `voxstrata` binary) which starts now
 /// may take before it counts as a hang (a process waiting for another which left a collective
 /// call with an error) and fails its test: 300 s times a factor, the load of the machine now
 /// (the 1-minute load per CPU this process may run on, rounded up) or [`TIMEOUT_SCALE`] if that
@@ -189,7 +189,7 @@ pub fn on_threads_with_env(
         .iter()
         .map(|threads| {
             let file = Removed(dir.join(format!(
-                "slidesim-{test}-{ranks}-{threads}-{}.bin",
+                "voxstrata-{test}-{ranks}-{threads}-{}.bin",
                 std::process::id()
             )));
             let out = &file.0;
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "SLIDESIM_TEST_TIMEOUT_MAX=0: not a whole number of at least 1")]
+    #[should_panic(expected = "VOXSTRATA_TEST_TIMEOUT_MAX=0: not a whole number of at least 1")]
     fn timeout_refuses_a_cap_of_zero() {
         scaled_timeout(None, Some("0"), None, 1);
     }

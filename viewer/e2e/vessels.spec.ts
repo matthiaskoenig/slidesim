@@ -82,7 +82,7 @@ let url: string
 let flowUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-vessels-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-vessels-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: [0], written: 1, vessels: TREES })
   // with a perfusion: the pressure 100 + y Pa (its lines along x, 50 Pa apart), the flow along x
   await fixtureBox3d(join(dir, 'flow'), {

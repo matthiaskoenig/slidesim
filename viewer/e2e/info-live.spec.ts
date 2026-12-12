@@ -11,7 +11,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test'
 import { serve, type Served } from '../scripts/serve'
 import { BUNDLE_MS, bundleSite, HAS_BROWSER_BUILD, LIVE_PAGE, slabFirstFrame } from './live-site'
 
-test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
+test.skip(!HAS_BROWSER_BUILD, 'no browser build of voxstrata: scripts/wasm/build.sh')
 test.describe.configure({ timeout: 300_000 })
 
 let dir: string | undefined
@@ -19,7 +19,7 @@ let served: Served | undefined
 
 test.beforeAll(async () => {
   test.setTimeout(BUNDLE_MS + 30_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-info-live-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-info-live-'))
   await bundleSite(dir)
   served = await serve(dir)
 })
@@ -64,7 +64,7 @@ async function openLive(
  */
 async function recordPoints(page: Page, name: string): Promise<() => Promise<number[]>> {
   await page.evaluate((total) => {
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot
     if (!root) throw new Error('no viewer')
     const seen: number[] = []
     const look = () => {
@@ -81,7 +81,7 @@ async function recordPoints(page: Page, name: string): Promise<() => Promise<num
 async function done(page: Page): Promise<void> {
   await page.waitForFunction(
     () => {
-      const viewer = document.querySelector('slidesim-viewer') as HTMLElement & {
+      const viewer = document.querySelector('voxstrata-viewer') as HTMLElement & {
         liveRun: { done: boolean }
       }
       return viewer.liveRun.done || viewer.shadowRoot?.querySelector('#error') != null

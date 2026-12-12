@@ -2285,28 +2285,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "slidesim"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ceed",
- "cells",
- "clap",
- "contracts",
- "jsonschema",
- "log",
- "mesh",
- "mesher",
- "petsc",
- "serde_json",
- "simulation",
- "test-support",
- "vessels",
- "voxel",
- "zarrs",
-]
-
-[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2564,6 +2542,28 @@ dependencies = [
  "sha2",
  "thiserror",
  "vessels",
+ "zarrs",
+]
+
+[[package]]
+name = "voxstrata"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ceed",
+ "cells",
+ "clap",
+ "contracts",
+ "jsonschema",
+ "log",
+ "mesh",
+ "mesher",
+ "petsc",
+ "serde_json",
+ "simulation",
+ "test-support",
+ "vessels",
+ "voxel",
  "zarrs",
 ]
 

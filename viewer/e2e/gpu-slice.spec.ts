@@ -6,7 +6,7 @@
 // it), the edges of the cut each once (a quad's four sides, never its diagonal) with the size of
 // the larger of their cuts, the cut of the walls as facets.ts cuts them, and a slice
 // which did not fit its slots grown into them, after which it fits. And on the tiny 3D lobule of
-// `slidesim run` (global-setup.ts), whose coordinates a mesher made: the same cut tetrahedra and
+// `voxstrata run` (global-setup.ts), whose coordinates a mesher made: the same cut tetrahedra and
 // walls at the bounds and between.
 import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, box3dCells, box3dField, box3dMesh, box3dWall } from '../scripts/fixture-result'
@@ -370,9 +370,9 @@ test('a_plane_overtaken_is_drawable_before_the_next_slice', async ({ page }) => 
   expect(settled).toBe(333)
 })
 
-test.describe('on the tiny 3D lobule of slidesim run', () => {
+test.describe('on the tiny 3D lobule of voxstrata run', () => {
   const run = process.env[LOBULE3D_RUN_ENV]
-  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
+  test.skip(run === undefined, 'needs target/release/voxstrata (scripts/check.sh)')
 
   test('gpu_slice_equals_cpu_slice_on_a_meshed_lobule', async ({ page }) => {
     if (run === undefined) return

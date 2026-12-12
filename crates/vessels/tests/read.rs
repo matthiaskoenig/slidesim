@@ -13,7 +13,7 @@ use vessels::{TreeId, UM3_PER_S_PER_L_PER_MIN, VesselError, VesselTrees};
 
 /// An empty directory of its own for one test, under the system temporary directory.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("slidesim-vessels-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("voxstrata-vessels-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

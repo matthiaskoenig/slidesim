@@ -1,5 +1,5 @@
 //! The threads of a run ([`Threads`]): the thread pool of the process ([`Parallel`]) and where
-//! its number of threads came from. `slidesim run --threads N` gives it, else the environment
+//! its number of threads came from. `voxstrata run --threads N` gives it, else the environment
 //! variable [`THREADS_ENV`], else the default: the CPUs of the process
 //! (`std::thread::available_parallelism`: on Linux its affinity mask, or the CPU quota of its
 //! cgroup where that is lower), divided between the processes of its node when their affinity
@@ -12,8 +12,8 @@ use contracts::ThreadsSource;
 use parallel::{Parallel, default_threads};
 use petsc::Comm;
 
-/// The environment variable of the number of threads, below `slidesim run --threads`.
-pub const THREADS_ENV: &str = "SLIDESIM_THREADS";
+/// The environment variable of the number of threads, below `voxstrata run --threads`.
+pub const THREADS_ENV: &str = "VOXSTRATA_THREADS";
 
 /// The bytes of an affinity mask: a bit per CPU, of the CPUs below 1024 (`CPU_SETSIZE`).
 const MASK_BYTES: usize = 1024 / 8;
@@ -27,7 +27,7 @@ pub struct Threads {
 }
 
 impl Threads {
-    /// The threads of `cli` (`slidesim run --threads`), else of `env` (the value of
+    /// The threads of `cli` (`voxstrata run --threads`), else of `env` (the value of
     /// [`THREADS_ENV`]), else the default, for a process of `comm`: the pool of the process,
     /// built at the first call ([`Parallel::new`]), the calling thread one of its threads; a
     /// warning on stderr where they are more than the CPUs of the process. Collective: the

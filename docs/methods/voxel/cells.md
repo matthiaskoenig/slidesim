@@ -100,7 +100,7 @@ A species of any other compartment sits in a compartment of a fixed size, the mo
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,
 \(V / (H \cdot 10^{-15})\): the plain model's bile `ged_bi` in `Vbi` = 1 L and its intestinal
 lumen `ged_lumen` in `Vlumen` = 0.1 L. Their images `cells.ged_bi` and `cells.ged_lumen`
-([result/3](../../contracts.md#result3)) are concentrations in those litres. The model of the
+([result/5](../../contracts.md#result5)) are concentrations in those litres. The model of the
 bile phase, `testdata/models/gdeobdtpa_liver_bile.xml` (generated from the plain model by
 `scripts/models/bile_variant.py`), drops the pass-through of the bile into the intestinal lumen
 (`GEDBIEX`, `ged_lumen`, `Vlumen`): its excreted gadoxetate stays in the bile, the voxel's

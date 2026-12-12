@@ -7,6 +7,20 @@ import { FolderStore } from '../../voxel/store/folder-store'
 import { indexFetch, type RequestFetch } from './index-fetch'
 import type { StoreLocation } from './types'
 
+/** What a refusal of a store of before the rename says it was written by (and what to do). */
+export const PRE_VOXSTRATA_REFUSED = 'written by slidesim: rerun it with voxstrata' // voxstrata-rename: keep
+
+/**
+ * The contract of a store written before the rename (a root `version`, or the contract under the
+ * old key), or undefined where the root is not such a store.
+ */
+export function preVoxstrataContract(attributes: Record<string, unknown>): string | undefined {
+  if (attributes.version === 'result/2') return 'result/2' // voxstrata-rename: keep
+  const old = attributes.slidesim as { contract?: unknown } | undefined // voxstrata-rename: keep
+  if (old?.contract === 'result/3') return 'result/3' // voxstrata-rename: keep
+  return undefined
+}
+
 /** The `href` of a store the page holds, which has no URL and no folder. */
 export const IN_MEMORY = 'a store in memory'
 
@@ -58,7 +72,7 @@ export interface RootNode {
 
 /**
  * The root node of the store of `reader`, read past any HTTP cache and checked to be a Zarr v3
- * group; rejects naming `what` is looked for (`result/2 store`) where it is not there.
+ * group; rejects naming `what` is looked for (`result/4 store`) where it is not there.
  */
 export async function readRoot(reader: StoreReader, what: string): Promise<RootNode> {
   const { store, href } = reader

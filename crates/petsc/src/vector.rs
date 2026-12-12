@@ -526,7 +526,7 @@ pub trait VecKernels: 'static {
 
 /// The name of the operations ([`VecKernels`]) composed with a vector of
 /// [`Vector::set_operations`].
-const KERNELS: &CStr = c"slidesim_vec_kernels";
+const KERNELS: &CStr = c"voxstrata_vec_kernels";
 
 /// The calls of the operations of [`Vector::set_operations`] in this process, for the tests (see
 /// [`threaded_vec_ops`]); with the feature `test-counters` only.

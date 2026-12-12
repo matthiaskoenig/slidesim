@@ -11,7 +11,7 @@ export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
 /** What bundle.sh copies of the browser build (scripts/wasm/build.sh makes them). */
 const BROWSER_BUILD = [
-  'target/wasm/slidesim.wasm',
+  'target/wasm/voxstrata.wasm',
   'target/wasm/artifacts.env',
   'deps/install/sbmlsim-js/compiler.wasm',
   'deps/install/sbmlsim-js/mathlib.wasm',
@@ -64,7 +64,7 @@ export async function slabFirstFrame(page: Page, minutes: number): Promise<numbe
   await page.locator('#minutes').fill(String(minutes))
   const viewer = page.locator('.viewer')
   const ms = await page.evaluate(async () => {
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot
     const run = root?.querySelector<HTMLButtonElement>('#run')
     if (!root || !run) throw new Error('no live panel')
     const drawn = new Promise<void>((done) => {
@@ -94,7 +94,7 @@ export async function slabFirstFrame(page: Page, minutes: number): Promise<numbe
 export function stopIfRunning(page: Page): Promise<boolean> {
   return page.evaluate(() => {
     const stop = document
-      .querySelector('slidesim-viewer')
+      .querySelector('voxstrata-viewer')
       ?.shadowRoot?.querySelector<HTMLButtonElement>('#stop')
     if (!stop || stop.disabled) return false
     stop.click()

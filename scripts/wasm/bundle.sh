@@ -5,10 +5,10 @@
 # - the page of docs/demo/lobule (index.html), its simulation worker worker.mjs and its service
 #   worker coi.js, which makes the page cross-origin isolated;
 # - the viewer, built here (`npm run build --prefix viewer`), in viewer/: the page is the viewer
-#   in live mode, `<slidesim-viewer live="./">`;
-# - the JavaScript glue wasm/js/slidesim.mjs with its kernel pool (pool.mjs, kernel-worker.mjs)
+#   in live mode, `<voxstrata-viewer live="./">`;
+# - the JavaScript glue wasm/js/voxstrata.mjs with its kernel pool (pool.mjs, kernel-worker.mjs)
 #   and sbmlsim-core's compile.mjs and kernel.mjs in sbmlsim-core/;
-# - slidesim.wasm, sbmlsim-core's compiler.wasm and mathlib.wasm;
+# - voxstrata.wasm, sbmlsim-core's compiler.wasm and mathlib.wasm;
 # - the SBML of the SPT cell model (testdata/models/spt_liver_cell.xml);
 #
 # and the colour scheme and styles the page loads from the viewer's folder of the site,
@@ -30,7 +30,7 @@ SITE="${1:?usage: scripts/wasm/bundle.sh <site dir>}"
 OUT="$SITE/demo/lobule"
 JS="$ROOT/deps/install/sbmlsim-js"
 files=(
-  "$ROOT/target/wasm/slidesim.wasm"
+  "$ROOT/target/wasm/voxstrata.wasm"
   "$JS/compiler.wasm"
   "$JS/mathlib.wasm"
   "$ROOT/wasm/js/sbmlsim-core/compile.mjs"
@@ -50,9 +50,9 @@ mkdir -p "$OUT/sbmlsim-core" "$SITE/viewer"
 rm -rf "$OUT/viewer"
 cp -R "$ROOT/viewer/dist" "$OUT/viewer"
 cp "$ROOT"/docs/demo/lobule/{index.html,worker.mjs,coi.js} "$OUT/"
-cp "$ROOT"/wasm/js/{slidesim.mjs,pool.mjs,kernel-worker.mjs} "$OUT/"
+cp "$ROOT"/wasm/js/{voxstrata.mjs,pool.mjs,kernel-worker.mjs} "$OUT/"
 cp "$ROOT/wasm/js/sbmlsim-core/compile.mjs" "$ROOT/wasm/js/sbmlsim-core/kernel.mjs" "$OUT/sbmlsim-core/"
-cp "$ROOT/target/wasm/slidesim.wasm" "$JS/compiler.wasm" "$JS/mathlib.wasm" "$OUT/"
+cp "$ROOT/target/wasm/voxstrata.wasm" "$JS/compiler.wasm" "$JS/mathlib.wasm" "$OUT/"
 cp "$ROOT/testdata/models/spt_liver_cell.xml" "$OUT/"
 cp "$ROOT/docs/viewer/page.js" "$ROOT/docs/viewer/page.css" "$SITE/viewer/"
 echo "the lobule demo in $OUT ($(du -sh "$OUT" | cut -f1))"

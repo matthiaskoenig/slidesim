@@ -1,5 +1,5 @@
 //! Tests of `petscvariables.rs`, the reader of PETSc's make variables which the build scripts of
-//! petsc-sys and slidesim use for the flags of PT-Scotch.
+//! petsc-sys and voxstrata use for the flags of PT-Scotch.
 
 #[path = "../petscvariables.rs"]
 mod petscvariables;

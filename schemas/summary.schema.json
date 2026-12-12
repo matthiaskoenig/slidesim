@@ -448,7 +448,7 @@
       "type": "object"
     },
     "ThreadsSource": {
-      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
+      "description": "Where the number of threads came from: `voxstrata run --threads` (`cli`), the environment\nvariable `VOXSTRATA_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
       "enum": [
         "cli",
         "env",

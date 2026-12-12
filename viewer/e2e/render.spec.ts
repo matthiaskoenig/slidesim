@@ -72,7 +72,7 @@ let otherUrl: string
 let boxUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-e2e-'))
   await writeFixtureResult(join(dir, 'linear'), {
     ...MESH,
     times: [0, 60],
@@ -473,12 +473,12 @@ test.describe('at device-pixel ratio 1', () => {
   })
 })
 
-test.describe('a store of slidesim run', () => {
+test.describe('a store of voxstrata run', () => {
   const run = process.env[LOBULE_RUN_ENV]
-  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
+  test.skip(run === undefined, 'needs target/release/voxstrata (scripts/check.sh)')
   test.use({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 2 })
 
-  test('renders_a_slidesim_run', async ({ page }, testInfo) => {
+  test('renders_a_voxstrata_run', async ({ page }, testInfo) => {
     // the store of the global setup: the default lobule with the SPT model, 10 min
     if (run === undefined) return
     const lobule = await serve(run)

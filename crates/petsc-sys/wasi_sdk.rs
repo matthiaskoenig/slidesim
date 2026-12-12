@@ -71,7 +71,7 @@ pub const WASI_TARGET: &str = "wasm32-wasip1";
 
 /// The flags of a C file compiled for [`WASI_TARGET`] with wasi-sdk's clang in `sdk`, as
 /// `scripts/deps/build-wasi.sh` compiles PETSc, libCEED and Mmg: the target, wasi-sdk's sysroot
-/// (whose wasi-libc the libraries and slidesim link against), the wasi-libc emulations of
+/// (whose wasi-libc the libraries and voxstrata link against), the wasi-libc emulations of
 /// `signal()`, the process clocks and `getpid()` (PETSc's headers declare them), and wasm SIMD.
 pub fn wasi_c_flags(sdk: &Path) -> Vec<String> {
     vec![

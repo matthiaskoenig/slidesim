@@ -11,7 +11,7 @@
 #   --study     the study; its scene and cell model are found from its folder
 #   --end       time.end of the runs (s), with outputs at 0 and END [that of the study]
 #   --ranks     the process counts, comma-separated
-#   --threads   the threads per process (`slidesim run --threads`), comma-separated
+#   --threads   the threads per process (`voxstrata run --threads`), comma-separated
 #   --max-cores the cores a run may use: a combination of ranks x threads over it is refused
 #   --mpi       the mpiexec: openmpi (`--bind-to none`) or mpich (`-bind-to none`) [openmpi]
 #   --cpus      the CPUs of the study, for taskset [the CPUs this script may run on]
@@ -28,7 +28,7 @@
 #   after --     PETSc options of every run (beside the script's -log_view)
 #
 # The binding: mpiexec binds nothing (`--bind-to none`) and each process binds itself before it
-# starts slidesim (`taskset -cp` on its own PID, by its rank: OMPI_COMM_WORLD_RANK of Open MPI,
+# starts voxstrata (`taskset -cp` on its own PID, by its rank: OMPI_COMM_WORLD_RANK of Open MPI,
 # PMI_RANK of MPICH), so it works alike with either MPI. The physical cores of --cpus are taken
 # by NUMA node (`lscpu -p=CPU,CORE,SOCKET,NODE`; the socket where no node is given), then in the
 # order of their first CPU, and each process gets cores of its own within one node where they fit
@@ -59,7 +59,7 @@
 # Every run goes through `run_sim` of scripts/lib/proc.sh: confined to --cpus at nice 10, with a
 # wall-clock limit, and taken down with the script however it ends.
 #
-# Environment: SLIDESIM (the binary [target/release/slidesim, built by the script]), MPIEXEC
+# Environment: VOXSTRATA (the binary [target/release/voxstrata, built by the script]), MPIEXEC
 # [mpiexec], MPIEXEC_FLAGS (more flags of mpiexec, e.g. --oversubscribe), PETSC_ENV (env.sh of
 # the PETSc install, sourced if set [deps/install/native-opt/env.sh]), CARGO_BUILD_JOBS,
 # SCALING_TOPOLOGY (a file in the format of `lscpu -p=CPU,CORE,SOCKET`, in place of lscpu).
@@ -225,12 +225,12 @@ run_command() {
     local r=$1 t=$2 dir=$3
     # shellcheck disable=SC2206 # MPIEXEC_FLAGS is a list of flags
     cmd=("$MPIEXEC" -n "$r" "$bind_none" none $MPIEXEC_FLAGS bash -c "$BIND" bind
-        "${sets_of["$r $t"]}" "$dir" "$SLIDESIM" run "$out/study.json" --out "$dir" --threads
+        "${sets_of["$r $t"]}" "$dir" "$VOXSTRATA" run "$out/study.json" --out "$dir" --threads
         "$t" -- -log_view ":$dir/log_view.txt" "${petsc_args[@]}")
 }
 
 if ((dry)); then
-    SLIDESIM=${SLIDESIM:-$ROOT/target/release/slidesim}
+    VOXSTRATA=${VOXSTRATA:-$ROOT/target/release/voxstrata}
     for combo in "${combos[@]}"; do
         read -r r t <<<"$combo"
         echo "$r x $t: CPUs ${sets_of[$combo]}"
@@ -244,10 +244,10 @@ if [[ -n ${PETSC_ENV-$ROOT/deps/install/native-opt/env.sh} ]]; then
     # shellcheck source=/dev/null
     source "${PETSC_ENV-$ROOT/deps/install/native-opt/env.sh}"
 fi
-if [[ -z ${SLIDESIM:-} ]]; then
+if [[ -z ${VOXSTRATA:-} ]]; then
     (cd "$ROOT" && taskset -c "$cpus" nice -n 10 cargo build --quiet --release \
-        -j "${CARGO_BUILD_JOBS:-$n_cpus}" -p slidesim)
-    SLIDESIM=$ROOT/target/release/slidesim
+        -j "${CARGO_BUILD_JOBS:-$n_cpus}" -p voxstrata)
+    VOXSTRATA=$ROOT/target/release/voxstrata
 fi
 
 # The study, with its paths absolute and its end and outputs set.
@@ -358,7 +358,7 @@ md=$out/scaling.md
     echo
     echo "- Machine: $(lscpu | sed -n 's/^Model name: *//p' | head -1), CPUs $cpus" \
         "(${#cores[@]} cores, $n_cpus hardware threads); $("$MPIEXEC" --version 2>&1 | head -1)"
-    echo "- slidesim: $SLIDESIM ($(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo ?))"
+    echo "- voxstrata: $VOXSTRATA ($(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo ?))"
     echo "- Each process bound to CPUs of its own (\`taskset\` by rank, mpiexec \`--bind-to" \
         "none\`): one hardware thread per core while ranks x threads fits the cores. The least" \
         "stepping time (transport + exchange + cells) of $repeats runs${max_load:+, runs above" \

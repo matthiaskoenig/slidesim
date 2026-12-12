@@ -68,7 +68,7 @@ let plainUrl: string
 let boxUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-flow2d-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-flow2d-'))
   const grid = { ...MESH, times: TIMES, written: TIMES.length }
   await writeFixtureResult(join(dir, 'linear'), { ...grid, flow: gridFlow(3, -4) })
   await writeFixtureResult(join(dir, 'still'), { ...grid, flow: gridFlow(0, 0) })
@@ -590,14 +590,14 @@ test.describe('the perfusion in the 2D view', () => {
 })
 
 test.describe('the live 2D demo', () => {
-  test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
+  test.skip(!HAS_BROWSER_BUILD, 'no browser build of voxstrata: scripts/wasm/build.sh')
   test.describe.configure({ timeout: 240_000 })
   let site: string | undefined
   let served: Served | undefined
 
   test.beforeAll(async () => {
     test.setTimeout(BUNDLE_MS + 30_000)
-    site = await mkdtemp(join(tmpdir(), 'slidesim-viewer-flow2d-live-'))
+    site = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-flow2d-live-'))
     await bundleSite(site)
     served = await serve(site)
   })
@@ -643,7 +643,7 @@ test.describe('the live 2D demo', () => {
 })
 
 /** The environment variable which names a store of the docs' 2D example (its `result.zarr`). */
-const EXAMPLE_ENV = 'SLIDESIM_VIEWER_EXAMPLE2D'
+const EXAMPLE_ENV = 'VOXSTRATA_VIEWER_EXAMPLE2D'
 
 /** The screenshots of the review by eye, into `VIEWER_SHOTS` when it is set. */
 async function review(page: Page, testInfo: TestInfo, name: string): Promise<void> {

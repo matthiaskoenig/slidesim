@@ -1,6 +1,6 @@
 //! Tests of the `vessels` mesh source through `mesh_serial`: the synthetic set of
 //! `vessels::fixture` written to a temporary directory, meshed through a scene exactly as
-//! `slidesim mesh` would. The geometry itself is tested in `vessels`; what these tests prove is
+//! `voxstrata mesh` would. The geometry itself is tested in `vessels`; what these tests prove is
 //! the wiring, the tags the study refers to, and the vessel numbers in the quality report.
 #![cfg(feature = "vessels")]
 
@@ -21,7 +21,7 @@ struct Set(PathBuf);
 impl Set {
     fn new(name: &str) -> Set {
         let dir =
-            std::env::temp_dir().join(format!("slidesim-vessels-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("voxstrata-vessels-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         write_fixture(&dir, 1, FixtureSchema::Regenerated).unwrap();
         Set(dir)

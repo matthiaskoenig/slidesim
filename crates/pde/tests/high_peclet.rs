@@ -19,7 +19,7 @@ use pde::{Flow, Inputs, PdeError, Problem};
 use petsc::Petsc;
 
 /// The environment variable with the results of one process for the runs on several.
-const REFERENCE: &str = "SLIDESIM_HIGH_PECLET_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_HIGH_PECLET_REFERENCE";
 
 /// The option which decides the length of the steps from the Courant number of their upwinding
 /// (see `Problem::step_to`).

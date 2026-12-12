@@ -1,15 +1,15 @@
 # Functions shared by the scripts of scripts/slurm (sourced, not run).
 # shellcheck shell=bash
 
-# Reads the site settings: SLIDESIM_SITE, else scripts/slurm/site.env of the repository `repo`
+# Reads the site settings: VOXSTRATA_SITE, else scripts/slurm/site.env of the repository `repo`
 # (site.env.example documents them). Fails while a setting the scripts use still holds a
 # <placeholder> of the example.
 site_load() { # <repo>
   local repo="$1" var
-  SITE="${SLIDESIM_SITE:-$repo/scripts/slurm/site.env}"
+  SITE="${VOXSTRATA_SITE:-$repo/scripts/slurm/site.env}"
   [[ -f "$SITE" ]] || {
     echo "error: no site settings at $SITE: copy scripts/slurm/site.env.example there and" \
-      "fill it in, or set SLIDESIM_SITE" >&2
+      "fill it in, or set VOXSTRATA_SITE" >&2
     return 2
   }
   # The downloads of setup.sh (rustup-init, wasi-sdk) and the dependency builds are for x86_64.
@@ -19,14 +19,14 @@ site_load() { # <repo>
   }
   # shellcheck source=SCRIPTDIR/site.env.example
   . "$SITE"
-  for var in SLIDESIM_PREFIX RUNS_DIR LOG_DIR MODULES; do
+  for var in VOXSTRATA_PREFIX RUNS_DIR LOG_DIR MODULES; do
     site_check "$var"
   done
   # The optional settings: empty where the site leaves them out.
   MODULE_INIT="${MODULE_INIT:-}"
   SLURM_ACCOUNT="${SLURM_ACCOUNT:-}"
   SLURM_QOS="${SLURM_QOS:-}"
-  VESSELS_DIR="${VESSELS_DIR:-$SLIDESIM_PREFIX/vessels}"
+  VESSELS_DIR="${VESSELS_DIR:-$VOXSTRATA_PREFIX/vessels}"
 }
 
 # Fails where the setting `var` is unset or still holds a <placeholder> of the example.
@@ -55,22 +55,22 @@ site_modules() {
   module list 2>&1
 }
 
-# Exports the tools and caches under SLIDESIM_PREFIX: rustup and cargo, wasi-sdk (whose libclang
+# Exports the tools and caches under VOXSTRATA_PREFIX: rustup and cargo, wasi-sdk (whose libclang
 # bindgen uses, docs/installation.md), the build targets, the PTX cache of the GPU kernels, the
 # driver's cache of their machine code and the cache of the compiled cell models. Nothing goes to
 # the home directory.
 site_env() {
-  export RUSTUP_HOME="$SLIDESIM_PREFIX/rustup"
-  export CARGO_HOME="$SLIDESIM_PREFIX/cargo"
+  export RUSTUP_HOME="$VOXSTRATA_PREFIX/rustup"
+  export CARGO_HOME="$VOXSTRATA_PREFIX/cargo"
   export PATH="$CARGO_HOME/bin:$PATH"
-  export WASI_SDK_PATH="$SLIDESIM_PREFIX/wasi-sdk"
-  export CARGO_TARGET_DIR="$SLIDESIM_PREFIX/target"
-  export XDG_CACHE_HOME="$SLIDESIM_PREFIX/cache"
+  export WASI_SDK_PATH="$VOXSTRATA_PREFIX/wasi-sdk"
+  export CARGO_TARGET_DIR="$VOXSTRATA_PREFIX/target"
+  export XDG_CACHE_HOME="$VOXSTRATA_PREFIX/cache"
   export SBMLSIM_C_CACHE="$XDG_CACHE_HOME/sbmlsim/c"
   # The CUDA driver's cache of the kernels it compiles from PTX (else ~/.nv/ComputeCache).
   export CUDA_CACHE_PATH="$XDG_CACHE_HOME/nv/ComputeCache"
   # shellcheck disable=SC2034 # the binary the jobs run
-  SLIDESIM_BIN="$CARGO_TARGET_DIR/release/slidesim"
+  VOXSTRATA_BIN="$CARGO_TARGET_DIR/release/voxstrata"
   # The compilers of the modules, not the system's `cc`: the C of the build's crates, and the
   # cell models a run on the CPU compiles.
   export CC="${CC:-gcc}" CXX="${CXX:-g++}"

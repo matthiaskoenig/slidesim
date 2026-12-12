@@ -24,7 +24,7 @@ import { openZarrResult } from '../src/source/zarr'
 import { serve, type Served } from '../scripts/serve'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const SLIDESIM = join(REPO, 'target/release/slidesim')
+const VOXSTRATA = join(REPO, 'target/release/voxstrata')
 
 /** A grid of `n` x `n` vertices 10 um apart, two counterclockwise triangles per square. */
 function grid(n: number): { vertices: Float64Array; triangles: Uint32Array } {
@@ -95,7 +95,7 @@ async function expectExtentsOfTheFrames(source: MeshSource): Promise<number> {
   return checked
 }
 
-describe('the source of a result/2 store', () => {
+describe('the source of a result/4 store', () => {
   let dir: string
   let server: Served
   const { vertices, triangles } = grid(4)
@@ -103,7 +103,7 @@ describe('the source of a result/2 store', () => {
   const N = triangles.length / 3
 
   beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-'))
+    dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-'))
     await writeFixtureResult(join(dir, 'complete'), {
       vertices,
       triangles,
@@ -121,7 +121,7 @@ describe('the source of a result/2 store', () => {
   test('zarr_source_reads_the_mesh_and_times', async () => {
     const source = await openZarrResult(`${server.url}complete/result.zarr`)
     expectBitwise('vertices', source.mesh.vertices, vertices)
-    expect(source.meta.version).toBe('result/2')
+    expect(source.meta.version).toBe('result/4')
     expect(source.mesh.dimension).toBe(2)
     // what every source has: where it is, the frame, the variables and what it can show
     expect(source.href).toBe(`${server.url}complete/result.zarr`)
@@ -495,22 +495,22 @@ describe('the source of a result/2 store', () => {
     )
   })
 
-  test('zarr_source_refuses_what_is_not_result_2', async () => {
+  test('zarr_source_refuses_what_is_not_result_4', async () => {
     await expect(openZarrResult(`${server.url}missing/result.zarr`)).rejects.toThrow(
-      /no result\/2 store at .*missing\/result\.zarr/,
+      /no result\/4 store at .*missing\/result\.zarr/,
     )
     const at = join(dir, 'other')
     const path = await writeFixtureResult(at, { vertices, triangles, times: TIMES, written: 1 })
     const root = JSON.parse(await readFile(join(path, 'zarr.json'), 'utf8')) as {
       attributes: Omit<ResultMeta, 'version'> & { version: string }
     }
-    root.attributes.version = 'result/3'
+    root.attributes.version = 'result/5'
     await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /version result\/3, not result\/2/,
+      /version result\/5, not result\/4/,
     )
     // a tag neither of the cells nor of their facets
-    root.attributes.version = 'result/2'
+    root.attributes.version = 'result/4'
     root.attributes.tags = [{ name: 'points', dim: 0 as 1 }]
     await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
@@ -526,15 +526,15 @@ describe('the source of a result/2 store', () => {
     root.attributes.version = 'result/1'
     await writeFile(join(path, 'zarr.json'), JSON.stringify(root))
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /result\/1 is no longer read: rerun with this slidesim/,
+      /result\/1 is no longer read: rerun with this voxstrata/,
     )
-    // a store of the voxel engine: named, not taken for a broken result/2 (openResult opens it)
+    // a store of the voxel engine: named, not taken for a broken result/4 (openResult opens it)
     await writeFile(
       join(path, 'zarr.json'),
-      JSON.stringify({ ...root, attributes: { slidesim: { contract: 'result/3' } } }),
+      JSON.stringify({ ...root, attributes: { voxstrata: { contract: 'result/5' } } }),
     )
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /a result\/3 store of the voxel engine, not result\/2$/,
+      /a result\/5 store of the voxel engine, not result\/4$/,
     )
   })
 
@@ -568,8 +568,8 @@ describe('the source of a result/2 store', () => {
     }
   })
 
-  test.skipIf(!existsSync(SLIDESIM))(
-    'zarr_source_matches_slidesim_run',
+  test.skipIf(!existsSync(VOXSTRATA))(
+    'zarr_source_matches_voxstrata_run',
     async () => {
       // The default lobule (testdata/studies/lobules/scene.json) with the SPT model, for 3 outputs
       // over 10 min.
@@ -586,7 +586,7 @@ describe('the source of a result/2 store', () => {
       const run = join(dir, 'run')
       const file = join(dir, 'run.study.json')
       await writeFile(file, JSON.stringify(study))
-      const done = spawnSync(SLIDESIM, ['run', file, '--out', run], {
+      const done = spawnSync(VOXSTRATA, ['run', file, '--out', run], {
         encoding: 'utf8',
         timeout: 120_000,
         env: { ...process.env, HWLOC_COMPONENTS: '-gl' },
@@ -647,7 +647,7 @@ describe('the source of a result/2 store', () => {
           )
         }
       }
-      // slidesim's extents are those of its frames
+      // voxstrata's extents are those of its frames
       expect(await expectExtentsOfTheFrames(source)).toBe(
         3 * (meta.fields.length + meta.cell_values.length),
       )

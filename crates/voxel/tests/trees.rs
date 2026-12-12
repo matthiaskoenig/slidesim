@@ -642,15 +642,15 @@ fn the_routes_of_set_10_have_the_measured_delays() {
 }
 
 #[test]
-#[ignore = "heavy: set 10000 (SLIDESIM_VESSELS_10000), hu-gpu"]
+#[ignore = "heavy: set 10000 (VOXSTRATA_VESSELS_10000), hu-gpu"]
 fn set_10000_s_biliary_tree_has_feeding_terminals() {
     // The bile study on set 10000 at 1000 um: the biliary tree's 10 001 terminals drain their
     // balls and 1723 of them also feed theirs (a draining tree's terminal feeding the tissue).
     // Each of those takes a route from its ball back to its ball through its own piece, the
     // shortest 0.483 s: none is lagged at 0.25 s, one at 0.5 s. The routes to the root keep the
     // design's delays.
-    let vessels = std::env::var_os("SLIDESIM_VESSELS_10000")
-        .expect("SLIDESIM_VESSELS_10000: the directory of the vessel set 10000");
+    let vessels = std::env::var_os("VOXSTRATA_VESSELS_10000")
+        .expect("VOXSTRATA_VESSELS_10000: the directory of the vessel set 10000");
     let phases = bile_study_on(Some(Path::new(&vessels)));
     let (problem, flow) = &phases[1];
     let graph = on_threads(THREADS, || TreeGraph::of(problem, flow));

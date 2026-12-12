@@ -1,4 +1,4 @@
-//! The summary of a simulation ([`Summary`]), `summary.json` of `slidesim run` and `summary()` of
+//! The summary of a simulation ([`Summary`]), `summary.json` of `voxstrata run` and `summary()` of
 //! the live API (`schemas/summary.schema.json`):
 //!
 //! ```text
@@ -85,7 +85,7 @@
 //! flow, zero without perfusion), `transport` (the steps of the fields), `exchange` (the means of
 //! the fields over the cells and the changes given back), `cells` (the steps of the cells) and
 //! `output` (the values of the summary and what the caller does between the output times, the files
-//! of `slidesim run`); together the time of the run but the writing of `summary.json` itself.
+//! of `voxstrata run`); together the time of the run but the writing of `summary.json` itself.
 //!
 //! Units: as above for a 2D scene, whose measure is an area (um^2). In a 3D scene the measure is
 //! a volume (um^3), so amounts are in mM*um^3 (`total_mass`, `cells.exchanged`, `cells.amounts`),
@@ -155,8 +155,8 @@ pub struct ImbalanceSummary {
     pub halo: Option<f64>,
 }
 
-/// Where the number of threads came from: `slidesim run --threads` (`cli`), the environment
-/// variable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its
+/// Where the number of threads came from: `voxstrata run --threads` (`cli`), the environment
+/// variable `VOXSTRATA_THREADS` (`env`), or the default, the CPUs the process may use (its
 /// affinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes
 /// of its node whose masks overlap it (`default`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of slidesim, in two tiers (docs/development.md, Tests):
+# The checks of voxstrata, in two tiers (docs/development.md, Tests):
 #
 # - `--fast`, the checks of each development task, a few minutes with a warm build: 1 and 2
 #   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), ShellCheck
@@ -12,7 +12,8 @@
 # 1. the format, the width of the comments rustfmt does not rewrap
 #    (scripts/tests/comment_width.py), the process hygiene of the scripts
 #    (scripts/tests/proc_kill.sh), the CPUs of the tests in .config/nextest.toml
-#    (scripts/tests/nextest_config.py), the lint of the workflows of CI (actionlint, with
+#    (scripts/tests/nextest_config.py), no old name outside the records
+#    (scripts/rename/voxstrata.py --check), the lint of the workflows of CI (actionlint, with
 #    ShellCheck on their scripts), the tests of the Python scripts (pytest), the generated cell
 #    model of the bile phase against its generator (scripts/tests/bile_variant_current.sh), Clippy
 #    and the dependencies of the voxel engine and of the lobule geometry, free of the finite
@@ -35,7 +36,7 @@
 #    type check and its Node tests;
 # 6. the viewer when its packages are installed (npm ci --prefix viewer): its lint, its type check
 #    and its unit and end-to-end tests (Playwright's Chromium: cd viewer && npx playwright install
-#    chromium), among them those against stores of the release build of slidesim and those of
+#    chromium), among them those against stores of the release build of voxstrata and those of
 #    the live page on the browser build of 5, and its timing gates (the Playwright project perf,
 #    on the machine's GPU where it has one; not in CI).
 #
@@ -88,8 +89,8 @@ read -r load _ </proc/loadavg
 CHECK_TIMEOUT_SCALE="${CHECK_TIMEOUT_SCALE:-$(awk -v l="$load" -v n="$cpus" \
   'BEGIN { s = int(l / n); if (s < l / n) s++; if (s < 3) s = 3; print s }')}"
 echo "==> backstop timeouts times $CHECK_TIMEOUT_SCALE (load $load on $cpus CPUs)"
-export SLIDESIM_TEST_TIMEOUT_SCALE=$CHECK_TIMEOUT_SCALE
-export SLIDESIM_TEST_TIMEOUT_MAX=$((600 * CHECK_TIMEOUT_SCALE - 60))
+export VOXSTRATA_TEST_TIMEOUT_SCALE=$CHECK_TIMEOUT_SCALE
+export VOXSTRATA_TEST_TIMEOUT_MAX=$((600 * CHECK_TIMEOUT_SCALE - 60))
 LIMIT="${LIMIT:-$((60 * CHECK_TIMEOUT_SCALE))m}"
 # .config/nextest.toml with each slow-timeout period scaled (terminate-after counts periods).
 NEXTEST_CONFIG=target/check/nextest.toml
@@ -123,6 +124,8 @@ step format cargo fmt --all --check
 # rustfmt wraps code at 100 columns and never rewraps a comment, so a comment past the limit
 # passes `cargo fmt --check` (scripts/tests/comment_width.py).
 step "comment width" python3 scripts/tests/comment_width.py
+# No old name outside the records (scripts/rename/voxstrata.py; it lists what it finds).
+step "rename check" python3 scripts/rename/voxstrata.py --check
 step "process hygiene" bash scripts/tests/proc_kill.sh
 # The lists of the tests on several CPUs (scripts/tests/nextest_config.py); before the full
 # suite also every name in them a test of the built binaries.
@@ -199,7 +202,7 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   if [[ -f deps/install/wasi/env.sh && -x "$WASI_SDK_PATH/bin/clang" ]]; then
     export WASI_SDK_PATH
     step "browser build" bash scripts/wasm/build.sh
-    step "format of the browser build" cargo fmt --manifest-path crates/slidesim-wasm/Cargo.toml \
+    step "format of the browser build" cargo fmt --manifest-path crates/voxstrata-wasm/Cargo.toml \
       --check
     step "format of the host" cargo fmt --manifest-path wasm/host/Cargo.toml --check
     (
@@ -208,8 +211,8 @@ elif [[ "$CI_ONLY" == 0 ]]; then
       step "clippy of the browser crates" env CARGO_TARGET_DIR=target/wasm cargo clippy --locked \
         --target wasm32-wasip1 -p simulation -p cells -p maps --no-default-features --lib -- \
         -D warnings
-      step "clippy of slidesim-wasm" env CARGO_TARGET_DIR=target/wasm cargo clippy --locked \
-        --target wasm32-wasip1 --manifest-path crates/slidesim-wasm/Cargo.toml --release \
+      step "clippy of voxstrata-wasm" env CARGO_TARGET_DIR=target/wasm cargo clippy --locked \
+        --target wasm32-wasip1 --manifest-path crates/voxstrata-wasm/Cargo.toml --release \
         --all-features -- -D warnings
     )
     step "clippy of the host" env CARGO_TARGET_DIR=target/wasm/host cargo clippy \
@@ -218,7 +221,7 @@ elif [[ "$CI_ONLY" == 0 ]]; then
     step "host tests" env CARGO_TARGET_DIR=target/wasm/host HWLOC_COMPONENTS=-gl cargo test \
       --manifest-path wasm/host/Cargo.toml --locked
     if [[ -d wasm/js/node_modules ]]; then
-      step "type check of slidesim.d.ts" npm run typecheck --prefix wasm/js
+      step "type check of voxstrata.d.ts" npm run typecheck --prefix wasm/js
       step "Node tests" env HWLOC_COMPONENTS=-gl npm test --prefix wasm/js
     else
       echo "==> tests of wasm/js skipped: no wasm/js/node_modules (npm ci --prefix wasm/js)"
@@ -228,10 +231,10 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   fi
 
   if [[ -d viewer/node_modules ]]; then
-    # zarr_source_matches_slidesim_run and renders_a_slidesim_run read stores of
-    # target/release/slidesim, which the job viewer of CI lacks; e2e/live.spec.ts bundles the
+    # zarr_source_matches_voxstrata_run and renders_a_voxstrata_run read stores of
+    # target/release/voxstrata, which the job viewer of CI lacks; e2e/live.spec.ts bundles the
     # browser build of 5 (the job wasm of CI runs it); the timing gates are local only.
-    step "release build of slidesim" cargo build --release --locked -p slidesim
+    step "release build of voxstrata" cargo build --release --locked -p voxstrata
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
     step "viewer tests" env HWLOC_COMPONENTS=-gl npm test --prefix viewer

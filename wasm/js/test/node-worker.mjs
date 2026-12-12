@@ -14,7 +14,7 @@
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 /** The marker of a worker thread of this adapter in its `workerData`. */
-const MARK = "slidesim-kernel-worker";
+const MARK = "voxstrata-kernel-worker";
 
 /**
  * The `spawn` of a kernel pool on worker threads of Node.

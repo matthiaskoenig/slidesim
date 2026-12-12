@@ -67,7 +67,7 @@ UPTAKE, SHARE, DICE, STATE = 0.01, 0.01, 0.99, 0.05
 
 
 def read_vtu(path: Path) -> dict[str, np.ndarray]:
-    """The arrays of a VTU file of slidesim with one piece (raw appended data, 64 bit headers)."""
+    """The arrays of a VTU file of voxstrata with one piece (raw appended data, 64 bit headers)."""
     raw = path.read_bytes()
     start = raw.index(b"<AppendedData")
     head = raw[:start].decode()

@@ -1,5 +1,5 @@
-//! The information of a run ([`RunInfo`]): the attributes of the group `run` of `result/2`
-//! (`schemas/result-2-run.schema.json`), and what the browser build serves.
+//! The information of a run ([`RunInfo`]): the attributes of the group `run` of `result/4`
+//! (`schemas/result-4-run.schema.json`), and what the browser build serves.
 //!
 //! The stores are published: the information names no path of the machine it was written on, no
 //! user and no host. Every path of the study and the scene is its file name alone (as `study`
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{MeshSource, PartitionSummary, Scene, SolverSummary, Study, ThreadsSummary};
 
-/// The attributes of the group `run` of `result/2`.
+/// The attributes of the group `run` of `result/4`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunInfo {
@@ -23,8 +23,8 @@ pub struct RunInfo {
     pub study: Study,
     /// The scene of the study, its paths their file names.
     pub scene: Scene,
-    /// The build of slidesim which ran it.
-    pub slidesim: BuildInfo,
+    /// The build of voxstrata which ran it.
+    pub voxstrata: BuildInfo,
     /// The version of sbmlsim-core, whose engine or kernel runs the cell models.
     pub sbmlsim_core: String,
     /// The PETSc options of the command line (after `--`), a part with a `/` its file name.
@@ -48,7 +48,7 @@ pub struct RunInfo {
     pub finished: Option<String>,
 }
 
-/// A build of slidesim.
+/// A build of voxstrata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BuildInfo {

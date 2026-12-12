@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use contracts::{
-    GADOXETATE_R1_CELLS, ImageInfo, ImageKind, MriProtocol, Parameter, Provenance, Result3Meta,
-    Study,
+    GADOXETATE_R1_CELLS, ImageInfo, ImageKind, MriProtocol, Parameter, Provenance, Study,
+    VoxelResultMeta,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -117,7 +117,7 @@ fn a_vessel_set_s_digest_is_that_of_the_listing_of_its_graphs() {
 
 #[test]
 fn a_command_line_names_no_directories() {
-    let args = ["/usr/local/bin/slidesim", "run", "/home/u/a.study.json"]
+    let args = ["/usr/local/bin/voxstrata", "run", "/home/u/a.study.json"]
         .into_iter()
         .chain(["--out=/home/u/out/", "--device", "cpu", "rel/b.json", "/"])
         .map(String::from)
@@ -125,7 +125,7 @@ fn a_command_line_names_no_directories() {
     assert_eq!(
         command_line(&args),
         [
-            "slidesim",
+            "voxstrata",
             "run",
             "a.study.json",
             "out",
@@ -138,11 +138,11 @@ fn a_command_line_names_no_directories() {
 }
 
 /// The root attributes of the store in `out`, as JSON and as read.
-fn root_attributes(out: &Path) -> (Value, Result3Meta) {
+fn root_attributes(out: &Path) -> (Value, VoxelResultMeta) {
     let file = out.join(RESULT_STORE).join("zarr.json");
     let root: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    let json = root["attributes"]["slidesim"].clone();
-    let meta: Result3Meta = serde_json::from_value(json.clone()).unwrap();
+    let json = root["attributes"]["voxstrata"].clone();
+    let meta: VoxelResultMeta = serde_json::from_value(json.clone()).unwrap();
     meta.check().unwrap();
     (json, meta)
 }
@@ -258,7 +258,7 @@ fn a_run_s_store_holds_its_record_and_inputs() {
         study["scene"] = Value::from(scene.display().to_string());
     });
     let out = dir.join("out");
-    let command = ["/opt/bin/slidesim", "run", &study.display().to_string()].map(String::from);
+    let command = ["/opt/bin/voxstrata", "run", &study.display().to_string()].map(String::from);
     let options = RunOptions {
         command: command.to_vec(),
         ..RunOptions::new(DeviceChoice::Cpu, Some(1))
@@ -353,7 +353,7 @@ fn a_run_s_store_holds_its_record_and_inputs() {
 
     // The run, its runtimes and the machine.
     let run = &record.run;
-    assert_eq!(run.command, ["slidesim", "run", name]);
+    assert_eq!(run.command, ["voxstrata", "run", name]);
     assert_eq!((run.threads, run.ranks), (1, 1));
     let ended = run.ended_utc.as_deref().expect("the run's end");
     assert!(run.started_utc.as_str() <= ended, "{run:?}");
@@ -629,11 +629,11 @@ fn a_failed_last_write_of_the_record_leaves_no_store() {
 }
 
 /// The description of the image group `path` (`fields/mri`) of the store in `out`, its attribute
-/// `slidesim`: valid by the schema `schemas/image-info.schema.json` and read.
+/// `voxstrata`: valid by the schema `schemas/image-info.schema.json` and read.
 fn description(out: &Path, path: &str) -> ImageInfo {
     let file = out.join(RESULT_STORE).join(path).join("zarr.json");
     let group: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let info = &group["attributes"]["slidesim"];
+    let info = &group["attributes"]["voxstrata"];
     let schema: Value =
         serde_json::from_str(include_str!("../../../schemas/image-info.schema.json")).unwrap();
     assert_eq!(
@@ -780,12 +780,12 @@ fn the_mri_says_where_its_signal_comes_from() {
     assert_eq!(r2s.value, 0.0);
     let citation = &r2s.source.as_ref().unwrap().citation;
     assert!(
-        citation.starts_with("the default of slidesim's study contract: an agent's r2*"),
+        citation.starts_with("the default of voxstrata's study contract: an agent's r2*"),
         "{citation}"
     );
     // A value the study's file gives cites the study, one it leaves out the contract's default
     // and what it is: the gadoxetate model's protocol, the tissue's T1 and T2*.
-    let default = "the default of slidesim's study contract: ";
+    let default = "the default of voxstrata's study contract: ";
     let protocol_default = "of the gadoxetate model's protocol";
     let tissue =
         "of the liver tissue without agent of the gadoxetate model, a property of the tissue";
@@ -875,7 +875,7 @@ fn every_image_of_a_store_has_its_description() {
     assert_eq!(citation(parameter(&bile, "permeability")), "the study");
     let fraction = citation(parameter(&bile, "bile fraction"));
     assert!(
-        fraction.starts_with("the default of slidesim's study contract: "),
+        fraction.starts_with("the default of voxstrata's study contract: "),
         "{fraction}"
     );
     assert!(fraction.contains("Blouin"), "{fraction}");
@@ -1057,7 +1057,7 @@ fn a_cell_state_names_its_sbml_species_and_model() {
     assert_eq!(citation("relative tolerance"), "the study");
     assert_eq!(
         citation("absolute tolerance"),
-        "the default of slidesim's study contract: the cell solver's absolute tolerance"
+        "the default of voxstrata's study contract: the cell solver's absolute tolerance"
     );
 }
 

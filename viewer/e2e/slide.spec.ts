@@ -59,7 +59,7 @@ let failing: (path: string) => number | undefined = () => undefined
 
 test.beforeAll(async () => {
   test.setTimeout(120_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-slide-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-slide-'))
   await writeFixtureSlide(dir, 'small-v2.zarr', smallSlide('0.4'))
   await writeFixtureSlide(dir, 'small-v3.zarr', smallSlide('0.5'))
   await writeFixtureSlide(dir, 'marked.zarr', markedSlide('0.4'))

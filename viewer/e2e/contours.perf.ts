@@ -24,8 +24,8 @@ import { launchChromium } from './gpu-browser'
 import { gateMessage, QuietGpu } from './gpu-share'
 
 const LOBULES7 =
-  process.env.SLIDESIM_PERF_LOBULES7 ??
-  join(homedir(), 'results/slidesim/lobules7-h150-174a949/result.zarr')
+  process.env.VOXSTRATA_PERF_LOBULES7 ??
+  join(homedir(), 'results/voxstrata/lobules7-h150-308f3c9/result.zarr')
 const FRAMES = 60
 const WARM = 10
 const TURN_GATE_MS = 16
@@ -38,7 +38,7 @@ let server: Served
 
 test.beforeAll(async () => {
   test.setTimeout(600_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-perf-contours-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-perf-contours-'))
   await fixtureBox3d(join(dir, 'box'), { n: MILLION, times: [0], written: 1, flow: true })
   server = await serve(dir)
 })
@@ -62,7 +62,7 @@ function notGated(ms: number): void {
   console.log(`not gated: the ${String(ms)} ms are those of a GPU`)
   test.info().annotations.push({
     type: 'backend',
-    description: 'SwiftShader: no GPU found (or SLIDESIM_PERF_BACKEND=swiftshader), not gated',
+    description: 'SwiftShader: no GPU found (or VOXSTRATA_PERF_BACKEND=swiftshader), not gated',
   })
 }
 
@@ -92,7 +92,7 @@ async function turn(page: Page): Promise<number[]> {
     async ({ count, warm }) => {
       const path = '/src/gpu3d/renderer3d.ts'
       const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const canvas = root?.querySelector('.mesh-view3d canvas')
       if (!canvas) throw new Error('no 3D canvas')
       const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
@@ -131,7 +131,7 @@ async function turn(page: Page): Promise<number[]> {
 function moveClip(page: Page): Promise<number[]> {
   return page.evaluate(
     async ({ moves, side }) => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const viewer = root?.querySelector('.viewer')
       const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
       if (!viewer || !slider) throw new Error('no viewer')
@@ -206,8 +206,8 @@ test('turning and moving the clip of 10^6 tets with the pressure lines', async (
 test('turning the seven lobules with plines=1 < 16 ms per frame', async ({ baseURL }) => {
   test.skip(
     !existsSync(LOBULES7),
-    `no store of the seven lobules at ${LOBULES7} (SLIDESIM_PERF_LOBULES7): ` +
-      'slidesim run testdata/studies/lobules3d/perfusion.study.json',
+    `no store of the seven lobules at ${LOBULES7} (VOXSTRATA_PERF_LOBULES7): ` +
+      'voxstrata run testdata/studies/lobules3d/perfusion.study.json',
   )
   test.setTimeout(300_000)
   const base = baseURL ?? ''

@@ -2,11 +2,11 @@
  * The controls of the shell, alike everywhere in it: the element is the container of the queries
  * of the layouts (`@container`), its own width and not the page's deciding which one it takes.
  * A query of the element's width where a nearer container lies between names it
- * (`slidesim-viewer`).
+ * (`voxstrata-viewer`).
  */
 :host {
   display: block;
-  container: slidesim-viewer / inline-size;
+  container: voxstrata-viewer / inline-size;
 }
 
 .label {

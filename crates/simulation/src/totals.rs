@@ -1,4 +1,4 @@
-//! The totals of a simulation over time ([`Total`], [`totals`]): `totals/<name>` of `result/2`,
+//! The totals of a simulation over time ([`Total`], [`totals`]): `totals/<name>` of `result/4`,
 //! the numbers of the summary per output time, and what the browser build serves.
 //!
 //! One value per output time, NaN where it is not reached, or where the summary has none (the

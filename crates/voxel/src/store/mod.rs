@@ -1,7 +1,7 @@
-//! `result/3`: the store `<out>/result.zarr` of a voxel run ([`Store`]), OME-Zarr 0.5 multiscale
+//! `result/5`: the store `<out>/result.zarr` of a voxel run ([`Store`]), OME-Zarr 0.5 multiscale
 //! images of the voxel grid on Zarr v3.
 //!
-//! - The root attributes are `{"slidesim": <contracts::Result3Meta>}`: the contract, the grid,
+//! - The root attributes are `{"voxstrata": <contracts::VoxelResultMeta>}`: the contract, the grid,
 //!   the output times, the names of the fields and of the properties and, for a run, its record
 //!   (`provenance`), its runtimes and its end added as it finishes ([`Store::finish_with`]).
 //! - `inputs/<name>`: plain files beside the Zarr nodes, which a Zarr reader ignores: the input
@@ -12,13 +12,13 @@
 //!   2^k / 2` past the grid's corner (its `translation`); the time axis is in seconds where the
 //!   output times are uniform (scale the step, translation the first time) or one, else the
 //!   index of the output time (scale 1, translation 0) without a unit, the times those of the
-//!   root's `slidesim.times`. The levels halve each axis until one fits a
+//!   root's `voxstrata.times`. The levels halve each axis until one fits a
 //!   chunk ([`contracts::level_dims`]); a coarse voxel is the weighted mean of its block
 //!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
 //!   4 chunks per space axis, the whole chunks the level needs where fewer
 //!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
 //!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each image
-//!   group has the attribute `slidesim`, the description of its image
+//!   group has the attribute `voxstrata`, the description of its image
 //!   ([`contracts::ImageInfo`]: its name for people, units, what it shows and how its values
 //!   come about), given as the group is made; [`Store::finish`] refuses a store with an image
 //!   group without one. Each level's
@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    ContractError, GridMeta, INPUTS_DIR, ImageInfo, Result3Meta, RuntimesRecord, VoxelOptions,
+    ContractError, GridMeta, INPUTS_DIR, ImageInfo, RuntimesRecord, VoxelOptions, VoxelResultMeta,
 };
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -206,7 +206,7 @@ struct Field {
     written: Vec<bool>,
 }
 
-/// The writer of a `result/3` store ([`Store::create`]): its properties, fields, vessels and
+/// The writer of a `result/5` store ([`Store::create`]): its properties, fields, vessels and
 /// totals are written by the calls of their names, and [`Store::finish`] checks that every
 /// property its attributes name has been.
 #[derive(Debug)]
@@ -214,7 +214,7 @@ pub struct Store {
     dir: PathBuf,
     storage: Arc<FilesystemStore>,
     grid: Grid,
-    meta: Result3Meta,
+    meta: VoxelResultMeta,
     fields: Vec<Field>,
     properties_written: Vec<bool>,
     /// The vessel pieces once the vessels are written, and per field the output times of its
@@ -242,18 +242,18 @@ impl Store {
     /// Makes the store `<out>/result.zarr` of `grid` with the root attributes `meta` (an earlier
     /// store there removed first, `out` created if missing): the groups `fields` with the levels
     /// of each field (all NaN) and its description of `fields` by its name as its attribute
-    /// `slidesim`, and `properties`, and each of `inputs`, a name and its bytes, as the file
+    /// `voxstrata`, and `properties`, and each of `inputs`, a name and its bytes, as the file
     /// `inputs/<name>` (no directory `inputs` without them).
     ///
-    /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/3`
-    /// ([`Result3Meta::check`]); [`VoxelError::Store`] for attributes of another grid than
+    /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/5`
+    /// ([`VoxelResultMeta::check`]); [`VoxelError::Store`] for attributes of another grid than
     /// `grid`, naming both, for a field of the attributes without a description in `fields` or a
     /// description of no field of theirs, for an input whose name is no name of an input file
     /// ([`contracts::is_input_name`]) or that of another, and where the store cannot be written.
     pub fn create(
         out: &Path,
         grid: &Grid,
-        meta: &Result3Meta,
+        meta: &VoxelResultMeta,
         inputs: &[(&str, &[u8])],
         fields: &BTreeMap<String, ImageInfo>,
     ) -> Result<Store, VoxelError> {
@@ -350,7 +350,7 @@ impl Store {
     /// Writes the property `name` from its value per voxel `values` (in the order of
     /// [`Grid::index`], NaN where it has none), level 0 as given and each coarser level the mean
     /// of its blocks weighted by `weight` (a weight per voxel, finite and >= 0), or the plain
-    /// mean without one, with its description `info` as its group's attribute `slidesim`.
+    /// mean without one, with its description `info` as its group's attribute `voxstrata`.
     ///
     /// Errors: [`VoxelError::Store`] for a property the attributes do not name or one written
     /// before, `values` or `weight` not of a value per voxel, a weight that is negative or not
@@ -706,7 +706,7 @@ impl Store {
     /// Ends the writing.
     ///
     /// Errors: [`VoxelError::Store`] naming a property of the attributes not written, and an
-    /// image group of the store without its description, the attribute `slidesim` read back
+    /// image group of the store without its description, the attribute `voxstrata` read back
     /// as a [`contracts::ImageInfo`].
     pub fn finish(self) -> Result<(), VoxelError> {
         self.check_written()
@@ -744,23 +744,23 @@ impl Store {
         let properties = (self.meta.properties.iter()).map(|p| format!("/properties/{p}"));
         for path in fields.chain(properties) {
             let group = Group::open(self.storage.clone(), &path).map_err(|e| error(&path, e))?;
-            let described = (group.attributes().get("slidesim"))
+            let described = (group.attributes().get("voxstrata"))
                 .map(|info| serde_json::from_value::<ImageInfo>(info.clone()));
             match described {
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
                     return Err(error(&path, format!("the image's description: {e}")));
                 }
-                None => return Err(error(&path, "the image has no description (slidesim)")),
+                None => return Err(error(&path, "the image has no description (voxstrata)")),
             }
         }
         Ok(())
     }
 
-    /// Writes the root group with the attributes `{"slidesim": <meta>}`.
+    /// Writes the root group with the attributes `{"voxstrata": <meta>}`.
     fn write_root(&self) -> Result<(), VoxelError> {
         let mut root = Map::new();
-        root.insert("slidesim".into(), json!(self.meta));
+        root.insert("voxstrata".into(), json!(self.meta));
         self.group("/", root)
     }
 
@@ -809,7 +809,7 @@ impl Store {
     }
 
     /// Makes the multiscale image group `path` named `name` with its description `info` (the
-    /// attribute `slidesim`) and the arrays of its levels, with the time axis of the output times
+    /// attribute `voxstrata`) and the arrays of its levels, with the time axis of the output times
     /// for a field (`time`).
     fn image(
         &self,
@@ -866,7 +866,7 @@ impl Store {
                 "datasets": datasets,
             }]}),
         );
-        attributes.insert("slidesim".into(), json!(info));
+        attributes.insert("voxstrata".into(), json!(info));
         if let Some(tags) = tags {
             attributes.insert("tags".into(), json!(tags));
         }

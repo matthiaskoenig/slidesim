@@ -1,14 +1,14 @@
-# slidesim
+# voxstrata
 
-slidesim simulates spatial PDE-ODE systems on real tissue geometry. The geometry and the local
+voxstrata simulates spatial PDE-ODE systems on real tissue geometry. The geometry and the local
 parameters come from whole-slide scans and spatial transcriptomics, preprocessed by slideviz.
 On this geometry, PDEs describe transport (diffusion, perfusion along the sinusoids, advection),
 and every mesh element carries an SBML ODE network which supplies local sources and sinks and
-which changes coefficients of the PDEs. slidesim solves on triangles in 2D and on tetrahedra in
+which changes coefficients of the PDEs. voxstrata solves on triangles in 2D and on tetrahedra in
 3D. It meshes ideal liver lobules in 3D itself, their vessel walls cut by Mmg's level-set mode.
 The results are explored in a web viewer, which shows a 3D result on an axis-aligned slice.
 
-Documentation: https://matthiaskoenig.github.io/slidesim/ (built from `docs/` with Zensical:
+Documentation: https://matthiaskoenig.github.io/voxstrata/ (built from `docs/` with Zensical:
 `uvx --from zensical==0.1.3 zensical build --clean --strict`), with the results of the milestones
 on real slides.
 
@@ -41,7 +41,7 @@ on real slides.
 Build the pinned native dependencies (PETSc with PT-Scotch and Mmg, and libCEED, versions and
 sha256 in `deps/versions.env`) into `deps/install/native-check` (`-O2` with PETSc's debugging
 checks, for the tests and CI), `native-debug` (`-O0`, for gdb sessions) or `native-opt` (`-O3
--march=native`, without PETSc's debugging), then slidesim against them:
+-march=native`, without PETSc's debugging), then voxstrata against them:
 
 ```bash
 scripts/deps/build-native.sh check   # or: debug, opt
@@ -49,7 +49,7 @@ scripts/deps/build-native.sh check   # or: debug, opt
 cargo build --workspace              # with native-opt: cargo build --release
 ```
 
-The `slidesim` binary has an absolute RUNPATH into the installation it was built against
+The `voxstrata` binary has an absolute RUNPATH into the installation it was built against
 (`deps/install/native-<mode>/lib`, for PETSc, PT-Scotch and libCEED; Mmg is part of
 `libpetsc.so`): it runs without `env.sh`, but not after `deps/install` is moved or removed.
 
@@ -72,14 +72,14 @@ several CPUs alone; the slow ones run locally (see [Development](docs/developmen
 ## Run
 
 ```bash
-target/debug/slidesim run testdata/studies/tissue_oxygen/study.json --out out
-mpiexec -n 2 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json --out out
+target/debug/voxstrata run testdata/studies/tissue_oxygen/study.json --out out
+mpiexec -n 2 target/debug/voxstrata run testdata/studies/tissue_oxygen/study.json --out out
 ```
 
 `out` gets `<field id>_<index>.vtu` per output time (for ParaView), `summary.json` and
-`result.zarr` (the store `result/2` for viewers: the mesh, 2D or 3D, and every field and cell value
+`result.zarr` (the store `result/4` for viewers: the mesh, 2D or 3D, and every field and cell value
 per output time with its range, Zarr v3); outputs of an earlier run there are removed first.
-`slidesim run --help` describes them.
+`voxstrata run --help` describes them.
 
 `summary.json` has, per field and output time, the mass balance over the interval since the
 output time before (`mass_balance`, each term its mean rate there: the rate of change of the
@@ -95,7 +95,7 @@ through each pressure tag (`perfusion.tag_flows`). A part of the mesh which no p
 these parts and gives their area. `testdata/studies/lobule_toy` is an example:
 
 ```bash
-target/debug/slidesim run testdata/studies/lobule_toy/study.json --out out
+target/debug/voxstrata run testdata/studies/lobule_toy/study.json --out out
 ```
 
 A study with a `cells` section runs an SBML cell model on every coarse element of the mesh (the
@@ -111,7 +111,7 @@ hold (`cells`). `testdata/studies/cells_toy` has examples, a linear model (`cell
 and a larger one with two linked fields (`spt.study.json`):
 
 ```bash
-target/debug/slidesim run testdata/studies/cells_toy/spt.study.json --out out
+target/debug/voxstrata run testdata/studies/cells_toy/spt.study.json --out out
 ```
 
 PETSc options follow `--`. The solvers of a field take the prefix `<field id>_`, for example
@@ -119,7 +119,7 @@ PETSc options follow `--`. The solvers of a field take the prefix `<field id>_`,
 residuals of its linear solves) or `-oxygen_ksp_rtol 1e-8`:
 
 ```bash
-target/debug/slidesim run testdata/studies/tissue_oxygen/study.json --out out -- -oxygen_ts_monitor
+target/debug/voxstrata run testdata/studies/tissue_oxygen/study.json --out out -- -oxygen_ts_monitor
 ```
 
 Use `--no-vtu` or `--no-zarr` before `--` to disable a result format. Both flags together
@@ -139,23 +139,23 @@ CUDA PETSc vectors and matrices and one visible GPU per MPI rank. It accelerates
 limiter and Newton matrix assembly; short runs can be slower because of kernel compilation.
 See [Development](docs/development.md#native-cuda-build) for setup and restrictions.
 
-Precedence of the options, lowest first: slidesim's defaults (`-ksp_rtol` of
+Precedence of the options, lowest first: voxstrata's defaults (`-ksp_rtol` of
 `solver.linear_rtol`, 1e-10 unless the study sets it, and solvers which do not converge are
 errors), `solver.petsc_options` of the study, the options after `--`.
 
 ## License
 
-slidesim is MIT licensed (`LICENSE`).
+voxstrata is MIT licensed (`LICENSE`).
 
 ### Third-party licenses
 
-The native dependencies are linked into slidesim (`deps/versions.env` pins their versions):
+The native dependencies are linked into voxstrata (`deps/versions.env` pins their versions):
 
 - PETSc: BSD-2-Clause.
 - libCEED: BSD-2-Clause.
 - PT-Scotch (Scotch): CeCILL-C.
 - Mmg: LGPL-3.0-or-later, linked statically into PETSc (with the patches of
-  `scripts/deps/patches`); slidesim's build from source is the way to relink it with another or
+  `scripts/deps/patches`); voxstrata's build from source is the way to relink it with another or
   a modified Mmg.
 - f2cblaslapack (PETSc's C translation of the reference BLAS and LAPACK): LAPACK's modified BSD
   license.
@@ -167,4 +167,4 @@ The cell models run on [sbmlsim-core](https://github.com/matthiaskoenig/sbmlsim-
 whose engine links SUNDIALS (BSD-3-Clause) and parts of SuiteSparse (KLU and BTF:
 LGPL-2.1-or-later; AMD and COLAMD: BSD-3-Clause); its
 [licenses page](https://matthiaskoenig.github.io/sbmlsim-core/licenses/) has the details.
-slidesim itself stays MIT.
+voxstrata itself stays MIT.

@@ -17,13 +17,13 @@
 //!   ([`contracts::CellsSpec::solver`]).
 //! - Both need native code: the C target compiles the model with a C compiler at the start of a
 //!   run. They are the feature `native` (on by default). Without it, in the browser build of
-//!   slidesim (wasm32-wasip1, `crates/slidesim-wasm`), the cells run on the batched kernel of
+//!   voxstrata (wasm32-wasip1, `crates/voxstrata-wasm`), the cells run on the batched kernel of
 //!   sbmlsim-core (`kernel/2`, [`KernelLayout`]: the model and RODAS4 in a WebAssembly module
 //!   which the host compiles and links), `KernelCells`, for `"solver": "batched"`; `"engine"`
 //!   is refused ([`CellsError::EngineNeedsNative`]).
 //!
 //! Units: time in s (the model's time unit is `CellsSpec::time_unit_s` s), concentrations in
-//! the model's units (mM for the fields of slidesim), lengths in um. The model keeps its own
+//! the model's units (mM for the fields of voxstrata), lengths in um. The model keeps its own
 //! volume units: only the ratio of the blood and cell volumes matters.
 //!
 //! Processes: each process holds the cells of its coarse elements. Errors one process finds
@@ -37,8 +37,8 @@
 //! the same as where they were (`balance`). The first cell which fails is the first in the
 //! order of the processes and their cells, wherever it was advanced.
 
-// Without native code the cells run on the kernel the host binds to slidesim's imports
-// (`slidesim_kernel`): a wasm module only, which elsewhere fails at the link.
+// Without native code the cells run on the kernel the host binds to voxstrata's imports
+// (`voxstrata_kernel`): a wasm module only, which elsewhere fails at the link.
 #[cfg(all(not(feature = "native"), not(target_family = "wasm")))]
 compile_error!("cells without the feature `native` is the browser build: build it for wasm");
 

@@ -1,4 +1,4 @@
-"""Generate the gmsh test meshes of slidesim (format 4.1 ASCII, coordinates in um).
+"""Generate the gmsh test meshes of voxstrata (format 4.1 ASCII, coordinates in um).
 
 Run from the repository root:
 

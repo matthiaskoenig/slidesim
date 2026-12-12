@@ -178,7 +178,7 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new(test: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("slidesim-pde-{test}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("voxstrata-pde-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
@@ -259,7 +259,7 @@ pub fn read_maps(specs: &[MapSpec], mesh: &Mesh) -> Maps {
 /// The study `path` of `testdata/studies` with its mesh (refined as the study says) and its
 /// zonation map `zonation` for the cells of this process: the raster of the scene in 2D, the
 /// position between the walls of [`lobules::Lobules3d`] at the vertices for 3D lobules (as
-/// `slidesim run` computes it, under the id of their spec).
+/// `voxstrata run` computes it, under the id of their spec).
 pub fn study(p: &Petsc, path: &str) -> (Study, Mesh, Maps) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies")

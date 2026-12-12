@@ -1,4 +1,4 @@
-//! The voxel engine of slidesim: perfusion, transport and cell models on a regular grid of cubic
+//! The voxel engine of voxstrata: perfusion, transport and cell models on a regular grid of cubic
 //! voxels, with a CPU reference in double precision and a CUDA path.
 //!
 //! It runs a scene of `format: "voxels"` (`contracts::VoxelSpec`): a liver vessel set over a box

@@ -1,4 +1,4 @@
-// The voxel viewer's store access (voxel/store/): a result/3 store of scripts/fixture-voxel.ts,
+// The voxel viewer's store access (voxel/store/): a result/5 store of scripts/fixture-voxel.ts,
 // served over HTTP by scripts/serve.ts as the viewer reads it, and the same directory through a
 // File System Access handle (the local folder of the viewer), faked here over node:fs.
 import { existsSync } from 'node:fs'
@@ -95,9 +95,16 @@ let server: Served
 let url: string
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-store-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-store-'))
   await fixtureVoxel(join(dir, 'result.zarr'), FIXTURE)
-  await fixtureVoxel(join(dir, 'other.zarr'), { ...FIXTURE, contract: 'result/2' })
+  await fixtureVoxel(join(dir, 'other.zarr'), { ...FIXTURE, contract: 'result/4' })
+  await fixtureVoxel(join(dir, 'nokey.zarr'), FIXTURE)
+  const rootFile = join(dir, 'nokey.zarr', 'zarr.json')
+  const root = JSON.parse(await readFile(rootFile, 'utf8')) as {
+    attributes: Record<string, unknown>
+  }
+  delete root.attributes.voxstrata
+  await writeFile(rootFile, JSON.stringify(root))
   await fixtureVoxel(join(dir, 'recorded.zarr'), RECORDED)
   await fixtureVoxel(join(dir, 'damaged.zarr'), DAMAGED)
   server = await serve(dir)
@@ -156,7 +163,7 @@ describe('voxel store', () => {
       expect(p?.composition?.pieces).toEqual({ A: 332, B: 394, P: 391, V: 396 })
       expect(p?.composition?.bile_um3).toBe(938944453125)
       expect(p?.settings?.version).toBe('study/1')
-      expect(p?.run?.command[0]).toBe('slidesim')
+      expect(p?.run?.command[0]).toBe('voxstrata')
       expect(p?.run?.precision_used).toBe('double')
       expect(p?.runtimes?.phases.transport).toBe(27.902938984)
       expect(p?.runtimes?.fields.map((f) => f.field)).toEqual(['ged', 'ged_bile'])
@@ -327,7 +334,11 @@ describe('voxel store', () => {
   })
 
   test('a_store_of_another_contract_is_refused_naming_it', async () => {
-    await expect(openVoxelStore(`${server.url}other.zarr`)).rejects.toThrow(/result\/2/)
+    await expect(openVoxelStore(`${server.url}other.zarr`)).rejects.toThrow(/result\/4/)
+  })
+
+  test('the_root_check_names_the_voxstrata_key', async () => {
+    await expect(openVoxelStore(`${server.url}nokey.zarr`)).rejects.toThrow(/voxstrata/)
   })
 
   test('the_vessels_and_their_lumen_values_read', async () => {
@@ -417,18 +428,18 @@ describe('voxel store', () => {
     }
   })
 
-  test('the_source_of_result_2_refuses_result_3_naming_it', async () => {
-    // openResult opens a result/3 store as a voxel source: the mesh source names what it found,
+  test('the_source_of_result_4_refuses_result_5_naming_it', async () => {
+    // openResult opens a result/5 store as a voxel source: the mesh source names what it found,
     // and no other page
     const refused = openZarrResult(url)
-    await expect(refused).rejects.toThrow(/a result\/3 store of the voxel engine, not result\/2/)
+    await expect(refused).rejects.toThrow(/a result\/5 store of the voxel engine, not result\/4/)
     await expect(refused).rejects.not.toThrow(/voxel\.html/)
   })
 
   // the reference run at 200 um (docs/viewer.md, "The reference runs"), where the perf gates find
-  // it: SLIDESIM_VOXEL_STORE, else the workstation's copy
+  // it: VOXSTRATA_VOXEL_STORE, else the workstation's copy
   const REAL =
-    process.env.SLIDESIM_VOXEL_STORE ??
+    process.env.VOXSTRATA_VOXEL_STORE ??
     '/datam2/workspaces/slidesim-reference/bile-200um/result.zarr'
   test.skipIf(!existsSync(REAL))('the_real_bile_store_opens', async () => {
     const store = await openVoxelStore(fakeDirectory(REAL))

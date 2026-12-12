@@ -14,7 +14,7 @@ use common::reference::{CURVE_DT_S, Case, END_S, Extract, region_names};
 
 /// The production cases ([`Case::PRODUCTION`]) with a frozen extract: the bolus alone. The
 /// infusion's run did not get the device memory it needed on hu-gpu and was dropped (the generator
-/// still writes it when SLIDESIM_REFERENCE_CASES names it).
+/// still writes it when VOXSTRATA_REFERENCE_CASES names it).
 const FROZEN_PRODUCTION: [&str; 1] = ["set10_beads_100um_bolus"];
 
 #[test]

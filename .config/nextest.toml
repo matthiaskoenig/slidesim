@@ -33,7 +33,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # timeout, and CUDA_ERROR_LAUNCH_FAILED in two other tests' processes).
 [[profile.default.overrides]]
 filter = """
-(binary_id(slidesim::cli) & test(=summary_records_threads)) \
+(binary_id(voxstrata::cli) & test(=summary_records_threads)) \
 | (binary_id(voxel::perfusion_cuda) & (test(=gpu_perfusion_timings_on_set_10) \
                                       | test(=the_device_memory_of_a_solve_stays_within_its_estimate) \
                                       | test(=a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit)))\
@@ -61,7 +61,7 @@ priority = 100
 # 8: 2 processes of 4 threads, or 8 threads.
 [[profile.default.overrides]]
 filter = """
-(binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
+(binary_id(voxstrata::driven) & test(=driven_bitwise_across_threads)) \
 | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
 | (binary_id(voxel::reduce) & test(=a_grid_sum_is_the_same_on_one_and_eight_threads)) \
 | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
@@ -202,7 +202,7 @@ priority = 90
 # 4: 4 processes, 4 threads, or 2 processes of 2 threads.
 [[profile.default.overrides]]
 filter = """
-(binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
+(binary_id(voxstrata::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                 | test(=transport_bitwise_across_threads))) \
 | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
                                | test(=panicking_cell_block_agrees_on_2_processes) \
@@ -212,7 +212,7 @@ filter = """
                     | test(=afc::tests::afc_bitwise_across_threads))) \
 | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
 | (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
-| (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
+| (binary_id(voxstrata::cli) & test(=output_bytes_equal_across_threads)) \
 | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
 | (binary_id(voxel::lobule) & test(=the_lobules_voxels_and_problem_are_the_same_on_one_and_four_threads)) \
 | (binary_id(voxel::bile) & (test(=secreting_is_the_same_on_one_and_four_threads) \
@@ -280,10 +280,10 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
 | (binary_id(pde) & test(=discretization::geometry_tests::facet_geometry_on_multiple_ranks)) \
 | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
 | (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
-| (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
+| (binary_id(voxstrata::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
                               | test(=compile_once_on_cold_cache) \
                               | test(=toy_output_bytes_equal_across_threads))) \
-| (binary_id(slidesim::driven) & (test(=driven_parity) \
+| (binary_id(voxstrata::driven) & (test(=driven_parity) \
                                   | test(=runs_on_three_processes_are_reproducible))) \
 | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))\
 """
@@ -298,7 +298,7 @@ test(=parallel_on_2_processes) \
                               | test(=panic_ends_every_process))) \
 | (binary_id(simulation::result) & (test(=write_failure_of_process_0_is_on_every_process) \
                                     | test(=extents_match_the_values) \
-                                    | test(=three_d_run_writes_result_2) \
+                                    | test(=three_d_run_writes_result_4) \
                                     | test(=three_d_refined_store_is_partition_independent) \
                                     | test(=stored_cells_are_where_the_solver_has_them))) \
 | (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
@@ -308,7 +308,7 @@ test(=parallel_on_2_processes) \
 | (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
                     | test(=components::tests::overlap_error_agrees_on_2_processes) \
                     | test(=vecops::tests::mdot_of_no_vectors))) \
-| (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
+| (binary_id(voxstrata::cli) & (test(=abort_keeps_the_monitor_output) \
                               | test(=an_option_read_at_the_first_solve_is_not_dead) \
                               | test(=errors_on_every_process_end_without_abort) \
                               | test(=mesh_command_on_two_processes_is_a_usage_error) \
@@ -318,10 +318,10 @@ test(=parallel_on_2_processes) \
                               | test(=two_ranks_match_one) \
                               | test(=two_ranks_match_one_with_perfusion) \
                               | test(=unknown_tag_fails_cleanly))) \
-| (binary_id(slidesim::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
+| (binary_id(voxstrata::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
                                   | test(=two_ranks_match_one_3d) \
                                   | test(=vessels_alike_on_two_processes))) \
-| (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
+| (binary_id(voxstrata::driven) & (test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \
                                   | test(=driven_non_negative_3d_on_2_processes))) \
@@ -342,15 +342,15 @@ threads-required = 2
 [[profile.default.overrides]]
 filter = """
 (binary_id(pde::prism) & test(=prism_flow_matches_2d)) \
-| (binary_id(slidesim::cli) & (test(=slide_field_spt_runs) | test(=result_carries_the_slide) \
+| (binary_id(voxstrata::cli) & (test(=slide_field_spt_runs) | test(=result_carries_the_slide) \
                               | test(=lobule_spt_runs))) \
-| (binary_id(slidesim::coupled) & test(/_on_generated_lobule$/)) \
-| (binary_id(slidesim::driven) & (test(=channel_parallel_tube_high_peclet) \
+| (binary_id(voxstrata::coupled) & test(/_on_generated_lobule$/)) \
+| (binary_id(voxstrata::driven) & (test(=channel_parallel_tube_high_peclet) \
                                   | test(=driven_conservation_on_generated_lobule) \
                                   | test(=driven_non_negative_3d) \
                                   | test(=reference_finds_a_safe_pass) \
                                   | test(=channel_parallel_tube) | test(=driven_non_negative))) \
-| binary_id(slidesim::prism) \
+| binary_id(voxstrata::prism) \
 | (binary_id(pde::flow) & test(=conservative_velocity_order)) \
 | (binary_id(mesher) & test(=mmg::tests::optimize_improves_a_cut_and_keeps_its_wall)) \
 | (binary_id(pde::multigrid) & test(=iterations_bounded)) \
@@ -358,7 +358,7 @@ filter = """
 | (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d)) \
 | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated)) \
 | (binary_id(simulation::result) & test(=three_d_refined_store_is_partition_independent)) \
-| (binary_id(slidesim::simulation) & test(=simulation_matches_cli))\
+| (binary_id(voxstrata::simulation) & test(=simulation_matches_cli))\
 """
 priority = 50
 
@@ -436,7 +436,7 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 # - the exit of 80 processes as a pool's thread which loaded kernels ends (voxel's exit_cuda, 20 s
 #   on an RTX 4090; without a GPU it skips).
 # - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
-#   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
+#   44 s locally; the runs of the small 3D lobule of voxstrata's mesh3d check its store on one
 #   process).
 # - the emulated sweep of the partitions of set 10 at 400 um in double and in single against the
 #   one-card sweep and its passes counted where the values differ against the full passes (90 s,
@@ -453,7 +453,7 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
 #   above every radius stays, and the refusals and the geometry), and the terminal table of
-#   slidesim's mesh3d (its trees and terminals stay, end to end through the CLI).
+#   voxstrata's mesh3d (its trees and terminals stay, end to end through the CLI).
 # Together about 567 s of the 915 s of test time when last measured, before the bytes on 1 and 4
 # threads joined (the builds of the summary at 14 s, from its local time and the ratio of CI to
 # local of the others, 1.18), and most of the time of the tests which start mpiexec (alone on the
@@ -464,11 +464,11 @@ not (
     test(=parallel_on_3_processes)
   | (binary_id(mesher::lobules) & test(/^quality_sweep_/))
   | test(/_on_generated_lobule$/)
-  | (binary_id(slidesim::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
+  | (binary_id(voxstrata::cli) & (test(=lobule_spt_runs) | test(/^slide_field_/) \
                                 | test(=output_bytes_equal_across_threads)))
-  | binary_id(slidesim::prism) | binary_id(pde::prism)
-  | (binary_id(slidesim::simulation) & test(=simulation_matches_cli))
-  | (binary_id(slidesim::mesh3d) & (test(=two_ranks_match_one_3d) \
+  | binary_id(voxstrata::prism) | binary_id(pde::prism)
+  | (binary_id(voxstrata::simulation) & test(=simulation_matches_cli))
+  | (binary_id(voxstrata::mesh3d) & (test(=two_ranks_match_one_3d) \
       | test(=mesh_writes_the_terminal_table_of_a_vessels_scene)))
   | (binary_id(mesh::vessels) & (test(=mesh_serial_meshes_a_vessels_scene) \
       | test(=a_cutoff_above_every_vessel_keeps_the_terminal_table) \
@@ -488,7 +488,7 @@ not (
   | (binary_id(pde::advection) & (test(=orders_low_peclet_3d) \
                                  | test(=no_advection_defect_with_conservative_velocity_3d)))
   | (binary_id(pde::positivity) & test(=steep_front_stays_non_negative_3d))
-  | (binary_id(slidesim::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
+  | (binary_id(voxstrata::driven) & (test(=driven_parity) | test(/^driven_non_negative/) \
                                    | test(/^channel_parallel_tube/) \
                                    | test(=reference_finds_a_safe_pass) \
                                    | test(=remainder_never_takes_more_than_the_element_holds) \
@@ -529,7 +529,7 @@ fail-fast = false
 
 [[profile.ci.overrides]]
 filter = """
-((binary_id(slidesim::cli) & test(=summary_records_threads)) \
+((binary_id(voxstrata::cli) & test(=summary_records_threads)) \
    | (binary_id(voxel::perfusion_cuda) & (test(=gpu_perfusion_timings_on_set_10) \
                                          | test(=the_device_memory_of_a_solve_stays_within_its_estimate) \
                                          | test(=a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit))) \
@@ -550,7 +550,7 @@ filter = """
    | (binary_id(voxel::memory_cuda) & test(=the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel)) \
    | (binary_id(voxel::device_plan) & (test(=a_tissue_cell_without_its_link_sums_fails_the_step_in_single) \
                                       | test(=a_tissue_cell_without_its_link_sums_fails_the_step_in_double)))) \
-| ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
+| ((binary_id(voxstrata::driven) & test(=driven_bitwise_across_threads)) \
    | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
    | (binary_id(voxel::reduce) & test(=a_grid_sum_is_the_same_on_one_and_eight_threads)) \
    | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
@@ -669,7 +669,7 @@ filter = """
                                 | test(=a_parts_order_from_the_pressures_is_that_of_the_plans_order) \
                                 | test(=the_parts_apart_equal_the_chain_bit_for_bit))) \
    | (binary_id(voxel::bile) & test(=the_partitioned_cpu_sweep_of_a_bile_field_equals_the_whole_bit_for_bit))) \
-| ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
+| ((binary_id(voxstrata::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
    | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
                                   | test(=panicking_cell_block_agrees_on_2_processes) \
@@ -679,7 +679,7 @@ filter = """
                        | test(=afc::tests::afc_bitwise_across_threads))) \
    | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
    | (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
-   | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
+   | (binary_id(voxstrata::cli) & test(=output_bytes_equal_across_threads)) \
    | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
    | (binary_id(voxel::lobule) & test(=the_lobules_voxels_and_problem_are_the_same_on_one_and_four_threads)) \
    | (binary_id(voxel::bile) & (test(=secreting_is_the_same_on_one_and_four_threads) \
@@ -741,10 +741,10 @@ filter = """
    | (binary_id(pde) & test(=discretization::geometry_tests::facet_geometry_on_multiple_ranks)) \
    | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
    | (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
-   | (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
+   | (binary_id(voxstrata::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
                                  | test(=compile_once_on_cold_cache) \
                                  | test(=toy_output_bytes_equal_across_threads))) \
-   | (binary_id(slidesim::driven) & (test(=driven_parity) \
+   | (binary_id(voxstrata::driven) & (test(=driven_parity) \
                                      | test(=runs_on_three_processes_are_reproducible))) \
    | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))) \
 | (test(=parallel_on_2_processes) \
@@ -753,7 +753,7 @@ filter = """
                                  | test(=panic_ends_every_process))) \
    | (binary_id(simulation::result) & (test(=write_failure_of_process_0_is_on_every_process) \
                                        | test(=extents_match_the_values) \
-                                       | test(=three_d_run_writes_result_2) \
+                                       | test(=three_d_run_writes_result_4) \
                                        | test(=three_d_refined_store_is_partition_independent) \
                                        | test(=stored_cells_are_where_the_solver_has_them))) \
    | (binary_id(petsc::threads) & test(=matrix_vecs_have_petsc_layouts)) \
@@ -763,7 +763,7 @@ filter = """
    | (binary_id(pde) & (test(=agree::tests::error_agrees_on_2_processes) \
                        | test(=components::tests::overlap_error_agrees_on_2_processes) \
                        | test(=vecops::tests::mdot_of_no_vectors))) \
-   | (binary_id(slidesim::cli) & (test(=abort_keeps_the_monitor_output) \
+   | (binary_id(voxstrata::cli) & (test(=abort_keeps_the_monitor_output) \
                                  | test(=an_option_read_at_the_first_solve_is_not_dead) \
                                  | test(=errors_on_every_process_end_without_abort) \
                                  | test(=mesh_command_on_two_processes_is_a_usage_error) \
@@ -773,10 +773,10 @@ filter = """
                                  | test(=two_ranks_match_one) \
                                  | test(=two_ranks_match_one_with_perfusion) \
                                  | test(=unknown_tag_fails_cleanly))) \
-   | (binary_id(slidesim::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
+   | (binary_id(voxstrata::mesh3d) & (test(=failure_of_a_3d_lobule_on_process_0_stops_all) \
                                      | test(=two_ranks_match_one_3d) \
                                      | test(=vessels_alike_on_two_processes))) \
-   | (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
+   | (binary_id(voxstrata::driven) & (test(=cell_failure_in_pass_stops_all) \
                                      | test(=unaccepted_step_is_an_error) \
                                      | test(=driven_non_negative_on_2_processes) \
                                      | test(=driven_non_negative_3d_on_2_processes))) \

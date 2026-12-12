@@ -1,13 +1,13 @@
 [project]
-site_name = "slidesim"
-site_url = "https://matthiaskoenig.github.io/slidesim/"
+site_name = "voxstrata"
+site_url = "https://matthiaskoenig.github.io/voxstrata/"
 site_description = "Spatial simulations on meshes from whole-slide images: Darcy perfusion, transport of species and SBML cell models per element, in Rust on PETSc and libCEED"
 site_author = "Matthias König"
 
 copyright = 'Copyright &copy; 2026 <a href="https://livermetabolism.com">Matthias König</a>'
 
-repo_url = "https://github.com/matthiaskoenig/slidesim"
-repo_name = "matthiaskoenig/slidesim"
+repo_url = "https://github.com/matthiaskoenig/voxstrata"
+repo_name = "matthiaskoenig/voxstrata"
 edit_uri = "edit/main/docs/"
 
 # `docs/superpowers` holds the design documents and plans of the milestones,
@@ -120,7 +120,7 @@ toggle.name = "Switch to system preference"
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"
-link = "https://github.com/matthiaskoenig/slidesim"
+link = "https://github.com/matthiaskoenig/voxstrata"
 
 [project.markdown_extensions]
 admonition = {}

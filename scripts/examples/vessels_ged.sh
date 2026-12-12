@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The store of the vessel tree example of the site (the page docs/viewer/vessels, docs/viewer.md,
-# The vessel tree example): `slidesim run` of testdata/studies/vessels/vessels_10_ged.study.json
+# The vessel tree example): `voxstrata run` of testdata/studies/vessels/vessels_10_ged.study.json
 # (553,482 tetrahedra, 300 s, 7 output times) on 16 processes of 1 thread, packed as the asset
 # of a GitHub release which the docs workflow downloads. The run is about 5 min on 16 cores of a
 # large machine and about an hour on a CI runner, so it is made once here and not on every deploy
@@ -9,7 +9,7 @@
 # Usage: PROC_CPUS=<16 free CPUs, e.g. 64-79> scripts/examples/vessels_ged.sh <out dir>
 #
 # 1. builds the optimized native dependencies (scripts/deps/build-native.sh opt) unless
-#    deps/install/native-opt exists, and the release slidesim against them;
+#    deps/install/native-opt exists, and the release voxstrata against them;
 # 2. runs the study on 16 processes of 1 thread (`mpiexec -n 16 --bind-to none ... --threads 1`)
 #    on the CPUs PROC_CPUS at nice 10, at most 3 h (scripts/lib/proc.sh, run_sim), into
 #    <out dir>/run (result.zarr, summary.json, run.log);
@@ -34,7 +34,7 @@ OUT="$(realpath -m "${1:?$USAGE}")"
 STUDY=testdata/studies/vessels/vessels_10_ged.study.json
 NP=16
 TIMES=7
-REPO=matthiaskoenig/slidesim
+REPO=matthiaskoenig/voxstrata
 
 cd "$ROOT"
 cpus="$(taskset -c "$PROC_CPUS" nproc)"
@@ -54,12 +54,12 @@ echo "== build ($short)"
 [[ -f deps/install/native-opt/env.sh ]] || scripts/deps/build-native.sh opt
 # shellcheck source=/dev/null
 . deps/install/native-opt/env.sh
-taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked -p slidesim
+taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked -p voxstrata
 
 echo "== run: $NP processes of 1 thread on CPUs $PROC_CPUS"
 mkdir -p "$OUT/run"
 start="$(date +%s)"
-HWLOC_COMPONENTS=-gl run_sim 3h mpiexec -n "$NP" --bind-to none target/release/slidesim run \
+HWLOC_COMPONENTS=-gl run_sim 3h mpiexec -n "$NP" --bind-to none target/release/voxstrata run \
   "$STUDY" --out "$OUT/run" --threads 1 > "$OUT/run/run.log" 2>&1 ||
   { echo "the run failed: $OUT/run/run.log" >&2; tail -20 "$OUT/run/run.log" >&2; exit 1; }
 echo "$(($(date +%s) - start)) s"
@@ -67,7 +67,7 @@ echo "$(($(date +%s) - start)) s"
 echo "== check"
 STORE="$OUT/run/result.zarr"
 # shellcheck disable=SC2016 # $n is jq's, of --argjson
-complete='.attributes | .version == "result/2" and .complete and .written == $n
+complete='.attributes | .version == "result/4" and .complete and .written == $n
   and (.times | length) == $n'
 jq -e --argjson n "$TIMES" "$complete" "$STORE/zarr.json" >/dev/null ||
   { echo "the store is not complete with $TIMES times: $STORE/zarr.json" >&2; exit 1; }
@@ -92,10 +92,10 @@ echo "$TAR"
 echo "the tar: $bytes bytes, sha256 $sum; the store: $store_bytes bytes of files (du -sb)"
 
 notes="The store of the vessel tree example of the site (docs/viewer.md, The vessel tree example), \
-data only: \`result.zarr\` of \`slidesim run\` of \`$STUDY\` at commit $sha, on $NP processes of \
+data only: \`result.zarr\` of \`voxstrata run\` of \`$STUDY\` at commit $sha, on $NP processes of \
 1 thread, packed by \`scripts/examples/vessels_ged.sh\`:
 
-    mpiexec -n $NP --bind-to none target/release/slidesim run $STUDY --out <dir> --threads 1
+    mpiexec -n $NP --bind-to none target/release/voxstrata run $STUDY --out <dir> --threads 1
 
 against Open MPI and the native dependencies of \`scripts/deps/build-native.sh opt\`.
 

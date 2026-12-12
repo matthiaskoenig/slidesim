@@ -207,7 +207,7 @@ fn missing_mesh_file_is_error() {
 #[test]
 fn malformed_mesh_file_is_error() {
     let p = Petsc::init(&[]).unwrap();
-    let dir = std::env::temp_dir().join(format!("slidesim-mesh-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("voxstrata-mesh-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("broken.msh");
     std::fs::write(&path, "$MeshFormat\nnot a mesh\n").unwrap();
@@ -775,7 +775,7 @@ fn mesher_error_names_the_polygons_file() {
 
 /// Set in the runs of [`PARTITION_TESTS`] under `mpiexec`: the directory of the outcomes of one
 /// process to compare with ([`compare_with_one_process`]).
-const REFERENCE: &str = "SLIDESIM_TEST_MESH_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_MESH_REFERENCE";
 
 /// The tests which compare their outcome on several processes with the outcome on one: the
 /// element ids and the canonical mesh are partition independent.

@@ -32,10 +32,10 @@ h1 { margin: 0; font-size: 15px; font-weight: 600; }
 header p { margin: 0; color: var(--fg-soft); }
 a { color: var(--accent); }
 a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-slidesim-viewer { flex: 1 1 auto; min-height: 0; }
+voxstrata-viewer { flex: 1 1 auto; min-height: 0; }
 /* Until the viewer's module defines the element: a word if it never does. */
 .fallback { margin: 0; padding: 48px 16px; color: var(--fg-soft); text-align: center; }
-slidesim-viewer:not(:defined) .fallback { animation: appear 0s 3s both; }
+voxstrata-viewer:not(:defined) .fallback { animation: appear 0s 3s both; }
 @keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
 /* The viewer sets its own height on a narrow screen (its controls above and below the
    mesh): the page scrolls. */

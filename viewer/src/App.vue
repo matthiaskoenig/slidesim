@@ -1,10 +1,10 @@
 <!--
-  The viewer: `<slidesim-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y" slice="z:150"
+  The viewer: `<voxstrata-viewer result="<url>" slide="<url>" vars="S,P" pins="x,y;x,y" slice="z:150"
   time="960" view="3d">` (element.ts), and the app's page (main.ts, with `?result=`, `?slide=`,
   `?vars=`, `?pins=`, `?slice=`, `?time=` and those of the 3D view, `?view=`, `?mode=`, `?cam=`,
   `?clip=`, `?side=`, `?iso=` and its vessel trees `?trees=`, `?vop=`, `?wtrees=`, and of the
   perfusion, `?plines=`, `?arrows=` and `?aop=`). It opens the store at `result` by what it is
-  (openResult) and shows a result/2 store or a result/3 store of the voxel engine (its atlas on the
+  (openResult) and shows a result/4 store or a result/5 store of the voxel engine (its atlas on the
   GPU of `budget` MiB), a 3D one on its slice or in 3D; without one, or when it cannot be opened,
   it asks for a store's URL or its local folder. With `live="<url>"` it runs the
   lobule demo of the bundle at that URL instead (the 2D lobule, or a 3D slab with
@@ -330,7 +330,7 @@ watch(
     }
     phase.value = 'opening'
     // the start of the store's opening, which the first picture's gate counts from
-    performance.mark('slidesim:open')
+    performance.mark('voxstrata:open')
     try {
       const opened = await openResult(next)
       if (mine !== generation.value) return
@@ -473,11 +473,11 @@ const state = computed(() => (isLive ? 'live' : phase.value))
       @error="fail"
     />
     <div v-else class="empty">
-      <h1>slidesim viewer</h1>
+      <h1>voxstrata viewer</h1>
       <p v-if="phase === 'opening'" class="soft">Opening {{ folder?.name ?? url }}…</p>
       <p v-else-if="phase === 'error'" class="message" role="alert">{{ error }}</p>
       <p v-else class="soft">
-        Open a result of slidesim run: the URL of its result.zarr{{
+        Open a result of voxstrata run: the URL of its result.zarr{{
           pickFolder ? ', or its folder' : ''
         }}.
       </p>
@@ -553,7 +553,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
   min-width: 0;
 }
 
-@container slidesim-viewer (max-width: 719px) {
+@container voxstrata-viewer (max-width: 719px) {
   .viewer {
     height: auto;
     min-height: 0;
@@ -561,7 +561,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
 }
 
 /* the live panel above the viewer: the page scrolls */
-@container slidesim-viewer (max-width: 1099px) {
+@container voxstrata-viewer (max-width: 1099px) {
   .viewer.live {
     height: auto;
     min-height: 0;

@@ -384,7 +384,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
-    use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
+    use contracts::{GridMeta, RESULT_VOXEL_CONTRACT, VoxelResultMeta};
 
     use super::{OutputJob, Writer};
     use crate::store::Store;
@@ -393,8 +393,8 @@ mod tests {
     /// A store of a grid of 4 x 3 x 2 voxels with a field `c` and a property `p` in `out`.
     fn store(out: &Scratch) -> Store {
         let grid = Grid::new([[0.0; 3], [40.0, 30.0, 20.0]], 10.0).unwrap();
-        let meta = Result3Meta {
-            contract: RESULT_3_CONTRACT.to_string(),
+        let meta = VoxelResultMeta {
+            contract: RESULT_VOXEL_CONTRACT.to_string(),
             grid: GridMeta {
                 min_um: grid.min_um,
                 voxel_um: grid.voxel_um,

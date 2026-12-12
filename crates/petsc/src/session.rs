@@ -22,7 +22,7 @@ pub fn launched_processes() -> Option<usize> {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::own_open_mpi_session_dir;
 
-/// Nothing: slidesim runs Open MPI on Linux only.
+/// Nothing: voxstrata runs Open MPI on Linux only.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn own_open_mpi_session_dir() {}
 

@@ -19,7 +19,7 @@
 # E2E/scene/scene.json. Without it, make it first (slides and slideviz required, see the script):
 #   SLIDEVIZ_DATA=<slides> STEPS=scene scripts/e2e/m2_real_slide.sh
 #
-# Every slidesim run goes through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS
+# Every voxstrata run goes through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS
 # (0-9) at nice 10, with a wall-clock limit, and taken down with the script however it ends.
 #
 # Settings (environment variables, defaults in brackets):
@@ -40,9 +40,9 @@
 #   MPIEXEC_FLAGS  extra mpiexec flags, e.g. --oversubscribe []
 #   PETSC_ARGS     extra PETSc options of the runs, e.g. "-S_pc_use_amat false" []
 #   PETSC_ENV      env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
-#   SLIDESIM       the slidesim binary, e.g. of an earlier commit, run as `slidesim run`
+#   VOXSTRATA       the voxstrata binary, e.g. of an earlier commit, run as `voxstrata run`
 #                  (without the counters per pass) [unset: DRIVEN_RUN]
-#   DRIVEN_RUN     the driven_run binary, `slidesim run` with the counters per pass
+#   DRIVEN_RUN     the driven_run binary, `voxstrata run` with the counters per pass
 #                  [target/release/examples/driven_run, built by the script]
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
@@ -60,7 +60,7 @@ ADAPTIVE=${ADAPTIVE:-}
 MPIEXEC_FLAGS=${MPIEXEC_FLAGS:-}
 PETSC_ARGS=${PETSC_ARGS:-}
 PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
-SLIDESIM=${SLIDESIM:-}
+VOXSTRATA=${VOXSTRATA:-}
 DRIVEN_RUN=${DRIVEN_RUN:-}
 
 # A path of the study: as it is if absolute, else from the folder of the study.
@@ -95,9 +95,9 @@ if [[ ! -f $scene ]]; then
 fi
 # shellcheck source=/dev/null
 source "$PETSC_ENV"
-if [[ -z $SLIDESIM && -z $DRIVEN_RUN ]]; then
+if [[ -z $VOXSTRATA && -z $DRIVEN_RUN ]]; then
     (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release \
-        -j "${CARGO_BUILD_JOBS:-10}" -p slidesim --example driven_run)
+        -j "${CARGO_BUILD_JOBS:-10}" -p voxstrata --example driven_run)
     DRIVEN_RUN=$ROOT/target/release/examples/driven_run
 fi
 
@@ -125,8 +125,8 @@ for np in $NPS; do
     mkdir -p "$dir"
     counters=$dir/pass_counters.json
     rm -f "$counters"
-    if [[ -n $SLIDESIM ]]; then
-        cmd=("$SLIDESIM" run "$study" --out "$dir")
+    if [[ -n $VOXSTRATA ]]; then
+        cmd=("$VOXSTRATA" run "$study" --out "$dir")
     else
         cmd=("$DRIVEN_RUN" --pass-counters "$counters" "$study" --out "$dir")
     fi

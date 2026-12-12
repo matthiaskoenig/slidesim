@@ -1,9 +1,11 @@
-// What the voxel viewer knows of a result/3 store before it reads a voxel
+// What the voxel viewer knows of a result/5 store before it reads a voxel
 // (docs/methods/voxel/store.md): the grid, the output times, and per image (a field over time
 // or a fixed property) its levels with their shapes and value ranges, all from the root's
 // attributes and each level's `zarr.json`; with them the record of the run (the root's
-// `slidesim.provenance`) and each image's description (its group's `slidesim`), where the store
+// `voxstrata.provenance`) and each image's description (its group's `voxstrata`), where the store
 // has them (a store written before them has neither).
+
+import { preVoxstrataContract, PRE_VOXSTRATA_REFUSED } from '../../src/source/location'
 
 /** The voxel grid: its corner, the edge of a voxel, the voxels along x, y and z. */
 export interface VoxelGrid {
@@ -65,10 +67,10 @@ export interface VoxelMeta {
 }
 
 // The record of a run and the description of an image as the engine writes them
-// (crates/contracts/src/result3.rs; schemas/result-3.schema.json, schemas/image-info.schema.json):
+// (crates/contracts/src/result_voxel.rs; schemas/result-5.schema.json, schemas/image-info.schema.json):
 // the keys are its serde names.
 
-/** The record of a run (`slidesim.provenance`). */
+/** The record of a run (`voxstrata.provenance`). */
 export interface Provenance {
   simulation: SimulationRecord
   engine: EngineRecord
@@ -187,7 +189,7 @@ export interface DeviceRecord {
   uuid?: string | null
 }
 
-/** The description of an image (its group's `slidesim`). */
+/** The description of an image (its group's `voxstrata`). */
 export interface ImageInfo {
   long_name: string
   /** Empty for a unitless quantity. */
@@ -261,7 +263,7 @@ function isRange(v: unknown): v is [number, number] {
   return Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number')
 }
 
-/** The root's attributes `slidesim` checked; throws naming what is wrong. */
+/** The root's attributes `voxstrata` checked; throws naming what is wrong. */
 export function rootMeta(
   attrs: Record<string, unknown>,
   error: (message: string) => Error,
@@ -273,39 +275,46 @@ export function rootMeta(
   mriLevel: number | null
   provenance: Partial<Provenance> | undefined
 } {
-  const s = attrs.slidesim as Record<string, unknown> | undefined
-  const contract = s?.contract
-  if (contract !== 'result/3') {
+  const before = preVoxstrataContract(attrs)
+  if (before !== undefined) throw error(`${before}, ${PRE_VOXSTRATA_REFUSED}`)
+  const s = attrs.voxstrata as Record<string, unknown> | undefined
+  if (s === undefined) {
     throw error(
-      `not a result/3 store of the voxel engine (contract ${JSON.stringify(contract ?? attrs.version ?? null)})`,
+      `not a result/5 store of the voxel engine (the root has no attributes voxstrata, version ${JSON.stringify(attrs.version ?? null)})`,
     )
   }
-  const g = s?.grid as Record<string, unknown> | undefined
+  const contract = s.contract
+  if (contract !== 'result/5') {
+    throw error(
+      `not a result/5 store of the voxel engine (contract ${JSON.stringify(contract ?? null)})`,
+    )
+  }
+  const g = s.grid as Record<string, unknown> | undefined
   const minUm = g?.min_um
   const voxelUm = g?.voxel_um
   const dims = g?.dims
   if (!isTriple(minUm) || typeof voxelUm !== 'number' || !isTriple(dims)) {
-    throw error('the root attribute slidesim.grid lacks min_um, voxel_um or dims')
+    throw error('the root attribute voxstrata.grid lacks min_um, voxel_um or dims')
   }
   const names = (key: string): string[] => {
-    const v = s?.[key]
+    const v = s[key]
     if (!Array.isArray(v) || !v.every((x): x is string => typeof x === 'string')) {
-      throw error(`the root attribute slidesim.${key} is not a list of names`)
+      throw error(`the root attribute voxstrata.${key} is not a list of names`)
     }
     return v
   }
-  const times = s?.times
+  const times = s.times
   if (!Array.isArray(times) || !times.every((t): t is number => typeof t === 'number')) {
-    throw error('the root attribute slidesim.times is not a list of numbers')
+    throw error('the root attribute voxstrata.times is not a list of numbers')
   }
-  const mri = s?.mri_level
+  const mri = s.mri_level
   return {
     grid: { minUm, voxelUm, dims },
     times,
     fields: names('fields'),
     properties: names('properties'),
     mriLevel: typeof mri === 'number' ? mri : null,
-    provenance: provenanceOf(s?.provenance),
+    provenance: provenanceOf(s.provenance),
   }
 }
 
@@ -454,7 +463,7 @@ const IMAGE_INFO = object({
 })
 
 /**
- * The record of a run from the root's `slidesim.provenance`, each section whose shape is its
+ * The record of a run from the root's `voxstrata.provenance`, each section whose shape is its
  * contract's (a section of another shape is left out, so that it alone reads as not recorded);
  * undefined where the store has none (written before the engine recorded its runs).
  */
@@ -469,7 +478,7 @@ export function provenanceOf(v: unknown): Partial<Provenance> | undefined {
 }
 
 /**
- * The description of an image from its group's `slidesim`: undefined where the store has none
+ * The description of an image from its group's `voxstrata`: undefined where the store has none
  * (written before the engine described its images) or its shape is not its contract's.
  */
 export function imageInfoOf(v: unknown): ImageInfo | undefined {

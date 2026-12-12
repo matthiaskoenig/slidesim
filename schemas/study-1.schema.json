@@ -1004,7 +1004,7 @@
     },
     "ResultOptions": {
       "additionalProperties": false,
-      "description": "Options of the result store `result/2`.",
+      "description": "Options of the result store `result/4`.",
       "properties": {
         "raster": {
           "anyOf": [

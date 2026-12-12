@@ -28,7 +28,7 @@ mod tests {
         assert!(!dirty(""));
         assert!(!dirty("\n"));
         assert!(dirty(" M crates/voxel/src/lib.rs\n"));
-        assert!(dirty("M  crates/contracts/src/result3.rs\n"));
+        assert!(dirty("M  crates/contracts/src/result_voxel.rs\n"));
         assert!(dirty("?? crates/voxel/src/new.rs\n"));
         assert!(dirty(" D crates/voxel/build.rs\n?? notes.txt\n"));
     }

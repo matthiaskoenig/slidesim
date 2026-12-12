@@ -1,9 +1,9 @@
 // The inputs of the lobule demo: its scene, the 2D lobule of the panel's parameters (the `lobules`
-// source of scene/1, built by `lobuleScene` of slidesim.mjs) or one of the two 3D slabs, and the
+// source of scene/1, built by `lobuleScene` of voxstrata.mjs) or one of the two 3D slabs, and the
 // SPT study on it.
 import DEMO_STUDY from './demo.study.json' with { type: 'json' }
 
-/** The tag and map names of the demo's lobules: slidesim fixes none. */
+/** The tag and map names of the demo's lobules: voxstrata fixes none. */
 export const TAGS = {
   centre: 'central_wall',
   corner: 'portal_wall',

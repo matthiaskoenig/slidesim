@@ -10,7 +10,7 @@
 
 import { performance } from "node:perf_hooks";
 
-import { createKernelPool, createSimulation, lobuleScene } from "../slidesim.mjs";
+import { createKernelPool, createSimulation, lobuleScene } from "../voxstrata.mjs";
 import { TAGS, modules, sptStudy } from "../test/artifacts.mjs";
 import { nodeSpawn } from "../test/node-worker.mjs";
 

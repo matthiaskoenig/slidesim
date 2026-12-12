@@ -818,7 +818,7 @@ impl PointValues {
         let ceed = &shared.ceed;
         // SAFETY: the fields match what Values reads and writes; no context.
         let mut qf =
-            unsafe { QFunction::interior(ceed, 1, Some(qf::slidesim_pde_Values), qf::VALUES) }?;
+            unsafe { QFunction::interior(ceed, 1, Some(qf::voxstrata_pde_Values), qf::VALUES) }?;
         qf.add_input("u", 1, EvalMode::Interp)?;
         qf.add_output("u_q", 1, EvalMode::None)?;
         let mut op = Operator::new(ceed, &qf)?;
@@ -866,7 +866,7 @@ impl SourceField {
         let ceed = &shared.ceed;
         // SAFETY: the fields match what Mass reads and writes; no context.
         let mut qf =
-            unsafe { QFunction::interior(ceed, 1, Some(qf::slidesim_pde_Mass), qf::MASS) }?;
+            unsafe { QFunction::interior(ceed, 1, Some(qf::voxstrata_pde_Mass), qf::MASS) }?;
         qf.add_input("q_data", shared.kernels.geometry_size, EvalMode::None)?;
         qf.add_input("f", 1, EvalMode::None)?;
         qf.add_output("v", 1, EvalMode::Interp)?;

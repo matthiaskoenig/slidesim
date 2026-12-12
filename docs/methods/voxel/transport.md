@@ -4,8 +4,8 @@
 
     The implicit transport sweep runs on the CPU and on an NVIDIA GPU (`voxel::transport`, the
     CPU's sweep in `sweep.rs`, the device's in `gpu.rs` and `crates/voxel/kernels/sweep.cu`), and
-    `slidesim run` transports the fields of a voxel study and writes them over time to
-    `result/3` ([In a run](#in-a-run)). The GPU runs the arithmetic of the CPU's sweep: in double
+    `voxstrata run` transports the fields of a voxel study and writes them over time to
+    `result/5` ([In a run](#in-a-run)). The GPU runs the arithmetic of the CPU's sweep: in double
     precision it gives the same bits. The design's speed targets are not met yet ([On the
     GPU](#on-the-gpu)): 40 s for the plan and the steps of set 10 with beads at 100 um (106 s),
     78 s for that run end to end (116 s), 20 s for set 10 with trees at 200 um end to end (35 s),
@@ -1471,7 +1471,7 @@ precision sweep in `f32` and `i64` operation for operation, its values and amoun
 
 ## In a run
 
-`slidesim run` transports every field of a voxel study after the steady perfusion, on the same
+`voxstrata run` transports every field of a voxel study after the steady perfusion, on the same
 device and in the same precision, all of them together from stop to stop: every field's plan and
 state exist for the whole run (on a GPU the fields of a phase share its flows). With the bile
 phase the bile's solve follows the blood's, on a GPU once the blood's flows are built from the

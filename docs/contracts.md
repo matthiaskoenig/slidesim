@@ -1,11 +1,11 @@
 # Contracts
 
-slidesim reads three versioned contracts and writes four more. Each has one Rust definition
+voxstrata reads three versioned contracts and writes four more. Each has one Rust definition
 (serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
 and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
-`schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
-`summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
-(`schemas/result-3.schema.json`, its images' descriptions `schemas/image-info.schema.json`) and
+`schemas/study-1.schema.json`), and writes `result/4` (`schemas/result-4.schema.json`) and
+`summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/5`
+(`schemas/result-5.schema.json`, its images' descriptions `schemas/image-info.schema.json`) and
 `voxel-summary/2` (`schemas/voxel-summary-2.schema.json`) of a run of the voxel engine (a scene of
 `mesh.format` `voxels`). slideviz writes `scene/1` and `polygons/1` against a copy of the schema,
 which its tests validate the files against. Unknown keys are errors in all of them.
@@ -63,7 +63,7 @@ pixel j along an axis covers the level-0 pixels `j 2^k` to `j 2^k + 2^k - 1`, so
 `(j 2^k + (2^k - 1) / 2) * um_per_px`, and its pixel (0, 0) is centred `(2^k - 1) / 2` level-0
 pixels from the um origin. This is not the `origin_um` of a map, which is the centre of the map's
 own pixel (0, 0). A scene without `slide` has no slide frame, and neither has its result. The
-slidesim run copies `slide` verbatim into the `result/2` attributes.
+voxstrata run copies `slide` verbatim into the `result/4` attributes.
 
 The three slide fields of `testdata/studies/slide_fields/` (`000mg_m1`, `281mg_m1`, `500mg_m1`)
 carry their slide: `mouse_apap_<dose>_m1_he` with `um_per_px` 0.2210677572676025, the
@@ -79,7 +79,7 @@ A stain of its own section is a serial section in its own frame, so its pixels d
 frame of the slide a scene was made from. slideviz can resample such a pyramid onto that frame
 (the rigid matrix of its sidecar and then its non-rigid field), and the result is a slide image
 whose pixels are the other slide's. A writer of one records what it did in the root attribute
-`slidesim` of the Zarr store, beside `ome`:
+`voxstrata` of the Zarr store, beside `ome`:
 
 | Field | Meaning |
 | --- | --- |
@@ -93,7 +93,7 @@ default, so pass `allow_nan=False`) makes the whole root unreadable and the slid
 altogether, not just its residual. A negative residual is not a distance either; a reader drops
 both rather than showing them.
 
-Everything else under `slidesim` is the writer's own (the method, the level it resampled from, a
+Everything else under `voxstrata` is the writer's own (the method, the level it resampled from, a
 note) and is not read. A pyramid with `registered_to` is on the named slide's frame, so
 `um_per_px` of its level 0 is that slide's and the alignment rules above hold unchanged: a
 resampling which does not keep level 0 of the reference is not a registered pyramid of this
@@ -104,14 +104,14 @@ another.
 ### Mesh sources
 
 `mesh.format` selects the source. The tags of the mesh (area and edge tags) are what a study
-refers to; slidesim has no built-in tag names.
+refers to; voxstrata has no built-in tag names.
 
 **`gmsh`**: `{"format": "gmsh", "path": "mesh.msh"}`. `path` is the `.msh` file, relative to the
 scene file; its physical groups are the area tags (`surviving`, `necrotic`, `tissue`) and the edge
 tags (`portal_wall`, `central_wall`, `vessel_wall`, `section_edge`, `field_cut`, ...).
 
 **`polygons`**: `{"format": "polygons", "path": "tissue.geojson", "size": {...}}`. `path` is a
-`polygons/1` file (below), relative to the scene file, which slidesim meshes with the size field
+`polygons/1` file (below), relative to the scene file, which voxstrata meshes with the size field
 `size` ([Meshing](methods/meshing.md)); the area and edge tags of the file are the tags of the
 mesh:
 
@@ -123,7 +123,7 @@ mesh:
 | `dist_max_um` | distance from which the size is `max_um`, linear in between |
 | `walls` | edge tags the distance is measured from (default none: `max_um` everywhere) |
 
-**`lobules`**: parametric hexagonal liver lobules, generated and meshed by slidesim, with a
+**`lobules`**: parametric hexagonal liver lobules, generated and meshed by voxstrata, with a
 central vein and a portal vein at every corner ([Meshing](methods/meshing.md#ideal-lobules)). All
 lengths in um.
 
@@ -177,7 +177,7 @@ an error naming the polygons file and the place in um; for 3D lobules the vessel
 (vessels closer than `2 wall_um`, a vessel closer than `2 wall_um` to the lateral border, an axis
 bending too tightly), and in 3D a `wall_um` above 0.8 times the smaller of the two radii.
 
-**`vessels`**: the vascular trees of a liver, meshed by slidesim as a block of tissue with the
+**`vessels`**: the vascular trees of a liver, meshed by voxstrata as a block of tissue with the
 vessel lumina cut out of it. The source is a directory of Arrow graph files written by the tree
 generator, one per tree (`A` arterial, `P` portal, `V` hepatic vein, `B` biliary) and `T.arrow`
 with the terminals. Each segment is a capsule around its axis, of the radius the file states or of
@@ -214,8 +214,8 @@ pressures and its inflow concentrations; `vessel_wall`, the lateral surface of t
 mesher cannot tag, the second a background grid it cannot adapt down from.
 
 **`voxels`**: the vascular trees of a liver over a regular grid of cubic voxels, which the voxel
-engine runs (`slidesim run` sends a study of such a scene to it; the finite elements and
-`slidesim mesh` refuse it). The source is a vessel set as for `vessels`. Each voxel is tissue
+engine runs (`voxstrata run` sends a study of such a scene to it; the finite elements and
+`voxstrata mesh` refuse it). The source is a vessel set as for `vessels`. Each voxel is tissue
 (sinusoidal blood and hepatocytes) less the share of it the vessels' lumen fills; the trees
 become graphs of vessel pieces, the part of a segment inside one voxel. Scenes of dimension 3
 only ([The voxel simulator](methods/voxel/index.md)).
@@ -252,7 +252,7 @@ branch outside the box and enter it any number of times
 ([Geometry](methods/voxel/geometry.md#vessels-outside-the-box)).
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
-bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process
+bilinearly by voxstrata at the quadrature points of every mesh level that needs it. Each process
 reads only the chunks over its part of the mesh.
 
 | Key | Meaning |
@@ -317,7 +317,7 @@ solvers.
 | `cells` | optional: a cell model on the elements, coupled to the fields |
 | `time` | `end` (s), `dt` (s, the first step if adaptive), `adaptive` (default false), `outputs` (s, required: at least one time, strictly increasing, the first >= 0 and the last equal to `end`; output index 0 is the state at the first time, the initial state when it is 0) |
 | `mesh` | `refinements`: the number of uniform refinements of the scene's mesh (default 0) |
-| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/2`](#result2): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
+| `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/4`](#result4): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
 | `voxel` | optional, a scene of `mesh.format` `voxels` only (the finite elements refuse it): the options of the voxel engine, see [The voxel engine](#the-voxel-engine) |
 | `solver` | `linear_rtol`: the relative tolerance of the linear solves of the transport, in (0, 1), default 1e-10 (the residual of each solve reduced by it; with fixed steps the time integration has no error estimate to derive it from, so the study sets it; `-ksp_rtol` in `petsc_options` overrides it); `petsc_options`: a PETSc options string of the field's solvers, written **without** the field's prefix, which the solver adds, for example `-ksp_type cg -pc_type jacobi` or `-ts_bdf_order 1`. An option here which no solver of any field reads ends the run at the first output after the start time, where the fields have taken their first steps, and is named, so a name which carries the prefix already, a misspelt name, a name of another field and an option of a solver these options did not build cannot pass unnoticed. The one string is given to every field, and an option any field reads has reached the study. The options after `--` on the command line do carry the prefix, and override these |
 
@@ -419,7 +419,7 @@ scene:
   of the blood phase leaves the hepatocytes a share: `porosity + bile.fraction` below 1.
 - No field is named `start`, `end`, `radius`, `tree` or `flow`, the arrays of the store's vessel
   pieces beside which `vessels/<field>` holds a field's lumen concentrations
-  ([result/3](#result3)).
+  ([result/5](#result5)).
 - No field is named `mri` or `ct`, the result's arrays of the signals (a field id holds no `.`, so
   the `cells.*` arrays clash with none).
 - Without `voxel.curve_dt`, the default curve step (1 s, with cells `cells.split_step`) gives at
@@ -452,7 +452,7 @@ The options of the engine, `voxel`, all optional:
 
 The engine solves the steady perfusion, transports every field of the study through it together from
 time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel to the
-fields of its species, and writes both ([result/3](#result3), [voxel-summary/2](#voxel-summary2)): of
+fields of its species, and writes both ([result/5](#result5), [voxel-summary/2](#voxel-summary2)): of
 the study it runs the scene, the perfusion, the fields, the cells, `time.end` and `time.outputs`
 (the store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport
 is first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
@@ -497,7 +497,7 @@ linked species of the model sits in the compartment of its field's phase, `cells
 is closed by one of its links, its first of the blood phase, else its first
 ([Cells](methods/voxel/cells.md#coupling-strang-splitting)), on the CPU and on a CUDA device alike.
 The voxel engine integrates the cells by Rodas3 and writes their totals (their amounts per species
-and each closing field's amount in them, the `totals` of [result/3](#result3)) and its species
+and each closing field's amount in them, the `totals` of [result/5](#result5)) and its species
 states per voxel at every output time (the images `cells.<state>`); the model's other outputs do not
 come. So `cells.solver` where it is `engine` and a non-empty `cells.outputs` are not run, as are
 `result.raster` and the finite elements' `solver` and `mesh` options: a run lists those its study
@@ -546,7 +546,7 @@ curve time a step as the finite elements' courses have, not the engine's default
 (each curve time a stop of the transport). `contracts::isotropic_study` makes the same tissue
 isotropic for the finite elements (`k_along` and `direction` removed, `k_across` kept), so that
 the two engines run side by side on the same tissue; run alone, the finite elements keep the
-anisotropic study. `slidesim run STUDY --engine voxel --voxel-um UM` runs a lobule study of the
+anisotropic study. `voxstrata run STUDY --engine voxel --voxel-um UM` runs a lobule study of the
 finite elements so, mapped at `UM`, its differences printed first ([Usage](usage.md)); the run
 keeps the study's file as its input and records the mapped study as the one it resolved.
 
@@ -637,14 +637,15 @@ field of the blood phase. `voxel.ct` takes agents of the blood phase alone.
 The linked fields and the maps named by `parameters` must exist (checked with the study); the
 `outputs` are checked against the compiled model at the start of the run.
 
-## result/2
+## result/4
 
 What a viewer reads from a run: the Zarr v3 store `result.zarr` (zstd compression) of a 2D or a
-3D mesh. Its root attributes are the `ResultMeta` JSON (schema `schemas/result-2.schema.json`,
+3D mesh. Its root attributes are the `ResultMeta` JSON (schema `schemas/result-4.schema.json`,
 checked by `ResultMeta::check`). Units: length um, time s, concentration mM, pressure Pa,
 velocity um/s. `dim` below is the
 `dimension` of the attributes: 2 (triangles) or 3 (tetrahedra). A store of `result/1` (2D only,
-written before 3D results) is refused by every reader: rerun the study.
+written before 3D results) is refused by every reader: rerun the study. A store written before the
+rename to voxstrata is refused too, with the message of `contracts::PRE_VOXSTRATA_REFUSED`.
 
 | Array | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
@@ -686,17 +687,17 @@ also edges) is not written: no array and no entry of `tags`. `cells/element` is 
 study without cells has an empty `cells/element` (shape `[0]`) and no `cells/<value>`. The
 extent of an output time is the smallest and the largest finite value of the row, `[NaN, NaN]`
 for a row without one: a viewer scales its colours over all times from the extents without
-reading the rows; the extents of an array are one chunk of all `T` rows, which `slidesim run`
+reading the rows; the extents of an array are one chunk of all `T` rows, which `voxstrata run`
 replaces whole at each output time (by a rename, before it raises `written`), so a viewer reads
 the range of all times of a layer in one request. The rows of `fields/<id>`, `cells/<value>` and
 their extents hold the fill value NaN until their output time is written:
-`slidesim run` writes each output time as it reaches it (the chunks first, then `written`, whose
+`voxstrata run` writes each output time as it reaches it (the chunks first, then `written`, whose
 root attributes replace the old ones by a rename), so a viewer may read a store while the run goes
 on. That order holds against a crash of the process: a store left by a run which ended early is
 complete below `written`. It is not made durable against a power loss (no `fsync`): after one,
 the file system may hold a `written` newer than the chunks it counts.
 
-The groups `flow`, `vessels` and `properties` hold what does not change with time; `slidesim run`
+The groups `flow`, `vessels` and `properties` hold what does not change with time; `voxstrata run`
 writes each once, with the mesh, before the first output time, and leaves `flow` and `vessels` out
 when the run has none of it: a group which is absent means none (no flow, no vessel trees). The root
 attributes name every optional group the store has (`flow`, `vessels`, `properties`, `totals`,
@@ -714,7 +715,7 @@ solve (1e-10 relative to the largest value). Each array has the attribute `units
 `um/s`).
 
 `vessels` holds the vessel trees of a scene of the format `vessels` (see
-[Mesh sources](#mesh-sources)), the segments of `vessels.vtp` of `slidesim mesh` in the same
+[Mesh sources](#mesh-sources)), the segments of `vessels.vtp` of `voxstrata mesh` in the same
 order: every segment of every tree, also the parts beyond the block and the segments the radius
 cutoff left in the tissue (the mesh does not carve them), so a viewer clips them to the mesh.
 `vessels/start` and `vessels/end` are its two nodes, `vessels/radius` its radius (a cylinder;
@@ -733,7 +734,7 @@ has the attributes `units`, `description` and `location` (`cell` or `point`). Th
 | Name | Location | Units | When |
 | --- | --- | --- | --- |
 | `mesh.volume` | cell | um^2 (2D), um^3 (3D) | always: the area or volume of the cell |
-| `mesh.porosity` | cell | 1 | a `vessels` scene: the fraction of the coarse element outside the vessel lumina the radius cutoff left in the tissue (the `porosity` of `cells.vtu` of `slidesim mesh`); the solvers do not use it |
+| `mesh.porosity` | cell | 1 | a `vessels` scene: the fraction of the coarse element outside the vessel lumina the radius cutoff left in the tissue (the `porosity` of `cells.vtu` of `voxstrata mesh`); the solvers do not use it |
 | `<map id>` | point | the map's | each map of the scene the study uses, and the zonation map of a `lobules` scene (0 at the portal, 1 at the central walls) whether used or not; NaN where a raster map has no value |
 | `<field>.<coefficient>` | cell | of the coefficient | each `diffusion` (um^2/s), `decay` (1/s), `source` (mM/s) or `porosity` (1) of a field which is a table over a map: its mean over the cell, from its values at the quadrature points; a constant is in the study |
 | `perfusion.permeability_along`, `perfusion.permeability_across` | cell | um^2 | a study with `perfusion`: the principal permeabilities of `K`, along the direction of the direction map (`k_across + w (k_along - k_across)`) and across it (`k_across`), their means over the cell |
@@ -746,7 +747,7 @@ numbers `summary.json` reports, per output time. Every store has it. Its attribu
 them; each array has the attributes `units` and `description`. A row holds NaN for an output time
 not reached and for a balance over no interval (output 0). The names are fixed when the run is
 set up (the tags of each balance included), so the store and the live API list the same names in
-the same order from the start. `slidesim run` writes each array whole at each output time, as the
+the same order from the start. `voxstrata run` writes each array whole at each output time, as the
 extents (encoded beside the store, renamed over its chunk), before it raises `written`. With `d`
 the dimension, the names, per field in the order of the study, then the species:
 
@@ -760,14 +761,14 @@ the dimension, the names, per field in the order of the study, then the species:
 | `cells.<species>.amount` | mM*um^d | with cells: the amount of the species in all cells (`cells.amounts`) |
 
 The group `run` holds the information of the run in its attributes (`RunInfo`, schema
-`schemas/result-2-run.schema.json`). Every store of `slidesim run` has it: written when the store is
+`schemas/result-4-run.schema.json`). Every store of `voxstrata run` has it: written when the store is
 made, and again (by a rename) after the end, with the phases of the whole run and `finished`.
 
 | Key | Meaning |
 | --- | --- |
 | `study_file` | the file name of the study file |
 | `study`, `scene` | the study as run (`study/1`) and its scene (`scene/1`), every path cut to its file name |
-| `slidesim` | `{version, commit}` of the build (`commit` 12 hex digits, `unknown` outside a git checkout) |
+| `voxstrata` | `{version, commit}` of the build (`commit` 12 hex digits, `unknown` outside a git checkout) |
 | `sbmlsim_core` | the version of sbmlsim-core (engine and kernel of the cell models) |
 | `petsc_options` | the PETSc options of the command line (after `--`), every part with a `/` cut to what follows the last `/` |
 | `solver` | the solver settings in effect (`solver` of `summary.json`) |
@@ -810,7 +811,7 @@ Attributes (`ResultMeta`):
 
 | Key | Meaning |
 | --- | --- |
-| `version` | `result/2` |
+| `version` | `result/4` |
 | `study`, `scene` | the files the run was made from: their file names, without directories (no path of the machine) |
 | `dimension` | the dimension of the mesh: 2 (triangles) or 3 (tetrahedra) |
 | `refinements` | uniform refinements beyond the coarse mesh |
@@ -822,14 +823,14 @@ Attributes (`ResultMeta`):
 | `tags` | `{name, dim}` of every tag: `dim == dimension` a tag of the cells (`mesh/tags/<name>`), `dim == dimension - 1` a tag of the facets (`mesh/facets/<name>`); sorted by name (the same on any number of processes) |
 | `slide` | optional `{name, um_per_px}`, copied verbatim from the `slide` of the scene ([slide frame](#slide-frame)); absent when the scene has none |
 | `raster` | optional, 2D only, `{um_per_px, origin_um, levels, shapes}`: pixel size of level 0 (> 0), the um of the corner of pixel (0, 0), the number of levels (>= 1) and `[rows, cols]` per level, level 0 first |
-| `flow`, `vessels`, `properties`, `totals`, `run` | optional, each `true` when the store has the group of that name, absent (or `false`) without it; a store of `slidesim run` has `properties`, `totals` and `run` |
+| `flow`, `vessels`, `properties`, `totals`, `run` | optional, each `true` when the store has the group of that name, absent (or `false`) without it; a store of `voxstrata run` has `properties`, `totals` and `run` |
 
 ### Live API
 
 The browser build exposes the same arrays for a running simulation of a 2D or a 3D scene, but the
 extents, which a caller takes from the rows it holds; the declarations are in
-`wasm/js/slidesim.d.ts` (type check: `npm run typecheck --prefix wasm/js`, TypeScript 5.6.3 of
-its lock), implemented by `wasm/js/slidesim.mjs`. `createSimulation(options)` resolves to a
+`wasm/js/voxstrata.d.ts` (type check: `npm run typecheck --prefix wasm/js`, TypeScript 5.6.3 of
+its lock), implemented by `wasm/js/voxstrata.mjs`. `createSimulation(options)` resolves to a
 `Simulation` whose `mesh` holds `dimension`, `mesh/vertices`, `mesh/cells`, `mesh/element`,
 `mesh/tags/*` (as `tags`) and `mesh/facets/*` (as `facets`), `times` is the `time` array and
 `meta` the `ResultMeta`. `step()` advances to the
@@ -853,13 +854,13 @@ values at index 0, and `meta.written == 1`. Each `step()` advances to the next o
 returns it (the first `step()` returns 1) and `null` when there is none left; then
 `meta.complete` is true, and the simulation stays at the last output time, which `study/1` makes
 `time.end`: `time` is the last of `times`, and `field()` and `cellValues()` return the values of
-the last index. `written` is the number of output times reached so far, as in `result/2` where an
+the last index. `written` is the number of output times reached so far, as in `result/4` where an
 index `t < written` is complete. `meshQuality()` is the quality report of a generated mesh, `null`
 for a loaded mesh, and `log()` the array `log` (the lines of the steps of the mesher of 3D
 lobules and the quality line of a generated mesh).
 `lobuleScene(params, tags)` builds a 2D lobule `scene/1`; the tag names are supplied by the caller
 (the lobule demo uses the area `tissue`, the edges `central_wall`, `portal_wall` and `field_cut`,
-and the map `zonation`); slidesim fixes no names.
+and the map `zonation`); voxstrata fixes no names.
 
 `memoryBytes` is the size of the simulation's wasm memory now, its peak so far (a wasm memory
 never shrinks).
@@ -878,61 +879,61 @@ the worker) is refused, and the caller makes a new one. `stats()` counts the cal
 
 `CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host creates
 for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error` naming the
-cap: an error of slidesim when PETSc's allocation failed (the simulation stays usable), a trap when
+cap: an error of voxstrata when PETSc's allocation failed (the simulation stays usable), a trap when
 Rust's or libCEED's did (the simulation is unusable); it holds for Mmg too (below). Without it the
 engine's limit holds, at most the 4 GiB of wasm32. Each simulation has its own instance of
-`slidesim.wasm` and its own memory, so a trap ends only the simulation it happened in. The getters
+`voxstrata.wasm` and its own memory, so a trap ends only the simulation it happened in. The getters
 of a `Simulation` throw after a trap and after `free()` like its methods; `mesh` is the simulation's
 own arrays, the same on every access (not copies).
 
-Under the live API lies the C ABI of `slidesim.wasm` (`crates/slidesim-wasm`, a WASI reactor,
+Under the live API lies the C ABI of `voxstrata.wasm` (`crates/voxstrata-wasm`, a WASI reactor,
 `_initialize` first), over its memory, pointers and lengths `u32` byte offsets and counts. The
 module imports its memory, `env.memory`, which the host creates at the minimum of the import (the
-custom section `slidesim.memory` holds it as `{"minimum_pages": n}`, for hosts which cannot read
+custom section `voxstrata.memory` holds it as `{"minimum_pages": n}`, for hosts which cannot read
 the limits of an import, as JavaScript cannot), with the host's cap as its maximum, and gives to
 the kernel as well; the module exports it again as `memory` for WASI hosts which look for it
 there.
 
 | Export | Meaning |
 | --- | --- |
-| `slidesim_alloc(len) -> ptr`, `slidesim_free(ptr, len)` | memory for the caller's bytes |
-| `slidesim_create(ptr, len) -> i32` | the simulation of the JSON `{"scene", "study", "kernel", "mesh"?}`: its handle, -1 with the error |
-| `slidesim_next_output(h) -> i32` | steps to the next output time: its index (the first is at `times[0]`; it steps only when `times[0]` is later than the start, and at 0 it is the initial state, without a step), -1 when none is left (no step: the simulation stays at the last output time), -2 with the error |
-| `slidesim_time(h) -> f64` | the time reached (s) |
-| `slidesim_array(h, name_ptr, name_len) -> ptr`, `slidesim_array_len() -> u32` | the bytes of an array now, valid until the next `slidesim_array`; 0 with the error |
-| `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32` | the message of the last error (UTF-8) |
-| `slidesim_destroy(h)` | frees the simulation |
+| `voxstrata_alloc(len) -> ptr`, `voxstrata_free(ptr, len)` | memory for the caller's bytes |
+| `voxstrata_create(ptr, len) -> i32` | the simulation of the JSON `{"scene", "study", "kernel", "mesh"?}`: its handle, -1 with the error |
+| `voxstrata_next_output(h) -> i32` | steps to the next output time: its index (the first is at `times[0]`; it steps only when `times[0]` is later than the start, and at 0 it is the initial state, without a step), -1 when none is left (no step: the simulation stays at the last output time), -2 with the error |
+| `voxstrata_time(h) -> f64` | the time reached (s) |
+| `voxstrata_array(h, name_ptr, name_len) -> ptr`, `voxstrata_array_len() -> u32` | the bytes of an array now, valid until the next `voxstrata_array`; 0 with the error |
+| `voxstrata_error_ptr() -> ptr`, `voxstrata_error_len() -> u32` | the message of the last error (UTF-8) |
+| `voxstrata_destroy(h)` | frees the simulation |
 
 `scene` and `study` are the documents, `kernel` the `kernel.json` of the batched kernel of the
 cell model (required with `cells`; the host compiles `kernel.wasm` from the SBML with
 sbmlsim-core's `compiler.wasm` and instantiates it with the same memory and `mathlib.wasm`),
-`mesh` a `mesh.json` of `slidesim mesh` in place of the scene's mesh (of the scene's dimension:
+`mesh` a `mesh.json` of `voxstrata mesh` in place of the scene's mesh (of the scene's dimension:
 triangles in 2D, tetrahedra in 3D; another is an error, and so is a field of the other dimension,
 an unknown or repeated field, or a vertex of the other dimension, each named). The build reads
 no files:
 a scene whose mesh (without `mesh`) or maps are files is an error naming the file.
-`slidesim.wasm` imports `slidesim_kernel.init`, `slidesim_kernel.advance` and
-`slidesim_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,
+`voxstrata.wasm` imports `voxstrata_kernel.init`, `voxstrata_kernel.advance` and
+`voxstrata_kernel.assign`, which the host binds to the kernel's `sbmlsim_kernel_init`,
 `sbmlsim_kernel_advance` and `sbmlsim_kernel_assign` once the kernel is instantiated (`assign`
 evaluates the targets of the assignment rules in `cells.outputs`). The kernel is of the contract
 `kernel/2` of sbmlsim-core (0.44.0 and later; a `kernel/1` is refused), compiled with the
 linked species of `cells.species` driven (`compileKernel(sbml, { driven })`); a kernel which
 drives other species, or none, is refused.
-The arrays are the names of `result/2` but the extents, little endian (`fields/<id>`,
+The arrays are the names of `result/4` but the extents, little endian (`fields/<id>`,
 `cells/<value>` and `raster/<field>/<level>` the row now), and `meta` (the `ResultMeta`, `written`
 and `complete` as above), `summary` (`summary.json`) and `quality` (`null` for a mesh of the inputs)
 as JSON, and `log`: what the simulation reported, UTF-8, one line each (the lines of the steps of
-the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run` prints);
-slidesim writes nothing to stdout or stderr.
+the mesher of 3D lobules and the quality line of a generated mesh, which `voxstrata run` prints);
+voxstrata writes nothing to stdout or stderr.
 A memory growth past the host's cap fails the call (a trap or an error); Mmg, the remesher of the
 mesher, allows itself the whole 4 GiB address space in wasm
 (`scripts/deps/patches/mmg-0001-memory-size-on-wasm.patch`), so the host's cap is the one that
 holds for it too.
 
-After a trap of `slidesim.wasm` (a panic, an allocation past the host's cap) the instance must be
-discarded with every simulation in it: the trap leaves slidesim in the middle of a call (its state
+After a trap of `voxstrata.wasm` (a panic, an allocation past the host's cap) the instance must be
+discarded with every simulation in it: the trap leaves voxstrata in the middle of a call (its state
 borrowed, PETSc's objects half updated), so every later call would trap again or worse. The host
-instantiates `slidesim.wasm`, mathlib and the kernel again for the next simulation; the live API
+instantiates `voxstrata.wasm`, mathlib and the kernel again for the next simulation; the live API
 rejects the `createSimulation` or `step()` that trapped with an `Error` and marks the
 `Simulation` unusable. An error (-1, -2, a null array) is not a trap: the instance and its other
 simulations stay usable. A pointer with a length of 0 is never read, so it may be anything,
@@ -940,11 +941,11 @@ simulations stay usable. A pointer with a length of 0 is never read, so it may b
 
 ## summary.json
 
-The summary of a run: `<out>/summary.json` of `slidesim run`, `summary()` of the live API and
+The summary of a run: `<out>/summary.json` of `voxstrata run`, `summary()` of the live API and
 `summary.json` of the wasm host's dump. One Rust definition, `contracts::Summary` (its
 documentation has the layout and every key), and the schema `schemas/summary.schema.json`
 generated from it; unknown keys are not part of it. It has no version of its own: its keys
-change with slidesim, contracts, schema, these docs and its readers together.
+change with voxstrata, contracts, schema, these docs and its readers together.
 
 - `fields.<id>`: per output time the time, the L2 norm, the amount of substance, the mass
   balance over the interval before, the fallbacks, the recovered steps and their shortened
@@ -958,7 +959,7 @@ change with slidesim, contracts, schema, these docs and its readers together.
   options of the study choose another preconditioner.
 - `solver.linear_rtol`: the relative tolerance of the linear solves of the transport.
 - `threads`: the threads of process 0, its own included (`count`, at least 1), and where their
-  number came from (`source`): `cli` (`slidesim run --threads`), `env` (`SLIDESIM_THREADS`) or
+  number came from (`source`): `cli` (`voxstrata run --threads`), `env` (`VOXSTRATA_THREADS`) or
   `default` (the CPUs of the process, shared with the processes of its node whose CPUs overlap
   its own). The values of the run do not depend on it.
 - `partition`: how the mesh is split over the processes. `partitioner` is the type of PETSc's
@@ -980,18 +981,20 @@ in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um
 and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
 keys stay).
 
-## result/3
+## result/5
 
 What a viewer reads from a run of the voxel engine: the store `result.zarr`, OME-Zarr 0.5
-multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"slidesim":
-<Result3Meta>}` (schema `schemas/result-3.schema.json` of the object under `slidesim`, checked by
-`Result3Meta::check`): `contract` (`result/3`), the `grid` (`min_um`, the lower corner of the box,
+multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"voxstrata":
+<VoxelResultMeta>}` (schema `schemas/result-5.schema.json` of the object under `voxstrata`, checked by
+`VoxelResultMeta::check`): `contract` (`result/5`), the `grid` (`min_um`, the lower corner of the box,
 x y z; `voxel_um`; `dims`, the voxels along x, y and z), the output `times` (s, the indices along
 `t` of every field), the names of the images of `fields` and `properties`, in order, and
 `mri_level`, the level of the image `mri` that is the MRI volume (`voxel.mri.level`; given
 exactly with the image, `null` without it; at most the grid's coarsest level), and `provenance`,
 the record of the run (`Provenance`; the key is absent where the writer keeps none). Units: length
-um, time s, pressure Pa, flow um^3/s.
+um, time s, pressure Pa, flow um^3/s. A store written before the rename to voxstrata (the old contract
+number, or a root with the old key and no `voxstrata`) is refused by the readers with the message of
+`contracts::PRE_VOXSTRATA_REFUSED`.
 
 The record `provenance`, one object per section; `ImageInfo` describes one image:
 
@@ -1039,7 +1042,7 @@ the values of level 0 in its block, weighted by a weight per voxel where the ima
 field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN where no voxel
 of its block has a weight (or, plain, all are NaN). The sums run in double in a fixed order, so a
 store is the same byte for byte on any number of threads. Each image group has the attribute
-`slidesim`, the image's description (`ImageInfo` above, schema `schemas/image-info.schema.json`),
+`voxstrata`, the image's description (`ImageInfo` above, schema `schemas/image-info.schema.json`),
 and the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
 axes `t` (`time`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level the dataset
 of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the `translation` `min_um +
@@ -1049,7 +1052,7 @@ and its translation the first time; one output time has scale 1 and its time as 
 otherwise, as with the shipped studies' 0, 5, 15, 30, 60, 120 and 300 s, the axis is the index of
 the output time (scale 1, translation 0) and has no `unit` (OME-NGFF 0.5 makes it optional), so a
 viewer does not show the indices as seconds; the times are those of the root attributes
-(`slidesim.times`). The arrays' `dimension_names` are their axes; they hold float32 with the fill
+(`voxstrata.times`). The arrays' `dimension_names` are their axes; they hold float32 with the fill
 value NaN, the codec `sharding_indexed` (the index at the end with `crc32c`, the chunks of a shard
 in C order), each chunk `bytes` (little endian) and `zstd` level 3; a chunk of NaN alone is not
 stored. A shard holds up to 4 chunks per space axis, no more than the level needs: `s_a = min(256,
@@ -1188,13 +1191,13 @@ the model loads, before the run touches its outputs.
 
 ## voxel-summary/2
 
-The summary of a run of the voxel engine: `<out>/summary.json` of `slidesim run` of a voxel study.
+The summary of a run of the voxel engine: `<out>/summary.json` of `voxstrata run` of a voxel study.
 One Rust definition, `contracts::VoxelSummary` (its documentation has every key), and the schema
 `schemas/voxel-summary-2.schema.json`; unknown keys are not part of it. `voxel-summary/2` follows
 `/1` (v0.1.1), whose `well_links` named `stored` and `walked` and whose cells had one field a phase.
 
 - `version`: `voxel-summary/2`.
-- `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
+- `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `voxstrata run --device`),
   the one the run ran on (`used`: `cpu` or `cuda`; `auto` runs on CUDA device 0 where it opens,
   and falls back to the CPU only where none opens, saying why on stderr: an error of the solve
   on a device that opened fails the run) and the precision of its states there (`precision`:
@@ -1202,7 +1205,7 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 - `threads`: the threads of the run (`count`) and where their number came from (`source`: `cli`,
   `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
   on it, its timings do.
-- `grid`: the voxel grid, as the root attributes of `result/3`.
+- `grid`: the voxel grid, as the root attributes of `result/5`.
 - `perfusion`: the terminal mode (`terminals`, `null` for lobules), the vessel pieces of the graph
   (`nodes`, 0 with beads and for lobules), per root (trees) its tag, root point pressure and flow
   into the tree (`roots`), per tag of held voxels (the beads' tags, a lobule's `portal_wall` and
@@ -1299,7 +1302,7 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   finish and the totals; the writing itself overlaps the plans and the steps) and `total`; exactly
   these keys.
 - `mapping`: `null` for a study run as it is; for a lobule study of the finite elements mapped to
-  the voxel engine (`slidesim run --engine voxel --voxel-um UM`) its voxel edge (`voxel_um`) and
+  the voxel engine (`voxstrata run --engine voxel --voxel-um UM`) its voxel edge (`voxel_um`) and
   every difference in setup from the finite elements' run (`differences`, each its `key`, what
   the finite elements run `fem`, what the voxel engine runs `voxel`, and `why`), as the run
   printed them before it ran.

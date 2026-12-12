@@ -1,6 +1,6 @@
 # Development
 
-How slidesim is tested, measured and changed. The toolchain and the build of the native
+How voxstrata is tested, measured and changed. The toolchain and the build of the native
 dependencies are in [Installation](installation.md).
 
 ## Repository
@@ -8,7 +8,7 @@ dependencies are in [Installation](installation.md).
 | Path | Content |
 | --- | --- |
 | `crates/petsc-sys`, `crates/ceed-sys`, `crates/mmg-sys` | `bindgen` bindings of PETSc, libCEED and Mmg's 3D library (linked through PETSc, which carries Mmg) |
-| `crates/petsc`, `crates/ceed` | thin safe wrappers of the calls slidesim uses |
+| `crates/petsc`, `crates/ceed` | thin safe wrappers of the calls voxstrata uses |
 | `crates/contracts` | `scene/1` and `study/1` (serde), and their JSON Schemas in `schemas/` |
 | `crates/mesh` | gmsh files and generated meshes to DMPlex with tags, refinement, partitioning, partition-independent element ids |
 | `crates/mesher` | tagged polygons and ideal lobules to a graded, adapted triangle mesh (spade, Mmg through PETSc) |
@@ -16,13 +16,13 @@ dependencies are in [Installation](installation.md).
 | `crates/pde` | P1 discretization, libCEED operators (QFunctions in `crates/pde/qfunctions/`), multigrid, transport, Darcy flow, mass balance, exchange with cells |
 | `crates/cells` | cell models per element: the engine path and the batched path, natively (feature `native`); the batched kernel of sbmlsim-core in the browser build |
 | `crates/simulation` | a study as a simulation in memory: setup, the coupled runs of fields and cells, stepped from output time to output time, the summary and the VTU outputs |
-| `crates/slidesim` | the command line: `slidesim run` over `crates/simulation`, `slidesim mesh` |
-| `crates/slidesim-wasm` | the browser build: slidesim in `wasm32-wasip1`, a reactor with a C ABI over its memory (not a member of the native workspace) |
+| `crates/voxstrata` | the command line: `voxstrata run` over `crates/simulation`, `voxstrata mesh` |
+| `crates/voxstrata-wasm` | the browser build: voxstrata in `wasm32-wasip1`, a reactor with a C ABI over its memory (not a member of the native workspace) |
 | `wasm/host` | a wasmtime host of the browser build and its agreement tests with the native build (a workspace of its own) |
-| `wasm/js` | the live API of the browser build: the JavaScript glue `slidesim.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
+| `wasm/js` | the live API of the browser build: the JavaScript glue `voxstrata.mjs`, its kernel pool (`pool.mjs`, `kernel-worker.mjs`), its TypeScript declarations, its Node tests and the benchmark of the pool (`bench/`) |
 | `docs/demo/lobule` | the page of the [lobule demo](demo.md), the viewer in live mode, with its simulation worker and its service worker |
 | `docs/viewer/app`, `docs/viewer/app3d` | the [viewer](viewer.md)'s pages of the site, on their example results by default (2D and 3D) |
-| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/2` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
+| `viewer` | the viewer of results (Vue 3, Vite, TypeScript): its source of `result/4` stores (`src/source/`), its WebGPU renderer (`src/gpu/`), its live mode (`src/live/`), the scripts of its test data and server (`scripts/`), its unit tests (`test/`) and its end-to-end tests (`e2e/`) |
 | `crates/test-support` | helpers of the tests, among them runs under `mpiexec` |
 | `testdata/` | meshes, maps, models, contracts and example studies of the tests |
 | `scripts/deps/` | the builds of the dependencies, native (`build-native.sh`) and wasm32-wasip1 (`build-wasi.sh`, with its smoke test `wasi-smoke/`), and their patches (`patches/`, each explained in its `README.md`) |
@@ -44,8 +44,8 @@ an Ada GPU (8.9) and the Debian toolkit with GCC 12 as the nvcc host compiler.
 scripts/deps/build-native.sh opt
 CUDA_DIR=/usr CUDA_ARCH=89 CUDA_HOST_CXX=/usr/bin/g++-12 JOBS=8 scripts/deps/build-cuda.sh
 . deps/install/native-cuda/env.sh
-CARGO_TARGET_DIR=target/cuda cargo build --release -p slidesim
-CUDA_VISIBLE_DEVICES=0 target/cuda/release/slidesim run \
+CARGO_TARGET_DIR=target/cuda cargo build --release -p voxstrata
+CUDA_VISIBLE_DEVICES=0 target/cuda/release/voxstrata run \
   testdata/studies/lobules/spt_quick.study.json --out out-cuda -- \
   -cells_ceed /gpu/cuda/gen
 ```
@@ -72,11 +72,11 @@ pointer interoperability synchronizes at library boundaries; each rank uses its 
 The CUDA build needs wasi-sdk like every other build (see [Installation](installation.md)):
 bindgen in `crates/ceed-sys` and `crates/petsc-sys` uses its clang, so set `WASI_SDK_PATH` when
 it is not in `~/opt/wasi-sdk`. The test `crates/pde/tests/device_interop.rs` runs its PETSc and
-libCEED array handoffs on the GPU with `SLIDESIM_TEST_CUDA_INTEROP=1`; with an MPI that is not
+libCEED array handoffs on the GPU with `VOXSTRATA_TEST_CUDA_INTEROP=1`; with an MPI that is not
 GPU-aware, also set `PETSC_OPTIONS="-use_gpu_aware_mpi 0"`:
 
 ```bash
-PETSC_OPTIONS="-use_gpu_aware_mpi 0" SLIDESIM_TEST_CUDA_INTEROP=1 CUDA_VISIBLE_DEVICES=0 \
+PETSC_OPTIONS="-use_gpu_aware_mpi 0" VOXSTRATA_TEST_CUDA_INTEROP=1 CUDA_VISIBLE_DEVICES=0 \
   CARGO_TARGET_DIR=target/cuda cargo test --release -p pde --test device_interop
 ```
 
@@ -122,9 +122,9 @@ cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests
 ```
 
-The voxel engine's CUDA tests skip without a GPU; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1`
+The voxel engine's CUDA tests skip without a GPU; on a machine with one, `VOXSTRATA_REQUIRE_CUDA=1`
 makes them fail instead. Before a pull request which touches the engine's GPU code, also run them
-with `SLIDESIM_POISON_FREED=1 SLIDESIM_REQUIRE_CUDA=1 cargo nextest run -p voxel`: every buffer of
+with `VOXSTRATA_POISON_FREED=1 VOXSTRATA_REQUIRE_CUDA=1 cargo nextest run -p voxel`: every buffer of
 the engine is then set to all ones when it is freed, so a kernel which reads a buffer after its
 free fails its test instead of reading what the memory still held.
 
@@ -133,7 +133,7 @@ compute-sanitizer on hu-gpu, `/usr/local/cuda-13.0/bin/compute-sanitizer` (2025.
 one of Ubuntu's package does not run with driver 580): build them with
 `cargo test -p voxel --no-run`, then, from `crates/voxel`, run each binary cargo prints as
 `Executable` (not through cargo, which the sanitizer would watch instead) on one free card with
-`SLIDESIM_REQUIRE_CUDA=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<card>
+`VOXSTRATA_REQUIRE_CUDA=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<card>
 compute-sanitizer --tool memcheck --leak-check full --error-exitcode 99 <binary> --test-threads=1`,
 for the binaries sweep_cuda, perfusion_cuda, run_cuda, device_plan, observe_cuda, cells_cuda,
 bile_cuda, exit_cuda, residual and perfusion and the library's (about 1.5 h together); then
@@ -154,15 +154,15 @@ stall when other tests take their CPUs). On the runners of CI (the profile `ci`)
 alone. A new test which starts `mpiexec` or threads joins the list of its count and that of the
 profile `ci`: `scripts/tests/nextest_config.py` (in both tiers, and in CI) checks that the lists
 agree and that every test which calls the helpers that start processes or threads (test_support's
-`parallel*` and `on_threads*`, `Mpiexec`, `slidesim_parallel*`, `Parallel::new` with more than
+`parallel*` and `on_threads*`, `Mpiexec`, `voxstrata_parallel*`, `Parallel::new` with more than
 one thread, the CLI on several threads, and the fns of its file which call them) is in them;
 before the full suite it also checks that every name in them is a test. nextest starts the
 longest tests first (`priority`), so that none of them is left to run alone at the end, and ends
 a test which hangs after ten minutes. A test which runs
-a program (a test under `mpiexec`, the `slidesim` binary) kills it after 5 min times the
+a program (a test under `mpiexec`, the `voxstrata` binary) kills it after 5 min times the
 1-minute load of the machine per CPU of the test when the run starts, rounded up, at most 9 min
-(`test_support::timeout`; `SLIDESIM_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
-`SLIDESIM_TEST_TIMEOUT_MAX`, in seconds, sets the most), so that a hang ends with all its
+(`test_support::timeout`; `VOXSTRATA_TEST_TIMEOUT_SCALE`, a whole number, raises the factor, and
+`VOXSTRATA_TEST_TIMEOUT_MAX`, in seconds, sets the most), so that a hang ends with all its
 processes before nextest ends the test, and a loaded machine slows the runs without failing
 them; the program also gets a signal when its test ends (`PR_SET_PDEATHSIG`: TERM for `mpiexec`,
 which ends its processes, KILL for others), so none outlives a test nextest ended.
@@ -172,7 +172,7 @@ least by 3 (`CHECK_TIMEOUT_SCALE` overrides it): these are backstops for a hang 
 process, and the load may rise while the suite runs. It gives the runs the same least factor and
 at most a minute less than nextest's limit of a test, and prints the factor first. The tests run
 on one thread each: `Threads::from_options(Some(1), ..)` in the tests of the library,
-`SLIDESIM_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
+`VOXSTRATA_THREADS=1` in those which run the CLI, unless a test is about the threads; the browser
 build takes the default. The tests build with the profile `test` of `Cargo.toml`, the workspace at
 opt-level 2 and its dependencies at 3, with the debug assertions and the overflow checks of a
 debug build (`cargo build` stays unoptimized; `CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo nextest run
@@ -271,14 +271,14 @@ Both builds, native and wasm, copy the sources and apply the patches of `scripts
 its `README.md` gives the reason and the upstream status of each patch, and the configure lines
 of the wasm build. Both compile `__FILE__` relative to `deps/build` (the wasm build all its
 paths, `-ffile-prefix-map`), so that PETSc's tracebacks carry no path of the machine which built
-them, and `build.sh` does the same for the Rust sources of `slidesim.wasm`.
+them, and `build.sh` does the same for the Rust sources of `voxstrata.wasm`.
 
 ## The browser build
 
-`crates/slidesim-wasm` is slidesim for `wasm32-wasip1` (its crate documentation lists the
+`crates/voxstrata-wasm` is voxstrata for `wasm32-wasip1` (its crate documentation lists the
 exports, [Contracts](contracts.md#live-api) the arrays). The cells run on the batched kernel of
 sbmlsim-core (`kernel/2`, see [Cell models](methods/cells.md#kernel-path)), which the host
-compiles from the SBML of the study and links to slidesim; the engine path needs native code and
+compiles from the SBML of the study and links to voxstrata; the engine path needs native code and
 is refused. The build reads no files: the inputs are JSON, a scene whose mesh or maps are files
 needs its mesh in the inputs. The crates choose by the feature `native` of `cells` and
 `simulation` (on by default; off in the browser build) and by `target_os = "wasi"` for Zarr's
@@ -287,7 +287,7 @@ Rust code goes through a function of `crates/petsc-sys/shim.c`, since MPIUNI def
 macros.
 
 ```bash
-scripts/wasm/build.sh                     # target/wasm/slidesim.wasm and what the tests need
+scripts/wasm/build.sh                     # target/wasm/voxstrata.wasm and what the tests need
 CARGO_TARGET_DIR=target/wasm/host cargo test --manifest-path wasm/host/Cargo.toml
 ```
 
@@ -295,15 +295,15 @@ CARGO_TARGET_DIR=target/wasm/host cargo test --manifest-path wasm/host/Cargo.tom
 `SBMLSIM_CORE_KERNEL_REV` of `deps/versions.env` from a clean checkout of that revision
 (`deps/src/sbmlsim-core`) into `deps/install/sbmlsim-js`, compiles the kernel of the SPT model
 with that compiler in Node (`scripts/wasm/compile_kernel.mjs`, as a page compiles it), builds the
-native `slidesim` (`deps/install/native-check`, or `NATIVE_DEPS`) and `slidesim.wasm`, linked by
+native `voxstrata` (`deps/install/native-check`, or `NATIVE_DEPS`) and `voxstrata.wasm`, linked by
 wasi-sdk's `wasm-ld` against its wasi-libc with an imported memory (`--import-memory`, from
-`crates/slidesim-wasm/build.rs`; `scripts/wasm/memory_section.mjs` records the minimum of the
-import in the custom section `slidesim.memory`), and writes their paths to
+`crates/voxstrata-wasm/build.rs`; `scripts/wasm/memory_section.mjs` records the minimum of the
+import in the custom section `voxstrata.memory`), and writes their paths to
 `target/wasm/artifacts.env`.
 
-The tests of `wasm/host` run `slidesim.wasm` in wasmtime as a page runs it: the kernel
-instantiated with slidesim's memory (which the host creates, `env.memory`) and mathlib,
-slidesim's imports `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`
+The tests of `wasm/host` run `voxstrata.wasm` in wasmtime as a page runs it: the kernel
+instantiated with voxstrata's memory (which the host creates, `env.memory`) and mathlib,
+voxstrata's imports `voxstrata_kernel.init`, `voxstrata_kernel.advance` and `voxstrata_kernel.assign`
 bound to it. `lobule_matches_native` runs the SPT study of an hour on the lobule
 (`testdata/studies/lobules/spt_1h.study.json`) natively and in wasm on the native mesh: the mesh
 arrays agree bitwise, the fields within 1e-5 of their maximum and the cell values within
@@ -326,7 +326,7 @@ browser which refuses to grow a memory to the 4 GiB of wasm32 (some phones and t
 `tall_slab_fits_the_address_space` does so with the demo's other slab, part A's of 150 um
 (`slab.scene.json`, 63,974 tetrahedra), within the 4 GiB of wasm32 (3658 MiB: two fields at about
 24 kB per tetrahedron each). `mmg_allows_itself_the_address_space` reads the memory Mmg
-allows itself in wasm (`slidesim_mmg_memory_limit` of `slidesim-probe.wasm`): all of the address
+allows itself in wasm (`voxstrata_mmg_memory_limit` of `voxstrata-probe.wasm`): all of the address
 space, so that the host's cap is the limit which holds. `slab_past_the_cap_names_it` runs the
 150 um slab under a cap of 3 GiB, and under 160 MiB, where Mmg's own allocation fails in the
 mesher: both errors name the cap and what failed. These three runs of the slabs take up to 3.7 GiB
@@ -334,17 +334,17 @@ of wasm memory each and run one at a time (an exclusive lock of `target/tmp/wasm
 whichever runner and however many runs of the tests), so that the 16 GB of a CI runner hold them.
 `mesher_wall_times` (ignored) prints the time of the mesher in wasm.
 
-The JavaScript glue `wasm/js/slidesim.mjs` implements the live API
-([Contracts](contracts.md#live-api)) over the exports of `slidesim.wasm`: WASI preview 1 over
+The JavaScript glue `wasm/js/voxstrata.mjs` implements the live API
+([Contracts](contracts.md#live-api)) over the exports of `voxstrata.wasm`: WASI preview 1 over
 nothing (no files, stdout and stderr kept for the messages of a trap), the kernel compiled from
-the SBML with sbmlsim-core's `compileKernel` and bound late to slidesim's imports, one instance
+the SBML with sbmlsim-core's `compileKernel` and bound late to voxstrata's imports, one instance
 per simulation. Its tests:
 
 ```bash
 scripts/wasm/build.sh                     # also wasm/js/sbmlsim-core/ and the host's dump
 npm ci --prefix wasm/js
 npm test --prefix wasm/js
-npm run typecheck --prefix wasm/js         # tsc of slidesim.d.ts (TypeScript of the lock)
+npm run typecheck --prefix wasm/js         # tsc of voxstrata.d.ts (TypeScript of the lock)
 ```
 
 `test/node.test.mjs` runs the SPT study of 30 min on the generated lobule in Node (every mass
@@ -357,10 +357,10 @@ another untouched) and an error which is not a trap. `slab_meshes_in_node` meshe
 fields and cells at its second output time, and a memory past 2 GiB. The lobule demo, which runs the
 browser build in a page, is tested with the viewer ([live mode](#live-mode)).
 
-The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `slidesim.mjs`, typed in
-`slidesim.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
+The kernel pool (`wasm/js/pool.mjs`, `createKernelPool` of `voxstrata.mjs`, typed in
+`voxstrata.d.ts`; [Contracts](contracts.md#live-api)) runs the cells of a split step on Web Workers
 of `kernel-worker.mjs` and the simulation's thread together. The points of a call of
-`slidesim_kernel.advance` lie in a `SharedArrayBuffer`, every participant takes chunks of them,
+`voxstrata_kernel.advance` lie in a `SharedArrayBuffer`, every participant takes chunks of them,
 and each worker advances its chunks on a kernel instance of its own. Every point is an independent
 integration, so the numbers are bitwise those of one thread for every pool size and chunk. The
 pool needs `SharedArrayBuffer` (a cross-origin isolated page) and a thread which may block in
@@ -391,15 +391,15 @@ Lint of the browser build's paths (the crates without `native`, for the wasm tar
 CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 -p simulation -p cells -p maps \
   --no-default-features --lib -- -D warnings
 CARGO_TARGET_DIR=target/wasm cargo clippy --target wasm32-wasip1 \
-  --manifest-path crates/slidesim-wasm/Cargo.toml --release -- -D warnings
+  --manifest-path crates/voxstrata-wasm/Cargo.toml --release -- -D warnings
 ```
 
 ## The viewer
 
 `viewer/` is the viewer of results, a package of its own with the tooling of sbmlsim-web (Vue 3.5,
 Vite 8, TypeScript 5.9, vue-tsc, vitest, Playwright, eslint with typescript-eslint and
-eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/2` stores
-([Contracts](contracts.md#result2)) over HTTP with `zarrita`: `openZarrResult(url)` in
+eslint-plugin-vue, prettier; the exact versions in its lock). It reads `result/4` stores
+([Contracts](contracts.md#result4)) over HTTP with `zarrita`: `openZarrResult(url)` in
 `src/source/zarr.ts` gives a `ResultSource` (`src/source/types.ts`) with the root attributes, the
 mesh (its dimension, vertices, cells, the tags of the cells and those of the facets), the times and
 the cell ids, and reads one output time of one field or cell value as its one chunk, and its extent
@@ -446,8 +446,8 @@ The tests serve their stores from a static HTTP server of Node's `http` (`script
 that the source reads them as the viewer does. `scripts/fixture-result.ts` writes a small
 synthetic store with zarrita, following the contract: the mesh and times are read back bitwise,
 one output time of one field is exactly one request, and a store with 2 of 4 times written
-refuses the later ones until a refresh finds them. `zarr_source_matches_slidesim_run` runs the
-default lobule with the SPT model for 3 outputs (`target/release/slidesim`, with the native
+refuses the later ones until a refresh finds them. `zarr_source_matches_voxstrata_run` runs the
+default lobule with the SPT model for 3 outputs (`target/release/voxstrata`, with the native
 dependencies' `env.sh` sourced) and compares every array of the source bitwise with the store
 read by zarrita from the file system; it is skipped without that binary, as in CI.
 
@@ -459,12 +459,12 @@ implementation of Vulkan. It takes the flags `--enable-unsafe-webgpu
 presented to a canvas ends the GPU instance. A machine with a GPU needs only
 `--use-angle=swiftshader` and `--enable-features=Vulkan`; one without a GPU, such as a CI runner,
 needs `--use-vulkan=swiftshader` too. The dev server listens on port 5181, or on the one
-`SLIDESIM_VIEWER_PORT` names: worktrees that run their tests at the same time each set a port of
+`VOXSTRATA_VIEWER_PORT` names: worktrees that run their tests at the same time each set a port of
 their own (a taken port fails the run, it never tests another worktree's pages). The tests compare
 the pixels of screenshots with the colormap: a linear field at device-pixel ratios 1 and 2 and
 with a range narrower than its values, flat cell values, edges and tags (also across a change of
 store), a lost device (restored, or not), `destroy()`, a change of the device-pixel ratio, and a
-store of `slidesim run` (skipped without the binary). The perfusion's tests (`e2e/flow2d.spec.ts`,
+store of `voxstrata run` (skipped without the binary). The perfusion's tests (`e2e/flow2d.spec.ts`,
 on `e2e/harness/flow2d.html`) hold the pressure lines and flow arrows of the 2D view
 (`src/gpu/flow2d-overlay.ts`, their geometry by `flow2d.ts` on a worker, `flow2d.worker.ts`) to the
 CPU's geometry: a linear pressure drawn as straight lines evenly spaced where its levels are, a
@@ -483,7 +483,7 @@ GitHub Pages would: the page opens its example, the store and the slide of `?res
 below its header, and holds at 390 px without horizontal scroll. There are no console errors in any
 of them.
 
-The viewer's page of the site (`docs/viewer/app/index.html`, `<slidesim-viewer
+The viewer's page of the site (`docs/viewer/app/index.html`, `<voxstrata-viewer
 result="example/result.zarr">`) gets the viewer's build in `viewer/` and its example beside it
 from `scripts/viewer/bundle.sh <viewer dir> app <result.zarr>`, which the docs workflow runs on
 the store of `testdata/studies/lobules/viewer_example.study.json` into `site/viewer`
@@ -496,7 +496,7 @@ folder above them, `docs/viewer/page.js` and `docs/viewer/page.css`, which the s
 `bundle.sh` put there. `the 3D example opens in the 3D view` checks that the page of the 3D
 example opens its store in the 3D view cut at mid-height, the 2D slice one click away and kept by a
 reload, and `site_3d_example_opens` that `?view=2d` opens it on the slice at mid-height: on the 3D
-fixture, or on a store of that study which `SLIDESIM_VIEWER_SITE3D_STORE` names (its `result.zarr`).
+fixture, or on a store of that study which `VOXSTRATA_VIEWER_SITE3D_STORE` names (its `result.zarr`).
 
 The 3D view (`src/gpu3d/`, [Viewer](viewer.md#the-3d-view)) draws with its own renderer,
 `createRenderer3d` of `renderer3d.ts`, on the device and the frame loop the 2D renderer shares:
@@ -532,8 +532,8 @@ overview). The local gates `e2e/view3d.perf.ts` (the project `perf`, on the mach
 `e2e/gpu-browser.ts`) hold a frame of a turn of the seven lobules (451,779 tetrahedra) under 16
 ms, the median of 60, timed from the start of its work to the GPU having done it
 (`renderer3dStats().frameMs`), on a store of
-`testdata/studies/lobules3d/perfusion.study.json` at `SLIDESIM_PERF_LOBULES7` (default
-`~/results/slidesim/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
+`testdata/studies/lobules3d/perfusion.study.json` at `VOXSTRATA_PERF_LOBULES7` (default
+`~/results/voxstrata/lobules7-h150-308f3c9/result.zarr`; without it the gate is skipped, saying so),
 a move of the clip on 10^6 tetrahedra under 100 ms, in the iso mode on 10^6 tetrahedra a change
 of a level and a new time (its values loaded before) under 200 ms each, and in the volume mode on
 10^6 tetrahedra a new time under 500 ms at opacity 100 % and 5 % (its values resampled and its
@@ -542,7 +542,7 @@ the volume mode of the seven lobules, and all of them at 2e6 tetrahedra.
 
 ### Live mode
 
-`<slidesim-viewer live="<url>">` is the viewer of a run in the browser: the page of the
+`<voxstrata-viewer live="<url>">` is the viewer of a run in the browser: the page of the
 [lobule demo](demo.md) (`docs/demo/lobule/index.html`, `live="./"`). `src/live/run.ts` fetches
 and compiles the modules of the bundle at that URL once, keeps the simulation worker
 (`docs/demo/lobule/worker.mjs`, whose protocol is unchanged) across runs with its kernel pool,
@@ -562,7 +562,7 @@ per µm in 2D; the inflow in µm²/s in 2D, µm³/s in 3D), whose terms it shows
 before the first frame (`PENDING_TOTALS`), so that it keeps its size. A 3D run opens on its slice
 (`?slice=`), as a stored 3D result does.
 
-`npm run build --prefix viewer` builds the viewer as `dist/slidesim-viewer.js` (and its chunks),
+`npm run build --prefix viewer` builds the viewer as `dist/voxstrata-viewer.js` (and its chunks),
 which `scripts/wasm/bundle.sh <site dir>` places in `viewer/` beside the page and the browser
 build in `<site dir>/demo/lobule/`, and the colour scheme and styles the page shares with the
 viewer's pages (`docs/viewer/page.js`, `docs/viewer/page.css`) in `<site dir>/viewer/`, as on the
@@ -583,11 +583,11 @@ all 6 frames, the page's L2 norm of S and sum of squares of S bitwise those of t
 the totals in the shell's number format, more than 50 colours on the canvas for S and 20 for
 `protein`, and the probe at a vertex and in a cell equal to the values of the Node run; a Stop which
 ends the simulation worker with its kernel workers, the frames computed kept, the slider following
-the newest frame until scrubbed back, and a new run after it; an error of slidesim with its message,
+the newest frame until scrubbed back, and a new run after it; an error of voxstrata with its message,
 then a run on the same worker; `?coi=0` and blocked service workers on one core without a reload,
 bitwise as Node; a service worker whose install fails, which settles at once and is not tried again
 on the next load; kernel workers which do not start and kernel workers which refuse the attach, both
-on one core with the reason shown, bitwise as Node and not tried again; a Stop while slidesim loads;
+on one core with the reason shown, bitwise as Node and not tried again; a Stop while voxstrata loads;
 and the page at 390 px without horizontal scroll and at 1280 px, with nothing of the panel (its
 totals too, from before the run through its loading, held there) nor the header's count, the time
 bar or the legend moving while the frames come in. `live_slab_first_frame` opens `?scene=slab3d`:
@@ -601,7 +601,7 @@ project `perf`, not in CI) take that first frame within 60 s on the machine's GP
 150 um slab to its end in Chromium and in Playwright's Firefox (`npx playwright install firefox`;
 without it that run is skipped): its wasm memory past 2 GiB and within 4 GiB, its last frame in
 the 3D view (in Firefox without WebGPU, as on Linux, the viewer's note instead), its wall time and
-peak printed and a screenshot kept; `SLIDESIM_PERF_TALL_MINUTES` (default 2) sets its minutes.
+peak printed and a screenshot kept; `VOXSTRATA_PERF_TALL_MINUTES` (default 2) sets its minutes.
 There are no console errors.
 
 ## CI
@@ -620,10 +620,10 @@ ignored in the debug test run, in a release build) and ShellCheck and Ruff run l
 browser build on Ubuntu 24.04: the native dependencies from the cache of the Open MPI leg (built
 there on a miss), the wasi dependencies, sbmlsim-core's artifacts and the target directories
 cached, `scripts/wasm/build.sh`, the format and Clippy of the browser build's crates, the tests
-of `wasm/host`, the type check of `slidesim.d.ts`, the Node tests of `wasm/js` and the
+of `wasm/host`, the type check of `voxstrata.d.ts`, the Node tests of `wasm/js` and the
 end-to-end tests of the viewer's [live mode](#live-mode) on that browser build. The job `viewer`
 runs the lint, the type check, the unit tests and the end-to-end tests of the
-[viewer](#the-viewer) in Node 24; the tests against a store of `slidesim run` need the native
+[viewer](#the-viewer) in Node 24; the tests against a store of `voxstrata run` need the native
 build and run in `scripts/check.sh`, those of the live page run in the job `wasm`.
 The Cargo caches (rust-cache of both jobs, and the whole `target` of the job `wasm` under the
 exact key of its dependencies, locks, toolchain, Cargo configuration, `build.sh` and the
@@ -635,7 +635,7 @@ wasi, sbmlsim-core's artifacts) are saved by every run on a miss.
 `.github/workflows/docs.yml` builds these pages (below), and in a job of its own the browser build
 (`build.sh --browser`, the wasi dependencies from the cache of the job `wasm`), whose bundle with
 the viewer's build goes to `demo/lobule/` of the site. Its job `example` builds the native
-slidesim in release (the native dependencies from the cache of the Open MPI leg of the job
+voxstrata in release (the native dependencies from the cache of the Open MPI leg of the job
 `check`, under the same key, built there on a miss; rust-cache saved by `main`), runs the
 viewer's example (`testdata/studies/lobules/viewer_example.study.json`, about 10 s) and bundles
 its store with the viewer's page (`scripts/viewer/bundle.sh`) into `viewer/app/` of the site, and
@@ -685,7 +685,7 @@ These need the slides, which are not in the repository, and run on the optimized
   their `result.zarr` compared byte for byte and their `summary.json` without the wall times and
   the threads; it exits 1 if anything differs. No slide needed. With `RTOL` set (for example
   `RTOL=1e-12`), a part which differs is compared again within that relative tolerance by the
-  example `compare_runs` of `slidesim` (`cargo run --release -p slidesim --example compare_runs
+  example `compare_runs` of `voxstrata` (`cargo run --release -p voxstrata --example compare_runs
   -- <run_a> <run_b> --rtol <r>`, also on its own): each number of `summary.json` relative to the
   largest magnitude in the element of the outermost array on its path (the whole of
   `fields.S.mass_balance[2]`, so that the noise of a flux which is zero up to rounding counts
@@ -715,13 +715,13 @@ These need the slides, which are not in the repository, and run on the optimized
   `scripts/bench/test_scaling.sh` checks it on stand-ins (`scripts/check.sh` runs it). No slide
   needed.
 
-All of these scripts source `scripts/lib/proc.sh` and start every `slidesim` and `mpiexec` run
+All of these scripts source `scripts/lib/proc.sh` and start every `voxstrata` and `mpiexec` run
 through its `run_sim <limit> <cmd...>`: a wall-clock limit (`LIMIT`), the CPUs `PROC_CPUS` (default
 `0-9`, so at most 10 CPUs) at nice 10, and at most 4 MPI processes by default. The script runs in
 a session of its own and takes down every process it started when it ends, however it ends:
 normally, by an error, by TERM, INT or HUP, or by KILL of the script or of the shell which started
 it; it needs no exec bit (`bash script.sh` works as well). `scripts/tests/proc_kill.sh` checks
-this with a dummy script (no slidesim needed, a few seconds): it stops the script in each of
+this with a dummy script (no voxstrata needed, a few seconds): it stops the script in each of
 these ways, and its wrapper also while the script is still starting, checks that no process of
 it remains within 15 s, and checks the exit status of a normal run, a failing command and a
 time-limit hit, and of a run started by `bash` without the exec bit. CI runs it. The scaling study
@@ -734,7 +734,7 @@ The targets of the design's Goal 6 are for a machine of 32 cores or more: ring1 
 reach a parallel efficiency of at least 50 % in stepping time at 32 cores, and processes x
 threads is no slower than processes alone at the same cores. One command per study, from the
 repository root, on the optimized build (`scripts/deps/build-native.sh opt`; the script builds
-`slidesim` itself unless `SLIDESIM` names one):
+`voxstrata` itself unless `VOXSTRATA` names one):
 
 ```bash
 L=testdata/studies/lobules
@@ -790,7 +790,7 @@ uvx --from zensical==0.1.3 zensical serve      # a preview on http://localhost:8
 ```
 
 The workflow `docs` builds them on every pull request and every push to `main`, and publishes
-them from `main` to [GitHub Pages](https://matthiaskoenig.github.io/slidesim/).
+them from `main` to [GitHub Pages](https://matthiaskoenig.github.io/voxstrata/).
 
 A new results document goes into `docs/results/` with its figures in a folder of the same name,
 gets an entry in the "Results" section of the `nav` in `zensical.toml` and a row in

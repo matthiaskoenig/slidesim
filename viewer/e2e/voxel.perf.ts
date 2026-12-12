@@ -1,7 +1,7 @@
 // The voxel engine's timing gates (docs/superpowers/specs/2026-12-09-voxel-viewer-design.md,
 // "Budgets and gates") in the one viewer's shell (index.html, ResultViewer.vue), on this machine's
-// GPU, on the stores of a hepatobiliary run read from a local server: `SLIDESIM_VOXEL_STORE` (the
-// run of set 10 at 200 um) and `SLIDESIM_VOXEL_STORE_100` (at 100 um), by default the reference
+// GPU, on the stores of a hepatobiliary run read from a local server: `VOXSTRATA_VOXEL_STORE` (the
+// run of set 10 at 200 um) and `VOXSTRATA_VOXEL_STORE_100` (at 100 um), by default the reference
 // runs in /datam2/workspaces/slidesim-reference (docs/viewer.md, "The reference runs"). Skipped
 // where a store is not there. On SwiftShader the numbers are printed, not gated.
 //
@@ -23,8 +23,8 @@ import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
 
 const REFERENCE = '/datam2/workspaces/slidesim-reference'
-const STORE_200 = process.env.SLIDESIM_VOXEL_STORE ?? `${REFERENCE}/bile-200um/result.zarr`
-const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100um/result.zarr`
+const STORE_200 = process.env.VOXSTRATA_VOXEL_STORE ?? `${REFERENCE}/bile-200um/result.zarr`
+const STORE_100 = process.env.VOXSTRATA_VOXEL_STORE_100 ?? `${REFERENCE}/bile-100um/result.zarr`
 /**
  * A step's frame with the 118 000 tubes of set 10 000 (576 000 pieces), their colours new: about
  * 10 ms of the CPU (the pieces' colours, written to the GPU alone) and the tubes and the volume
@@ -36,10 +36,10 @@ const TUBES_STEP_MS = 80
 const IDLE_FRAME_MS = 20
 /** Set 10 000 at 200 um: 118 000 of its vessels' pieces drawn as tubes. */
 const STORE_10000 =
-  process.env.SLIDESIM_VOXEL_STORE_10000 ?? `${REFERENCE}/bile-set10000-200um/result.zarr`
+  process.env.VOXSTRATA_VOXEL_STORE_10000 ?? `${REFERENCE}/bile-set10000-200um/result.zarr`
 
 /**
- * The first picture: from the store's opening (the page's `slidesim:open` mark) to the first frame
+ * The first picture: from the store's opening (the page's `voxstrata:open` mark) to the first frame
  * with a brick drawn done on the GPU (`voxel:first-picture`).
  */
 const FIRST_PICTURE_MS = 1000
@@ -116,10 +116,10 @@ interface Grid {
 async function gridOf(url: string): Promise<Grid> {
   const meta = JSON.parse(await (await fetch(`${url}/zarr.json`)).text()) as {
     attributes: {
-      slidesim: { grid: { dims: [number, number, number]; voxel_um: number }; times: number[] }
+      voxstrata: { grid: { dims: [number, number, number]; voxel_um: number }; times: number[] }
     }
   }
-  const { grid, times } = meta.attributes.slidesim
+  const { grid, times } = meta.attributes.voxstrata
   return { dims: grid.dims, voxelUm: grid.voxel_um, times }
 }
 
@@ -153,7 +153,7 @@ async function firstPicture(page: Page): Promise<number> {
     { timeout: 60_000 },
   )
   return page.evaluate(() => {
-    const open = performance.getEntriesByName('slidesim:open').at(-1)?.startTime ?? NaN
+    const open = performance.getEntriesByName('voxstrata:open').at(-1)?.startTime ?? NaN
     const first = performance.getEntriesByName('voxel:first-picture').at(-1)?.startTime ?? NaN
     return first - open
   })
@@ -203,7 +203,7 @@ async function turnFrames(
   const before = await page.evaluate(() => window.voxelEngine?.stats()?.frameMs.length ?? 0)
   await page.evaluate(
     async ({ frames, most, pointer }) => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot ?? document
       const canvas = root.querySelector('.voxel-view canvas')
       const r = canvas?.getBoundingClientRect()
       if (pointer && (!canvas || !r)) throw new Error('no canvas')
@@ -275,7 +275,7 @@ async function watchSteps(
     async ({ count, timeout, warmup }) => {
       const v = window.voxelEngine
       if (!v) throw new Error('no engine')
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot ?? document
       const before = v.playback().steps.at(-1)?.at ?? -1
       const early: number[] = []
       /** The intervals between the page's frames meanwhile, ms. */
@@ -425,7 +425,7 @@ async function until(page: Page, what: Until, timeout: number): Promise<number> 
 async function cuts(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const v = window.voxelEngine
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot ?? document
     const panels = root.querySelectorAll('.voxel-view canvas').length
     return Array.from({ length: panels }, (_, i) => v?.cutOf(i) ?? 0)
   })
@@ -524,7 +524,7 @@ for (const [name, store] of [
           await until(page, 'loaded', 60_000)
           // the clip off: four whole volumes turning, after their own warm-up (the bricks the
           // clip left out arrive meanwhile)
-          const viewer = page.locator('slidesim-viewer')
+          const viewer = page.locator('voxstrata-viewer')
           await viewer.evaluate((e) => {
             e.setAttribute('clip', 'off')
           })
@@ -561,7 +561,7 @@ for (const [name, store] of [
               if (!v) throw new Error('no engine')
               const frames = v.stats()?.frames ?? 0
               const start = performance.now()
-              document.querySelector('slidesim-viewer')?.setAttribute('slice', `z:${z}`)
+              document.querySelector('voxstrata-viewer')?.setAttribute('slice', `z:${z}`)
               while ((v.stats()?.frames ?? 0) <= frames)
                 await new Promise((done) => requestAnimationFrame(done))
               const first = performance.now() - start
@@ -614,7 +614,7 @@ for (const [name, store] of [
             if (!v) throw new Error('no engine')
             const start = performance.now()
             document
-              .querySelector('slidesim-viewer')
+              .querySelector('voxstrata-viewer')
               ?.setAttribute('iso', `${values.map(String).join(',')},off;,,`)
             const key = JSON.stringify(values)
             while (!(v.stats()?.iso?.key ?? '').includes(key)) {

@@ -1,4 +1,4 @@
-//! The writer of the summary of a simulation ([`contracts::Summary`], `summary.json` of `slidesim
+//! The writer of the summary of a simulation ([`contracts::Summary`], `summary.json` of `voxstrata
 //! run`, documented with the contract): the values of the problems of the fields, the threads of
 //! the run ([`Threads`]) and the partition of its mesh ([`Partition`]) in the types of the
 //! contract.

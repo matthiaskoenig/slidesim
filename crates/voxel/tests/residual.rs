@@ -4,7 +4,7 @@
 //! this test binary captures.
 //!
 //! The GPU's tests need a CUDA device: without one they print `SKIP: no CUDA device` and pass, and
-//! fail where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+//! fail where `VOXSTRATA_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::sync::{Mutex, MutexGuard};
 

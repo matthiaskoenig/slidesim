@@ -1,5 +1,5 @@
 // The page of the end-to-end tests of the pressure lines and flow arrows of the 2D renderer
-// (flow2d.spec.ts): a result/2 store with its perfusion drawn by the renderer, driven by the
+// (flow2d.spec.ts): a result/4 store with its perfusion drawn by the renderer, driven by the
 // tests through `window.flowHarness`, beside the CPU's geometry (flow2d.ts), the oracle.
 import { flowGeometry } from '../../src/gpu/flow2d'
 import { createRenderer, type FlowKey, type Renderer } from '../../src/gpu/renderer'

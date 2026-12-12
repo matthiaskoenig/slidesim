@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The test of scripts/bench/scaling.sh, without MPI, PETSc or slidesim: a topology of its own
+# The test of scripts/bench/scaling.sh, without MPI, PETSc or voxstrata: a topology of its own
 # (SCALING_TOPOLOGY, in the format of `lscpu -p=CPU,CORE,SOCKET`), a stand-in mpiexec which starts
-# its ranks with the rank variables of Open MPI and MPICH, and a stand-in slidesim which writes a
+# its ranks with the rank variables of Open MPI and MPICH, and a stand-in voxstrata which writes a
 # summary.json and a result.zarr. Takes a few seconds and exits nonzero on any failure.
 #
 # - the refusals: 4 processes of 5 threads over 10 cores; 2 of 5 on 5 cores of 2 hardware threads
@@ -107,7 +107,7 @@ expect "4 x 2, two per node" 0 '^4 x 2: CPUs 0,2 4,6 1,3 5,7$' "${numa[@]}" --ra
 expect "1 x 8 over both nodes" 0 '^1 x 8: CPUs 0,1,2,3,4,5,6,7$' "${numa[@]}" --ranks 1 \
     --threads 8
 expect "the command of Open MPI" 0 \
-    'mpiexec -n 2 --bind-to none .*slidesim run .*/study\.json --out .* --threads 2' \
+    'mpiexec -n 2 --bind-to none .*voxstrata run .*/study\.json --out .* --threads 2' \
     "${dry[@]}" --ranks 2 --threads 2
 expect "the command of MPICH" 0 'mpiexec -n 2 -bind-to none ' "${dry[@]}" --ranks 2 \
     --threads 2 --mpi mpich
@@ -135,11 +135,11 @@ status=0
 for ((rank = 0; rank < n; rank++)); do wait -n || status=$?; done
 exit "$status"
 EOF
-    # The stand-in slidesim: `run <study> --out <dir> --threads <t> -- ...`. Each process writes
+    # The stand-in voxstrata: `run <study> --out <dir> --threads <t> -- ...`. Each process writes
     # its CPUs and threads; process 0 a summary.json whose transport falls with the threads and
     # is 1 s longer in the first run of a combination, and a result.zarr the same on any number
     # of threads unless FAKE_DIFFER is set. The marker keeps a process for the check of proc.sh.
-    cat >"$DIR/slidesim" <<'EOF'
+    cat >"$DIR/voxstrata" <<'EOF'
 #!/usr/bin/env bash
 out=$4 threads=$6
 rank=${OMPI_COMM_WORLD_RANK:-0}
@@ -155,10 +155,10 @@ mkdir -p "$out/result.zarr"
 echo "${FAKE_DIFFER:+$threads}" >"$out/result.zarr/data"
 [[ $threads != "${FAKE_FAIL:-}" ]] || exit 3
 EOF
-    chmod +x "$DIR/mpiexec" "$DIR/slidesim"
+    chmod +x "$DIR/mpiexec" "$DIR/voxstrata"
     cpu_csv=$(IFS=,; echo "${cpus[*]}")
     # shellcheck disable=SC2054 # the lists of --ranks and --threads
-    run=(env SCALING_TOPOLOGY="$DIR/topology4" MPIEXEC="$DIR/mpiexec" SLIDESIM="$DIR/slidesim"
+    run=(env SCALING_TOPOLOGY="$DIR/topology4" MPIEXEC="$DIR/mpiexec" VOXSTRATA="$DIR/voxstrata"
         PETSC_ENV= "$SCALING" --study "$DIR/study.json" --end 60 --ranks 1,2 --threads 1,2
         --max-cores 4 --cpus "$cpu_csv" --repeats 2)
     expect "a run" 0 'scaling.md' "${run[@]}" --out "$DIR/run"
@@ -207,7 +207,7 @@ EOF
         fail "scaling.md: no row 2 x 1 beside the failed ones"
     awk -F'|' '/^\|/ { if (n == "") n = NF; else if (NF != n) bad = 1 } END { exit bad }' \
         "$DIR/failed/scaling.md" || fail "scaling.md with failed runs: rows of differing widths"
-    left=$(pgrep -f "$DIR/slidesim" || true)
+    left=$(pgrep -f "$DIR/voxstrata" || true)
     [[ -z $left ]] || fail "processes left: $left"
 fi
 

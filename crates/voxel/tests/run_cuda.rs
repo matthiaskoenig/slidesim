@@ -10,7 +10,7 @@
 //! CPU's run to 1e-10, and the device memory it adds is the buffers the engine counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
-//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+//! fails where `VOXSTRATA_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ fn a_single_precision_run_is_the_same_on_every_run() {
         let root = std::fs::read(outs[0].join(RESULT_STORE).join("zarr.json")).unwrap();
         let root: Value = serde_json::from_slice(&root).unwrap();
         let record: contracts::Provenance =
-            serde_json::from_value(root["attributes"]["slidesim"]["provenance"].clone()).unwrap();
+            serde_json::from_value(root["attributes"]["voxstrata"]["provenance"].clone()).unwrap();
         let devices = &record.infrastructure.devices;
         assert_eq!(devices.len(), 1, "{mode}: {devices:?}");
         assert_eq!(devices[0].name, dev.name(), "{mode}");

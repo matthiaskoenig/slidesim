@@ -21,7 +21,7 @@ use petsc::Petsc;
 pub fn c_cache() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join("slidesim-cells-tests-c-cache");
+        let dir = std::env::temp_dir().join("voxstrata-cells-tests-c-cache");
         // SAFETY: called first in each test, before the test starts threads or reads the
         // environment elsewhere.
         unsafe { std::env::set_var("SBMLSIM_C_CACHE", dir) };

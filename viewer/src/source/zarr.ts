@@ -1,4 +1,4 @@
-// The source of a result/2 store (docs/contracts.md): Zarr v3, zstd, read with zarrita over HTTP,
+// The source of a result/4 store (docs/contracts.md): Zarr v3, zstd, read with zarrita over HTTP,
 // from a local folder or through a readable the page holds (location.ts). Opening reads the root
 // attributes, the times, the mesh (of 2 or 3 dimensions), the cell ids and the metadata of every
 // field and cell value and their extents; after that, one output time of one field is one request
@@ -11,7 +11,15 @@
 import * as zarr from 'zarrita'
 import { fileTitle } from '../ui/format'
 import type { RequestFetch } from './index-fetch'
-import { NO_STORE, readerOf, readRoot, type ReadOptions, type RootNode } from './location'
+import {
+  NO_STORE,
+  preVoxstrataContract,
+  PRE_VOXSTRATA_REFUSED,
+  readerOf,
+  readRoot,
+  type ReadOptions,
+  type RootNode,
+} from './location'
 import { meshBox, meshCaps, meshLayers } from './mesh'
 import type {
   CellTag,
@@ -44,9 +52,9 @@ type Root = zarr.Location<Store>
 type Dtype = 'float64' | 'uint8' | 'uint16' | 'uint32' | 'uint64'
 
 /**
- * Opens the result/2 store at `location` (the directory `result.zarr`: its URL, relative to the
+ * Opens the result/4 store at `location` (the directory `result.zarr`: its URL, relative to the
  * page in a browser, or its folder). Rejects with a message naming the store when it is missing or
- * is not result/2.
+ * is not result/4.
  */
 export async function openZarrResult(
   location: StoreLocation,
@@ -55,7 +63,7 @@ export async function openZarrResult(
   const reader = readerOf(location, options.fetch)
   const { store, href } = reader
   const readMeta = async (): Promise<ResultMeta> =>
-    meshMeta(await readRoot(reader, 'result/2 store'), href)
+    meshMeta(await readRoot(reader, 'result/4 store'), href)
   const root = zarr.root(store)
   let meta = options.root ? meshMeta(options.root, href) : await readMeta()
   const T = meta.times.length
@@ -245,22 +253,24 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 function storeError(href: string, message: string): Error {
-  return new Error(`the result/2 store at ${href}: ${message}`)
+  return new Error(`the result/4 store at ${href}: ${message}`)
 }
 
-/** The root attributes of `root`, checked to be result/2 as far as the source relies on them. */
+/** The root attributes of `root`, checked to be result/4 as far as the source relies on them. */
 function meshMeta(root: RootNode, href: string): ResultMeta {
   const meta = root.attributes as Partial<ResultMeta>
-  // the voxel engine's store keeps its attributes under `slidesim` (docs/methods/voxel/store.md)
-  const voxel = (root.attributes as { slidesim?: { contract?: unknown } }).slidesim
-  if (voxel?.contract === 'result/3') {
-    throw storeError(href, 'a result/3 store of the voxel engine, not result/2')
+  // the voxel engine's store keeps its attributes under `voxstrata` (docs/methods/voxel/store.md)
+  const voxel = (root.attributes as { voxstrata?: { contract?: unknown } }).voxstrata
+  if (voxel?.contract === 'result/5') {
+    throw storeError(href, 'a result/5 store of the voxel engine, not result/4')
   }
+  const before = preVoxstrataContract(root.attributes)
+  if (before !== undefined) throw storeError(href, `${before}, ${PRE_VOXSTRATA_REFUSED}`)
   if ((meta.version as string | undefined) === 'result/1') {
-    throw storeError(href, 'result/1 is no longer read: rerun with this slidesim')
+    throw storeError(href, 'result/1 is no longer read: rerun with this voxstrata')
   }
-  if (meta.version !== 'result/2') {
-    throw storeError(href, `version ${String(meta.version)}, not result/2`)
+  if (meta.version !== 'result/4') {
+    throw storeError(href, `version ${String(meta.version)}, not result/4`)
   }
   const { dimension, times, written, fields, cell_values, tags, flow, vessels } = meta
   if (
@@ -287,7 +297,7 @@ function meshMeta(root: RootNode, href: string): ResultMeta {
     written < 0 ||
     written > times.length
   ) {
-    throw storeError(href, 'the root attributes are not those of result/2')
+    throw storeError(href, 'the root attributes are not those of result/4')
   }
   // a tag is of the cells or of their facets, as the contract checks it
   for (const { name, dim } of tags) {
@@ -408,7 +418,7 @@ async function open<D extends Dtype>(
     throw storeError(
       href,
       `${path} has chunks [${array.chunks.join(', ')}], not [${chunks.join(', ')}]: ` +
-        'it was written by another version of slidesim, rerun it',
+        'it was written by another version of voxstrata, rerun it',
     )
   }
   // `is` narrows to zarrita's `NarrowDataType<DataType, D>`, which is `D` itself for these types

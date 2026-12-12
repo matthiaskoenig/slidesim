@@ -48,7 +48,7 @@ const { values: args } = parseArgs({
     repeats: { type: 'string', default: '20' },
     moves: { type: 'string', default: '50' },
     out: { type: 'string', default: 'bench-results.json' },
-    cache: { type: 'string', default: join(tmpdir(), 'slidesim-bench-box3d') },
+    cache: { type: 'string', default: join(tmpdir(), 'voxstrata-bench-box3d') },
     shots: { type: 'string' },
   },
 })

@@ -1075,8 +1075,8 @@ fn compensated(values: impl Iterator<Item = f64>) -> f64 {
     sum + compensation
 }
 
-/// The imbalance's rounding floor on set 10 beads at `SLIDESIM_VOXEL_UM` (default 100) on
-/// `SLIDESIM_CPU_THREADS` threads (default 32), for the report: the solve's iterations at the
+/// The imbalance's rounding floor on set 10 beads at `VOXSTRATA_VOXEL_UM` (default 100) on
+/// `VOXSTRATA_CPU_THREADS` threads (default 32), for the report: the solve's iterations at the
 /// debug level (the residual and, past the residual's convergence, the imbalance), then the
 /// converged solution's bead flows summed plainly and compensated, and the bound
 /// `eps sum |q| / inflow`; then solves to tighter tolerances, which show where the imbalance
@@ -1094,8 +1094,8 @@ fn imbalance_floor_on_set_10_beads() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(default)
     };
-    let voxel_um = env("SLIDESIM_VOXEL_UM", 100.0);
-    let threads = env("SLIDESIM_CPU_THREADS", 32.0) as usize;
+    let voxel_um = env("VOXSTRATA_VOXEL_UM", 100.0);
+    let threads = env("VOXSTRATA_CPU_THREADS", 32.0) as usize;
     let (spec, perfusion, raw) = set_10("beads", voxel_um);
     let pool = ThreadPoolBuilder::new()
         .num_threads(threads)

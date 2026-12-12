@@ -9,9 +9,9 @@
 //! JavaScript, `sbmlsim-core compile --kernel`), with the linked species driven
 //! (`compileKernel(sbml, { driven })`: the paths are parameters of each point, the accumulators
 //! states). Its functions take byte offsets into the
-//! memory of their caller: the browser build of slidesim imports them as
-//! `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, and the host
-//! instantiates the kernel with slidesim's memory and binds them (`wasm/host`, Task 17's
+//! memory of their caller: the browser build of voxstrata imports them as
+//! `voxstrata_kernel.init`, `voxstrata_kernel.advance` and `voxstrata_kernel.assign`, and the host
+//! instantiates the kernel with voxstrata's memory and binds them (`wasm/host`, Task 17's
 //! JavaScript).
 
 use sbmlsim_abi::{KERNEL_CONTRACT, ModelDescription};
@@ -20,7 +20,7 @@ use serde::Deserialize;
 use crate::{CellsError, Result};
 
 /// The layout of the points of a batched kernel and the description of its model: the keys of
-/// `kernel.json` which slidesim reads (the others, `control` and `counts`, are ignored:
+/// `kernel.json` which voxstrata reads (the others, `control` and `counts`, are ignored:
 /// `kernel/2` fixes the four values of the control and the two of the counts).
 #[derive(Debug, Clone, Deserialize)]
 pub struct KernelLayout {
@@ -52,7 +52,7 @@ impl KernelLayout {
         if self.version != KERNEL_CONTRACT {
             return Err(CellsError::Model {
                 message: format!(
-                    "the kernel is of the contract '{}', slidesim reads '{KERNEL_CONTRACT}' \
+                    "the kernel is of the contract '{}', voxstrata reads '{KERNEL_CONTRACT}' \
                      (compiled by sbmlsim-core 0.44.0 or later)",
                     self.version
                 ),
@@ -124,8 +124,8 @@ mod solver {
     const COUNTS: usize = 2;
 
     // The functions of the kernel, which the host binds (see the module documentation). The
-    // pointers are byte offsets into the memory of slidesim on wasm32.
-    #[link(wasm_import_module = "slidesim_kernel")]
+    // pointers are byte offsets into the memory of voxstrata on wasm32.
+    #[link(wasm_import_module = "voxstrata_kernel")]
     unsafe extern "C" {
         /// `sbmlsim_kernel_init(n, parameters, state) -> i32`.
         #[link_name = "init"]
@@ -171,7 +171,7 @@ mod solver {
     /// An advance (with a driven kernel: the paths written into the parameters of each cell and
     /// its accumulators set to 0 first) is one call of `sbmlsim_kernel_advance` for all cells,
     /// with the attempts of the context `MAX_ATTEMPTS`: each cell steps until it is done or
-    /// failed. The scratch of the integrator is slidesim's (`scratch_per_point` values per
+    /// failed. The scratch of the integrator is voxstrata's (`scratch_per_point` values per
     /// cell). The outputs which are
     /// targets of assignment rules are evaluated at the time and the states of the cells by one
     /// call of `sbmlsim_kernel_assign` for all cells whenever they are read. One process: the
@@ -264,7 +264,7 @@ mod solver {
             let mut states = vec![0.0; n * ns];
             if n > 0 {
                 // SAFETY: `parameters` holds `n * np` values and `states` `n * ns`, the arrays
-                // of `n` points of the kernel's layout, in slidesim's memory.
+                // of `n` points of the kernel's layout, in voxstrata's memory.
                 let code = unsafe {
                     kernel_init(points(n)?, parameters.as_mut_ptr(), states.as_mut_ptr())
                 };
@@ -376,7 +376,7 @@ mod solver {
             if n > 0 {
                 // SAFETY: the arrays of `n` points of the kernel's layout (the states, parameters,
                 // controls, counts and scratch of `n` points, the five values of the context), in
-                // slidesim's memory.
+                // voxstrata's memory.
                 let failed = unsafe {
                     kernel_advance(
                         points(n)?,
@@ -541,7 +541,7 @@ mod solver {
                     c[CONTROL_T] = t;
                 }
                 // SAFETY: the states, parameters and controls of `n` points of the kernel's
-                // layout, in slidesim's memory.
+                // layout, in voxstrata's memory.
                 let code = unsafe {
                     kernel_assign(
                         points(n).expect("the cells were initialized"),
@@ -550,7 +550,7 @@ mod solver {
                         control.as_ptr(),
                     )
                 };
-                // Arguments the kernel refuses are a bug of slidesim: its own arrays.
+                // Arguments the kernel refuses are a bug of voxstrata: its own arrays.
                 assert_eq!(
                     code, 0,
                     "sbmlsim_kernel_assign refused the arrays of {n} cells"
@@ -578,7 +578,7 @@ mod solver {
 mod tests {
     use super::*;
 
-    /// A layout of `kernel.json`: the keys slidesim reads, the others ignored.
+    /// A layout of `kernel.json`: the keys voxstrata reads, the others ignored.
     #[test]
     fn layout_reads_kernel_json() {
         let text = r#"{
@@ -629,7 +629,7 @@ mod tests {
         let e = old.check().unwrap_err();
         assert!(
             e.to_string()
-                .contains("contract 'kernel/1', slidesim reads 'kernel/2'"),
+                .contains("contract 'kernel/1', voxstrata reads 'kernel/2'"),
             "{e}"
         );
         let without = text.replace(r#""assigned_ids": [],"#, "");

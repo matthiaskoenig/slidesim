@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A linear cell model for the tests of slidesim: the species A_ext in the blood (Vext) is taken
+  A linear cell model for the tests of voxstrata: the species A_ext in the blood (Vext) is taken
   up into the cell (Vli) at the rate k (A_ext - A) per cell volume, and A decays at the rate d A
   per cell volume. Concentrations in mM, time in s. Written by hand.
 

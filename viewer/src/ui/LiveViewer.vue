@@ -14,7 +14,7 @@ import ResultViewer from './ResultViewer.vue'
 import type { ViewerStatus } from './types'
 
 const props = defineProps<{
-  /** The URL of the live bundle (worker.mjs, slidesim.mjs, the modules), relative to the page. */
+  /** The URL of the live bundle (worker.mjs, voxstrata.mjs, the modules), relative to the page. */
   base: string
   /** The kernel workers at first (`?workers=N`): a count, else the machine's cores but one. */
   workers?: string | undefined
@@ -220,7 +220,7 @@ onBeforeUnmount(() => {
 
 /* below the width of panel and viewer side by side: the panel above the viewer (the element's
    width: `.result` is a container itself) */
-@container slidesim-viewer (max-width: 1099px) {
+@container voxstrata-viewer (max-width: 1099px) {
   .live {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@container slidesim-viewer (max-width: 719px) {
+@container voxstrata-viewer (max-width: 719px) {
   .result {
     height: auto;
   }

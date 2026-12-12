@@ -40,7 +40,7 @@ export interface SlideTile {
 }
 
 /**
- * Where a pyramid was resampled onto another slide's frame: the root attribute `slidesim` of a
+ * Where a pyramid was resampled onto another slide's frame: the root attribute `voxstrata` of a
  * store written by registering one stain onto another (slideviz writes the rigid matrix of the
  * sidecar and then its non-rigid field). Its pixels are the other slide's, so a result of that
  * slide's frame may show it, under its own name.
@@ -374,9 +374,9 @@ export function tilesInBox(
   return { cols: range(0), rows: range(1) }
 }
 
-/** The frame a pyramid says it was resampled onto (the root `slidesim`), or `undefined`. */
+/** The frame a pyramid says it was resampled onto (the root `voxstrata`), or `undefined`. */
 export function registrationOf(attrs: Record<string, unknown>): Registered | undefined {
-  const own = attrs.slidesim
+  const own = attrs.voxstrata
   if (!own || typeof own !== 'object') return undefined
   const fields = own as Record<string, unknown>
   const named = fields.registered_to

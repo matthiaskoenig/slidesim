@@ -1,4 +1,4 @@
-// The one viewer's shell (index.html, ResultViewer.vue) on result/3 stores of the voxel engine
+// The one viewer's shell (index.html, ResultViewer.vue) on result/5 stores of the voxel engine
 // (scripts/fixture-voxel.ts) served over HTTP, in Chromium with WebGPU (SwiftShader, as CI): a
 // voxel store opens as a 3D FEM result does, on its slice at mid-height, its images the chips of
 // the FEM viewer's variables; its panels draw through the one voxel engine of the page in the 2D
@@ -105,7 +105,7 @@ let answerFine: () => void = () => undefined
 let deepHeld = Promise.resolve()
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-shell-voxel-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-shell-voxel-'))
   await fixtureVoxel(join(dir, 'a.zarr'), fixture())
   // the values alike at every level (a gradient along x in um, the highest at x = 0): a moving
   // view's coarser levels draw the volume as at rest
@@ -352,7 +352,7 @@ test('four_panels_at_1400_x_900_keep_their_legends_within_the_side_panel', async
   await expect(page.getByText('Point at a surface')).toBeVisible()
   await page.locator('.legends > *').last().scrollIntoViewIfNeeded()
   const box = await page.evaluate(() => {
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot ?? document
     const side = root.querySelector('.side')
     const last = root.querySelector('.legends > :last-child')
     const slider = root.querySelector('input[aria-label="Time"]')
@@ -958,7 +958,9 @@ test('another_budget_makes_the_atlas_again_at_the_view_shown', async ({ page }) 
   const bytes = () => page.evaluate(() => window.voxelEngine?.stats()?.atlasBytes ?? 0)
   const before = await bytes()
   expect(before).toBeGreaterThan(0)
-  await page.evaluate(() => document.querySelector('slidesim-viewer')?.setAttribute('budget', '32'))
+  await page.evaluate(() =>
+    document.querySelector('voxstrata-viewer')?.setAttribute('budget', '32'),
+  )
   await expect.poll(bytes, { timeout: 30_000 }).toBeLessThan(before)
   await settled(page, 'field:ged@1 cells:ged@1')
 })
@@ -1120,7 +1122,7 @@ test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
   // each step's time had arrived when it was drawn, and no note: the store keeps 5/s
   expect(
     await page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Time"]')
       return window.voxelEngine?.readyAt(Number(slider?.value))
     }),
@@ -1268,7 +1270,7 @@ test('a_time_let_go_outside_the_slider_plays_on', async ({ page }) => {
   // pressed on the slider, let go where the slider does not hear it (another element, as a
   // release outside the window comes): the hold ends all the same
   await page.evaluate(() => {
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot
     const slider = root?.querySelector('input[aria-label="Time"]')
     slider?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }))
     document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true }))
@@ -1292,7 +1294,7 @@ test('the_playback_note_moves_nothing', async ({ page }) => {
   await expect(note).toHaveCSS('opacity', '0')
   const layout = () =>
     page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const size = (e: Element | null | undefined) => {
         const r = e?.getBoundingClientRect()
         return [r?.x, r?.y, r?.width, r?.height]

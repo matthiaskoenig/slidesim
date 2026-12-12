@@ -1,5 +1,5 @@
 // The shell of the viewer on 3D results in Chromium with WebGPU (SwiftShader): the app page on
-// the Kuhn box of the 3D fixture (n = 8) and on the tiny 3D lobule of `slidesim run`
+// the Kuhn box of the 3D fixture (n = 8) and on the tiny 3D lobule of `voxstrata run`
 // (global-setup.ts), driven as a user does, and checked against the store's values at the points
 // of the slice, which the tests know or interpolate themselves; a slab whose slice outgrows the
 // slots of its slicer, shared by two panels; a turned box whose plane at a bound cuts nothing.
@@ -101,7 +101,7 @@ const CAVITY: { from: [number, number, number]; to: [number, number, number] } =
 }
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell3d-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-shell3d-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: TIMES, written: TIMES.length })
   await writeFixtureResult(join(dir, 'grid'), { ...fixtureGrid(), times: [0, 60], written: 2 })
   await fixtureBox3d(join(dir, 'slab'), { ...SLAB, times: [0], written: 1 })
@@ -326,7 +326,9 @@ test.describe('the shell on a 3D store', () => {
     await drawn(page, ['field:S'], 3, 'z:222')
     // looping: from the last time, play goes on at the first
     await page.evaluate(() => {
-      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      const viewer = document
+        .querySelector('voxstrata-viewer')
+        ?.shadowRoot?.querySelector('.viewer')
       if (!viewer) throw new Error('no viewer')
       const seen: string[] = []
       ;(window as unknown as { seen: string[] }).seen = seen
@@ -630,9 +632,9 @@ test.describe('a 2D result in the 3D-capable viewer', () => {
   })
 })
 
-test.describe('the shell on the tiny 3D lobule of slidesim run', () => {
+test.describe('the shell on the tiny 3D lobule of voxstrata run', () => {
   const run = process.env[LOBULE3D_RUN_ENV]
-  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
+  test.skip(run === undefined, 'needs target/release/voxstrata (scripts/check.sh)')
   let lobule: Served | undefined
   let mesh: Mesh
   let bounds: Box3
@@ -1294,7 +1296,7 @@ test.describe('the 3D view', () => {
       async ({ px, py }) => {
         const path = '/src/gpu3d/renderer3d.ts'
         const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
-        const host = document.querySelector('slidesim-viewer')
+        const host = document.querySelector('voxstrata-viewer')
         const canvas = host?.shadowRoot?.querySelector('.mesh-view3d canvas')
         if (!canvas) throw new Error('no 3D canvas')
         const frame = () => new Promise((done) => requestAnimationFrame(done))
@@ -1469,7 +1471,7 @@ test.describe('the 3D view', () => {
     const cam = '32,32,4.7,-90,60,400'
     await page.evaluate(
       ({ url, at }) => {
-        const viewer = document.querySelector('slidesim-viewer')
+        const viewer = document.querySelector('voxstrata-viewer')
         viewer?.setAttribute('cam', at)
         viewer?.setAttribute('result', url)
       },
@@ -1480,7 +1482,7 @@ test.describe('the 3D view', () => {
     // the other order alike
     await page.evaluate(
       ({ url, at }) => {
-        const viewer = document.querySelector('slidesim-viewer')
+        const viewer = document.querySelector('voxstrata-viewer')
         viewer?.setAttribute('result', url)
         viewer?.setAttribute('cam', at)
       },
@@ -1495,7 +1497,7 @@ test.describe('the 3D view', () => {
     await open3d(page, boxUrl, `&cam=${FROM_ABOVE}`)
     expect(param(page, 'cam')).toBe(FROM_ABOVE)
     await page.evaluate((url) => {
-      document.querySelector('slidesim-viewer')?.setAttribute('result', url)
+      document.querySelector('voxstrata-viewer')?.setAttribute('result', url)
     }, slab)
     await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
     expect(param(page, 'cam')).toBeNull()
@@ -1624,7 +1626,7 @@ test.describe('the 3D view and its host', () => {
     await page.evaluate(() => {
       const told: string[] = []
       Object.assign(window, { told })
-      document.querySelector('slidesim-viewer')?.addEventListener('cam', (event) => {
+      document.querySelector('voxstrata-viewer')?.addEventListener('cam', (event) => {
         told.push((event as CustomEvent<[string]>).detail[0])
       })
     })
@@ -1635,7 +1637,7 @@ test.describe('the 3D view and its host', () => {
     ] as const) {
       await page.evaluate(
         ({ order, store, at }) => {
-          const viewer = document.querySelector('slidesim-viewer')
+          const viewer = document.querySelector('voxstrata-viewer')
           for (const name of order === 'cam' ? ['cam', 'result'] : ['result', 'cam']) {
             viewer?.setAttribute(name, name === 'cam' ? at : store)
           }
@@ -2227,7 +2229,7 @@ test.describe('the iso mode', () => {
     await expect.poll(() => param(page, 'iso')).toBe('3.3,,')
     // the slab: its own default levels, of its colour range (S up to 1.83 there)
     await page.evaluate((url) => {
-      document.querySelector('slidesim-viewer')?.setAttribute('result', url)
+      document.querySelector('voxstrata-viewer')?.setAttribute('result', url)
     }, slabUrl)
     await drawn(page, ['field:S'], 0, scene3d('z:4.7'), 20_000)
     const slab = await defaultsOf(page)
@@ -2236,7 +2238,7 @@ test.describe('the iso mode', () => {
     await expect.poll(() => param(page, 'iso')).toBeNull()
     // levels which come with another store are that store's
     await page.evaluate((url) => {
-      const viewer = document.querySelector('slidesim-viewer')
+      const viewer = document.querySelector('voxstrata-viewer')
       viewer?.setAttribute('result', url)
       viewer?.setAttribute('iso', '3.3,off,off')
     }, boxUrl)
@@ -2971,7 +2973,7 @@ test.describe('the volume mode', () => {
     const before = await coarse(page)
     // the slider dragged from 300 to 200 um, a position per animation frame
     await page.evaluate(async () => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
       if (!slider) throw new Error('no slice slider')
       for (let position = 290; position >= 200; position -= 10) {

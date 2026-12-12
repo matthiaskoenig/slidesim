@@ -6,13 +6,13 @@
 2. every test which starts more than one process or thread is in those lists: a `#[test]` fn of
    crates/ which calls, itself or through a fn of its file (or of its tests/common/; a free fn
    by its name, an associated fn by `Type::` or `Self::`, not a method after a `.`), one of
-   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`,
+   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `voxstrata_parallel*`,
    `on_ranks`, `run_on` with more than one process, `Parallel::new` or `Threads::from_options`
    with more than one thread, in the voxel crate `Transport::new`, `Transport::on_parts` or
    `Cells::new` with more than one thread, builds a rayon `ThreadPoolBuilder` of more than one
    thread (`num_threads` other than 1, or none: a thread per CPU; a file's own `on_threads` of
    such a pool is judged by its argument), starts its own test binary again (`current_exe()`), or
-   (in tests/) runs the CLI on more than one thread (`--threads`, `SLIDESIM_THREADS` other than 1
+   (in tests/) runs the CLI on more than one thread (`--threads`, `VOXSTRATA_THREADS` other than 1
    or unset), must be named in them;
 3. with `--list` (scripts/check.sh before its full suite, against the built tests): every test the
    lists name (`test(=name)`) and every binary (`binary_id(name)`) exists.
@@ -35,7 +35,7 @@ CALLS = [
     (re.compile(r"test_support::parallel(?:_with_env)?\("), "1"),
     (re.compile(r"test_support::on_threads(?:_with_env)?\("), None),
     (re.compile(r"Mpiexec::find\("), None),
-    (re.compile(r"\bslidesim_parallel(?:_with_env)?\("), "1"),
+    (re.compile(r"\bvoxstrata_parallel(?:_with_env)?\("), "1"),
     (re.compile(r"\brun_on\("), "1"),
     (re.compile(r"\bParallel::new\("), "1"),
     (re.compile(r"\bon_ranks(?:::<[^>(]*>)?\("), None),
@@ -60,12 +60,12 @@ ONE = {"1", "Some(1)", "test_support::threads()"}
 # The CLI on more than one thread (only in tests/: the CLI's own code parses these).
 CLI_THREADS = [
     re.compile(r'"--threads"'),
-    re.compile(r'env_remove\(\s*"SLIDESIM_THREADS"'),
-    re.compile(r'\("SLIDESIM_THREADS",\s*+(?!"1")'),
+    re.compile(r'env_remove\(\s*"VOXSTRATA_THREADS"'),
+    re.compile(r'\("VOXSTRATA_THREADS",\s*+(?!"1")'),
 ]
 # The fns which CALLS judges by their arguments, whatever their bodies.
 JUDGED = {"parallel", "parallel_with_env", "on_threads", "on_threads_with_env"}
-JUDGED |= {"slidesim_parallel", "slidesim_parallel_with_env", "run_on"}
+JUDGED |= {"voxstrata_parallel", "voxstrata_parallel_with_env", "run_on"}
 COMMENT = re.compile(r"//.*")
 # An `impl` block of a type at the start of a line, its type in the group (`impl Trait for Type`
 # its type), or a `mod` block (its fns of no type: the group `None`).

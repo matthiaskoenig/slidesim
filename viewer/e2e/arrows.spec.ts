@@ -54,7 +54,7 @@ let server: Served
 const url = (store: Store) => `${server.url}${store}/result.zarr`
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-arrows-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-arrows-'))
   const box = { n: N_CUBES, times: TIMES, written: TIMES.length }
   for (const [name, fn] of Object.entries(VELOCITIES)) {
     await fixtureBox3d(join(dir, name), {

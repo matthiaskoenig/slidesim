@@ -18,7 +18,7 @@ describe('the information of a run', () => {
     expect(facts.map((f) => [f.label, f.value])).toEqual([
       ['Study', 'fixture.study.json'],
       ['Scene', 'lobule.scene.json (lobules, 3D)'],
-      ['slidesim', '0.1.0 (0123456789ab)'],
+      ['voxstrata', '0.1.0 (0123456789ab)'],
       ['sbmlsim-core', '0.64.0'],
       ['Processes', '2'],
       ['Threads', '4 (command line)'],
@@ -34,13 +34,13 @@ describe('the information of a run', () => {
   test('the_facts_of_a_run_going_on', () => {
     const run = { ...fixtureRun(2, false), petsc_options: [] }
     run.threads = { count: 1, source: 'default' }
-    run.slidesim = { version: '0.2.0', commit: 'unknown' }
+    run.voxstrata = { version: '0.2.0', commit: 'unknown' }
     const facts = Object.fromEntries(runFacts(run, 'scene.json').map((f) => [f.label, f.value]))
     expect(facts.Finished).toBe('not yet')
     expect(facts['Wall time']).toBeUndefined()
     expect(facts['PETSc options']).toBe('none')
     expect(facts.Threads).toBe('1 (default)')
-    expect(facts.slidesim).toBe('0.2.0')
+    expect(facts.voxstrata).toBe('0.2.0')
     expect(facts.Scene).toBe('scene.json (lobules, 2D)')
   })
 

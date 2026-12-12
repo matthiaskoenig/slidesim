@@ -1,4 +1,4 @@
-"""The numbers of one slidesim run of scripts/e2e/m2_real_slide.sh, as JSON.
+"""The numbers of one voxstrata run of scripts/e2e/m2_real_slide.sh, as JSON.
 
 Flows per tag and per connected wall piece (the consistent flux of the pressure equation), the mass balance of
 the tracer per output time (closure, advective and diffusive inflow per tag, the outflow through walls without
@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from slidesim_io import EDGE_GAUSS, DirectionMap, Run, cell_gradient, weighted_quantiles
+from voxstrata_io import EDGE_GAUSS, DirectionMap, Run, cell_gradient, weighted_quantiles
 
 PORTAL, CENTRAL = "portal_wall", "central_wall"
 # The distance to the nearest portal wall plus that to the nearest central wall, below which tissue is "near"
@@ -27,8 +27,8 @@ NEAR_UM = 300.0
 
 
 def flows(run: Run, direction: DirectionMap) -> dict:
-    """tag_flows of slidesim, and the consistent flow into the domain through each connected piece of each pressure
-    tag. A point on pieces of two pressure tags counts for the tag listed last, as in slidesim."""
+    """tag_flows of voxstrata, and the consistent flow into the domain through each connected piece of each pressure
+    tag. A point on pieces of two pressure tags counts for the tag listed last, as in voxstrata."""
     inflow = run.consistent_inflow(direction)
     tags = [b["tag"] for b in run.study["perfusion"]["boundaries"]]
     owner = {}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The voxel viewer: result/3 stores of the voxel engine, opened from a URL or a local folder, shown
+// The voxel viewer: result/5 stores of the voxel engine, opened from a URL or a local folder, shown
 // in panels (an image each, as a volume or a slice) that share the time, the camera and the
 // slices, with the time courses of the first store beside them. The engine (render/engine.ts)
 // streams the bricks each panel wants; this component keeps the view state and the frame loop,

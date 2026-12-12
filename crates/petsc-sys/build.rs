@@ -5,8 +5,8 @@
 //! code calls MPI directly, and PETSc's pkg-config file does not list MPI). At run time
 //! `LD_LIBRARY_PATH` (set by `env.sh`) finds `libpetsc.so` for tests: an rpath from here would
 //! not help, since `cargo:rustc-link-arg` of a build script applies to the targets of its own
-//! package only, not to the crates depending on it. The `slidesim` binary sets its own rpath
-//! (`crates/slidesim/build.rs`).
+//! package only, not to the crates depending on it. The `voxstrata` binary sets its own rpath
+//! (`crates/voxstrata/build.rs`).
 //!
 //! bindgen uses wasi-sdk's libclang (`$WASI_SDK_PATH/lib`, default `~/opt/wasi-sdk`) and its
 //! resource directory: one clang for the bindings of every target, and the system libclang may
@@ -43,7 +43,7 @@ use petscvariables::Package;
 #[path = "wasi_sdk.rs"]
 mod wasi_sdk;
 
-/// C flags of every C file in slidesim (reproducible floating point on every target).
+/// C flags of every C file in voxstrata (reproducible floating point on every target).
 const C_FLAGS: [&str; 2] = ["-ffp-contract=off", "-fno-fast-math"];
 
 fn run(cmd: &str, args: &[&str], envs: &[(&str, String)]) -> String {

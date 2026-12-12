@@ -1,7 +1,7 @@
 //! Tests of the library: a simulation steps from output time to output time, and a mesh given in
 //! its inputs replaces the meshing of the scene. nextest runs each test in its own process, so
-//! every test initializes PETSc once. The agreement of the library with `slidesim run` is a test
-//! of the command line (`crates/slidesim/tests/simulation.rs`), whose binary it runs.
+//! every test initializes PETSc once. The agreement of the library with `voxstrata run` is a test
+//! of the command line (`crates/voxstrata/tests/simulation.rs`), whose binary it runs.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -29,7 +29,7 @@ fn c_cache() {
     unsafe { std::env::set_var("SBMLSIM_C_CACHE", dir) };
 }
 
-/// `summary.json` of `simulation` as `slidesim run` writes it, without its wall times and threads.
+/// `summary.json` of `simulation` as `voxstrata run` writes it, without its wall times and threads.
 fn summary_without_run_details(simulation: &Simulation) -> String {
     test_support::without_run_details(&serde_json::to_string_pretty(simulation.summary()).unwrap())
 }
@@ -140,7 +140,7 @@ fn first_output_after_the_start_steps() {
     assert_eq!(simulation.time(), 2.0);
 }
 
-/// The linear lobule study (shortened) on the mesh `slidesim mesh` writes for its scene, read
+/// The linear lobule study (shortened) on the mesh `voxstrata mesh` writes for its scene, read
 /// back from its JSON, has the summary of the run which meshes the scene itself, bitwise.
 #[test]
 fn mesh_override_matches_generated() {
@@ -175,7 +175,7 @@ fn mesh_override_matches_generated() {
     );
     let mut inputs = load();
     let (tagged, _) = mesh::mesh_serial(&petsc, &inputs.scene, &mut |_| {}).unwrap();
-    // As `slidesim mesh` writes `mesh.json` and a reader reads it.
+    // As `voxstrata mesh` writes `mesh.json` and a reader reads it.
     let json = serde_json::to_string(&tagged).unwrap();
     inputs.mesh = Some(serde_json::from_str(&json).unwrap());
     let (given, log) = run(inputs);

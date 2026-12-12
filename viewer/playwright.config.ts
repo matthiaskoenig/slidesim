@@ -14,22 +14,22 @@ import { defineConfig } from '@playwright/test'
 // only: scripts/check.sh runs it, CI does not), which launches its own browsers on the machine's
 // GPU where it has one.
 //
-// The dev server's port comes from `SLIDESIM_VIEWER_PORT` (default 5181): worktrees that run their
+// The dev server's port comes from `VOXSTRATA_VIEWER_PORT` (default 5181): worktrees that run their
 // tests at the same time each take a port of their own, and `--strictPort` fails a run whose port
 // is taken instead of testing the pages of another worktree's server.
-const PORT = devServerPort(process.env.SLIDESIM_VIEWER_PORT)
+const PORT = devServerPort(process.env.VOXSTRATA_VIEWER_PORT)
 
 function devServerPort(value: string | undefined): number {
   if (value === undefined || value === '') return 5181
   const port = Number(value)
   if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw new Error(`SLIDESIM_VIEWER_PORT must be a port number, not ${JSON.stringify(value)}`)
+    throw new Error(`VOXSTRATA_VIEWER_PORT must be a port number, not ${JSON.stringify(value)}`)
   return port
 }
 
 export default defineConfig({
   testDir: 'e2e',
-  // the store of slidesim run, once for all workers (where the native binary exists)
+  // the store of voxstrata run, once for all workers (where the native binary exists)
   globalSetup: './e2e/global-setup.ts',
   outputDir: 'test-results',
   workers: 1,

@@ -1,5 +1,5 @@
 //! The fixed properties of a simulation per cell or per vertex of its finest mesh, which do not
-//! change with time ([`Property`]): `properties/<name>` of `result/2`, and what the browser build
+//! change with time ([`Property`]): `properties/<name>` of `result/4`, and what the browser build
 //! serves.
 //!
 //! In the order of the canonical mesh; each is a value the solvers use, but `mesh.volume` (the
@@ -18,7 +18,7 @@
 //!   [`pde::Flow::cell_permeability`] (um^2).
 //! - `mesh.porosity` (cell): of a `vessels` scene the mesher generated, the fraction of each
 //!   coarse element outside the vessel lumina the radius cutoff left in the tissue (as the
-//!   `porosity` of `cells.vtu` of `slidesim mesh`), on each of its cells. The solvers do not use
+//!   `porosity` of `cells.vtu` of `voxstrata mesh`), on each of its cells. The solvers do not use
 //!   it: the porosity of a field is its coefficient.
 //!
 //! The parameters of the cells per element are the cell values `cells/<name>` already. A map id
@@ -268,7 +268,7 @@ pub(crate) fn mesh_porosity(mesh: &Mesh, canonical: &CanonicalMesh) -> Option<Pr
         name: "mesh.porosity".to_string(),
         units: "1".to_string(),
         description: "the fraction of the coarse element outside the vessel lumina the radius \
-                      cutoff left in the tissue (the porosity of cells.vtu of slidesim mesh); the \
+                      cutoff left in the tissue (the porosity of cells.vtu of voxstrata mesh); the \
                       solvers do not use it"
             .to_string(),
         location: Location::Cell,

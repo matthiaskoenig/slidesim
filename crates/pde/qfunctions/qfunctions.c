@@ -7,7 +7,7 @@
 #include "velocity.h"
 
 #define EXPORT(name)                                                                                      \
-  int slidesim_pde_##name(void *ctx, CeedInt Q, const CeedScalar *const *in, CeedScalar *const *out) { \
+  int voxstrata_pde_##name(void *ctx, CeedInt Q, const CeedScalar *const *in, CeedScalar *const *out) { \
     (void)name##_loc;                                                                                     \
     return name(ctx, Q, in, out);                                                                         \
   }

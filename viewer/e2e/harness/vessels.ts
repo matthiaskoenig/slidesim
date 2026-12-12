@@ -1,4 +1,4 @@
-// The page of the vessels' end-to-end tests: the mesh of a result/2 store and its vessel trees
+// The page of the vessels' end-to-end tests: the mesh of a result/4 store and its vessel trees
 // drawn by the 3D renderer, driven by the tests through `window.vessels`. The tests send the
 // values themselves; the trees are the store's, or others the tests give.
 import type { ColormapName } from '../../src/gpu/colormap'

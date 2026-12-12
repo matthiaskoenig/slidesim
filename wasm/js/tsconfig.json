@@ -8,5 +8,5 @@
     "strict": true,
     "noEmit": true
   },
-  "files": ["slidesim.d.ts"]
+  "files": ["voxstrata.d.ts"]
 }

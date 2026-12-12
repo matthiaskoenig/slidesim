@@ -181,7 +181,7 @@ impl Petsc {
     /// program name). PETSc can be initialized once per process, since MPI cannot be
     /// initialized again after it is finalized.
     pub fn init(args: &[&str]) -> Result<Petsc> {
-        let args = std::iter::once("slidesim")
+        let args = std::iter::once("voxstrata")
             .chain(args.iter().copied())
             .map(|a| c_string(a, "PETSc option"))
             .collect::<Result<Vec<_>>>()?;

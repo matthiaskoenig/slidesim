@@ -96,7 +96,7 @@ fn bad_outputs() {
 }
 
 /// `time.outputs` is at least one time, strictly increasing from >= 0 to `time.end` (which keeps
-/// the times of `result/2` strictly increasing and the run ending at the last output): `load`
+/// the times of `result/4` strictly increasing and the run ending at the last output): `load`
 /// refuses every other list, naming `time.outputs`, and the schema what it can express.
 #[test]
 fn outputs_increase_to_the_end() {
@@ -232,10 +232,10 @@ fn schemas_are_current() {
         ("scene-1.schema.json", contracts::schema_scene()),
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
-        ("result-2.schema.json", contracts::schema_result()),
-        ("result-2-run.schema.json", contracts::schema_run()),
+        ("result-4.schema.json", contracts::schema_result()),
+        ("result-4-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
-        ("result-3.schema.json", contracts::schema_result3()),
+        ("result-5.schema.json", contracts::schema_result_voxel()),
         ("image-info.schema.json", contracts::schema_image_info()),
         (
             "voxel-summary-2.schema.json",
@@ -781,13 +781,13 @@ fn the_voxel_summary_schema_has_the_observation() {
     );
 }
 
-/// The root attributes of `result/3` take the level of the MRI volume in `fields/mri`, `null`
+/// The root attributes of `result/5` take the level of the MRI volume in `fields/mri`, `null`
 /// without MRI: the schema validates both; a level without the image `mri`, or above the coarsest
 /// level of the grid, is refused naming the key.
 #[test]
-fn result3_meta_takes_the_mri_level() {
-    let meta = |fields: &[&str], mri_level: Option<u32>| contracts::Result3Meta {
-        contract: contracts::RESULT_3_CONTRACT.into(),
+fn result_voxel_meta_takes_the_mri_level() {
+    let meta = |fields: &[&str], mri_level: Option<u32>| contracts::VoxelResultMeta {
+        contract: contracts::RESULT_VOXEL_CONTRACT.into(),
         grid: contracts::GridMeta {
             min_um: [0.0; 3],
             voxel_um: 400.0,
@@ -799,7 +799,7 @@ fn result3_meta_takes_the_mri_level() {
         mri_level,
         provenance: None,
     };
-    let schema = contracts::schema_result3();
+    let schema = contracts::schema_result_voxel();
     assert_eq!(
         schema["properties"]["mri_level"]["type"],
         serde_json::json!(["integer", "null"]),
@@ -816,7 +816,7 @@ fn result3_meta_takes_the_mri_level() {
         let doc = serde_json::to_value(&m).unwrap();
         assert!(validator.is_valid(&doc), "{doc}");
         assert_eq!(doc["mri_level"], serde_json::json!(m.mri_level));
-        let read: contracts::Result3Meta = serde_json::from_value(doc).unwrap();
+        let read: contracts::VoxelResultMeta = serde_json::from_value(doc).unwrap();
         assert_eq!(read, m);
     }
     let e = meta(&["ged"], Some(0)).check().unwrap_err().to_string();
@@ -1054,7 +1054,7 @@ fn example_files(keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 }
 
 /// The studies of `testdata/studies` (`study.json` and `<variant>.study.json` at any depth, run
-/// end to end by the `slidesim` tests; `m2_real_slide` and `m3_real_slide` have a test of their
+/// end to end by the `voxstrata` tests; `m2_real_slide` and `m3_real_slide` have a test of their
 /// own) are valid: by the schemas, and by `Study::load` and `Scene::load`, which resolve the scene
 /// and the mesh.
 #[test]
@@ -1528,7 +1528,7 @@ fn cells_split_step_positive() {
 
 #[test]
 fn lobules_scene_loads_with_defaults() {
-    let dir = std::env::temp_dir().join(format!("slidesim-lobules-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("voxstrata-lobules-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("scene.json");
     std::fs::write(
@@ -1846,7 +1846,7 @@ fn result_meta_round_trip() {
 fn result_meta_round_trips_dimension_3() {
     let name = "result-meta-3d.json";
     let meta = result_meta(name).unwrap();
-    assert_eq!(meta.version, "result/2");
+    assert_eq!(meta.version, "result/4");
     assert_eq!(meta.dimension, 3);
     let dims: Vec<(&str, u32)> = meta.tags.iter().map(|t| (t.name.as_str(), t.dim)).collect();
     assert_eq!(
@@ -1856,7 +1856,7 @@ fn result_meta_round_trips_dimension_3() {
     let original: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(data(name)).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&meta).unwrap(), original);
-    // The 2D fixtures read as result/2 of dimension 2.
+    // The 2D fixtures read as result/4 of dimension 2.
     for name in ["result-meta-minimal.json", "result-meta-raster.json"] {
         assert_eq!(result_meta(name).unwrap().dimension, 2, "{name}");
     }
@@ -1918,13 +1918,13 @@ fn optional_groups_are_named() {
 #[test]
 fn result_1_is_refused() {
     let e = result_meta("result-meta-bad-version.json").unwrap_err();
-    assert_eq!(e, "result/1 is no longer read: rerun with this slidesim");
+    assert_eq!(e, "result/1 is no longer read: rerun with this voxstrata");
     let mut doc = json("result-meta-minimal.json");
-    doc["version"] = serde_json::json!("result/3");
+    doc["version"] = serde_json::json!("result/5");
     let meta: ResultMeta = serde_json::from_value(doc).unwrap();
     assert_eq!(
         meta.check().unwrap_err().to_string(),
-        "unsupported contract version 'result/3', expected 'result/2'"
+        "unsupported contract version 'result/5', expected 'result/4'"
     );
 }
 
@@ -1934,7 +1934,7 @@ fn result_meta_rejects() {
         ("unknown-field", "extra"),
         (
             "version",
-            "result/1 is no longer read: rerun with this slidesim",
+            "result/1 is no longer read: rerun with this voxstrata",
         ),
         ("dimension", "dimension must be 2 or 3, got 4"),
         ("written", "written"),
@@ -5110,7 +5110,7 @@ fn sample_provenance() -> contracts::Provenance {
         run: contracts::RunRecord {
             started_utc: "2026-12-09T10:00:00Z".into(),
             ended_utc: None,
-            command: vec!["slidesim".into(), "run".into()],
+            command: vec!["voxstrata".into(), "run".into()],
             threads: 4,
             ranks: 1,
             device_requested: contracts::DeviceChoice::Auto,
@@ -5151,12 +5151,12 @@ fn sample_provenance() -> contracts::Provenance {
     }
 }
 
-/// The record of a run rides in the root attributes of `result/3`, round trips, validates against
+/// The record of a run rides in the root attributes of `result/5`, round trips, validates against
 /// the schema and is absent from the JSON where the writer keeps none.
 #[test]
-fn a_result3_meta_with_provenance_round_trips() {
-    let mut meta = contracts::Result3Meta {
-        contract: contracts::RESULT_3_CONTRACT.into(),
+fn a_result_voxel_meta_with_provenance_round_trips() {
+    let mut meta = contracts::VoxelResultMeta {
+        contract: contracts::RESULT_VOXEL_CONTRACT.into(),
         grid: contracts::GridMeta {
             min_um: [0.0; 3],
             voxel_um: 20.0,
@@ -5170,7 +5170,7 @@ fn a_result3_meta_with_provenance_round_trips() {
     };
     let json = serde_json::to_value(&meta).unwrap();
     assert!(json.get("provenance").is_none(), "{json}");
-    let validator = jsonschema::validator_for(&contracts::schema_result3()).unwrap();
+    let validator = jsonschema::validator_for(&contracts::schema_result_voxel()).unwrap();
     assert!(validator.is_valid(&json), "{json}");
 
     meta.provenance = Some(sample_provenance());
@@ -5178,7 +5178,7 @@ fn a_result3_meta_with_provenance_round_trips() {
     let json = serde_json::to_value(&meta).unwrap();
     assert!(json["provenance"]["run"]["ended_utc"].is_null(), "{json}");
     assert!(validator.is_valid(&json), "{json}");
-    let back: contracts::Result3Meta = serde_json::from_value(json).unwrap();
+    let back: contracts::VoxelResultMeta = serde_json::from_value(json).unwrap();
     assert_eq!(back, meta);
 }
 
@@ -5188,8 +5188,8 @@ fn a_result3_meta_with_provenance_round_trips() {
 fn a_provenance_without_vessels_round_trips() {
     let mut provenance = sample_provenance();
     provenance.simulation.vessels = None;
-    let meta = contracts::Result3Meta {
-        contract: contracts::RESULT_3_CONTRACT.into(),
+    let meta = contracts::VoxelResultMeta {
+        contract: contracts::RESULT_VOXEL_CONTRACT.into(),
         grid: contracts::GridMeta {
             min_um: [0.0; 3],
             voxel_um: 20.0,
@@ -5207,9 +5207,9 @@ fn a_provenance_without_vessels_round_trips() {
         json["provenance"]["simulation"]["vessels"].is_null(),
         "{json}"
     );
-    let validator = jsonschema::validator_for(&contracts::schema_result3()).unwrap();
+    let validator = jsonschema::validator_for(&contracts::schema_result_voxel()).unwrap();
     assert!(validator.is_valid(&json), "{json}");
-    let back: contracts::Result3Meta = serde_json::from_value(json).unwrap();
+    let back: contracts::VoxelResultMeta = serde_json::from_value(json).unwrap();
     assert_eq!(back, meta);
 }
 
@@ -5276,4 +5276,47 @@ fn an_image_info_round_trips_with_its_sources() {
     }
     let back: contracts::ImageInfo = serde_json::from_value(json).unwrap();
     assert_eq!(back, info);
+}
+
+/// A store of the FEM version written before the rename is refused naming what to do.
+#[test]
+fn a_pre_voxstrata_result_store_is_refused() {
+    let mut doc = json("result-meta-minimal.json");
+    doc["version"] = serde_json::json!("result/2"); // voxstrata-rename: keep
+    let e = ResultMeta::from_value(doc.clone()).unwrap_err().to_string();
+    assert_eq!(e, format!("result/2: {}", contracts::PRE_VOXSTRATA_REFUSED)); // voxstrata-rename: keep
+    let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+    assert!(
+        meta.check()
+            .unwrap_err()
+            .to_string()
+            .contains(contracts::PRE_VOXSTRATA_REFUSED)
+    );
+}
+
+/// The attributes of the voxel contract written before the rename are refused naming what to do.
+#[test]
+fn a_pre_voxstrata_voxel_meta_is_refused() {
+    let meta = contracts::VoxelResultMeta {
+        contract: "result/3".into(), // voxstrata-rename: keep
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 20.0,
+            dims: [2, 2, 2],
+        },
+        times: vec![0.0],
+        fields: vec![],
+        properties: vec![],
+        mri_level: None,
+        provenance: None,
+    };
+    let e = meta.check().unwrap_err().to_string();
+    assert_eq!(e, format!("result/3: {}", contracts::PRE_VOXSTRATA_REFUSED)); // voxstrata-rename: keep
+}
+
+/// `result/1` is refused as before the rename, with its own message.
+#[test]
+fn result_1_is_still_refused_as_before() {
+    let e = result_meta("result-meta-bad-version.json").unwrap_err();
+    assert_eq!(e, "result/1 is no longer read: rerun with this voxstrata");
 }

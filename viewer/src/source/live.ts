@@ -1,5 +1,5 @@
 // The source of a live run: the frames the simulation worker of the lobule demo
-// (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/2. The worker
+// (docs/demo/lobule/worker.mjs) posts, kept in memory under the names of result/4. The worker
 // posts the mesh of a run, then every output time with all fields and cell values, then the end
 // (or an error); `written()` is the number of frames received, and there is nothing to refresh.
 // The steady perfusion, the vessel trees and the fixed properties come with the mesh where the

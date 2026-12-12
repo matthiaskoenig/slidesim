@@ -1,6 +1,6 @@
 # Spike result: PETSc + libCEED from Rust, native and wasm
 
-**Decision: GO.** slidesim keeps one stack (PETSc + libCEED, driven from Rust) on every target.
+**Decision: GO.** voxstrata keeps one stack (PETSc + libCEED, driven from Rust) on every target.
 The fallback of the spec (backend trait with a pure-Rust solver) is not planned for milestone 5.
 
 | Criterion | Required | Measured |
@@ -64,7 +64,7 @@ every target, and then all four runs are **bitwise identical** (hash `5296772049
 3.1993575272559461e1, L2 error 3.3799233483425772e-4 everywhere). PETSc, libCEED,
 f2cblaslapack and the Rust code otherwise round identically on x86-64 (AVX2, `-march=native`)
 and in wasm (SIMD128): the `-ffp-contract=off -fno-fast-math` flags of both builds and the
-explicit libCEED backend do their job. Consequence for slidesim: transcendental functions in
+explicit libCEED backend do their job. Consequence for voxstrata: transcendental functions in
 user code (QFunctions, initial and boundary values) should come from one Rust implementation
 (`libm`) when bitwise reproducibility across targets is wanted.
 

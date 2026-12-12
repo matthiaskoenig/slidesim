@@ -1,4 +1,4 @@
-//! The threads of a slidesim process: one rayon pool ([`Parallel`]), built at the first
+//! The threads of a voxstrata process: one rayon pool ([`Parallel`]), built at the first
 //! [`Parallel::new`] and kept for the rest of the process, so that no thread is made per run or
 //! per step. The crates which run loops on it (`petsc`, `pde`, `cells`, `simulation`) depend on
 //! this one, which depends on none of them.
@@ -133,7 +133,7 @@ impl Parallel {
         let built = ThreadPoolBuilder::new()
             .num_threads(threads)
             .use_current_thread()
-            .thread_name(|index| format!("slidesim-{index}"))
+            .thread_name(|index| format!("voxstrata-{index}"))
             .build()?;
         let parallel = Parallel {
             pool: Arc::new(built),

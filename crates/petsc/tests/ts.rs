@@ -463,7 +463,7 @@ fn the_options_nothing_read_are_named() {
 
 /// The prefix keeps the case it is made with and PETSc matches names without it, so what the
 /// scope set and what the caller read are the same option however either is spelt. Without
-/// this, the option of a field whose id is `S` and which only slidesim reads counts as unread
+/// this, the option of a field whose id is `S` and which only voxstrata reads counts as unread
 /// and ends the run.
 #[test]
 fn the_case_of_a_prefix_does_not_hide_a_read() {

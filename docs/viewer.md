@@ -6,8 +6,8 @@
 [Open the voxel viewer](viewer/voxel/index.html){ .md-button }
 { .button-row }
 
-The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
-a `result/2` store ([Contracts](contracts.md#result2)) on the mesh over time, and, for a scene made
+The viewer (`viewer/`) shows the results of voxstrata in the browser: the fields and cell values of
+a `result/4` store ([Contracts](contracts.md#result4)) on the mesh over time, and, for a scene made
 from a slide, the slide under the mesh. A 3D result it shows in 3D, cut by an axis-aligned plane
 ([The 3D view](#the-3d-view)), or on a slice by that plane ([3D results](#3d-results)). The same
 viewer shows a run in the browser as it is
@@ -21,7 +21,7 @@ The viewer's page opens an example: the SPT study on the default lobule
 an output every minute, [Example studies](examples.md)), the fields S and P and the cell values of
 the SPT model in each of the 5,902 elements at 31 output times. It opens on S and P at 16 min,
 when S has filled the lobule from the portal veins and P, made by the cells, rises towards the
-central vein. The site's build in CI runs it with the native slidesim and publishes its store
+central vein. The site's build in CI runs it with the native voxstrata and publishes its store
 beside the page, `viewer/app/example/result.zarr` (about 15 MB, of which the first view loads 190
 kB: the mesh, S and P at the time shown, and their range over all times from the extents);
 nothing of it is in the repository.
@@ -30,14 +30,14 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer
+<voxstrata-viewer
   result="example/result.zarr"
   vars="S,P"
   time="960"
   plines="1"
   arrows="1"
 >
-</slidesim-viewer>
+</voxstrata-viewer>
 ```
 
 The example's perfusion is drawn over it: its pressure lines and flow arrows
@@ -56,7 +56,7 @@ high in 130,505 tetrahedra, [Example studies](examples.md#3d-lobules)), 30 min w
 every 2 min: the fields S and P and the cell values of the SPT model at 16 output times, shown in
 the 3D view ([The 3D view](#the-3d-view)), the lobule cut across z at mid-height, z = 150 um, on S
 and P at 16 min as the 2D example; the 2D slice of that plane ([3D results](#3d-results)) is one
-click away. The site's build in CI runs it with the native slidesim on 2 processes of 2
+click away. The site's build in CI runs it with the native voxstrata on 2 processes of 2
 threads against the debug-checked PETSc of CI (3.7 min on 4 CPUs of a workstation, 2.2 min with
 the optimized dependencies of [The native 3D examples](results/2026-12-lobule-3d-examples.md); at
 most 20 min on the runner) and publishes its store beside the page,
@@ -94,7 +94,7 @@ taken up the most, and lower towards the draining ones.
 
 The run is about 5 min on 16 processes of a large machine and would be about an hour on a runner
 of CI, so the site does not run it: `scripts/examples/vessels_ged.sh` makes the store once and a
-maintainer publishes it as the asset of a prerelease of slidesim
+maintainer publishes it as the asset of a prerelease of voxstrata
 (`example-vessels-ged-<short sha>`, data only, its notes naming the study, the commit, the command
 and the sha256). The site's build downloads that asset, checks it against the sha256 pinned in
 `.github/workflows/docs.yml` (a mismatch fails the build) and publishes the store beside the page,
@@ -102,23 +102,24 @@ and the sha256). The site's build downloads that asset, checks it against the sh
 The viewer loads the mesh, SI at the time shown and its range over all times from the extents,
 with flow data for the enabled pressure lines. A new store is a new release and a new pin.
 
-The current vessel dataset is generated with slidesim 0.1.0 at commit `5cc006e87da3` and
-sbmlsim-core 0.80.0. Its [data release](https://github.com/matthiaskoenig/slidesim/releases/tag/example-vessels-ged-5cc006e)
+The current vessel dataset is generated with voxstrata 0.1.0 at commit `308f3c983990` and
+sbmlsim-core 0.80.0. Its [data release](https://github.com/matthiaskoenig/voxstrata/releases/tag/example-vessels-ged-308f3c9)
 records the full 300 s run, validation and checksum. Its values are bit-identical to those of
-the previous dataset of sbmlsim-core 0.74.0: the changes of 0.75.0 to 0.80.0 (sensitivities,
-fits, MCMC sampling and the draws of distrib, which this model has none of) leave the mathematics
-of a model without draws as it was. The store's `run` group also records the simulator commit,
+the dataset written before the rename (`5cc006e87da3`), and those to the dataset of
+sbmlsim-core 0.74.0: the changes of 0.75.0 to 0.80.0 (sensitivities, fits, MCMC sampling and the
+draws of distrib, which this model has none of) leave the mathematics of a model without draws as
+it was. The store's `run` group also records the simulator commit,
 model-engine version and solver settings. Its element:
 
 ```html
-<slidesim-viewer
+<voxstrata-viewer
   result="example/result.zarr"
   vars="SI"
   time="300"
   view="3d"
   slice="z:10500"
 >
-</slidesim-viewer>
+</voxstrata-viewer>
 ```
 
 It takes the [URL parameters](#url-parameters) of the other pages:
@@ -137,7 +138,7 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 
 ## The voxel viewer
 
-The viewer's pages open a `result/3` store by `?result=` (or **Open folder**) in the same shell
+The viewer's pages open a `result/5` store by `?result=` (or **Open folder**) in the same shell
 as a result on a mesh: the store's images as its variables (the fields, the cells', the imaging,
 the perfusion's and the other properties, as the chips group them), its output times, a slice or
 the 3D view of the volume or the iso-surfaces, the colour ranges the store records and the
@@ -166,7 +167,7 @@ Points); in the iso mode only a surface (an iso-surface, a tube) gives one, and 
 store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
-element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
+element `<voxstrata-voxel-viewer>`) shows the `result/5` stores of the voxel engine
 ([Result store](methods/voxel/store.md)): the fields over time and the fixed properties of a grid
 of any size. Its page on the site offers the [runs on the site](#the-runs-on-the-site) of the
 hepatobiliary trees study (`testdata/studies/voxels/vessels_10_ged_trees_bile.study.json`): it
@@ -188,7 +189,7 @@ by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, type
 field; by default three inside its range) or as a **slice** (one plane along x, y or z, panned by a
 drag and zoomed by the wheel). The panels share the time, the camera and the slice positions (um);
 a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis. A store
-one voxel thick (a 2D lobule's, `slidesim run --engine voxel`) opens in a slice across its flat
+one voxel thick (a 2D lobule's, `voxstrata run --engine voxel`) opens in a slice across its flat
 axis, the one plane it has; a volume or iso-surfaces of it draw nothing and say that they need
 more than one layer.
 
@@ -305,7 +306,7 @@ the first picture, a new time, a slice move, playback at 2/s and 10/s), and the 
 volumes clipped by the plane at mid-height (`view=3d&mode=volume`: the first picture, turning, and
 turning again with the clip off, a new time, playback at 2/s); the iso-surfaces in a scene of two iso panels
 (`view=3d&mode=iso&vars=ged,cells.ged`). Each bound holds in each scene it is measured in. The
-first picture counts from the store's opening (the page's `slidesim:open` mark) to the first frame
+first picture counts from the store's opening (the page's `voxstrata:open` mark) to the first frame
 with a brick drawn done on the GPU (`voxel:first-picture`). A new time is gated on the best of
 three new times: the bricks are fetched and decoded on the CPU, which other processes share; the
 gate logs each panel's bricks the atlas left out at each time measured (at the times `bile-200um`
@@ -373,12 +374,13 @@ three; the first trace of a page also compiles its shader, 0.6 s).
 
 The voxel viewer's page offers two runs of the bile study made on one RTX 4090 of hu-gpu, beside
 the run the site's build makes on the CI runner's CPU (set 10 at 1000 um over its first 600 s,
-on 2 threads, its timing in its **About this run**). Each is the release build of main at
-`3f314650` (`slidesim run <study> --out <name> --device cuda --threads 32`, the one card by
-`CUDA_VISIBLE_DEVICES`), on the study `scripts/slurm/derive_study.py` makes of the bile study
-at 500 um (`--voxel-um 500`; set 1000 with `--vessels <the set's directory>`), its output times
-and images trimmed so that the store fits the 200 MB a store of the site may take: an output every
-60 s to 1800 s (31 times), the four images from level 1 at each and from level 0 at 0 and 1800 s:
+on 2 threads, its timing in its **About this run**). Each is the release build of `308f3c98`,
+after the rename to voxstrata (`voxstrata run <study> --out <name> --device cuda --threads 32`,
+the one card by `CUDA_VISIBLE_DEVICES`), on the study `scripts/slurm/derive_study.py` makes of
+the bile study at 500 um (`--voxel-um 500`; set 1000 with `--vessels <the set's directory>`), its
+output times and images trimmed so that the store fits the 200 MB a store of the site may take: an
+output every 60 s to 1800 s (31 times), the four images from level 1 at each and from level 0 at 0
+and 1800 s:
 
 ```json
 "images": [
@@ -389,8 +391,8 @@ and images trimmed so that the store fits the 200 MB a store of the site may tak
 
 | Name | What | Voxels | Store | Wall time | Setup | Perfusion, bile | Transport | Cells | Observation | Output | GPU | Precision | Date | Commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `bile-500um` | Set 10 at 500 um, 31 output times | 1 600 000 (200 x 200 x 40) | 158 MB | 2 min 28 s | 1.8 s | 0.2 s | 2 min 22 s (19.8 ms a step) | 0.3 s | 1.5 s | 1.3 s | RTX 4090 | single | 2026-12-11 | `3f314650` |
-| `bile-set1000-500um` | Set 1000 at 500 um, 31 output times | 1 600 000 (200 x 200 x 40) | 162 MB | 3 min 30 s | 0.8 s | 0.4 s | 3 min 25 s (28.5 ms a step) | 0.3 s | 1.8 s | 1.5 s | RTX 4090 | single | 2026-12-11 | `3f314650` |
+| `bile-500um` | Set 10 at 500 um, 31 output times | 1 600 000 (200 x 200 x 40) | 158 MB | 1 min 17 s | 1.0 s | 0.2 s | 1 min 13 s (10.1 ms a step) | 0.2 s | 1.4 s | 1.1 s | RTX 4090 | single | 2026-12-12 | `308f3c98` |
+| `bile-set1000-500um` | Set 1000 at 500 um, 31 output times | 1 600 000 (200 x 200 x 40) | 162 MB | 1 min 27 s | 0.9 s | 0.4 s | 1 min 22 s (11.4 ms a step) | 0.2 s | 1.6 s | 1.2 s | RTX 4090 | single | 2026-12-12 | `308f3c98` |
 
 The wall time, the phases (`summary.json`), the GPU and the precision are those of the store's
 record ([About this run](#the-voxel-viewer)); the store is `du -sb result.zarr`. A step of the
@@ -401,7 +403,7 @@ level 1 and 39 MB more from level 0, so that 200 MB holds some 18 output times f
 none from level 0. With these two runs the site takes about 776 MB of the 1 GB GitHub Pages
 publishes (455 MB without them, the job docs of `3f314650`).
 
-Each store is the asset of a prerelease of slidesim, `example-voxel-<name>-<short sha>`, a tar of
+Each store is the asset of a prerelease of voxstrata, `example-voxel-<name>-<short sha>`, a tar of
 its `result.zarr` packed as `scripts/examples/vessels_ged.sh` packs its own (the same bytes for the
 same store), whose URL and sha256 the step "Fetch the voxel viewer's runs" of
 `.github/workflows/docs.yml` pins; `scripts/viewer/bundle.sh` puts each beside the page as
@@ -420,22 +422,24 @@ its `result.zarr`, `summary.json` and `run.log` (the run's progress and `/usr/bi
 are too large for the repository and the site. The wall time, the GPU and the precision are those
 of the store's record ([About this run](#the-voxel-viewer)); the size is that of the store's files.
 
-Three were made on 2026-12-09 from main at `b3d0c88c` on hu-gpu (`--device cuda --threads 32`):
+Three were made on 2026-12-09 from main at `b3d0c88c` on hu-gpu (`--device cuda --threads 32`),
+`bile-200um` again on 2026-12-12 at `308f3c98`, after the rename to voxstrata:
 
 | Name          | What                                                                                                                                                                                                                       | Voxels                        | Store   | Wall time   | GPU      | Precision |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------- | ----------- | -------- | --------- |
-| `bile-200um`  | Set 10 with trees and the bile phase (the bile study at 200 um): `ged`, `ged_bile`, the cells and the MRI over 1800 s, 181 output times, every image from level 1 at each time and from level 0 at 0, 600, 1200 and 1800 s | 25 000 000 (500 x 500 x 100)  | 9.7 GB  | 5 min 54 s  | RTX 4090 | single    |
+| `bile-200um`  | Set 10 with trees and the bile phase (the bile study at 200 um): `ged`, `ged_bile`, the cells and the MRI over 1800 s, 181 output times, every image from level 1 at each time and from level 0 at 0, 600, 1200 and 1800 s | 25 000 000 (500 x 500 x 100)  | 9.6 GB  | 6 min 12 s  | RTX 4090 | single    |
 | `trees-200um` | The same without the bile phase: no `bile`, no `ged_bile`, the cell model `gdeobdtpa_liver.xml` (that of `vessels_10_ged_trees_cells.study.json`)                                                                       | 25 000 000 (500 x 500 x 100)  | 7.3 GB  | 2 min 56 s  | RTX 4090 | single    |
 | `docs-1000um` | The example of the site's voxel viewer as `.github/workflows/docs.yml` makes it: the bile study at 1000 um over its first 600 s, 61 output times, the MRI and the images at level 1 (CI runs it on the CPU)                 | 200 000 (100 x 100 x 20)      | 35 MB   | 12.3 s      | RTX 4090 | single    |
 
 Four were made on 2026-12-09 and 10 from main at `b3f2aef8` on hu-hpc, the cluster of
 [On a Slurm cluster](slurm.md) (`scripts/slurm/submit.sh run` with 16 CPUs, `--threads 16`): the
 bile study as `bile-200um` has it, its images and times alike, on the vessel sets of 10, 100,
-1000 and 10 000 terminals per tree (`VESSELS`):
+1000 and 10 000 terminals per tree (`VESSELS`); `bile-100um` again on 2026-12-12 at `308f3c98`,
+after the rename to voxstrata, on an L40S of 48 GB:
 
 | Name                  | What                     | Voxels                          | Store   | Wall time     | GPU                   | Precision |
 | --------------------- | ------------------------ | ------------------------------- | ------- | ------------- | --------------------- | --------- |
-| `bile-100um`          | Set 10 at 100 um         | 200 000 000 (1000 x 1000 x 200) | 74.2 GB | 33 min 20 s   | A100 80 GB PCIe       | single    |
+| `bile-100um`          | Set 10 at 100 um         | 200 000 000 (1000 x 1000 x 200) | 74.1 GB | 32 min 42 s   | L40S 48 GB            | single    |
 | `bile-set100-100um`   | Set 100 at 100 um        | 200 000 000 (1000 x 1000 x 200) | 75.1 GB | 34 min 18 s   | A100 80 GB PCIe       | single    |
 | `bile-set1000-100um`  | Set 1000 at 100 um       | 200 000 000 (1000 x 1000 x 200) | 75.3 GB | 44 min 9 s    | A100 80 GB PCIe       | single    |
 | `bile-set10000-200um` | Set 10 000 at 200 um     | 25 000 000 (500 x 500 x 100)    | 9.8 GB  | 35 min 35 s   | A100 80 GB PCIe       | single    |
@@ -469,7 +473,7 @@ store's `result.zarr` without a server.
   panel to another variable in place (one variable alone: as a single choice of what is shown),
   the button of a chip removes it (the last one has none), and the **Add** menu adds a panel.
   The first variable is shown at first. A result with a perfusion (its `flow`,
-  [Contracts](contracts.md#result2)) offers its pressure too, in the group **Perfusion**: P1 at
+  [Contracts](contracts.md#result4)) offers its pressure too, in the group **Perfusion**: P1 at
   the vertices like a field, in Pa, and steady, the same at every time, so that the time bar does
   not change it; its range is its own, auto (its smallest and largest value) or fixed. It has no
   time course. A result without a perfusion has no such variable.
@@ -482,7 +486,7 @@ store's `result.zarr` without a server.
   cividis, magma, a diverging map (for changes) and grey; the range auto over all written times
   (the default), auto over the time shown, or fixed between two values (entering one fixes it).
   The range over all times is the union of the store's smallest and largest value of each
-  written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
+  written time (its `extents`, [Contracts](contracts.md#result4)), one read per variable, no
   frame loaded. **Tissue**, the opacity of the mesh's colours (over a slide too).
 - **Log**, the switch beside a legend's colormap, colours by the logarithm of the values: a value
   v of the range [lo, hi] at the place ln(v / lo) / ln(hi / lo) of the colormap, so that each
@@ -548,7 +552,7 @@ store's `result.zarr` without a server.
   (the focus then goes to the next one), **Clear** removes all. A click off the mesh pins nothing
   and says so; to pin a point next to another, zoom in.
 - **Properties, totals and the run** (where the result has them: its `properties`, `totals` and
-  `run`, [Contracts](contracts.md#result2); a live run's come with its mesh, its frames and its
+  `run`, [Contracts](contracts.md#result4); a live run's come with its mesh, its frames and its
   end). The fixed properties (the element sizes, the zonation, the coefficients over a map, the
   permeabilities) are variables of the group **Properties**, named in words (`element volume`,
   `S diffusion`; in the address by their id, `?vars=mesh.volume`), each with its units, and its
@@ -563,7 +567,7 @@ store's `result.zarr` without a server.
   and colours) which it keeps while it is shown. The legend under it gives each total's value at
   the time shown; an entry hovered or focused (Tab) highlights its line, and a line under the
   legend (and under the choice) says what the total is. **About this run**, a disclosure at the
-  end of the column, lists the study and the scene, the builds of slidesim (with its commit) and
+  end of the column, lists the study and the scene, the builds of voxstrata (with its commit) and
   sbmlsim-core, the processes and threads, the partition, the solver's settings and PETSc
   options, when it started and finished, the wall time of each phase, and the study as run and
   its scene as JSON. A slide drawn under the mesh is named there too, with the whole of what a
@@ -573,7 +577,7 @@ store's `result.zarr` without a server.
   succeeds. A result without these groups shows none of them.
 
 A store which is still being written (`written` below the number of times, see
-[Contracts](contracts.md#result2)) opens too: its time bar ends at the last time written, and the
+[Contracts](contracts.md#result4)) opens too: its time bar ends at the last time written, and the
 viewer looks for more every few seconds, or at once with **Refresh**, until the run ends.
 
 ## Pressure lines and flow arrows
@@ -851,7 +855,7 @@ convention of the 2D view's arrows, so that the 2D slice and the 3D cut show the
   them is drawn in 37 to 48 ms (the gate is 100 ms; `e2e/arrows.perf.ts`).
 
 **Vessels.** A result with vessel trees (the vessel tree example: its `vessels`,
-[Contracts](contracts.md#result2)) draws them in the 3D view, in every mode: a lit tube along each
+[Contracts](contracts.md#result4)) draws them in the 3D view, in every mode: a lit tube along each
 segment with its radius, its ends rounded so that the segments of a tree join, narrowing along a
 segment to the widest segment of its tree which continues from its end (tapered where the radii of
 joined segments differ), in the colour of its tree's walls: arterial (A) red, portal (P) violet,
@@ -894,8 +898,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   at its first time on its first variable unless the other parameters say otherwise. A store of
   another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
   slide, locally](#a-real-slide-locally)). The viewer tells the kind of store by its root
-  `zarr.json`: a `result/2` store and a `result/3` store of the voxel engine open here (the latter
-  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it.
+  `zarr.json`: a `result/4` store and a `result/5` store of the voxel engine open here (the latter
+  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it. A
+  store written before the rename is refused with `written by slidesim: rerun it with voxstrata`. <!-- voxstrata-rename: keep -->
   Without a store, the viewer's form opens one by its URL or, in Chrome and Edge, from a local
   folder (**Open folder**).
 - `?budget=512`: the GPU's atlas of a voxel store's bricks, in MiB (256 without it); a value
@@ -974,18 +979,18 @@ times computed so far.
 
 ## The custom element
 
-The viewer is the custom element `<slidesim-viewer>`, defined by the module
-`slidesim-viewer.js` of the viewer's build (`npm run build --prefix viewer`, in `viewer/dist`; its
+The viewer is the custom element `<voxstrata-viewer>`, defined by the module
+`voxstrata-viewer.js` of the viewer's build (`npm run build --prefix viewer`, in `viewer/dist`; its
 chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
-<script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer
+<script type="module" src="viewer/voxstrata-viewer.js"></script>
+<voxstrata-viewer
   result="example/result.zarr"
   vars="S,P"
   time="960"
   style="height: 600px"
-></slidesim-viewer>
+></voxstrata-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
@@ -1024,7 +1029,7 @@ draw with one WebGPU device, which the viewers of a page share.
 A result whose scene lies in a slide's frame carries the slide in its root attributes, `slide:
 { name, um_per_px }` ([Slide frame](contracts.md#slide-frame)). The slides themselves are private
 data, so their location is never in a store: the viewer is given one with `?slide=<url>` (the
-attribute `slide` of `<slidesim-viewer>`), beside `?result=<url>`.
+attribute `slide` of `<voxstrata-viewer>`), beside `?result=<url>`.
 
 **Formats.** The viewer reads an OME-Zarr image in either of two layouts:
 
@@ -1051,7 +1056,7 @@ which names both, and the result is shown without it.
 
 **A registered sibling.** A second stain of the same block is a serial section in its own frame,
 and placing it under the mesh needs it resampled onto the scene's slide first. A pyramid written
-that way says so in its root attribute `slidesim`
+that way says so in its root attribute `voxstrata`
 ([Registered slides](contracts.md#registered-slides)): `registered_to` is the `slide.name` of
 the frame its pixels now lie on, with the median and the 95th percentile of the non-rigid
 residual where the writer recorded them. The viewer accepts such a slide under a result of that
@@ -1096,7 +1101,7 @@ jq --arg s "$S" '.scene = "\($s)/scene.json"
   | .time.end = 300 | .time.outputs = [0, 60, 120, 180, 240, 300]' \
   "$S/spt_batched.study.json" > /tmp/run281/short.study.json
 taskset -c 0-9 nice -n 10 \
-    slidesim run /tmp/run281/short.study.json --out /tmp/run281/out
+    voxstrata run /tmp/run281/short.study.json --out /tmp/run281/out
 ```
 
 Then the three servers, in a subshell, so that Ctrl-C stops them all (a subshell has no job
@@ -1133,8 +1138,8 @@ The site's build in CI puts the viewer's build and the example's store beside th
 (`scripts/viewer/bundle.sh`). Locally, with a store of your own:
 
 ```bash
-cargo build --release -p slidesim
-target/release/slidesim run \
+cargo build --release -p voxstrata
+target/release/voxstrata run \
     testdata/studies/lobules/viewer_example.study.json --out /tmp/example
 npm ci --prefix viewer
 scripts/viewer/bundle.sh target/viewer app /tmp/example/result.zarr
@@ -1146,7 +1151,7 @@ The page of the 3D example the same way, its store from 2 processes of 2 threads
 [Example studies](examples.md#3d-lobules)):
 
 ```bash
-mpiexec -n 2 --bind-to none target/release/slidesim run --threads 2 \
+mpiexec -n 2 --bind-to none target/release/voxstrata run --threads 2 \
     testdata/studies/lobules3d/viewer_example.study.json --out /tmp/example3d
 scripts/viewer/bundle.sh target/viewer app3d /tmp/example3d/result.zarr
 # open http://localhost:8000/app3d/
@@ -1156,10 +1161,10 @@ The page of the vessel tree example with the store of its release, checked again
 pinned in `.github/workflows/docs.yml` (or one of your own from `scripts/examples/vessels_ged.sh`):
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-5cc006e
-curl -fLO "$release/vessels-ged-5cc006e.result.zarr.tar"
-sha256sum vessels-ged-5cc006e.result.zarr.tar  # as VESSELS_SHA256 of the workflow
-mkdir -p /tmp/vessels && tar -xf vessels-ged-5cc006e.result.zarr.tar -C /tmp/vessels
+release=https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-308f3c9
+curl -fLO "$release/vessels-ged-308f3c9.result.zarr.tar"
+sha256sum vessels-ged-308f3c9.result.zarr.tar  # as VESSELS_SHA256 of the workflow
+mkdir -p /tmp/vessels && tar -xf vessels-ged-308f3c9.result.zarr.tar -C /tmp/vessels
 scripts/viewer/bundle.sh target/viewer vessels /tmp/vessels/result.zarr
 # open http://localhost:8000/vessels/
 ```
@@ -1170,11 +1175,11 @@ page's own example (the site's build makes that one); its shards are read by ran
 `viewer/scripts/serve.ts` answers and `python3 -m http.server` does not:
 
 ```bash
-release=https://github.com/matthiaskoenig/slidesim/releases/download
+release=https://github.com/matthiaskoenig/voxstrata/releases/download
 runs=()
 for name in bile-500um bile-set1000-500um; do
-  curl -fLO "$release/example-voxel-$name-3f31465/voxel-$name-3f31465.result.zarr.tar"
-  mkdir -p "/tmp/$name" && tar -xf "voxel-$name-3f31465.result.zarr.tar" -C "/tmp/$name"
+  curl -fLO "$release/example-voxel-$name-308f3c9/voxel-$name-308f3c9.result.zarr.tar"
+  mkdir -p "/tmp/$name" && tar -xf "voxel-$name-308f3c9.result.zarr.tar" -C "/tmp/$name"
   runs+=("$name=/tmp/$name/result.zarr")
 done
 scripts/viewer/bundle.sh target/viewer voxel /tmp/bile-500um/result.zarr "${runs[@]}"

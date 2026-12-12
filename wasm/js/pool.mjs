@@ -1,6 +1,6 @@
-// The kernel pool of the live API (`createKernelPool` of `slidesim.d.ts`, exported through
-// `slidesim.mjs`): Web Workers which integrate the cell models of a split step behind the
-// synchronous import `slidesim_kernel.advance`, so that a simulation uses every core.
+// The kernel pool of the live API (`createKernelPool` of `voxstrata.d.ts`, exported through
+// `voxstrata.mjs`): Web Workers which integrate the cell models of a split step behind the
+// synchronous import `voxstrata_kernel.advance`, so that a simulation uses every core.
 //
 // Plain ECMAScript without dependencies and without APIs of Node. The caller gives `spawn`, which
 // starts one worker running `kernel-worker.mjs` (a module Web Worker in a browser, a worker thread
@@ -31,10 +31,10 @@
 //    `NEXT` until they run out (dynamic scheduling: the stiff points near a front cost more). A
 //    worker copies the chunk into its memory, advances it and copies the states, the controls and
 //    the counts back into the data; the simulation thread advances its chunks in place, in
-//    slidesim's memory. Each chunk adds its failed points to `FAILED` (or sets `INVALID` when the
+//    voxstrata's memory. Each chunk adds its failed points to `FAILED` (or sets `INVALID` when the
 //    kernel refused it) and counts itself in `DONE`.
 // 3. The simulation thread waits on `DONE` in slices of 100 ms until every chunk is done, sets
-//    `COMMAND` to `IDLE`, copies the chunks of the workers back into slidesim's memory and gives
+//    `COMMAND` to `IDLE`, copies the chunks of the workers back into voxstrata's memory and gives
 //    the failed points (-1 when a chunk was refused).
 //
 // A worker enters a call only after it counted itself in `ACTIVE` and saw `COMMAND` `RUN`, and the
@@ -129,7 +129,7 @@ function eventText(event) {
   return event?.message || event?.error?.message || String(event?.error ?? "an error event");
 }
 
-/** A kernel pool (see `KernelPool` in `slidesim.d.ts`). */
+/** A kernel pool (see `KernelPool` in `voxstrata.d.ts`). */
 class KernelPool {
   stats() {
     return { ...internals.get(this).stats };
@@ -375,8 +375,8 @@ class Pool {
   }
 
   /**
-   * The import `slidesim_kernel.advance` of a simulation with the pool: the call on `local` (the
-   * kernel on slidesim's memory) below `minPoints`, else on the pool.
+   * The import `voxstrata_kernel.advance` of a simulation with the pool: the call on `local` (the
+   * kernel on voxstrata's memory) below `minPoints`, else on the pool.
    */
   advance(local, memory, n, state, parameters, control, counts, context, scratch) {
     if (this.broken) throw this.broken;
@@ -471,7 +471,7 @@ class Pool {
     this.#wait(DONE, (done) => done >= chunks, "the chunks of a call");
     Atomics.store(ctl, COMMAND, IDLE);
 
-    // The chunks of the workers back into slidesim's memory: what advance writes.
+    // The chunks of the workers back into voxstrata's memory: what advance writes.
     const written = [
       [at.state, layout.states, state],
       [at.control, layout.control, control],
@@ -499,10 +499,10 @@ class Pool {
 }
 
 /**
- * Creates a kernel pool (see `createKernelPool` in `slidesim.d.ts`).
+ * Creates a kernel pool (see `createKernelPool` in `voxstrata.d.ts`).
  *
- * @param {import("./slidesim.d.ts").KernelPoolOptions} options
- * @returns {Promise<import("./slidesim.d.ts").KernelPool>}
+ * @param {import("./voxstrata.d.ts").KernelPoolOptions} options
+ * @returns {Promise<import("./voxstrata.d.ts").KernelPool>}
  */
 export async function createKernelPool(options) {
   if (options === null || typeof options !== "object") {

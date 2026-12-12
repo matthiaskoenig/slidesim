@@ -20,7 +20,7 @@ struct FeatureCollection {
     /// Contract version, exactly `polygons/1`.
     #[schemars(extend("const" = "polygons/1"))]
     version: String,
-    /// Free metadata, ignored by slidesim.
+    /// Free metadata, ignored by voxstrata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     meta: Option<serde_json::Value>,
     features: Vec<Feature>,

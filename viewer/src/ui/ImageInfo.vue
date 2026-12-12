@@ -1,6 +1,6 @@
 <!--
   The information of a panel's image: an `i` button beside its menu, opening a popover with the
-  image's description (its group's `slidesim`, `ImageInfo`): its name, units and kind, what it
+  image's description (its group's `voxstrata`, `ImageInfo`): its name, units and kind, what it
   shows, and how its values come about: the method, the level it is made at, its inputs and its
   parameters with their values, units and sources (numbered, each source once; a DOI a link). An
   image of a store written before the descriptions says so.

@@ -24,7 +24,7 @@ export function artifacts() {
     const at = line.indexOf("=");
     if (at > 0) values[line.slice(0, at)] = line.slice(at + 1);
   }
-  for (const key of ["SLIDESIM_WASM", "SBMLSIM_COMPILER", "SBMLSIM_MATHLIB"]) {
+  for (const key of ["VOXSTRATA_WASM", "SBMLSIM_COMPILER", "SBMLSIM_MATHLIB"]) {
     if (!values[key]) throw new Error(`${path} has no ${key}; run scripts/wasm/build.sh`);
   }
   return values;
@@ -34,7 +34,7 @@ export function artifacts() {
 export async function modules() {
   const a = artifacts();
   return {
-    slidesim: await readFile(a.SLIDESIM_WASM),
+    voxstrata: await readFile(a.VOXSTRATA_WASM),
     compiler: await readFile(a.SBMLSIM_COMPILER),
     mathlib: await readFile(a.SBMLSIM_MATHLIB),
     sbml: await readFile(join(ROOT, "testdata/models/spt_liver_cell.xml"), "utf8"),

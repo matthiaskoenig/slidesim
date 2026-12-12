@@ -35,7 +35,7 @@ function mesh(): MeshMessage {
     type: 'mesh',
     mode: MODE,
     meta: {
-      version: 'result/2',
+      version: 'result/4',
       study: 'study.json',
       scene: 'scene.json',
       dimension: 2,
@@ -249,7 +249,7 @@ describe('live source', () => {
       study_file: 'study.json',
       study: { version: 'study/1', scene: 'scene.json' },
       scene: { version: 'scene/1', dimension: 2 },
-      slidesim: { version: '0.1.0', commit: '0123456789ab' },
+      voxstrata: { version: '0.1.0', commit: '0123456789ab' },
       sbmlsim_core: '0.64.0',
       petsc_options: [],
       solver: { linear_rtol: 1e-10 },

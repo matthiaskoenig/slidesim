@@ -1,4 +1,4 @@
-// The information of a run (`run`, schemas/result-2-run.schema.json) in words, as the About panel
+// The information of a run (`run`, schemas/result-4-run.schema.json) in words, as the About panel
 // (RunAbout.vue) lists it: the study and the scene, the builds, the processes and threads, the
 // solver's settings, when it ran, and the wall time of each phase.
 import type { RunInfo } from '../source/types'
@@ -62,11 +62,11 @@ export function runFacts(run: RunInfo, sceneFile: string): RunFact[] {
   const of = [format, typeof dimension === 'number' ? `${String(dimension)}D` : undefined]
     .filter((x) => x !== undefined)
     .join(', ')
-  const commit = run.slidesim.commit === 'unknown' ? '' : ` (${run.slidesim.commit})`
+  const commit = run.voxstrata.commit === 'unknown' ? '' : ` (${run.voxstrata.commit})`
   const facts: RunFact[] = [
     { label: 'Study', value: run.study_file },
     { label: 'Scene', value: of ? `${sceneFile} (${of})` : sceneFile },
-    { label: 'slidesim', value: `${run.slidesim.version}${commit}` },
+    { label: 'voxstrata', value: `${run.voxstrata.version}${commit}` },
     { label: 'sbmlsim-core', value: run.sbmlsim_core },
     { label: 'Processes', value: String(run.processes) },
     {

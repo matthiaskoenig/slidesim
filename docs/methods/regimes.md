@@ -17,7 +17,7 @@ The organ models relate \(E\) to \(CL_\mathrm{int} / Q\): well-stirred
 \(E = CL_\mathrm{int} / (Q + CL_\mathrm{int})\), parallel-tube
 \(E = 1 - \exp(-CL_\mathrm{int} / Q)\), and the dispersion model between them (Pang and Rowland
 1977; Roberts and Rowland 1986); they agree for low and intermediate extraction and differ for
-high extraction. slidesim resolves the sinusoidal path in space, so the extraction of a lobule
+high extraction. voxstrata resolves the sinusoidal path in space, so the extraction of a lobule
 emerges from the flow and the cells (close to parallel-tube, with the dispersion of the mesh and
 the diffusion).
 

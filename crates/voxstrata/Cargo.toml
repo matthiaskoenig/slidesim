@@ -1,0 +1,34 @@
+[package]
+name = "voxstrata"
+description = "The voxstrata command line: runs a study/1 end to end"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+contracts = { path = "../contracts" }
+# The voxel engine's progress on stderr (`progress`).
+log = "0.4"
+mesh = { path = "../mesh" }
+mesher = { path = "../mesher" }
+petsc = { path = "../petsc" }
+serde_json = "1"
+simulation = { path = "../simulation" }
+# The voxel engine: a study of a scene of `format: "voxels"` runs on it, without PETSc.
+voxel = { path = "../voxel" }
+
+[dev-dependencies]
+# The example cells_probe (the cells alone along prescribed paths, `cells::probe`).
+ceed = { path = "../ceed" }
+cells = { path = "../cells" }
+# The summary of a voxel run checked against its schema.
+jsonschema = { version = "0.30", default-features = false }
+serde_json = "1"
+test-support = { path = "../test-support" }
+# The synthetic vessel trees of the terminal table test.
+vessels = { path = "../vessels", features = ["fixture"] }
+# The totals and the fields of the store result/5 of a voxel run, read back.
+zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }

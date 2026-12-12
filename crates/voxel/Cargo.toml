@@ -40,7 +40,7 @@ serde_json = "1"
 # The key of the PTX cache: the SHA-256 of a kernel's source and its compile options.
 sha2 = "0.10"
 thiserror = "2"
-# The store result/3: Zarr v3 on the file system, zstd inside shards of chunks, the shard index
+# The store result/5: Zarr v3 on the file system, zstd inside shards of chunks, the shard index
 # with its crc32c checksum (as zarr-python writes it; zarrs' sharding does not build without it).
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 

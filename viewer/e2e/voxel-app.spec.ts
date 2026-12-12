@@ -1,5 +1,5 @@
 // The voxel viewer's page (voxel.html, voxel/ui/VoxelApp.vue) in Chromium with WebGPU
-// (SwiftShader, as CI) on result/3 stores of scripts/fixture-voxel.ts served over HTTP: a store
+// (SwiftShader, as CI) on result/5 stores of scripts/fixture-voxel.ts served over HTTP: a store
 // opens in a volume panel and its bricks arrive; panels share the time; panels on two grids say
 // they cannot share their slices; the probe reads a stored value and its level; the vessels are
 // drawn; the totals plot shows a time course; playback advances the time; the About panel shows
@@ -69,7 +69,7 @@ let server: Served
 let sampled: Served
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-app-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-app-'))
   await fixtureVoxel(join(dir, 'a.zarr'), fixture([80, 70, 30]))
   await fixtureVoxel(join(dir, 'b.zarr'), fixture([40, 40, 20]))
   // a store with the tissue's velocity: 3, 1 and 0.5 um/s everywhere
@@ -292,7 +292,7 @@ test('the_viewer_shows_a_store_in_a_volume_panel', async ({ page }) => {
   await settled(page)
   const state = await page.evaluate(() => window.voxelViewer?.state())
   expect(state?.panels.map((p) => [p.image, p.view])).toEqual([['ged', 'volume']])
-  await expect(page.locator('slidesim-voxel-viewer').locator('canvas')).toHaveCount(1)
+  await expect(page.locator('voxstrata-voxel-viewer').locator('canvas')).toHaveCount(1)
 })
 
 test('panels_share_the_time', async ({ page }) => {
@@ -308,7 +308,7 @@ test('panels_share_the_time', async ({ page }) => {
     ],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('canvas')).toHaveCount(4)
   await viewer.locator('input[name="time"]').fill('2')
   await page.waitForFunction(() => window.voxelViewer?.state().time === 2)
@@ -330,7 +330,7 @@ test('panels_of_two_grids_are_not_synchronized', async ({ page }) => {
     ],
   })
   await settled(page)
-  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note').nth(1)).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.panel-note').nth(1)).toContainText(
     'another grid',
   )
 })
@@ -362,7 +362,7 @@ test('the_probe_reads_where_the_pointer_rests_after_a_slow_read', async ({ page 
     zooms: { '2': { centre: [400, 350], umPerPixel: 2 } },
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const canvas = viewer.locator('canvas').first()
   const probe = viewer.locator('.probe').first()
   const box = await canvas.boundingBox()
@@ -440,7 +440,7 @@ function tubesView(view: 'volume' | 'iso', panel: object = {}): object {
 /** The canvas of the first panel, as on the screen. */
 async function canvasShot(page: Page): Promise<PNG> {
   return PNG.sync.read(
-    await page.locator('slidesim-voxel-viewer').locator('canvas').first().screenshot(),
+    await page.locator('voxstrata-voxel-viewer').locator('canvas').first().screenshot(),
   )
 }
 
@@ -620,7 +620,7 @@ test('the_tubes_are_coloured_by_tree_or_drawn_as_lines_or_not_at_all', async ({ 
   expect(v[2]).toBeGreaterThan(150)
   expect(v[0]).toBeLessThan(120)
   // the menu: lines, then none; kept in the view's state
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const menu = viewer.locator('select[aria-label="vessels"]')
   await expect(menu).toHaveValue('tubes')
   await menu.selectOption('lines')
@@ -686,7 +686,7 @@ test('a_volume_view_without_tubes_keeps_no_multisampled_targets', async ({ page 
     timeout: 30_000,
   })
   await expect(
-    page.locator('slidesim-voxel-viewer').locator('select[aria-label="vessels"]'),
+    page.locator('voxstrata-voxel-viewer').locator('select[aria-label="vessels"]'),
   ).toBeDisabled()
   await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'volume' }))
   await page.waitForFunction(() => window.voxelViewer?.stats()?.panelBytes === 0, null, {
@@ -698,7 +698,7 @@ test('a_volume_view_without_tubes_keeps_no_multisampled_targets', async ({ page 
 test('the_totals_plot_shows_a_time_course', async ({ page }) => {
   await open(page, ['a.zarr'])
   await settled(page)
-  const plot = page.locator('slidesim-voxel-viewer').locator('.totals')
+  const plot = page.locator('voxstrata-voxel-viewer').locator('.totals')
   await expect(plot.locator('select option')).toHaveCount(2)
   await expect(plot.locator('path.course')).toHaveCount(1)
   // the amount in mol with an SI prefix, not 2.03e13 mM µm³
@@ -713,7 +713,7 @@ test('playback_advances_the_time', async ({ page }) => {
     panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
   })
   await settled(page)
-  await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+  await page.locator('voxstrata-voxel-viewer').locator('button[name="play"]').click()
   await page.waitForFunction(() => (window.voxelViewer?.state().time ?? 0) >= 1, null, {
     timeout: 20_000,
   })
@@ -724,7 +724,7 @@ test('a_fresh_view_opens_where_its_first_image_shows_the_most', async ({ page })
   await open(page, ['dose.zarr'])
   await settled(page)
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(2)
-  await expect(page.locator('slidesim-voxel-viewer').locator('.time-label')).toHaveText('120 s')
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.time-label')).toHaveText('120 s')
   // a time the URL names is kept, the first one too
   await open(page, ['dose.zarr'], { stores: [], time: 0, slice: [0, 0, 0], panels: [] })
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(0)
@@ -744,7 +744,7 @@ function playing(time: number, more: object = {}): object {
 test('playback_loops_to_the_first_time', async ({ page }) => {
   await open(page, ['long.zarr'], playing(9, { speed: 10 }))
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const loop = viewer.locator('button[name="loop"]')
   await expect(loop).toHaveAttribute('aria-pressed', 'false')
   await loop.click()
@@ -776,7 +776,7 @@ test('playback_loops_to_the_first_time', async ({ page }) => {
 test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0))
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('select[name="speed"]')).toHaveValue('1')
   await viewer.locator('select[name="speed"]').selectOption('2')
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.speed).toBe(2)
@@ -819,7 +819,7 @@ test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page 
     }),
   )
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.locator('button[name="play"]').click()
   // waiting first, then the rate of the last steps
   await expect(viewer.locator('.play-note')).toContainText('the store cannot keep 10/s', {
@@ -874,7 +874,7 @@ const stepCount = (page: Page) =>
  * waits for its time.
  */
 async function playEveryTimeOnce(page: Page): Promise<void> {
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.locator('button[name="loop"]').click()
   await expect(viewer.locator('button[name="loop"]')).toHaveAttribute('aria-pressed', 'true')
   await viewer.locator('button[name="play"]').click()
@@ -948,7 +948,7 @@ test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   await watchNote(page)
   // slow frames: no step is late for want of its time, and no word of a slow store
   await slowFrames(page, 120)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const box = await viewer.locator('input[name="time"]').boundingBox()
   if (!box) throw new Error('no time slider')
   // held for 2 s on the middle of the times
@@ -983,13 +983,13 @@ test('the_playback_note_moves_nothing', async ({ page }) => {
   })
   await open(page, ['long.zarr'], playing(0, { speed: 10 }))
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const note = viewer.locator('.play-note[role="status"]')
   await expect(note).toHaveCount(1)
   await expect(note).toHaveText('')
   const layout = () =>
     page.evaluate(() => {
-      const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-voxel-viewer')?.shadowRoot
       const bar = root?.querySelector('nav.bar')?.getBoundingClientRect()
       const canvases = [...(root?.querySelectorAll('canvas') ?? [])].map((c) => {
         const r = c.getBoundingClientRect()
@@ -1035,7 +1035,7 @@ test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ p
     await page.waitForFunction(() => (window.voxelViewer?.stats()?.loading ?? 1) === 0, null, {
       timeout: 30_000,
     })
-    await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+    await page.locator('voxstrata-voxel-viewer').locator('button[name="play"]').click()
     await page.waitForFunction(
       () => (window.voxelViewer?.playback().steps.length ?? 0) >= 4,
       null,
@@ -1053,7 +1053,7 @@ test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ p
 test('a_store_opened_later_opens_where_its_image_shows_the_most', async ({ page }) => {
   await page.goto('/voxel.html?budget=64')
   await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 30_000 })
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.locator('input[type="url"]').fill(`${server.url}dose.zarr`)
   await viewer.getByRole('button', { name: 'Open', exact: true }).click()
   await page.waitForFunction(() => (window.voxelViewer?.state().stores.length ?? 0) === 1)
@@ -1063,7 +1063,7 @@ test('a_store_opened_later_opens_where_its_image_shows_the_most', async ({ page 
 test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 0.5 }))
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const drawnAt = await page.evaluate(() => window.voxelViewer?.playback().coarser)
   expect(drawnAt).toBe(0)
   await viewer.locator('button[name="play"]').click()
@@ -1078,11 +1078,11 @@ test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
 test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 2 }))
   await settled(page)
-  await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+  await page.locator('voxstrata-voxel-viewer').locator('button[name="play"]').click()
   // the next time is there for the panel drawn; a panel just added has nothing drawn yet
   await page.waitForFunction(() => window.voxelViewer?.readyAt(1) === true)
   const ready = await page.evaluate(() => {
-    const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot
+    const root = document.querySelector('voxstrata-voxel-viewer')?.shadowRoot
     const add = [...(root?.querySelectorAll('button') ?? [])].find(
       (b) => b.textContent.trim() === 'Add panel',
     )
@@ -1095,7 +1095,7 @@ test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
 test('the_time_bar_reads_as_it_shows', async ({ page }) => {
   await open(page, ['long.zarr'], playing(3))
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   // Play's state is its name alone (no pressed state beside it); the slider reads in seconds
   const play = viewer.getByRole('button', { name: 'Play' })
   await expect(play).not.toHaveAttribute('aria-pressed')
@@ -1129,7 +1129,7 @@ test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) =>
 test('a_failed_brick_is_shown_to_the_user', async ({ page }) => {
   // at the first time, whose chunk is damaged
   await open(page, ['broken.zarr'], { stores: [], time: 0, slice: [0, 0, 0], panels: [] })
-  await expect(page.locator('slidesim-voxel-viewer').locator('.trouble')).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.trouble')).toContainText(
     'failed to load',
     { timeout: 30_000 },
   )
@@ -1145,9 +1145,9 @@ test('a_store_that_fails_does_not_shift_the_others', async ({ page }) => {
   await settled(page)
   const state = await page.evaluate(() => window.voxelViewer?.state())
   expect(state?.panels.map((p) => [p.store, p.image])).toEqual([[0, 'mri']])
-  await expect(page.locator('slidesim-voxel-viewer').locator('.error[role="alert"]')).toContainText(
-    'missing.zarr',
-  )
+  await expect(
+    page.locator('voxstrata-voxel-viewer').locator('.error[role="alert"]'),
+  ).toContainText('missing.zarr')
   // the browser logs the 404s of the missing store itself
   errors = errors.filter((e) => !/404|Failed to load resource/.test(e))
 })
@@ -1188,7 +1188,7 @@ test('an_iso_panel_builds_its_surfaces_at_the_finest_whole_level', async ({ page
   expect(vertices).toBeGreaterThan(300)
   // the canvas shows the surface: pixels far from the page's background
   const png = PNG.sync.read(
-    await page.locator('slidesim-voxel-viewer').locator('canvas').screenshot(),
+    await page.locator('voxstrata-voxel-viewer').locator('canvas').screenshot(),
   )
   let shown = 0
   for (let i = 0; i < png.data.length; i += 4) {
@@ -1198,7 +1198,7 @@ test('an_iso_panel_builds_its_surfaces_at_the_finest_whole_level', async ({ page
   const lit = shown / (png.width * png.height)
   expect(lit).toBeGreaterThan(0.02)
   // the panel's field of values: typed in, the surfaces built again
-  const values = page.locator('slidesim-voxel-viewer').locator('input[aria-label="iso values"]')
+  const values = page.locator('voxstrata-voxel-viewer').locator('input[aria-label="iso values"]')
   await expect(values).toHaveValue('300, 500')
   await values.fill('200')
   await values.press('Enter')
@@ -1222,7 +1222,7 @@ test('pressure_lines_are_drawn_on_a_slice', async ({ page }) => {
   await settled(page)
   // the menu shows the lines, and the pressure's bricks are resident
   await expect(
-    page.locator('slidesim-voxel-viewer').locator('select[aria-label="lines"]'),
+    page.locator('voxstrata-voxel-viewer').locator('select[aria-label="lines"]'),
   ).toHaveValue('pressure')
   await page.waitForFunction(() =>
     (window.voxelViewer?.residentImages() ?? []).includes('pressure'),
@@ -1249,7 +1249,7 @@ test('flow_lines_and_arrows_are_drawn_from_the_store_s_velocity', async ({ page 
   await page.waitForFunction(() => (window.voxelViewer?.stats()?.flow?.vertices ?? 0) > 0, null, {
     timeout: 30_000,
   })
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('input[aria-label="flow lines"]')).toBeChecked()
   await expect(viewer.locator('input[aria-label="arrows"]')).toBeChecked()
   await expect(viewer.locator('.panel-note')).not.toContainText('no velocity')
@@ -1283,7 +1283,7 @@ test('a_panel_s_header_wraps_by_its_groups_of_controls', async ({ page }) => {
       )
       const problems = await page.evaluate(() => {
         const found: string[] = []
-        const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot ?? document
+        const root = document.querySelector('voxstrata-voxel-viewer')?.shadowRoot ?? document
         const rows = (els: Element[]): number =>
           new Set(
             els
@@ -1355,7 +1355,7 @@ test('a_field_whose_least_voxel_is_far_below_its_bulk_opens_on_a_linear_range', 
     ],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('.legend').first()).toHaveText('0 to 0.495 mM')
   // the iso values where the values are: the quartiles of the sample, not evenly from 1e-40
   const iso = await viewer.locator('input[aria-label="iso values"]').inputValue()
@@ -1401,7 +1401,7 @@ test('the_flow_and_the_lines_keep_their_bricks_when_the_panels_fill_the_budget',
   await page.waitForFunction(() => (window.voxelViewer?.stats()?.flow?.vertices ?? 0) > 0, null, {
     timeout: 30_000,
   })
-  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note').first()).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.panel-note').first()).toContainText(
     'budget',
   )
 })
@@ -1439,7 +1439,7 @@ test('a_range_that_turns_log_with_its_sample_is_log_from_the_first_picture', asy
   // it (at most 0.7 s), so its first picture is in the log range it keeps, not linear and log
   // after it
   expect(await scalesDrawn(page, 'decades.zarr')).toEqual([true])
-  await expect(page.locator('slidesim-voxel-viewer').locator('.legend').first()).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.legend').first()).toContainText(
     '(log)',
   )
 })
@@ -1454,7 +1454,7 @@ test('log_ticked_on_a_range_from_0_starts_at_the_bulk_s_low', async ({ page }) =
     panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('.legend').first()).toHaveText('0 to 0.495 mM')
   await viewer.locator('label.log input').first().check()
   await expect(viewer.locator('.legend').first()).toContainText('(log)')
@@ -1493,7 +1493,7 @@ test('one_panel_s_flow_leaves_another_panel_s_image_its_bricks', async ({ page }
   })
   await settled(page)
   expect(await page.evaluate(() => window.voxelViewer?.cutOf(0))).toBe(0)
-  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note').nth(1)).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.panel-note').nth(1)).toContainText(
     'the flow',
   )
 })
@@ -1524,7 +1524,7 @@ test('the_lines_of_a_panel_s_own_image_are_not_said_to_be_held_in_part', async (
   await settled(page)
   expect(await page.evaluate(() => window.voxelViewer?.cutOf(0))).toBeGreaterThan(0)
   await expect(
-    page.locator('slidesim-voxel-viewer').locator('.panel-note').first(),
+    page.locator('voxstrata-voxel-viewer').locator('.panel-note').first(),
   ).not.toContainText('the lines')
 })
 
@@ -1545,7 +1545,7 @@ test('a_store_without_velocities_turns_flow_off_with_a_note', async ({ page }) =
     ],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await expect(viewer.locator('input[aria-label="flow lines"]')).toBeDisabled()
   await expect(viewer.locator('input[aria-label="flow lines"]')).not.toBeChecked()
   await expect(viewer.locator('.panel-note')).toContainText('no velocity in this store')
@@ -1560,7 +1560,7 @@ test('the_cutaway_cuts_the_volume_before_the_slice_plane', async ({ page }) => {
     panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.locator('input[aria-label="cut"]').check()
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.cut).toBe(true)
   expect(await page.evaluate(() => window.voxelViewer?.clipOf(0))).toEqual({
@@ -1626,7 +1626,7 @@ test('an_iso_view_of_a_time_not_written_shows_no_old_surfaces', async ({ page })
   await page.waitForFunction(() => window.voxelViewer?.isoShown(0) === false, null, {
     timeout: 10_000,
   })
-  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note')).toContainText(
+  await expect(page.locator('voxstrata-voxel-viewer').locator('.panel-note')).toContainText(
     'not written at this time',
   )
   // and it stays so
@@ -1642,7 +1642,7 @@ test('a_volume_panel_moves_its_cut_plane_along_its_axis', async ({ page }) => {
     panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis', cut: true }],
   })
   await settled(page)
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.locator('select[aria-label="axis"]').selectOption('0')
   const plane = viewer.locator('input[aria-label="plane position"]')
   await plane.fill('600')
@@ -1658,7 +1658,7 @@ test('a_volume_panel_moves_its_cut_plane_along_its_axis', async ({ page }) => {
 
 test('the_about_panel_shows_the_run_s_record', async ({ page }) => {
   await open(page, ['recorded.zarr'])
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.getByRole('button', { name: 'About this run' }).click()
   const about = viewer.getByRole('dialog', { name: 'About this run' })
   await expect(about).toBeVisible()
@@ -1735,7 +1735,7 @@ test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
       { store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' },
     ],
   })
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   // the legend's units are the description's (the arrays have none): ged's mM, none for the MRI
   // signal (its range alone)
   await expect(viewer.locator('.legend').nth(1)).toHaveText(/ mM$/)
@@ -1780,7 +1780,7 @@ test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
 
 test('an_old_store_says_not_recorded', async ({ page }) => {
   await open(page, ['a.zarr'])
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.getByRole('button', { name: 'About this run' }).click()
   const about = viewer.getByRole('dialog', { name: 'About this run' })
   await expect(about).toContainText('Not recorded')
@@ -1794,7 +1794,7 @@ test('an_old_store_says_not_recorded', async ({ page }) => {
 
 test('a_damaged_section_of_the_record_says_not_recorded_and_the_others_show', async ({ page }) => {
   await open(page, ['damaged.zarr'])
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   await viewer.getByRole('button', { name: 'About this run' }).click()
   const about = viewer.getByRole('dialog', { name: 'About this run' })
   await expect(about.locator('[data-section="Composition"]')).toContainText('Not recorded.')
@@ -1808,7 +1808,7 @@ test('a_damaged_section_of_the_record_says_not_recorded_and_the_others_show', as
 
 test('the_info_opens_and_closes_from_the_keyboard', async ({ page }) => {
   await open(page, ['recorded.zarr'])
-  const viewer = page.locator('slidesim-voxel-viewer')
+  const viewer = page.locator('voxstrata-voxel-viewer')
   const button = viewer.getByRole('button', { name: 'about ged' })
   const info = viewer.getByRole('dialog', { name: 'about ged' })
   for (const key of ['Enter', ' ']) {

@@ -56,7 +56,7 @@ function writeInfo(name: string, written: number): Promise<string> {
 }
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-info-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-info-'))
   await writeInfo('info', TIMES.length)
   await writeFixtureResult(join(dir, 'plain'), { ...MESH, times: TIMES, written: TIMES.length })
   await fixtureBox3d(join(dir, 'box'), {
@@ -513,7 +513,7 @@ test.describe('about this run', () => {
     await expect(about.locator('dt')).toHaveText([
       'Study',
       'Scene',
-      'slidesim',
+      'voxstrata',
       'sbmlsim-core',
       'Processes',
       'Threads',
@@ -527,7 +527,7 @@ test.describe('about this run', () => {
     await expect(about.locator('dd[data-fact="Scene"]')).toHaveText(
       'fixture.scene.json (lobules, 2D)',
     )
-    await expect(about.locator('dd[data-fact="slidesim"]')).toHaveText('0.1.0 (0123456789ab)')
+    await expect(about.locator('dd[data-fact="voxstrata"]')).toHaveText('0.1.0 (0123456789ab)')
     await expect(about.locator('dd[data-fact="Wall time"]')).toHaveText(`48.0${NBSP}s`)
     await expect(about.locator('.phases th')).toHaveText([
       'setup',

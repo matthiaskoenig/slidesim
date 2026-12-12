@@ -4,7 +4,7 @@ A study with `cells` puts an SBML model into every element of the coarse mesh (t
 its refinements) whose area tag is in `cells.areas`: one ODE system per element, a "cell". The
 linked species of the model exchange with the fields of the blood, and the fields step on the
 finest level, coupled to the cells by the driven coupling: the cells follow the blood of the
-fields, and the transport carries what they exchange. The model is data: slidesim knows its
+fields, and the transport carries what they exchange. The model is data: voxstrata knows its
 species, parameters and compartments only by the ids the study maps.
 
 ## Parameters and volumes per cell
@@ -72,7 +72,7 @@ small to advance the time, or after \(10^6\) step attempts in one advance.
 The browser build runs the batched path without native code: on the batched kernel of
 sbmlsim-core (`kernel/2`), the model with the same RODAS4 integrator and step control in one
 WebAssembly module, which the host compiles from the SBML of the study (`compileKernel` of
-sbmlsim-core's compiler) and links to slidesim with slidesim's memory. One call advances every
+sbmlsim-core's compiler) and links to voxstrata with voxstrata's memory. One call advances every
 cell of the process (one process in the browser), with the same `H_MIN`, step attempts and
 failures as the QFunction, so a cell takes the steps it takes on the batched path; its math is
 that of sbmlsim-core's mathlib, which agrees with the C library within the last bits (the run of
@@ -273,7 +273,7 @@ was built at).
   conservation (`coupled_conservation_on_generated_lobule`), and 1, 2 and 3 processes within
   1e-10 (`cells_parallel_matches_one_on_generated_lobule`, with the linear solves and the cells
   to 1e-12).
-- The driven coupling end to end (the tests `driven` of slidesim): exact balances, non-negative
+- The driven coupling end to end (the tests `driven` of voxstrata): exact balances, non-negative
   fields and cells in both regimes of SPT, the parallel tube of a channel for `k L / v` from 0.1
   to 10, 1, 2 and 3 processes within 1e-10 at the test settings, a front into an empty field,
   outputs off the grid of the split steps, the errors of a failing cell and of a step which cannot
@@ -292,7 +292,7 @@ was built at).
 The first model is the SPT model of pkdb_models (`testdata/models/spt_liver_cell.xml`): a
 substrate S from the blood is taken up and converted by the zonated enzyme CYP2E1 into a product
 P and a toxic product T; when T stays above a threshold the cell dies (`necrosis`). Its variant
-for slidesim is plain SBML (no `comp`, no `distrib`) with a pattern 7, in which the protein is a
+for voxstrata is plain SBML (no `comp`, no `distrib`) with a pattern 7, in which the protein is a
 parameter `protein_ext` set from outside: from the slide's CYP2E1 readout, or by pattern 6, the
 CYP2E1 profile of control mice by zonation position, where the measured necrosis has removed the
 staining. Acetaminophen is the case behind it; comparing its necrosis with the one measured on

@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["matplotlib", "numpy"]
 # ///
-"""Render the `.vtu` output of `slidesim run` as PNG images, for checking results by eye
+"""Render the `.vtu` output of `voxstrata run` as PNG images, for checking results by eye
 without ParaView.
 
 Usage (from the repository root):
@@ -280,7 +280,7 @@ def output_time(path: Path, times: list[float] | None) -> float | None:
 
 
 def values(mesh: dict, field: str) -> tuple[str, np.ndarray]:
-    """The point data of `field` (named `<field>.<unit>` by slidesim) and its unit."""
+    """The point data of `field` (named `<field>.<unit>` by voxstrata) and its unit."""
     for name, data in mesh["point_data"].items():
         if name.split(".")[0] == field:
             return name.partition(".")[2], data

@@ -1,4 +1,4 @@
-//! The store `result/3`: OME-Zarr 0.5 multiscale images of the voxel grid on Zarr v3, sharded,
+//! The store `result/5`: OME-Zarr 0.5 multiscale images of the voxel grid on Zarr v3, sharded,
 //! their coarse levels, metadata and ranges, the vessel pieces and the totals; and the writer of
 //! a run's store on threads of its own.
 
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta, VoxelOptions};
+use contracts::{GridMeta, RESULT_VOXEL_CONTRACT, VoxelOptions, VoxelResultMeta};
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::TreeId;
@@ -51,9 +51,9 @@ fn grid(dims: [usize; 3]) -> Grid {
 
 /// The root attributes of a store of `grid` with the output times `times`, the fields `fields`
 /// and the properties `properties`.
-fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Result3Meta {
-    Result3Meta {
-        contract: RESULT_3_CONTRACT.to_string(),
+fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> VoxelResultMeta {
+    VoxelResultMeta {
+        contract: RESULT_VOXEL_CONTRACT.to_string(),
         grid: GridMeta {
             min_um: grid.min_um,
             voxel_um: grid.voxel_um,
@@ -71,7 +71,7 @@ fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Res
 fn create(
     out: &Path,
     grid: &Grid,
-    meta: &Result3Meta,
+    meta: &VoxelResultMeta,
     inputs: &[(&str, &[u8])],
 ) -> Result<Store, VoxelError> {
     Store::create(out, grid, meta, inputs, &field_infos(meta))
@@ -309,8 +309,8 @@ fn ome_metadata_has_scale_and_translation_per_level() {
     assert_eq!(root["zarr_format"], 3);
     assert_eq!(
         root["attributes"],
-        json!({"slidesim": {
-            "contract": "result/3",
+        json!({"voxstrata": {
+            "contract": "result/5",
             "grid": {"min_um": [-50.0, 20.0, 1000.0], "voxel_um": 10.0, "dims": [100, 30, 70]},
             "times": [0.0, 2.5],
             "fields": ["c"],
@@ -428,7 +428,7 @@ fn time_axis_is_the_output_times_where_uniform_else_their_index_without_a_unit()
     assert_eq!(time_axis("time-index", &shipped), (None, 1.0, 0.0));
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("voxel-store-time-index");
     assert_eq!(
-        zarr_json(&out, "")["attributes"]["slidesim"]["times"],
+        zarr_json(&out, "")["attributes"]["voxstrata"]["times"],
         json!(shipped)
     );
     assert_eq!(time_axis("time-none", &[]), (None, 1.0, 0.0));
@@ -979,7 +979,7 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
 
 #[test]
 fn every_image_group_holds_its_description_and_a_store_without_one_does_not_finish() {
-    // Each image group of a store has its description as its attribute `slidesim`, as given; a
+    // Each image group of a store has its description as its attribute `voxstrata`, as given; a
     // field without one, or one of no field, stops the store as it is created; and a store one
     // of whose image groups lost its description refuses to finish, naming the image.
     let out = scratch("descriptions");
@@ -993,7 +993,7 @@ fn every_image_group_holds_its_description_and_a_store_without_one_does_not_fini
             .unwrap();
         store.finish().unwrap();
         for (path, name) in [("fields/c", "c"), ("properties/p", "p")] {
-            let info = &zarr_json(&out, path)["attributes"]["slidesim"];
+            let info = &zarr_json(&out, path)["attributes"]["voxstrata"];
             assert_eq!(
                 info,
                 &serde_json::to_value(image_info(name)).unwrap(),
@@ -1019,7 +1019,7 @@ fn every_image_group_holds_its_description_and_a_store_without_one_does_not_fini
         group["attributes"]
             .as_object_mut()
             .unwrap()
-            .remove("slidesim");
+            .remove("voxstrata");
         std::fs::write(&file, group.to_string()).unwrap();
         let e = store.finish().unwrap_err();
         assert!(e.to_string().contains("/fields/c"), "{e}");
@@ -1247,4 +1247,16 @@ fn a_property_of_tags_carries_their_names() {
     let array = open(&out, "/properties/held_tag/0");
     let stored: Vec<f32> = array.retrieve_array_subset(&array.subset_all()).unwrap();
     assert_eq!(stored, values);
+}
+
+/// A new store holds `voxstrata` with the contract `result/5` and no old key.
+#[test]
+fn a_new_store_holds_voxstrata_and_result_5() {
+    let out = scratch("new_voxstrata");
+    let g = grid([4, 4, 4]);
+    let m = meta(&g, &[0.0], &["c"], &[]);
+    create(&out, &g, &m, &[]).unwrap().finish().unwrap();
+    let root = zarr_json(&out, "");
+    assert_eq!(root["attributes"]["voxstrata"]["contract"], "result/5");
+    assert!(root["attributes"].get("slidesim").is_none()); // voxstrata-rename: keep
 }

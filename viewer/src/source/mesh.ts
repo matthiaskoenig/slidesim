@@ -1,4 +1,4 @@
-// What the two sources of a result on a mesh (a result/2 store, zarr.ts; a live run, live.ts)
+// What the two sources of a result on a mesh (a result/4 store, zarr.ts; a live run, live.ts)
 // share: their variables, their box and what they can show, from the root attributes and the mesh.
 import { box3, type Box3 } from '../slice/plane'
 import { propertyOptions } from '../ui/properties'

@@ -5,8 +5,8 @@
 //! engine builds without a CUDA toolkit and runs where there is none: [`CudaDevice::open`] then
 //! returns [`VoxelError::Cuda`]. The kernels are the sources in `crates/voxel/kernels`, each
 //! compiled once per precision with `-DREAL=float` or `-DREAL=double` for the device's compute
-//! capability; the PTX is kept on disk under `$XDG_CACHE_HOME/slidesim/nvrtc` (else
-//! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
+//! capability; the PTX is kept on disk under `$XDG_CACHE_HOME/voxstrata/nvrtc` (else
+//! `~/.cache/voxstrata/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
 //! in memory per device. Every NVRTC call runs on one engine thread that lives until the process
 //! ends (`cuda::nvrtc`). NVRTC frees its per-thread state when a thread ends, and a thread that
 //! ended while the process was exiting corrupted the heap.
@@ -683,7 +683,7 @@ fn cache_dir() -> Option<PathBuf> {
     let base = (std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    let dir = base.join("slidesim").join("nvrtc");
+    let dir = base.join("voxstrata").join("nvrtc");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }

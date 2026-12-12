@@ -1,5 +1,5 @@
-// The sources of the viewer: what it draws, read from a result/2 store (zarr.ts), collected from
-// a live run under the names of result/2 (live.ts), or read from a result/3 store of the voxel
+// The sources of the viewer: what it draws, read from a result/4 store (zarr.ts), collected from
+// a live run under the names of result/4 (live.ts), or read from a result/5 store of the voxel
 // engine (voxel.ts); docs/contracts.md.
 import type { AsyncReadable } from 'zarrita'
 import type { Provenance, VoxelMeta } from '../../voxel/store/meta'
@@ -39,7 +39,7 @@ export interface SlideMeta {
 
 /** The root attributes of `result.zarr`: the JSON of the Rust `ResultMeta`. */
 export interface ResultMeta {
-  version: 'result/2'
+  version: 'result/4'
   study: string
   scene: string
   /** The dimension of the mesh: 2 (triangles) or 3 (tetrahedra). */
@@ -146,7 +146,7 @@ export interface Total {
 
 /**
  * The information of the run, the attributes of the group `run`
- * (`schemas/result-2-run.schema.json`): no directory of the machine, no user and no host.
+ * (`schemas/result-4-run.schema.json`): no directory of the machine, no user and no host.
  */
 export interface RunInfo {
   /** The file name of the study file. */
@@ -155,8 +155,8 @@ export interface RunInfo {
   study: Record<string, unknown>
   /** The scene of the study (`scene/1`), every path cut to its file name. */
   scene: Record<string, unknown>
-  /** The build of slidesim: its version and git commit (12 hex digits, or `unknown`). */
-  slidesim: { version: string; commit: string }
+  /** The build of voxstrata: its version and git commit (12 hex digits, or `unknown`). */
+  voxstrata: { version: string; commit: string }
   /** The version of sbmlsim-core, whose engine or kernel runs the cell models. */
   sbmlsim_core: string
   /** The PETSc options of the command line, a part with a `/` cut to its file name. */
@@ -219,7 +219,7 @@ export interface Totals {
   series: Total[]
 }
 
-/** The record of a run: the run information of result/2, or the provenance of result/3. */
+/** The record of a run: the run information of result/4, or the provenance of result/5. */
 export type RunRecord =
   | {
       kind: 'fem'
@@ -274,7 +274,7 @@ export interface SourceBase {
  * source (live.ts) grows by itself and has nothing to refresh.
  */
 export interface MeshSource extends SourceBase {
-  /** `store`: a result/2 store, whose new times a refresh finds; `live`: a run in the browser. */
+  /** `store`: a result/4 store, whose new times a refresh finds; `live`: a run in the browser. */
   readonly kind: 'store' | 'live'
   /** The root attributes, as of the last refresh. */
   readonly meta: ResultMeta
@@ -299,7 +299,7 @@ export interface MeshSource extends SourceBase {
   extents(layer: LayerId, signal?: AbortSignal): Promise<Float64Array>
 }
 
-/** A result/3 store of the voxel engine: images over a voxel grid, each a pyramid of levels. */
+/** A result/5 store of the voxel engine: images over a voxel grid, each a pyramid of levels. */
 export interface VoxelSource extends SourceBase {
   readonly kind: 'voxel'
   readonly location: StoreLocation

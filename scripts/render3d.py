@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy", "pyvista"]
 # ///
-"""Render the 3D output of slidesim as PNG images with pyvista, to check a mesh or a run by eye
+"""Render the 3D output of voxstrata as PNG images with pyvista, to check a mesh or a run by eye
 without ParaView.
 
 Usage (from the repository root, off screen, no display needed):
@@ -11,10 +11,10 @@ Usage (from the repository root, off screen, no display needed):
     uv run scripts/render3d.py flow RUN_DIR FIG_DIR [--mesh MESH_DIR] [--name NAME]
     uv run scripts/render3d.py fields RUN_DIR FIG_DIR [--mesh MESH_DIR] [--field ged] [--cut y]
 
-`mesh` renders what `slidesim mesh` writes (`cells.vtu`, `faces.vtu`, `terminals.vtu`,
+`mesh` renders what `voxstrata mesh` writes (`cells.vtu`, `faces.vtu`, `terminals.vtu`,
 `vessels.vtp`): the vessel trees, the pressure their graphs state, the tissue mesh cut open, the
 cells which hold unmeshed lumen and the tagged boundary faces. `flow` and `fields` render what
-`slidesim run` writes: the Darcy pressure with streamlines of the velocity, and every field and
+`voxstrata run` writes: the Darcy pressure with streamlines of the velocity, and every field and
 cell value at every output time, on a cut through the block, with one colour range over all
 times so that the images of a field can be compared. With `--mesh` they draw the trees and the
 terminals of that mesh directory into the picture as context.
@@ -152,7 +152,7 @@ class Scene:
         path = self.mesh / name
         if not path.is_file():
             raise SystemExit(
-                f"{path}: not found (is this the output of `slidesim mesh`?)"
+                f"{path}: not found (is this the output of `voxstrata mesh`?)"
             )
         return path
 
@@ -656,7 +656,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("what", choices=("mesh", "flow", "fields"))
     parser.add_argument(
-        "directory", type=Path, help="the output of `slidesim mesh` or `run`"
+        "directory", type=Path, help="the output of `voxstrata mesh` or `run`"
     )
     parser.add_argument("figures", type=Path, help="where the PNG files go")
     parser.add_argument(

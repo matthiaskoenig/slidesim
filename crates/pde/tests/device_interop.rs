@@ -1,4 +1,4 @@
-//! Native PETSc / libCEED array handoffs. Set SLIDESIM_TEST_CUDA_INTEROP=1 with CUDA
+//! Native PETSc / libCEED array handoffs. Set VOXSTRATA_TEST_CUDA_INTEROP=1 with CUDA
 //! builds of both libraries to exercise the same borrows on the GPU. With an MPI that is not
 //! GPU-aware, also set `PETSC_OPTIONS="-use_gpu_aware_mpi 0"`, or PETSc aborts at its start.
 use ceed::{CVector, Ceed, MemType};
@@ -6,7 +6,7 @@ use petsc::{AsVec, AsVecMut, Matrix, MemoryType, Petsc, Vector};
 
 // The same compiled function and JIT source used by the PDE mass operator.
 unsafe extern "C" {
-    fn slidesim_pde_Mass(
+    fn voxstrata_pde_Mass(
         ctx: *mut std::ffi::c_void,
         q: ceed::sys::CeedInt,
         input: *const *const f64,
@@ -18,7 +18,8 @@ fn diagonal_operator(ceed: &Ceed) -> ceed::Operator {
     use ceed::{ElemRestriction, EvalMode, FieldVector, Operator, QFunction};
     let source = format!("{}/mass.h:Mass", pde::QFUNCTION_DIR);
     // SAFETY: mass.h reads its two scalar inputs and writes the product to its scalar output.
-    let mut qf = unsafe { QFunction::interior(ceed, 1, Some(slidesim_pde_Mass), &source) }.unwrap();
+    let mut qf =
+        unsafe { QFunction::interior(ceed, 1, Some(voxstrata_pde_Mass), &source) }.unwrap();
     qf.add_input("q_data", 1, EvalMode::None).unwrap();
     qf.add_input("u", 1, EvalMode::None).unwrap();
     qf.add_output("v", 1, EvalMode::None).unwrap();
@@ -36,7 +37,7 @@ fn diagonal_operator(ceed: &Ceed) -> ceed::Operator {
 
 #[test]
 fn native_arrays_cross_libraries() {
-    let cuda = std::env::var_os("SLIDESIM_TEST_CUDA_INTEROP").is_some();
+    let cuda = std::env::var_os("VOXSTRATA_TEST_CUDA_INTEROP").is_some();
     let options = if cuda {
         &["-mat_type", "aijcusparse"][..]
     } else {

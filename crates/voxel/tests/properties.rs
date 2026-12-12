@@ -41,7 +41,7 @@ fn store_array(out: &std::path::Path, path: &str) -> Vec<f32> {
 fn property_names(out: &std::path::Path) -> Vec<String> {
     let file = out.join(RESULT_STORE).join("zarr.json");
     let root: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    serde_json::from_value(root["attributes"]["slidesim"]["properties"].clone()).unwrap()
+    serde_json::from_value(root["attributes"]["voxstrata"]["properties"].clone()).unwrap()
 }
 
 /// Asserts that `actual` is within `rel` of `expected` relative to `scale`.

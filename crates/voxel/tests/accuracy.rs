@@ -320,16 +320,16 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
 }
 
 #[test]
-#[ignore = "writes testdata: run with SLIDESIM_WRITE_SWEEP=1"]
+#[ignore = "writes testdata: run with VOXSTRATA_WRITE_SWEEP=1"]
 fn write_the_sweep_extracts_at_the_default_step() {
     // The pins of the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um: the
     // four cases at 1000 um at the default step to 300 s, their amounts to 17 digits (their bits),
     // in a checkout of the commit they name:
     //
-    //   SLIDESIM_WRITE_SWEEP=1 cargo nextest run -p voxel --test accuracy --run-ignored only \
+    //   VOXSTRATA_WRITE_SWEEP=1 cargo nextest run -p voxel --test accuracy --run-ignored only \
     //     -E 'test(=write_the_sweep_extracts_at_the_default_step)' --no-capture
-    if std::env::var("SLIDESIM_WRITE_SWEEP").as_deref() != Ok("1") {
-        eprintln!("SKIP: SLIDESIM_WRITE_SWEEP is not 1");
+    if std::env::var("VOXSTRATA_WRITE_SWEEP").as_deref() != Ok("1") {
+        eprintln!("SKIP: VOXSTRATA_WRITE_SWEEP is not 1");
         return;
     }
     let commit = common::reference::clean_commit();
@@ -344,17 +344,17 @@ fn write_the_sweep_extracts_at_the_default_step() {
 }
 
 #[test]
-#[ignore = "writes testdata: run with SLIDESIM_WRITE_TREES_PDE=1"]
+#[ignore = "writes testdata: run with VOXSTRATA_WRITE_TREES_PDE=1"]
 fn write_the_tree_pde_extracts() {
     // Today's trees mode (the pieces swept as cells) on the three cases of
     // common::trees_pde::PDE_CASES, written once before the delay trees replace it, in a checkout
     // of the commit they name, set 1000 from outside the repository:
     //
-    //   SLIDESIM_WRITE_TREES_PDE=1 SLIDESIM_VESSELS_1000=.../Rectangle_quad_1000 \
+    //   VOXSTRATA_WRITE_TREES_PDE=1 VOXSTRATA_VESSELS_1000=.../Rectangle_quad_1000 \
     //     cargo nextest run -p voxel --test accuracy --run-ignored only \
     //     -E 'test(=write_the_tree_pde_extracts)' --no-capture
-    if std::env::var("SLIDESIM_WRITE_TREES_PDE").as_deref() != Ok("1") {
-        eprintln!("SKIP: SLIDESIM_WRITE_TREES_PDE is not 1");
+    if std::env::var("VOXSTRATA_WRITE_TREES_PDE").as_deref() != Ok("1") {
+        eprintln!("SKIP: VOXSTRATA_WRITE_TREES_PDE is not 1");
         return;
     }
     let commit = common::reference::clean_commit();

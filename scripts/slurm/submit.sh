@@ -30,7 +30,7 @@ site_load "$REPO"
 site_sbatch_common
 mkdir -p "$LOG_DIR" "$RUNS_DIR"
 # The jobs find the repository and the site settings by these (lib.sh).
-export SLIDESIM_REPO="$REPO" SLIDESIM_SITE="$SITE"
+export VOXSTRATA_REPO="$REPO" VOXSTRATA_SITE="$SITE"
 
 kind="${1:-}"
 [[ $# -gt 0 ]] && shift

@@ -49,7 +49,7 @@ pub struct Study {
     pub voxel: Option<VoxelOptions>,
 }
 
-/// Options of the result store `result/2`.
+/// Options of the result store `result/4`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResultOptions {

@@ -16,7 +16,7 @@
 //! Known limitation: each remeshing (`MMG3D_mmg3dlib`, `MMG3D_mmg3dls`, and the 2D one of
 //! `DMAdaptMetric`) installs Mmg's handlers of SIGINT, SIGTERM, SIGSEGV, SIGFPE, SIGILL and
 //! SIGABRT, which print a message and exit the process, and does not restore the previous ones:
-//! after a remeshing a Ctrl-C ends the process through Mmg's handler, not through slidesim's
+//! after a remeshing a Ctrl-C ends the process through Mmg's handler, not through voxstrata's
 //! own handling.
 
 use std::ptr;

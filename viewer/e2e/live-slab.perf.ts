@@ -5,9 +5,9 @@
 // drawn. The 150 µm slab (63,974 tetrahedra) run to its end in Chromium and in Firefox, its wasm
 // memory past 2 GiB and within the 4 GiB of wasm32: its wall time and its peak memory printed, its
 // last frame in the 3D view saved as a screenshot (`tall-slab-<browser>.png` in the test's output
-// directory); `SLIDESIM_PERF_TALL_MINUTES` sets its simulated minutes (default 2). Chromium on the
+// directory); `VOXSTRATA_PERF_TALL_MINUTES` sets its simulated minutes (default 2). Chromium on the
 // machine's GPU (e2e/gpu-browser.ts); on SwiftShader (no GPU, or
-// `SLIDESIM_PERF_BACKEND=swiftshader`) the first frame's time is printed and not gated, as
+// `VOXSTRATA_PERF_BACKEND=swiftshader`) the first frame's time is printed and not gated, as
 // e2e/live.spec.ts records it in CI. Firefox is Playwright's (`npx playwright install firefox`),
 // without it its run is skipped. The bundle of scripts/wasm/bundle.sh is made here, where the
 // browser build exists. 2 kernel workers, for the CPU rules (docs/development.md).
@@ -31,16 +31,16 @@ import { adapterOf, launchChromium } from './gpu-browser'
 const GATE_MS = 60_000
 
 /** The simulated minutes of the 150 µm slab's runs. */
-const TALL_MINUTES = Number(process.env.SLIDESIM_PERF_TALL_MINUTES ?? '2')
+const TALL_MINUTES = Number(process.env.VOXSTRATA_PERF_TALL_MINUTES ?? '2')
 
-test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
+test.skip(!HAS_BROWSER_BUILD, 'no browser build of voxstrata: scripts/wasm/build.sh')
 
 let dir: string
 let served: Served
 
 test.beforeAll(async () => {
   test.setTimeout(BUNDLE_MS + 30_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-live-perf-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-live-perf-'))
   await bundleSite(dir)
   served = await serve(dir)
 })
@@ -108,7 +108,7 @@ async function runTallSlab(
     await page.locator('#run').click()
     await page.waitForFunction(
       () => {
-        const viewer = document.querySelector('slidesim-viewer') as HTMLElement & {
+        const viewer = document.querySelector('voxstrata-viewer') as HTMLElement & {
           liveRun: { done: boolean }
         }
         return viewer.liveRun.done || viewer.shadowRoot?.querySelector('#error') != null
@@ -121,7 +121,7 @@ async function runTallSlab(
     await expect(page.locator('#status')).toHaveText(/^Done: /)
     const memory = await page.evaluate(
       () =>
-        (document.querySelector('slidesim-viewer') as unknown as { liveRun: { memory: number } })
+        (document.querySelector('voxstrata-viewer') as unknown as { liveRun: { memory: number } })
           .liveRun.memory,
     )
     const height = SLABS.slab3d150.scene.mesh.axial.height_um

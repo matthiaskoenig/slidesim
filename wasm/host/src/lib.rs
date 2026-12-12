@@ -1,39 +1,38 @@
-//! A wasmtime host of `slidesim.wasm` (`crates/slidesim-wasm`, built by `scripts/wasm/build.sh`):
-//! [`run`] runs a study in the browser build of slidesim as a page does, without a browser, and
+//! A wasmtime host of `voxstrata.wasm` (`crates/voxstrata-wasm`, built by `scripts/wasm/build.sh`):
+//! [`run`] runs a study in the browser build of voxstrata as a page does, without a browser, and
 //! gives every array of every output time ([`Outputs`]), so that its tests compare it with the
 //! native build.
 //!
 //! The modules and how they are linked:
 //!
-//! - `slidesim.wasm`, a WASI preview 1 reactor (its `_initialize` is called first), imports
-//!   `slidesim_kernel.init`, `slidesim_kernel.advance` and `slidesim_kernel.assign`, the functions
-//!   of the batched kernel (`kernel/2` of sbmlsim-core: `sbmlsim_kernel_init(n, parameters,
-//!   state) -> i32`, `sbmlsim_kernel_advance(n, state, parameters, control, counts, context,
-//!   scratch) -> i32` and `sbmlsim_kernel_assign(n, state, parameters, control) -> i32`, byte
-//!   offsets into the memory of slidesim; the paths of driven species are parameters of the
-//!   points, so a driven kernel has the same functions). slidesim imports its memory
+//! - `voxstrata.wasm`, a WASI preview 1 reactor (its `_initialize` is called first), imports
+//!   `voxstrata_kernel.init`, `voxstrata_kernel.advance` and `voxstrata_kernel.assign`, the
+//!   functions of the batched kernel (`kernel/2` of sbmlsim-core: `sbmlsim_kernel_init(n,
+//!   parameters, state) -> i32`, `sbmlsim_kernel_advance(n, state, parameters, control, counts,
+//!   context, scratch) -> i32` and `sbmlsim_kernel_assign(n, state, parameters, control) -> i32`,
+//!   byte offsets into the memory of voxstrata; the paths of driven species are parameters of the
+//!   points, so a driven kernel has the same functions). voxstrata imports its memory
 //!   (`env.memory`): the host creates it, at the minimum of the import and with the cap as its
-//!   maximum, and gives the same memory to the kernel, which is instantiated after slidesim: the
-//!   imports of slidesim are bound late, to host functions which call the kernel once it is
-//!   there.
+//!   maximum, and gives the same memory to the kernel, which is instantiated after voxstrata: the
+//!   imports of voxstrata are bound late, to host functions which call the kernel once it is there.
 //! - `mathlib.wasm` of sbmlsim-core (no imports), whose functions the kernel imports as `math.*`.
-//! - `kernel.wasm` with `env.memory` (slidesim's memory) and `math.*`.
+//! - `kernel.wasm` with `env.memory` (voxstrata's memory) and `math.*`.
 //!
-//! The inputs are the JSON `{"scene", "study", "mesh"?}` of `slidesim_create` without the
+//! The inputs are the JSON `{"scene", "study", "mesh"?}` of `voxstrata_create` without the
 //! `kernel`, which [`run`] adds from `kernel.json` beside `kernel.wasm`. WASI gets no files, no
-//! environment and no arguments; what slidesim writes to its stdout and stderr is kept in
+//! environment and no arguments; what voxstrata writes to its stdout and stderr is kept in
 //! [`Outputs`] (it writes nothing there unless it panics: its log is the array `log`).
 //!
 //! Memory: [`run`] can cap each linear memory of the store at a number of wasm pages (64 KiB):
-//! the memory it creates for slidesim and the kernel has the cap as its maximum, and a wasmtime
+//! the memory it creates for voxstrata and the kernel has the cap as its maximum, and a wasmtime
 //! [`ResourceLimiter`] holds every memory of the store to it (mathlib's too) and remembers a
 //! refused growth: a growth past the cap is refused (`memory.grow` gives -1, so a C `malloc`
 //! returns NULL and Rust's allocator aborts, a trap), and any failure of the run after a refused
-//! growth is reported as an error naming the cap, then what failed (slidesim's error, as Mmg's
-//! when its own allocation failed, or for a trap what slidesim wrote to stderr). The host process
-//! lives on: a trap of slidesim is an error of [`run`], not a crash of the host. Every [`run`]
+//! growth is reported as an error naming the cap, then what failed (voxstrata's error, as Mmg's
+//! when its own allocation failed, or for a trap what voxstrata wrote to stderr). The host process
+//! lives on: a trap of voxstrata is an error of [`run`], not a crash of the host. Every [`run`]
 //! instantiates the modules afresh, so an instance that trapped is dropped with its store, as it
-//! must be (see `crates/slidesim-wasm`: after a trap its state is that of the middle of a call).
+//! must be (see `crates/voxstrata-wasm`: after a trap its state is that of the middle of a call).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,10 +51,10 @@ use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 /// The bytes of a wasm page.
 pub const PAGE: u64 = 64 * 1024;
 
-/// The most bytes of slidesim's stdout and stderr each which [`Outputs`] keeps.
+/// The most bytes of voxstrata's stdout and stderr each which [`Outputs`] keeps.
 const STDIO_CAPACITY: usize = 1 << 20;
 
-/// The arrays `mesh/*` of `result/2`.
+/// The arrays `mesh/*` of `result/4`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshArrays {
     /// `meta.dimension`: 2 or 3.
@@ -76,9 +75,9 @@ pub struct MeshArrays {
 /// The arrays of one output time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
-    /// Its index in `time`, as `slidesim_next_output` gave it.
+    /// Its index in `time`, as `voxstrata_next_output` gave it.
     pub index: usize,
-    /// `slidesim_time` there (s).
+    /// `voxstrata_time` there (s).
     pub time: f64,
     /// `fields/<id>` of each field: its row `[V]`.
     pub fields: BTreeMap<String, Vec<f64>>,
@@ -90,7 +89,7 @@ pub struct Output {
     pub meta: Value,
 }
 
-/// Everything a run of `slidesim.wasm` gives ([`run`]).
+/// Everything a run of `voxstrata.wasm` gives ([`run`]).
 #[derive(Debug, Clone)]
 pub struct Outputs {
     /// `mesh/*`.
@@ -107,15 +106,15 @@ pub struct Outputs {
     pub summary: Value,
     /// `quality`: of a generated mesh, `null` for a mesh of the inputs.
     pub quality: Value,
-    /// `log`: the lines slidesim reported.
+    /// `log`: the lines voxstrata reported.
     pub log: String,
-    /// What slidesim wrote to its stdout and stderr.
+    /// What voxstrata wrote to its stdout and stderr.
     pub stdout: String,
     pub stderr: String,
-    /// The wall time of `slidesim_create` (s): the checks, the mesh, the maps, the flow and the
+    /// The wall time of `voxstrata_create` (s): the checks, the mesh, the maps, the flow and the
     /// setup of the fields and the cells.
     pub create_seconds: f64,
-    /// The size of slidesim's memory after the run (bytes), its peak: a wasm memory never
+    /// The size of voxstrata's memory after the run (bytes), its peak: a wasm memory never
     /// shrinks.
     pub memory_bytes: u64,
 }
@@ -169,8 +168,8 @@ struct State {
     kernel: Option<Kernel>,
 }
 
-/// The exports of `slidesim.wasm`.
-struct Slidesim {
+/// The exports of `voxstrata.wasm`.
+struct Voxstrata {
     memory: Memory,
     alloc: TypedFunc<i32, i32>,
     free: TypedFunc<(i32, i32), ()>,
@@ -182,32 +181,32 @@ struct Slidesim {
     error_ptr: TypedFunc<(), i32>,
     error_len: TypedFunc<(), i32>,
     destroy: TypedFunc<i32, ()>,
-    /// `slidesim_cells_probe`, of `slidesim-probe.wasm` only.
+    /// `voxstrata_cells_probe`, of `voxstrata-probe.wasm` only.
     cells_probe: Option<TypedFunc<(i32, i32), i32>>,
-    /// `slidesim_mmg_memory_limit`, of `slidesim-probe.wasm` only.
+    /// `voxstrata_mmg_memory_limit`, of `voxstrata-probe.wasm` only.
     mmg_memory_limit: Option<TypedFunc<(), i32>>,
 }
 
-/// A store with slidesim, mathlib and the kernel instantiated and linked.
+/// A store with voxstrata, mathlib and the kernel instantiated and linked.
 struct Host {
     store: Store<State>,
-    slidesim: Slidesim,
+    voxstrata: Voxstrata,
     stdout: MemoryOutputPipe,
     stderr: MemoryOutputPipe,
     max_pages: Option<u64>,
 }
 
-/// Runs `inputs` (the JSON `{"scene", "study", "mesh"?}`) in `slidesim.wasm` at `slidesim`, with
+/// Runs `inputs` (the JSON `{"scene", "study", "mesh"?}`) in `voxstrata.wasm` at `voxstrata`, with
 /// the kernel `kernel.wasm` and `kernel.json` in `kernel_dir` and sbmlsim-core's `mathlib.wasm` at
 /// `mathlib`, each linear memory capped at `max_pages` wasm pages if given: creates the
 /// simulation, reads the arrays of the mesh, steps to every output time and reads its arrays,
 /// then the summary, the log and the meta (see the crate documentation).
 ///
-/// Errors: a module which cannot be read, compiled or linked; an error of slidesim (its
-/// message); a trap of slidesim (with what it wrote to stderr); a memory growth past
+/// Errors: a module which cannot be read, compiled or linked; an error of voxstrata (its
+/// message); a trap of voxstrata (with what it wrote to stderr); a memory growth past
 /// `max_pages` (an error naming the cap, whatever failed after it).
 pub fn run(
-    slidesim: &Path,
+    voxstrata: &Path,
     kernel_dir: &Path,
     mathlib: &Path,
     inputs: &str,
@@ -219,7 +218,7 @@ pub fn run(
     let inputs = with_kernel(inputs, &kernel)
         .with_context(|| format!("the inputs with {}", kernel_json.display()))?;
     let mut host = Host::new(
-        slidesim,
+        voxstrata,
         &kernel_dir.join("kernel.wasm"),
         mathlib,
         max_pages,
@@ -228,20 +227,20 @@ pub fn run(
     host.finish(result)
 }
 
-/// Runs the cells of a model alone along prescribed paths in `slidesim-probe.wasm` at `slidesim`
-/// (`slidesim_cells_probe`, the feature `probe` of `crates/slidesim-wasm`): `probe` is
+/// Runs the cells of a model alone along prescribed paths in `voxstrata-probe.wasm` at `voxstrata`
+/// (`voxstrata_cells_probe`, the feature `probe` of `crates/voxstrata-wasm`): `probe` is
 /// the JSON of a `cells::probe::Probe`, run on the kernel in `kernel_dir` (its model with the
 /// linked species driven) with `mathlib.wasm` at `mathlib`. The JSON of the cells after each
 /// advance.
 ///
 /// Errors: a module which cannot be read, compiled or linked, a module without the export, an
-/// error of slidesim (its message) and a trap (with what slidesim wrote to stderr).
-pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) -> Result<Value> {
+/// error of voxstrata (its message) and a trap (with what voxstrata wrote to stderr).
+pub fn probe(voxstrata: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) -> Result<Value> {
     let kernel_json = kernel_dir.join("kernel.json");
     let kernel = std::fs::read_to_string(&kernel_json)
         .with_context(|| format!("cannot read {}", kernel_json.display()))?;
     let request = format!(r#"{{"probe": {probe}, "kernel": {kernel}}}"#);
-    let mut host = Host::new(slidesim, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
+    let mut host = Host::new(voxstrata, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
     let result = host.cells_probe(request.as_bytes());
     let text = |pipe: &MemoryOutputPipe| String::from_utf8_lossy(&pipe.contents()).into_owned();
     let stderr = text(&host.stderr);
@@ -250,23 +249,23 @@ pub fn probe(slidesim: &Path, kernel_dir: &Path, mathlib: &Path, probe: &str) ->
             e
         } else {
             e.context(format!(
-                "slidesim.wasm wrote to stderr: {}",
+                "voxstrata.wasm wrote to stderr: {}",
                 stderr.trim_end()
             ))
         }
     })
 }
 
-/// The memory Mmg allows itself in `slidesim-probe.wasm` at `slidesim`
-/// (`slidesim_mmg_memory_limit`, the feature `probe` of `crates/slidesim-wasm`), in bytes; the
+/// The memory Mmg allows itself in `voxstrata-probe.wasm` at `voxstrata`
+/// (`voxstrata_mmg_memory_limit`, the feature `probe` of `crates/voxstrata-wasm`), in bytes; the
 /// kernel in `kernel_dir` and `mathlib.wasm` at `mathlib` only link the module.
 ///
 /// Errors: a module which cannot be read, compiled or linked, a module without the export and an
-/// error of slidesim (its message).
-pub fn mmg_memory_limit(slidesim: &Path, kernel_dir: &Path, mathlib: &Path) -> Result<u64> {
-    let mut host = Host::new(slidesim, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
-    let limit = (host.slidesim.mmg_memory_limit.clone())
-        .context("the module has no slidesim_mmg_memory_limit: use slidesim-probe.wasm")?
+/// error of voxstrata (its message).
+pub fn mmg_memory_limit(voxstrata: &Path, kernel_dir: &Path, mathlib: &Path) -> Result<u64> {
+    let mut host = Host::new(voxstrata, &kernel_dir.join("kernel.wasm"), mathlib, None)?;
+    let limit = (host.voxstrata.mmg_memory_limit.clone())
+        .context("the module has no voxstrata_mmg_memory_limit: use voxstrata-probe.wasm")?
         .call(&mut host.store, ())?;
     // A usize of wasm32, which wasm passes as an i32.
     let bytes = u64::from(limit as u32);
@@ -288,15 +287,20 @@ fn with_kernel(inputs: &str, kernel: &str) -> Result<String> {
 }
 
 impl Host {
-    fn new(slidesim: &Path, kernel: &Path, mathlib: &Path, max_pages: Option<u64>) -> Result<Host> {
+    fn new(
+        voxstrata: &Path,
+        kernel: &Path,
+        mathlib: &Path,
+        max_pages: Option<u64>,
+    ) -> Result<Host> {
         let engine = Engine::default();
         let module = |path: &Path| {
             Module::from_file(&engine, path)
                 .map_err(anyhow::Error::from)
                 .with_context(|| format!("cannot load {}", path.display()))
         };
-        let (slidesim_module, mathlib_module, kernel_module) =
-            (module(slidesim)?, module(mathlib)?, module(kernel)?);
+        let (voxstrata_module, mathlib_module, kernel_module) =
+            (module(voxstrata)?, module(mathlib)?, module(kernel)?);
         let stdout = MemoryOutputPipe::new(STDIO_CAPACITY);
         let stderr = MemoryOutputPipe::new(STDIO_CAPACITY);
         let wasi = WasiCtxBuilder::new()
@@ -322,8 +326,8 @@ impl Host {
             memory_error(store.data(), max_pages)
                 .unwrap_or_else(|| anyhow::Error::from(e).context(what.to_string()))
         };
-        // The memory slidesim imports, at the minimum of the import, the cap its maximum.
-        let minimum = memory_minimum(&slidesim_module)?;
+        // The memory voxstrata imports, at the minimum of the import, the cap its maximum.
+        let minimum = memory_minimum(&voxstrata_module)?;
         let maximum = max_pages
             .map(|pages| {
                 u32::try_from(pages)
@@ -335,12 +339,12 @@ impl Host {
         if let Some(maximum) = maximum {
             ensure!(
                 u64::from(maximum) >= minimum,
-                "slidesim.wasm needs at least {minimum} wasm pages of memory, more than the cap \
+                "voxstrata.wasm needs at least {minimum} wasm pages of memory, more than the cap \
                  of {maximum}"
             );
         }
         let memory_type = MemoryType::new(
-            u32::try_from(minimum).context("the memory of slidesim.wasm is beyond 4 GiB")?,
+            u32::try_from(minimum).context("the memory of voxstrata.wasm is beyond 4 GiB")?,
             maximum,
         );
         let memory = match Memory::new(&mut store, memory_type) {
@@ -352,7 +356,7 @@ impl Host {
         p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)?;
         linker.define(&store, "env", "memory", memory)?;
         linker.func_wrap(
-            "slidesim_kernel",
+            "voxstrata_kernel",
             "init",
             |mut caller: Caller<'_, State>, n: i32, p: i32, y: i32| -> wasmtime::Result<i32> {
                 let kernel = kernel_of(&caller)?;
@@ -360,7 +364,7 @@ impl Host {
             },
         )?;
         linker.func_wrap(
-            "slidesim_kernel",
+            "voxstrata_kernel",
             "advance",
             |mut caller: Caller<'_, State>,
              n: i32,
@@ -378,7 +382,7 @@ impl Host {
             },
         )?;
         linker.func_wrap(
-            "slidesim_kernel",
+            "voxstrata_kernel",
             "assign",
             |mut caller: Caller<'_, State>,
              n: i32,
@@ -390,27 +394,27 @@ impl Host {
                 assign.call(&mut caller, (n, y, p, control))
             },
         )?;
-        let instance = match linker.instantiate(&mut store, &slidesim_module) {
+        let instance = match linker.instantiate(&mut store, &voxstrata_module) {
             Ok(instance) => instance,
             Err(e) => {
                 return Err(host_error(
                     &mut store,
                     e,
-                    "cannot instantiate slidesim.wasm",
+                    "cannot instantiate voxstrata.wasm",
                 ));
             }
         };
         if let Ok(initialize) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
             initialize
                 .call(&mut store, ())
-                .map_err(|e| host_error(&mut store, e, "_initialize of slidesim.wasm failed"))?;
+                .map_err(|e| host_error(&mut store, e, "_initialize of voxstrata.wasm failed"))?;
         }
-        let slidesim = Slidesim::new(&mut store, &instance, memory)?;
+        let voxstrata = Voxstrata::new(&mut store, &instance, memory)?;
         let math = Linker::new(&engine)
             .instantiate(&mut store, &mathlib_module)
             .map_err(|e| host_error(&mut store, e, "cannot instantiate mathlib.wasm"))?;
         let mut kernel_linker: Linker<State> = Linker::new(&engine);
-        kernel_linker.define(&store, "env", "memory", slidesim.memory)?;
+        kernel_linker.define(&store, "env", "memory", voxstrata.memory)?;
         kernel_linker.instance(&mut store, "math", math)?;
         let kernel = kernel_linker
             .instantiate(&mut store, &kernel_module)
@@ -423,7 +427,7 @@ impl Host {
         store.data_mut().kernel = Some(kernel);
         Ok(Host {
             store,
-            slidesim,
+            voxstrata,
             stdout,
             stderr,
             max_pages,
@@ -437,8 +441,8 @@ impl Host {
         let handle = {
             let ptr = self.write(inputs)?;
             let len = i32::try_from(inputs.len()).context("inputs of more than 2 GiB")?;
-            let handle = self.slidesim.create.call(&mut self.store, (ptr, len))?;
-            self.slidesim.free.call(&mut self.store, (ptr, len))?;
+            let handle = self.voxstrata.create.call(&mut self.store, (ptr, len))?;
+            self.voxstrata.free.call(&mut self.store, (ptr, len))?;
             handle
         };
         if handle < 0 {
@@ -501,16 +505,16 @@ impl Host {
         let quality = self.json(handle, "quality")?;
         let mut outputs = Vec::new();
         loop {
-            let index = self.slidesim.next_output.call(&mut self.store, handle)?;
+            let index = self.voxstrata.next_output.call(&mut self.store, handle)?;
             match index {
                 -1 => break,
                 -2 => bail!("{}", self.error()?),
                 index if index >= 0 => {}
-                index => bail!("slidesim_next_output gave {index}"),
+                index => bail!("voxstrata_next_output gave {index}"),
             }
             let mut output = Output {
                 index: index as usize,
-                time: self.slidesim.time.call(&mut self.store, handle)?,
+                time: self.voxstrata.time.call(&mut self.store, handle)?,
                 fields: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 rasters: BTreeMap::new(),
@@ -539,8 +543,8 @@ impl Host {
         let summary = self.json(handle, "summary")?;
         let meta = self.json(handle, "meta")?;
         let log = String::from_utf8(self.array(handle, "log")?).context("the log is not UTF-8")?;
-        let memory_bytes = self.slidesim.memory.data_size(&self.store) as u64;
-        self.slidesim.destroy.call(&mut self.store, handle)?;
+        let memory_bytes = self.voxstrata.memory.data_size(&self.store) as u64;
+        self.voxstrata.destroy.call(&mut self.store, handle)?;
         Ok(Outputs {
             mesh,
             time,
@@ -557,8 +561,8 @@ impl Host {
         })
     }
 
-    /// `result` with what slidesim wrote to its stdout and stderr; an error after a refused
-    /// growth of a memory as an error naming the cap, a trap with slidesim's stderr.
+    /// `result` with what voxstrata wrote to its stdout and stderr; an error after a refused
+    /// growth of a memory as an error naming the cap, a trap with voxstrata's stderr.
     fn finish(self, result: Result<Outputs>) -> Result<Outputs> {
         let text = |pipe: &MemoryOutputPipe| String::from_utf8_lossy(&pipe.contents()).into_owned();
         let (stdout, stderr) = (text(&self.stdout), text(&self.stderr));
@@ -570,7 +574,7 @@ impl Host {
             }),
             Err(e) => {
                 if let Some(cap) = memory_error(self.store.data(), self.max_pages) {
-                    // what failed: slidesim's error, or for a trap (Rust's allocator aborting)
+                    // what failed: voxstrata's error, or for a trap (Rust's allocator aborting)
                     // what it wrote to stderr
                     let trap = e
                         .chain()
@@ -590,7 +594,7 @@ impl Host {
                     Err(e)
                 } else {
                     Err(e.context(format!(
-                        "slidesim.wasm wrote to stderr: {}",
+                        "voxstrata.wasm wrote to stderr: {}",
                         stderr.trim_end()
                     )))
                 }
@@ -598,12 +602,15 @@ impl Host {
         }
     }
 
-    /// `bytes` copied into memory slidesim allocated (`slidesim_alloc`): its address.
+    /// `bytes` copied into memory voxstrata allocated (`voxstrata_alloc`): its address.
     fn write(&mut self, bytes: &[u8]) -> Result<i32> {
         let len = i32::try_from(bytes.len()).context("more than 2 GiB to write")?;
-        let ptr = self.slidesim.alloc.call(&mut self.store, len)?;
-        ensure!(ptr != 0 || len == 0, "slidesim_alloc of {len} bytes failed");
-        self.slidesim
+        let ptr = self.voxstrata.alloc.call(&mut self.store, len)?;
+        ensure!(
+            ptr != 0 || len == 0,
+            "voxstrata_alloc of {len} bytes failed"
+        );
+        self.voxstrata
             .memory
             .write(&mut self.store, ptr as u32 as usize, bytes)?;
         Ok(ptr)
@@ -612,55 +619,55 @@ impl Host {
     /// The bytes at `ptr` of length `len` (both `u32` in wasm).
     fn read(&mut self, ptr: i32, len: i32) -> Result<Vec<u8>> {
         let mut bytes = vec![0; len as u32 as usize];
-        self.slidesim
+        self.voxstrata
             .memory
             .read(&self.store, ptr as u32 as usize, &mut bytes)?;
         Ok(bytes)
     }
 
-    /// slidesim's error message (`slidesim_error_ptr`, `slidesim_error_len`).
+    /// voxstrata's error message (`voxstrata_error_ptr`, `voxstrata_error_len`).
     fn error(&mut self) -> Result<String> {
-        let ptr = self.slidesim.error_ptr.call(&mut self.store, ())?;
-        let len = self.slidesim.error_len.call(&mut self.store, ())?;
+        let ptr = self.voxstrata.error_ptr.call(&mut self.store, ())?;
+        let len = self.voxstrata.error_len.call(&mut self.store, ())?;
         let bytes = self.read(ptr, len)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The cells of the probe request `request` (`slidesim_cells_probe`, see [`probe`]).
+    /// The cells of the probe request `request` (`voxstrata_cells_probe`, see [`probe`]).
     fn cells_probe(&mut self, request: &[u8]) -> Result<Value> {
         let cells_probe = self
-            .slidesim
+            .voxstrata
             .cells_probe
             .clone()
-            .context("the module has no slidesim_cells_probe: use slidesim-probe.wasm")?;
+            .context("the module has no voxstrata_cells_probe: use voxstrata-probe.wasm")?;
         let ptr = self.write(request)?;
         let len = i32::try_from(request.len()).context("a request of more than 2 GiB")?;
         let result = cells_probe.call(&mut self.store, (ptr, len))?;
-        self.slidesim.free.call(&mut self.store, (ptr, len))?;
+        self.voxstrata.free.call(&mut self.store, (ptr, len))?;
         if result == 0 {
             bail!("{}", self.error()?);
         }
-        let len = self.slidesim.array_len.call(&mut self.store, ())?;
+        let len = self.voxstrata.array_len.call(&mut self.store, ())?;
         let bytes = self.read(result, len)?;
         serde_json::from_slice(&bytes).context("the cells of the probe are not JSON")
     }
 
-    /// The bytes of the array `name` of the simulation `handle` (`slidesim_array`); an error with
-    /// slidesim's message if it has none.
+    /// The bytes of the array `name` of the simulation `handle` (`voxstrata_array`); an error with
+    /// voxstrata's message if it has none.
     fn array(&mut self, handle: i32, name: &str) -> Result<Vec<u8>> {
         let name_ptr = self.write(name.as_bytes())?;
         let name_len = name.len() as i32;
         let ptr = self
-            .slidesim
+            .voxstrata
             .array
             .call(&mut self.store, (handle, name_ptr, name_len))?;
-        self.slidesim
+        self.voxstrata
             .free
             .call(&mut self.store, (name_ptr, name_len))?;
         if ptr == 0 {
             return Err(anyhow!("{}", self.error()?)).with_context(|| format!("the array {name}"));
         }
-        let len = self.slidesim.array_len.call(&mut self.store, ())?;
+        let len = self.voxstrata.array_len.call(&mut self.store, ())?;
         self.read(ptr, len)
     }
 
@@ -671,31 +678,31 @@ impl Host {
     }
 }
 
-impl Slidesim {
-    fn new(store: &mut Store<State>, instance: &Instance, memory: Memory) -> Result<Slidesim> {
-        Ok(Slidesim {
+impl Voxstrata {
+    fn new(store: &mut Store<State>, instance: &Instance, memory: Memory) -> Result<Voxstrata> {
+        Ok(Voxstrata {
             memory,
-            alloc: instance.get_typed_func(&mut *store, "slidesim_alloc")?,
-            free: instance.get_typed_func(&mut *store, "slidesim_free")?,
-            create: instance.get_typed_func(&mut *store, "slidesim_create")?,
-            next_output: instance.get_typed_func(&mut *store, "slidesim_next_output")?,
-            time: instance.get_typed_func(&mut *store, "slidesim_time")?,
-            array: instance.get_typed_func(&mut *store, "slidesim_array")?,
-            array_len: instance.get_typed_func(&mut *store, "slidesim_array_len")?,
-            error_ptr: instance.get_typed_func(&mut *store, "slidesim_error_ptr")?,
-            error_len: instance.get_typed_func(&mut *store, "slidesim_error_len")?,
-            destroy: instance.get_typed_func(&mut *store, "slidesim_destroy")?,
+            alloc: instance.get_typed_func(&mut *store, "voxstrata_alloc")?,
+            free: instance.get_typed_func(&mut *store, "voxstrata_free")?,
+            create: instance.get_typed_func(&mut *store, "voxstrata_create")?,
+            next_output: instance.get_typed_func(&mut *store, "voxstrata_next_output")?,
+            time: instance.get_typed_func(&mut *store, "voxstrata_time")?,
+            array: instance.get_typed_func(&mut *store, "voxstrata_array")?,
+            array_len: instance.get_typed_func(&mut *store, "voxstrata_array_len")?,
+            error_ptr: instance.get_typed_func(&mut *store, "voxstrata_error_ptr")?,
+            error_len: instance.get_typed_func(&mut *store, "voxstrata_error_len")?,
+            destroy: instance.get_typed_func(&mut *store, "voxstrata_destroy")?,
             cells_probe: instance
-                .get_typed_func(&mut *store, "slidesim_cells_probe")
+                .get_typed_func(&mut *store, "voxstrata_cells_probe")
                 .ok(),
             mmg_memory_limit: instance
-                .get_typed_func(&mut *store, "slidesim_mmg_memory_limit")
+                .get_typed_func(&mut *store, "voxstrata_mmg_memory_limit")
                 .ok(),
         })
     }
 }
 
-/// The least memory `module` (slidesim.wasm) imports as `env.memory`, in wasm pages.
+/// The least memory `module` (voxstrata.wasm) imports as `env.memory`, in wasm pages.
 fn memory_minimum(module: &Module) -> Result<u64> {
     module
         .imports()
@@ -705,7 +712,7 @@ fn memory_minimum(module: &Module) -> Result<u64> {
                 _ => None,
             },
         )
-        .context("slidesim.wasm does not import env.memory: build it with scripts/wasm/build.sh")
+        .context("voxstrata.wasm does not import env.memory: build it with scripts/wasm/build.sh")
 }
 
 /// The kernel of the store of `caller`, once it is instantiated.
@@ -722,7 +729,7 @@ fn memory_error(state: &State, max_pages: Option<u64>) -> Option<anyhow::Error> 
     let desired = state.limiter.refused?;
     let pages = max_pages.unwrap_or(0);
     Some(anyhow!(
-        "slidesim.wasm needs more memory than its maximum of {pages} wasm pages ({} MiB): a \
+        "voxstrata.wasm needs more memory than its maximum of {pages} wasm pages ({} MiB): a \
          memory was to grow to {} MiB",
         pages * PAGE / (1 << 20),
         desired as u64 / (1 << 20)

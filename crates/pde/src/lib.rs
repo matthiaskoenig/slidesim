@@ -77,7 +77,7 @@ pub use problem::{BuildReasons, Checkpoint, Exchanged, Inputs, Problem};
 pub use vecops::{REDUCTION_BLOCK, install_matrix_vec_ops, install_vec_ops};
 
 /// The absolute path of the directory of the QFunction sources.
-pub const QFUNCTION_DIR: &str = env!("SLIDESIM_PDE_QFUNCTIONS");
+pub const QFUNCTION_DIR: &str = env!("VOXSTRATA_PDE_QFUNCTIONS");
 
 /// The unit of the measure of a mesh of dimension `dim` (of its cells, its components, the
 /// amounts per measure): `um^2` in 2D, `um^3` in 3D.
@@ -219,25 +219,25 @@ mod qfunctions {
     }
 
     qfunctions!(
-        slidesim_pde_ConvexFlux,
-        slidesim_pde_ConvexJacobian,
-        slidesim_pde_AffineJacobian,
-        slidesim_pde_SetupGeometry2D,
-        slidesim_pde_SetupGeometry3D,
-        slidesim_pde_QuadraturePoints2D,
-        slidesim_pde_QuadraturePoints3D,
-        slidesim_pde_Mass,
-        slidesim_pde_Values,
-        slidesim_pde_Transport2D,
-        slidesim_pde_Transport3D,
-        slidesim_pde_Velocity2D,
-        slidesim_pde_Velocity3D
+        voxstrata_pde_ConvexFlux,
+        voxstrata_pde_ConvexJacobian,
+        voxstrata_pde_AffineJacobian,
+        voxstrata_pde_SetupGeometry2D,
+        voxstrata_pde_SetupGeometry3D,
+        voxstrata_pde_QuadraturePoints2D,
+        voxstrata_pde_QuadraturePoints3D,
+        voxstrata_pde_Mass,
+        voxstrata_pde_Values,
+        voxstrata_pde_Transport2D,
+        voxstrata_pde_Transport3D,
+        voxstrata_pde_Velocity2D,
+        voxstrata_pde_Velocity3D
     );
 
     /// The source of a QFunction, `/abs/dir/file.h:name`.
     macro_rules! source {
         ($file_name:literal) => {
-            concat!(env!("SLIDESIM_PDE_QFUNCTIONS"), "/", $file_name)
+            concat!(env!("VOXSTRATA_PDE_QFUNCTIONS"), "/", $file_name)
         };
     }
 
@@ -248,16 +248,16 @@ mod qfunctions {
     pub(crate) type Kernel = (QFunctionUser, &'static str);
 
     pub(crate) const CONVEX_FLUX: Kernel =
-        (Some(slidesim_pde_ConvexFlux), source!("afc.h:ConvexFlux"));
+        (Some(voxstrata_pde_ConvexFlux), source!("afc.h:ConvexFlux"));
     pub(crate) const CONVEX_JACOBIAN: Kernel = (
-        Some(slidesim_pde_ConvexJacobian),
+        Some(voxstrata_pde_ConvexJacobian),
         source!("afc.h:ConvexJacobian"),
     );
     pub(crate) const AFFINE_JACOBIAN: Kernel = (
-        Some(slidesim_pde_AffineJacobian),
+        Some(voxstrata_pde_AffineJacobian),
         source!("afc.h:AffineJacobian"),
     );
-    pub(crate) const COPY: Kernel = (Some(slidesim_pde_Values), VALUES);
+    pub(crate) const COPY: Kernel = (Some(voxstrata_pde_Values), VALUES);
 
     /// The QFunctions of the operators of one dimension, and the sizes of their data per
     /// quadrature point: `geometry` sets up the quadrature data (`geometry_size` components,
@@ -276,19 +276,19 @@ mod qfunctions {
 
     static KERNELS_2D: Kernels = Kernels {
         geometry: (
-            Some(slidesim_pde_SetupGeometry2D),
+            Some(voxstrata_pde_SetupGeometry2D),
             source!("geometry.h:SetupGeometry2D"),
         ),
         points: (
-            Some(slidesim_pde_QuadraturePoints2D),
+            Some(voxstrata_pde_QuadraturePoints2D),
             source!("geometry.h:QuadraturePoints2D"),
         ),
         transport: (
-            Some(slidesim_pde_Transport2D),
+            Some(voxstrata_pde_Transport2D),
             source!("transport.h:Transport2D"),
         ),
         velocity: (
-            Some(slidesim_pde_Velocity2D),
+            Some(voxstrata_pde_Velocity2D),
             source!("velocity.h:Velocity2D"),
         ),
         geometry_size: 5,
@@ -297,19 +297,19 @@ mod qfunctions {
 
     static KERNELS_3D: Kernels = Kernels {
         geometry: (
-            Some(slidesim_pde_SetupGeometry3D),
+            Some(voxstrata_pde_SetupGeometry3D),
             source!("geometry.h:SetupGeometry3D"),
         ),
         points: (
-            Some(slidesim_pde_QuadraturePoints3D),
+            Some(voxstrata_pde_QuadraturePoints3D),
             source!("geometry.h:QuadraturePoints3D"),
         ),
         transport: (
-            Some(slidesim_pde_Transport3D),
+            Some(voxstrata_pde_Transport3D),
             source!("transport.h:Transport3D"),
         ),
         velocity: (
-            Some(slidesim_pde_Velocity3D),
+            Some(voxstrata_pde_Velocity3D),
             source!("velocity.h:Velocity3D"),
         ),
         geometry_size: 10,

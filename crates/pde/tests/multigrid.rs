@@ -32,7 +32,7 @@ use petsc::{Dm, Ksp, Matrix, Petsc, Vector};
 use common::{CUBE_SIDES, unit_cube};
 
 /// Diffusion dominates on these meshes (`k h^2 / d` at most 5e-3 for `h` at most 10 um), the
-/// regime slidesim runs in, where Jacobi alone needs more iterations on every refinement (137,
+/// regime voxstrata runs in, where Jacobi alone needs more iterations on every refinement (137,
 /// 269, 467, 780 at refinements 1 to 4). The values of `spatial_order_p1` (`d = 0.01`,
 /// `k = 0.5`) are dominated by the mass term on `tissue_small` (`k h^2 / d` at least 19), where
 /// Jacobi alone stays bounded and the test could not tell multigrid from Jacobi.
@@ -598,7 +598,7 @@ fn inner_solve_failure_is_error() {
 
 /// The results of this process in [`two_processes_match_one`]: the L2 norm and the total mass
 /// of the solution, for the runs on two processes.
-const REFERENCE: &str = "SLIDESIM_TEST_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_REFERENCE";
 
 /// The L2 norm and the total mass of the solution of the tissue field at t = 2 s, after 4 BDF2
 /// steps on `tissue_small` at 2 refinements, with the default options of [`Problem`].
@@ -668,7 +668,7 @@ fn two_processes_match_one() {
 
 /// The environment variable of the file of [`lobule_file`] in the runs of
 /// [`threaded_mat_mult_equals_petsc`].
-const LOBULE: &str = "SLIDESIM_TEST_LOBULE_MESH";
+const LOBULE: &str = "VOXSTRATA_TEST_LOBULE_MESH";
 
 /// The file of the mesh of the generated lobule of the studies `spt*`
 /// (`testdata/studies/lobules/scene.json`) as the mesher makes it: written once by the test which

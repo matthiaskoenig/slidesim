@@ -41,7 +41,7 @@
 #   PETSC_ARGS     extra PETSc options on the command line, e.g. '-S_ksp_rtol 1e-8' []
 #   MPIEXEC_FLAGS  extra mpiexec flags, e.g. --oversubscribe []
 #   PETSC_ENV      env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
-#   SLIDESIM       the slidesim binary, e.g. of an earlier commit [target/release/slidesim, built
+#   VOXSTRATA       the voxstrata binary, e.g. of an earlier commit [target/release/voxstrata, built
 #                  by the script]
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
@@ -60,13 +60,13 @@ EDIT=${EDIT:-.}
 PETSC_ARGS=${PETSC_ARGS:-}
 MPIEXEC_FLAGS=${MPIEXEC_FLAGS:-}
 PETSC_ENV=${PETSC_ENV:-$ROOT/deps/install/native-opt/env.sh}
-SLIDESIM=${SLIDESIM:-}
+VOXSTRATA=${VOXSTRATA:-}
 
 # shellcheck source=/dev/null
 source "$PETSC_ENV"
-if [[ -z $SLIDESIM ]]; then
-    (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release -j 10 -p slidesim)
-    SLIDESIM=$ROOT/target/release/slidesim
+if [[ -z $VOXSTRATA ]]; then
+    (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release -j 10 -p voxstrata)
+    VOXSTRATA=$ROOT/target/release/voxstrata
 fi
 mkdir -p "$OUT"
 model=$ROOT/testdata/models/spt_liver_cell.xml
@@ -132,7 +132,7 @@ for name in $STUDIES; do
     # The Krylov iterations of every solve of every field: -<field>_ksp_converged_reason.
     reasons=$(jq -r '[.fields[].id | "-\(.)_ksp_converged_reason"] | join(" ")' "$path")
     # shellcheck disable=SC2086 # MPIEXEC_FLAGS, PETSC_ARGS and reasons are lists
-    run_sim "$LIMIT" mpiexec -n "$np" --bind-to none $MPIEXEC_FLAGS "$SLIDESIM" run "$path" \
+    run_sim "$LIMIT" mpiexec -n "$np" --bind-to none $MPIEXEC_FLAGS "$VOXSTRATA" run "$path" \
         --out "$dir" -- -log_view ":$dir/log_view.txt" $reasons $PETSC_ARGS >"$dir/run.log" 2>&1 ||
         { echo "run $name failed (status $?, 124: over $LIMIT)" >&2; tail -20 "$dir/run.log" >&2; exit 1; }
     wall=$(echo "$(date +%s.%N) - $start" | bc)

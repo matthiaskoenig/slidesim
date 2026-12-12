@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kill check of scripts/lib/proc.sh: no process a script started outlives it. Needs no slidesim,
+# Kill check of scripts/lib/proc.sh: no process a script started outlives it. Needs no voxstrata,
 # takes under a minute, and exits nonzero on any failure.
 #
 # A dummy script sources proc.sh and runs `run_sim 1m` of a command with a grandchild (two

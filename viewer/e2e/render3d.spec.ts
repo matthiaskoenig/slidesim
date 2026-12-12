@@ -103,7 +103,7 @@ const WALLS = [
 const WALLS_TAGS = [...BOX3D_TAGS, ...WALLS.map((wall) => wall.name)]
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-e2e-3d-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-e2e-3d-'))
   await fixtureBox3d(join(dir, 'box'), { n: BOX_N, times: [0], written: 1 })
   // a wall inside the cube at x = 300, and more facet tags than a triangle knows
   await fixtureBox3d(join(dir, 'walls'), {
@@ -1118,9 +1118,9 @@ test.describe('the 3D renderer: edges, walls and picking', () => {
     expect(await page.evaluate((u) => window.harness3d.supersede(u), url)).toBe(1)
   })
 
-  test.describe('on the tiny 3D lobule of slidesim run', () => {
+  test.describe('on the tiny 3D lobule of voxstrata run', () => {
     const run = process.env[LOBULE3D_RUN_ENV]
-    test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
+    test.skip(run === undefined, 'needs target/release/voxstrata (scripts/check.sh)')
     let lobule: Served | undefined
     test.beforeAll(async () => {
       if (run !== undefined) lobule = await serve(run)

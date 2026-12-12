@@ -60,7 +60,7 @@ fn lobules3d(file: &str) -> PathBuf {
 
 /// The mesh of the scene `scene` (of `testdata/studies/lobules3d`) with walls of `wall_um` um,
 /// refined as `prism_tracer.study.json` says, and the flow of the perfusion of that study on it,
-/// with the zonation at the vertices as `slidesim run` computes it ([`Lobules::position`] in 2D,
+/// with the zonation at the vertices as `voxstrata run` computes it ([`Lobules::position`] in 2D,
 /// [`Lobules3d::position`] in 3D).
 fn flow(p: &Petsc, scene: &str, wall_um: f64) -> (Mesh, Flow) {
     let study = Study::load(lobules3d("prism_tracer.study.json")).unwrap();

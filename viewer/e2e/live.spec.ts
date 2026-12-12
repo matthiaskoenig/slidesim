@@ -35,7 +35,7 @@ import {
   stopIfRunning,
 } from './live-site'
 
-test.skip(!HAS_BROWSER_BUILD, 'no browser build of slidesim: scripts/wasm/build.sh')
+test.skip(!HAS_BROWSER_BUILD, 'no browser build of voxstrata: scripts/wasm/build.sh')
 test.describe.configure({ timeout: 240_000 })
 
 let dir: string | undefined
@@ -43,7 +43,7 @@ let served: Served | undefined
 
 test.beforeAll(async () => {
   test.setTimeout(BUNDLE_MS + 30_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-live-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-live-'))
   await bundleSite(dir)
   served = await serve(dir)
 })
@@ -53,10 +53,10 @@ test.afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true })
 })
 
-/** What the page tells of its run (the `liveRun` of `<slidesim-viewer live>`). */
+/** What the page tells of its run (the `liveRun` of `<voxstrata-viewer live>`). */
 interface LiveRun {
   inputs: { scene: unknown; study: unknown } | null
-  /** The newest frame: its index and time, the L2 norm of S of slidesim's summary, and the sum
+  /** The newest frame: its index and time, the L2 norm of S of voxstrata's summary, and the sum
    * of the squares of the nodal values of S (the page's arithmetic). */
   frame: { index: number; time: number; l2: number; squares: number } | null
   done: boolean
@@ -67,7 +67,7 @@ interface LiveRun {
 /** The page's run. */
 function liveRun(page: Page): Promise<LiveRun> {
   return page.evaluate(() => {
-    const viewer = document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }
+    const viewer = document.querySelector('voxstrata-viewer') as unknown as { liveRun: LiveRun }
     return JSON.parse(JSON.stringify(viewer.liveRun)) as LiveRun
   })
 }
@@ -140,7 +140,9 @@ async function runLive(page: Page, minutes: number): Promise<LiveRun> {
   await page.locator('#run').click()
   await page.waitForFunction(
     () => {
-      const viewer = document.querySelector('slidesim-viewer') as HTMLElement & { liveRun: LiveRun }
+      const viewer = document.querySelector('voxstrata-viewer') as HTMLElement & {
+        liveRun: LiveRun
+      }
       return viewer.liveRun.done || viewer.shadowRoot?.querySelector('#error') != null
     },
     null,
@@ -208,7 +210,7 @@ async function expectTimeBar(
   await expect(viewer).toHaveAttribute('data-busy', 'false')
 }
 
-interface Slidesim {
+interface Voxstrata {
   createSimulation(options: object): Promise<{
     step(): number | null
     readonly time: number
@@ -232,7 +234,7 @@ async function modules(): Promise<object> {
   )
   const file = (key: string) => readFile(paths.get(key) ?? key)
   return {
-    slidesim: await file('SLIDESIM_WASM'),
+    voxstrata: await file('VOXSTRATA_WASM'),
     compiler: await file('SBMLSIM_COMPILER'),
     mathlib: await file('SBMLSIM_MATHLIB'),
     sbml: await readFile(join(REPO, 'testdata/models/spt_liver_cell.xml'), 'utf8'),
@@ -259,9 +261,9 @@ function nodeRun(inputs: object): Promise<NodeRun> {
   let run = nodeRuns.get(key)
   if (!run) {
     run = (async () => {
-      const url = pathToFileURL(join(REPO, 'wasm/js/slidesim.mjs')).href
-      const slidesim = (await import(url)) as Slidesim
-      const sim = await slidesim.createSimulation({ ...(await modules()), ...inputs })
+      const url = pathToFileURL(join(REPO, 'wasm/js/voxstrata.mjs')).href
+      const voxstrata = (await import(url)) as Voxstrata
+      const sim = await voxstrata.createSimulation({ ...(await modules()), ...inputs })
       while (sim.step() !== null);
       const l2 = sim.summary().fields.S?.l2_norm.at(-1) ?? NaN
       let squares = 0
@@ -331,7 +333,7 @@ async function scrub(page: Page, t: number): Promise<void> {
 async function frameAt(page: Page, index: number): Promise<void> {
   await page.waitForFunction(
     (k) => {
-      const viewer = document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }
+      const viewer = document.querySelector('voxstrata-viewer') as unknown as { liveRun: LiveRun }
       return (viewer.liveRun.frame?.index ?? -1) >= k
     },
     index,
@@ -517,7 +519,7 @@ test('live_stop_and_restart', async ({ browser }) => {
   await page.locator('#run').click()
   await page.waitForFunction(
     () =>
-      (document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
+      (document.querySelector('voxstrata-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
     null,
     { timeout: 100_000 },
   )
@@ -577,7 +579,7 @@ test('live_pinned_points_grow_as_frames_arrive', async ({ browser }) => {
   await page.locator('#run').click()
   await page.waitForFunction(
     () =>
-      (document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
+      (document.querySelector('voxstrata-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
     null,
     { timeout: 100_000 },
   )
@@ -715,11 +717,11 @@ test('live_falls_back_when_the_pool_cannot_attach', async ({ browser }) => {
 
 test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   const { page, errors, workers } = await openLive(browser, 'workers=2')
-  // slidesim.wasm arrives only when the test lets it: the run is still loading. The service
+  // voxstrata.wasm arrives only when the test lets it: the run is still loading. The service
   // worker fetches it, so the route is the context's.
   const [released, release] = deferred()
   const [wasmFetched, fetched] = deferred()
-  await page.context().route('**/slidesim.wasm', async (route) => {
+  await page.context().route('**/voxstrata.wasm', async (route) => {
     await released
     await route.continue()
     fetched()
@@ -728,7 +730,7 @@ test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   await expect(page.locator('#status')).toHaveText(/^Loading/)
   await expect(page.locator('#stop')).toBeEnabled()
   await page.locator('#stop').click()
-  await expect(page.locator('#status')).toHaveText('Stopped while loading slidesim.')
+  await expect(page.locator('#status')).toHaveText('Stopped while loading voxstrata.')
   await expect(page.locator('#run')).toBeEnabled()
   await expect(page.locator('#stop')).toBeDisabled()
   await expect(page.locator('#minutes')).toBeEnabled()
@@ -738,7 +740,7 @@ test('stop_while_loading_cancels_the_run', async ({ browser }) => {
   await wasmFetched
   await page.waitForTimeout(500)
   expect(workers).toEqual([])
-  await expect(page.locator('#status')).toHaveText('Stopped while loading slidesim.')
+  await expect(page.locator('#status')).toHaveText('Stopped while loading voxstrata.')
   await expect(page.locator('.result-note')).toHaveText(
     'Stopped before the first output time: press Run for a new run.',
   )
@@ -770,20 +772,20 @@ function noScroll(page: Page): Promise<boolean> {
 async function runDone(page: Page): Promise<void> {
   await page.waitForFunction(
     () =>
-      (document.querySelector('slidesim-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
+      (document.querySelector('voxstrata-viewer') as unknown as { liveRun: LiveRun }).liveRun.done,
     null,
     { timeout: 100_000 },
   )
 }
 
 /**
- * Holds slidesim.wasm until the returned function lets it go: the run started meanwhile stays
+ * Holds voxstrata.wasm until the returned function lets it go: the run started meanwhile stays
  * loading, before its first output time. The service worker fetches it, so the route is the
  * context's.
  */
 async function holdWasm(page: Page): Promise<() => void> {
   const [released, release] = deferred()
-  await page.context().route('**/slidesim.wasm', async (route) => {
+  await page.context().route('**/voxstrata.wasm', async (route) => {
     await released
     await route.continue()
   })
@@ -882,7 +884,7 @@ test('live_page_holds_at_1280_px', async ({ browser }) => {
 })
 
 test('live_error_then_run_again', async ({ browser }) => {
-  // an error of slidesim (veins which would touch) ends the run with its message; the next run
+  // an error of voxstrata (veins which would touch) ends the run with its message; the next run
   // goes on the same simulation worker, without the message
   const { page, errors, workers } = await openLive(browser, 'workers=2')
   await page.locator('#centreRadiusUm').fill('280')
@@ -1050,7 +1052,7 @@ test('a field uniform at the times computed so far says so in the iso mode', asy
   await expect(page.locator('#scene-slab3d')).toBeChecked()
   await page.locator('#minutes').fill('30')
   await page.evaluate(async () => {
-    const root = document.querySelector('slidesim-viewer')?.shadowRoot
+    const root = document.querySelector('voxstrata-viewer')?.shadowRoot
     const run = root?.querySelector<HTMLButtonElement>('#run')
     if (!root || !run) throw new Error('no live panel')
     // stopped in the task which sees the first frame drawn: no other frame comes
