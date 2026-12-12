@@ -496,3 +496,37 @@ def test_an_unexpected_failure_exits_1_naming_the_backup(repo, tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "status 3" in result.stderr
     assert "old tip is backup/feat-pre-voxstrata" in result.stderr
+    # The names step failed after hop 3: the branch has crossed.
+    assert "crossed onto voxstrata/squash" in result.stderr
+    assert crossed(repo)
+
+
+def test_a_hop_3_stop_reports_the_losses_so_far_and_keeps_the_markers(repo, tmp_path):
+    # Commit 1 deletes lib.rs, which main changed (a loss); the resolve of
+    # main.rs in commit 2 fails (python3 refuses that one file), so hop 3 stops.
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "python3").write_text(
+        "#!/bin/sh\n"
+        "for arg; do last=$arg; done\n"
+        '[ "$last" = crates/voxstrata/src/main.rs ] && exit 3\n'
+        f'exec {sys.executable} "$@"\n',
+        encoding="utf-8",
+    )
+    (fake / "python3").chmod(0o755)
+    git(repo, "rm", "-q", "crates/slidesim/src/lib.rs")
+    commit(repo, "refactor: no library")
+    write(repo, "crates/slidesim/src/main.rs", EIGHT_THREADS)
+    commit(repo, "feat: eight threads")
+
+    result = cross(repo, "feat", path=str(fake))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "lost: main's change in crates/voxstrata/src/lib.rs" in result.stderr
+    assert "left in progress" in result.stderr
+    assert (repo / git(repo, "rev-parse", "--git-path", "rebase-merge")).exists()
+    main_rs = read(repo, "crates/voxstrata/src/main.rs")
+    assert "<<<<<<<" in main_rs and ">>>>>>>" in main_rs
+    assert "crates/voxstrata/src/main.rs" in git(
+        repo, "diff", "--name-only", "--diff-filter=U"
+    )

@@ -77,6 +77,18 @@ usage() { refuse "usage: cross.sh [--squash] <branch>"; }
 # The command which failed last under errexit (an ERR trap, which functions inherit: set -E).
 trap 'FAILED_AT="line $LINENO: $BASH_COMMAND"' ERR
 
+# shellcheck disable=SC2329 # called by on_exit, which the EXIT trap invokes
+# where_now: where the branch is, for a message after the backup was made.
+where_now() {
+    if in_rebase; then
+        printf '%s is in the middle of a rebase (git status)' "$BRANCH"
+    elif git merge-base --is-ancestor "$SQUASH" HEAD 2>/dev/null; then
+        printf '%s is at %s, crossed onto %s' "$BRANCH" "$(git rev-parse --short HEAD)" "$SQUASH"
+    else
+        printf '%s is at %s, not crossed' "$BRANCH" "$(git rev-parse --short HEAD)"
+    fi
+}
+
 # shellcheck disable=SC2329 # invoked by the trap below
 # on_exit <status>: removes the work directory; an exit other than by finish becomes status 1,
 # naming the real status, the command and the backup branch; then the cleanup of proc.sh.
@@ -86,13 +98,18 @@ on_exit() {
     set +e
     [[ -z $WORK ]] || rm -rf -- "$WORK"
     if ((!DONE && status != 0)); then
-        printf 'cross.sh: stopped unexpectedly with status %s%s' "$status" \
-            "${FAILED_AT:+ at $FAILED_AT}" >&2
+        if ((status == 129 || status == 130 || status == 143)); then
+            # A signal (HUP, INT, TERM) keeps its conventional status.
+            printf 'cross.sh: stopped by a signal (status %s)' "$status" >&2
+        else
+            printf 'cross.sh: stopped unexpectedly with status %s%s' "$status" \
+                "${FAILED_AT:+ at $FAILED_AT}" >&2
+            status=1
+        fi
         if [[ -n $BACKUP ]] && git show-ref -q --verify "refs/heads/$BACKUP"; then
-            printf '; %s is left as it is, its old tip is %s' "$BRANCH" "$BACKUP" >&2
+            printf '; %s; its old tip is %s' "$(where_now)" "$BACKUP" >&2
         fi
         printf '\n' >&2
-        status=1
     fi
     (exit "$status")
     proc_cleanup
@@ -240,7 +257,12 @@ resolve_all() {
     done < <(git ls-files -u -z)
     ((${#paths[@]})) || return 1
     for path in "${paths[@]}"; do
-        resolve "$path" "$rename" || return 1
+        if ! resolve "$path" "$rename"; then
+            # stage_copy may have left a raw stage version: the conflict markers back.
+            git checkout -q -m -- "$path" 2>/dev/null || true
+            say "  could not resolve $path: left conflicted"
+            return 1
+        fi
     done
 }
 
@@ -333,11 +355,16 @@ back_to_old_tip() {
 
 # hop3_stopped: the rebase of hop 3 left in progress, with the ways out.
 hop3_stopped() {
-    local o
+    local o line
     {
         printf 'hop 3 stopped (git says, last lines):\n'
         log_tail
         printf 'cross.sh: the rebase onto %s is left in progress (git status).\n' "$SQUASH"
+        for line in "${REVIEW[@]}"; do printf '%s\n' "$line"; done
+        for line in "${LOST[@]}"; do
+            printf "lost: main's change in %s (resolved in an earlier commit; check it by hand)\n" \
+                "$line"
+        done
         printf 'To start over: git rebase --abort; git reset --hard %s;' "$BACKUP"
         printf ' git branch -D %s; then run cross.sh again.\n' "$BACKUP"
         printf 'To finish by hand: resolve, git rebase --continue until it is done; then\n'
