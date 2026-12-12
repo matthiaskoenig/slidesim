@@ -15,6 +15,7 @@ use std::ops::{Add, Sub};
 use std::sync::Arc;
 
 use crate::reduce::{Accumulator, Neumaier};
+use crate::trees::split::{elapsed, fraction, left_by, part};
 use crate::trees::{End, Routes};
 
 /// An amount the trees carry: a packet an inlet takes in during one step, a route's part of it,
@@ -48,18 +49,6 @@ pub trait Packet:
     fn interpolate(a: Self::Value, b: Self::Value, f: f64) -> Self::Value;
 }
 
-/// The cumulative fraction of the step from `start` for `h` s at the time `x`:
-/// `clamp((x - start) / h, 0, 1)`, exactly 0 up to `start` and exactly 1 from `start + h` on.
-fn elapsed(x: f64, start: f64, h: f64) -> f64 {
-    if x <= start {
-        0.0
-    } else if x >= start + h {
-        1.0
-    } else {
-        ((x - start) / h).min(1.0)
-    }
-}
-
 impl Packet for f64 {
     type Value = f64;
     type Total = Neumaier;
@@ -82,6 +71,36 @@ impl Packet for f64 {
 
     fn interpolate(a: f64, b: f64, f: f64) -> f64 {
         a + f * (b - a)
+    }
+}
+
+/// The fixed point: a packet of units of the lane's `2^-e` mM um^3, split exactly by the route's
+/// prefix weights ([`part`]) and by the packet's cumulative time fractions ([`fraction`],
+/// [`left_by`]), the content an exact `i128`, the values in single. The values are set by the
+/// consumer as in double ([`Delays::set_value`]); [`crate::trees::value_of`] is the mixing-cup
+/// value of a slot from its integer sum, the same in any order of the atomics that collect it.
+impl Packet for i64 {
+    type Value = f32;
+    type Total = i128;
+
+    fn route_part(self, _share: f64, before: u64, upto: u64) -> i64 {
+        part(self, before, upto)
+    }
+
+    fn time_part(self, start: f64, h: f64, from: f64, to: f64) -> i64 {
+        left_by(self, fraction(to, 0.0, start, h)) - left_by(self, fraction(from, 0.0, start, h))
+    }
+
+    fn add_to(self, total: &mut i128) {
+        *total += i128::from(self);
+    }
+
+    fn subtract_from(self, total: &mut i128) {
+        *total -= i128::from(self);
+    }
+
+    fn interpolate(a: f32, b: f32, f: f64) -> f32 {
+        a + f as f32 * (b - a)
     }
 }
 
@@ -484,8 +503,8 @@ impl<P: Packet> Delays<P> {
 
     /// Adds `packet` into tissue inlet `i`'s slot of the running step in lane `k`: the amounts
     /// only, any number of times. In double the slot is their sum in the order of the calls (a
-    /// consumer collects in a fixed order, the same bits every run); in fixed point (Task 3) an
-    /// integer sum, the same in any order, so per-link atomics may collect.
+    /// consumer collects in a fixed order, the same bits every run); in fixed point an integer
+    /// sum, the same in any order, so per-link atomics may collect.
     pub fn collect(&mut self, i: usize, k: usize, packet: P) {
         debug_assert!(self.step.is_some(), "a packet collected outside a step");
         debug_assert!(
@@ -503,9 +522,10 @@ impl<P: Packet> Delays<P> {
     /// lane and step: a second call is an error (a debug assertion); a slot without a value
     /// carries `Default`. Only the values of inlets with a route to the tissue are kept.
     ///
-    /// The fixed-point path (Task 3) derives the value instead from the slot's integer sum of
-    /// collected units over the inlet's `q h`, times the lane's scale `2^-e` per unit: the same
-    /// in any order of the atomics that collect.
+    /// The fixed point takes the value from the consumer too. A consumer that collects with
+    /// integer atomics computes it with [`crate::trees::value_of`] from the slot's integer sum
+    /// of units over the inlet's `q h`, times the lane's scale `2^-e` per unit: the same in any
+    /// order of the atomics.
     pub fn set_value(&mut self, i: usize, k: usize, value: P::Value) {
         debug_assert!(self.step.is_some(), "a value set outside a step");
         debug_assert!(
@@ -816,31 +836,52 @@ mod tests {
     /// `[root inlet][K]` and the packets the consumer collects into the tissue inlets with their
     /// values `[tissue inlet][K]`.
     #[derive(Clone)]
-    struct Step {
+    struct Step<P: Packet = f64> {
         h: f64,
-        roots: Vec<(f64, f64)>,
-        collects: Vec<(f64, f64)>,
+        roots: Vec<(P, P::Value)>,
+        collects: Vec<(P, P::Value)>,
+    }
+
+    impl Step {
+        /// The step in fixed point: each packet `floor(x 2^bits)` units, each value in single.
+        fn fixed(&self, bits: i32) -> Step<i64> {
+            let units =
+                |&(x, c): &(f64, f64)| ((x * f64::from(bits).exp2()).floor() as i64, c as f32);
+            Step {
+                h: self.h,
+                roots: self.roots.iter().map(units).collect(),
+                collects: self.collects.iter().map(units).collect(),
+            }
+        }
+    }
+
+    impl Step<i64> {
+        /// The step in double with the same packets and values.
+        fn double(&self) -> Step {
+            let widen = |&(x, c): &(i64, f32)| (x as f64, f64::from(c));
+            Step {
+                h: self.h,
+                roots: self.roots.iter().map(widen).collect(),
+                collects: self.collects.iter().map(widen).collect(),
+            }
+        }
     }
 
     /// What a step delivers: each outlet's value and units `[outlet][K]` (a root outlet's value
     /// 0, its units its root's outflow) and the continuity of each lane.
-    #[derive(Debug, Clone, PartialEq)]
-    struct Delivered {
-        outlets: Vec<(f64, f64)>,
-        continuity: Vec<f64>,
+    struct Delivered<P: Packet = f64> {
+        outlets: Vec<(P::Value, P)>,
+        continuity: Vec<P>,
+    }
+
+    impl<P: Packet> Delivered<P> {
+        /// The units delivered in lane `k`, summed over the outlets.
+        fn units(&self, lanes: usize, k: usize) -> P {
+            (self.outlets.iter().skip(k).step_by(lanes)).fold(P::default(), |sum, o| sum + o.1)
+        }
     }
 
     impl Delivered {
-        /// The units delivered in lane `k`, summed over the outlets.
-        fn units(&self, lanes: usize, k: usize) -> f64 {
-            self.outlets
-                .iter()
-                .skip(k)
-                .step_by(lanes)
-                .map(|o| o.1)
-                .sum()
-        }
-
         /// The bits of every value and units.
         fn bits(&self) -> Vec<u64> {
             (self.outlets.iter())
@@ -860,9 +901,14 @@ mod tests {
 
     /// One step of a fake consumer: it takes every well outlet's whole delivery and collects
     /// the step's packets into the tissue inlets; a root outlet's units are its root's outflow.
-    fn drive(delays: &mut Delays<f64>, routes: &Routes, lanes: usize, step: &Step) -> Delivered {
+    fn drive<P: Packet>(
+        delays: &mut Delays<P>,
+        routes: &Routes,
+        lanes: usize,
+        step: &Step<P>,
+    ) -> Delivered<P> {
         delays.begin(step.h, &step.roots);
-        let mut outlets = vec![(0.0, 0.0); routes.outlets.len() * lanes];
+        let mut outlets = vec![(P::Value::default(), P::default()); routes.outlets.len() * lanes];
         for (o, outlet) in routes.outlets.iter().enumerate() {
             if outlet.tissue {
                 for k in 0..lanes {
@@ -884,7 +930,10 @@ mod tests {
         for (o, outlet) in routes.outlets.iter().enumerate() {
             if let End::Root { boundary } = outlet.end {
                 for k in 0..lanes {
-                    outlets[o * lanes + k] = (0.0, books.root_outflow(boundary as usize, k));
+                    outlets[o * lanes + k] = (
+                        P::Value::default(),
+                        books.root_outflow(boundary as usize, k),
+                    );
                 }
             }
         }
@@ -993,17 +1042,22 @@ mod tests {
         }
     }
 
+    /// 400 steps of random lengths in `[dt / 64, dt]` with random packets, then 40 empty steps
+    /// of `dt`, long enough for every packet to leave.
+    fn unequal_run(routes: &Routes, lanes: usize, dt: f64) -> Vec<Step> {
+        let mut random = SplitMix64(7);
+        let mut hs: Vec<f64> = (0..400)
+            .map(|_| dt / 64.0 + random.uniform() * (dt - dt / 64.0))
+            .collect();
+        hs.extend([dt; 40]);
+        steps(routes, lanes, &hs, &mut random, |s| s < 400)
+    }
+
     #[test]
     fn unequal_steps_deliver_every_packet_exactly_once() {
         let (dt, lanes) = (0.25, 3);
         for (what, routes) in cases() {
-            let mut random = SplitMix64(7);
-            let mut hs: Vec<f64> = (0..400)
-                .map(|_| dt / 64.0 + random.uniform() * (dt - dt / 64.0))
-                .collect();
-            // Long enough at the full step for every packet to leave.
-            hs.extend([dt; 40]);
-            let run = steps(&routes, lanes, &hs, &mut random, |s| s < 400);
+            let run = unequal_run(&routes, lanes, dt);
             let mut delays =
                 Delays::<f64>::new(Arc::clone(&routes), lanes, dt, 0, |_, _| (0.0, 0.0));
             let (mut entered, mut delivered) = (vec![0.0; lanes], vec![0.0; lanes]);
@@ -1035,6 +1089,137 @@ mod tests {
                     entered[k]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fixed_delays_keep_their_content_never_negative() {
+        let (dt, lanes) = (0.25, 3);
+        let mut all = cases();
+        all.push(("lagged", lagged()));
+        for (what, routes) in all {
+            // Packets of up to 2^52 units: the content's sums need the 128 bits.
+            let run: Vec<Step<i64>> = (unequal_run(&routes, lanes, dt).iter())
+                .map(|step| step.fixed(52))
+                .collect();
+            let mut delays = Delays::<i64>::new(Arc::clone(&routes), lanes, dt, 0, |_, _| (0, 0.0));
+            let (mut entered, mut delivered) = (vec![0i128; lanes], vec![0i128; lanes]);
+            for (s, step) in run.iter().enumerate() {
+                let got = drive(&mut delays, &routes, lanes, step);
+                for k in 0..lanes {
+                    let packets = (step.roots.iter().skip(k).step_by(lanes))
+                        .chain(step.collects.iter().skip(k).step_by(lanes));
+                    entered[k] += packets.map(|p| i128::from(p.0)).sum::<i128>();
+                    delivered[k] += i128::from(got.units(lanes, k));
+                    assert_eq!(got.continuity[k], 0, "{what}: step {s}, lane {k}");
+                    let content = delays.content(k);
+                    assert_eq!(
+                        content,
+                        entered[k] - delivered[k],
+                        "{what}: step {s}, lane {k}"
+                    );
+                    assert!(
+                        content >= 0,
+                        "{what}: step {s}, lane {k}: content {content}"
+                    );
+                }
+            }
+            for k in 0..lanes {
+                assert!(entered[k] > 100 << 52, "{what}");
+                assert_eq!(delivered[k], entered[k], "{what}: lane {k}");
+                assert_eq!(delays.content(k), 0, "{what}: lane {k}");
+            }
+        }
+    }
+
+    /// Runs `run` over `lanes` lanes at the step `dt` in fixed point and in double (the same
+    /// integers and values) and checks every delivery within `per_route` units times the routes
+    /// of its outlet, every value within 1e-6; the largest gap per route.
+    fn fixed_against_double(
+        what: &str,
+        routes: &Arc<Routes>,
+        (lanes, dt): (usize, f64),
+        run: &[Step<i64>],
+        per_route: f64,
+    ) -> f64 {
+        let mut a = Delays::<i64>::new(Arc::clone(routes), lanes, dt, 0, |_, _| (0, 0.0));
+        let mut b = Delays::<f64>::new(Arc::clone(routes), lanes, dt, 0, |_, _| (0.0, 0.0));
+        let mut worst = 0.0f64;
+        for (s, step) in run.iter().enumerate() {
+            let x = drive(&mut a, routes, lanes, step);
+            let y = drive(&mut b, routes, lanes, &step.double());
+            for o in 0..routes.outlets.len() {
+                let paths = f64::from(routes.outlet_offsets[o + 1] - routes.outlet_offsets[o]);
+                for k in 0..lanes {
+                    let ((vx, ux), (vy, uy)) = (x.outlets[o * lanes + k], y.outlets[o * lanes + k]);
+                    let off = (ux as f64 - uy).abs();
+                    worst = worst.max(off / paths);
+                    assert!(
+                        off <= per_route * paths,
+                        "{what}: step {s}, outlet {o}, lane {k}: {ux} units, {uy} in double"
+                    );
+                    assert!(
+                        (f64::from(vx) - vy).abs() <= 1e-6,
+                        "{what}: step {s}, outlet {o}, lane {k}: value {vx}, {vy} in double"
+                    );
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn fixed_and_double_delays_deliver_alike() {
+        let (dt, lanes) = (0.25, 3);
+        let mut all = cases();
+        all.push(("lagged", lagged()));
+        for (what, routes) in all {
+            // Packets of up to 2^20 units times 2^z, `z` the bits of the routes' prefixes above
+            // their lowest set one: each route part is then the packet times its prefixes'
+            // difference over 2^63 without a floor (the share to a rounding), and the fixed point
+            // differs from the double by the time split alone. Per route a step delivers the
+            // newest packet's part up to one cut and the oldest's from another: two floors, each
+            // below `1 + x 2^-32` units and of opposite signs.
+            let z = (routes.routes.iter())
+                .map(|r| 63 - r.prefix.trailing_zeros().min(63))
+                .max()
+                .unwrap();
+            assert!(z <= 8, "{what}: prefixes of {z} bits");
+            let largest = f64::from(1u32 << 20) * f64::from(1u32 << z);
+            let exact: Vec<Step<i64>> = (unequal_run(&routes, lanes, dt).iter())
+                .map(|step| {
+                    let mut step = step.fixed(20);
+                    for p in step.roots.iter_mut().chain(&mut step.collects) {
+                        p.0 <<= z;
+                    }
+                    step
+                })
+                .collect();
+            let worst = fixed_against_double(
+                what,
+                &routes,
+                (lanes, dt),
+                &exact,
+                1.0 + largest / 2f64.powi(32),
+            );
+            // Any packets at equal steps: a route part is below one unit off the packet times the
+            // share, and a step delivers at most one packet's worth of parts: below two units.
+            let mut hs = vec![dt; 200];
+            hs.extend([dt; 40]);
+            let any: Vec<Step<i64>> =
+                (steps(&routes, lanes, &hs, &mut SplitMix64(17), |s| s < 200).iter())
+                    .map(|step| step.fixed(20))
+                    .collect();
+            let any_worst = fixed_against_double(
+                what,
+                &routes,
+                (lanes, dt),
+                &any,
+                2.0 + 2.0 * f64::from(1u32 << 20) / 2f64.powi(32),
+            );
+            eprintln!(
+                "{what}: at most {worst} units per route apart with exact route parts, {any_worst} with any"
+            );
         }
     }
 

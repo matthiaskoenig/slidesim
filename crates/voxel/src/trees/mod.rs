@@ -5,14 +5,18 @@
 //!
 //! [`TreeGraph`] takes the pieces, the edges, the roots and the wells' balls with their flows
 //! from a perfusion; [`Routes::build`] walks them into the routes, their shares, prefixes and
-//! delays, and each piece's blocks of the routes through it.
+//! delays, and each piece's blocks of the routes through it. [`Delays`] carries the packets
+//! along the routes, in double (`f64`) or in fixed point (`i64`, split exactly by [`part`],
+//! [`fraction`] and [`left_by`]).
 
 mod delay;
 mod graph;
 mod routes;
+mod split;
 
 pub use delay::{Delays, Packet, StepBooks};
 pub use graph::{GraphEdge, GraphPiece, GraphRoot, GraphWell, TreeGraph};
 pub use routes::{
     End, Inlet, Outlet, PREFIX_ONE, PieceBlock, Route, RoutePiece, Routes, TreeStats, Window,
 };
+pub use split::{FRACTION_ONE, fraction, left_by, part, value_of};
