@@ -7,10 +7,12 @@
 //! from a perfusion; [`Routes::build`] walks them into the routes, their shares, prefixes and
 //! delays, and each piece's blocks of the routes through it. [`Delays`] carries the packets
 //! along the routes, in double (`f64`) or in fixed point (`i64`, split exactly by [`part`],
-//! [`fraction`] and [`left_by`]).
+//! [`fraction`] and [`left_by`]); [`Delays::piece_amounts`] and [`Delays::piece_values`] give
+//! each piece's part of the packets in transit and its mean concentration.
 
 mod delay;
 mod graph;
+mod pieces;
 mod routes;
 mod split;
 

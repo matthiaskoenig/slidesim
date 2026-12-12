@@ -63,8 +63,9 @@ pub struct Route {
     /// [`PREFIX_ONE`].
     pub prefix: u64,
     /// The delay in s, the sum over the route's pieces of each one's own transit
-    /// ([`RoutePiece::own`]), the inlet's and the outlet's pieces included. A route from the
-    /// tissue to the tissue whose delay is below a step is taken at one step (lagged).
+    /// ([`RoutePiece::own`]), the inlet's and the outlet's pieces included: exact, on the
+    /// routes' grid of delays. A route from the tissue to the tissue whose delay is below a step
+    /// is taken at one step (lagged).
     pub tau: f64,
     /// Whether the route runs from a tissue inlet to a tissue outlet (both wells).
     pub tissue_to_tissue: bool,
@@ -84,7 +85,9 @@ pub struct Outlet {
 }
 
 /// The window of the delays of a block's routes a piece holds: route `r`'s packets whose age
-/// lies in `[start_r, start_r + own)`, [`RoutePiece::own`] the piece's own transit.
+/// lies in `[start_r, start_r + own)`, [`RoutePiece::own`] the piece's own transit. On the routes'
+/// grid of delays the windows of a route's pieces tile `[0, tau_r)` to the bit, by inlet and by
+/// outlet alike: `start_r + own` is the next piece's `start_r` exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Window {
     /// The routes share their inlet: each one's window starts at this delay in s from the inlet
@@ -110,7 +113,8 @@ pub struct PieceBlock {
 pub struct RoutePiece {
     /// The piece's lumen volume in um^3 ([`crate::trees::GraphPiece::storage_um3`]).
     pub storage_um3: f64,
-    /// Its own transit in s, its storage over its in-flow `S / q_in`; [`f64::INFINITY`] where no
+    /// Its own transit in s, its storage over its in-flow `S / q_in` rounded to the nearest
+    /// multiple of the routes' grid of delays ([`Routes::build`]); [`f64::INFINITY`] where no
     /// route runs through it (a dead end, a piece no flow reaches): it keeps the field's initial
     /// value.
     pub own: f64,
@@ -259,6 +263,21 @@ fn prefix(cumulative: f64) -> u64 {
 /// none.
 fn median<T: Copy + Default>(sorted: &[T]) -> T {
     sorted.get(sorted.len() / 2).copied().unwrap_or_default()
+}
+
+/// The grid of the delays of routes whose longest delay is `longest` s: the power of 2
+/// `2^(e - 51)` for `2^e <= longest < 2^(e + 1)`, so that a delay of up to `2^(e + 2)`, more
+/// than `longest` with its own transits rounded to the grid, is an integer number of steps of
+/// the grid below 2^53 and every sum and difference of such delays is exact in double. `None`
+/// where `longest` is not a normal number above 0 (no route, or no delay to speak of) or the
+/// grid would fall below the normal numbers.
+fn grid(longest: f64) -> Option<f64> {
+    if !(longest.is_normal() && longest > 0.0) {
+        return None;
+    }
+    let e = ((longest.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let k = e - 51;
+    (k >= -1022).then(|| f64::from_bits(((k + 1023) as u64) << 52))
 }
 
 /// The flows of a graph's pieces and its items by piece: the first phase of [`Routes::build`].
@@ -573,6 +592,31 @@ impl Walks {
         &self.paths[self.path_offsets[r as usize]..self.path_offsets[r as usize + 1]]
     }
 
+    /// The own transits `own` rounded to the nearest multiple of the grid of the routes' longest
+    /// delay ([`grid`]), each route's delay their sum over its path: every delay, every
+    /// window's start and every sum and difference of them along a route exact, in any order.
+    /// Without a grid (no route, or no delay above 0) `own` stays as it is.
+    fn on_grid(&mut self, own: &[f64]) -> Vec<f64> {
+        let longest = (self.routes.iter()).fold(0.0f64, |longest, route| longest.max(route.tau));
+        let Some(grid) = grid(longest) else {
+            return own.to_vec();
+        };
+        let own: Vec<f64> = (own.iter())
+            .map(|&x| {
+                if x.is_finite() {
+                    (x / grid).round() * grid
+                } else {
+                    x
+                }
+            })
+            .collect();
+        for r in 0..self.routes.len() {
+            let tau = (self.path(r as u32).iter()).fold(0.0, |tau, &p| tau + own[p as usize]);
+            self.routes[r].tau = tau;
+        }
+        own
+    }
+
     /// The blocks of each piece of the `n` pieces with the own transits `own`, and where each
     /// piece's start ([`Routes::blocks`], [`Routes::block_offsets`]): the routes through it in as
     /// few contiguous ranges sharing an inlet or an outlet as either gives, by inlet on a tie;
@@ -646,8 +690,16 @@ impl Routes {
     /// their order) its flow over the piece's out-flows, the delay summing each piece's own
     /// transit `S / q_in`; each inlet's prefixes from the double cumulative sum of its routes'
     /// shares rounded once, the last [`PREFIX_ONE`]; and each piece's blocks of the routes
-    /// through it. In four phases: the pieces' flows, the inlets' and the outlets' order, the
-    /// walks, the blocks.
+    /// through it. In five phases: the pieces' flows, the inlets' and the outlets' order, the
+    /// walks, the grid of the delays, the blocks.
+    ///
+    /// The grid: each own transit is rounded to the nearest multiple of a power of 2 about
+    /// 2^-51 of the longest route's delay, and each route's delay is the sum of its pieces' own
+    /// transits on it. Every delay, every window's start and every sum and difference of them
+    /// along a route is then exact, so a route's pieces' windows meet to the bit whether a
+    /// block's routes share the inlet or the outlet ([`Window`]), and the pieces' cuts of a
+    /// packet are the delivery's ([`crate::trees::Delays::piece_amounts`]). The rounding moves a
+    /// delay by at most its pieces' count times 2^-52 of the longest.
     ///
     /// Errors: a [`VoxelError::Contract`] where a walk reaches a piece twice (the flows make no
     /// tree), where it reaches a piece without an out-flow, where an item names a piece the
@@ -656,21 +708,22 @@ impl Routes {
         let n = graph.pieces.len();
         let flows = Flows::of(graph)?;
         let mut ends = Ends::of(graph, &flows)?;
-        let walks = Walks::of(graph, &flows, &mut ends)?;
+        let mut walks = Walks::of(graph, &flows, &mut ends)?;
+        let own = walks.on_grid(&flows.own);
         let by_outlet = ByPiece::new(
             ends.outlets.len(),
             (0u32..)
                 .zip(&walks.routes)
                 .map(|(r, route)| (route.outlet, r)),
         );
-        let (blocks, block_offsets) = walks.blocks(n, &flows.own)?;
+        let (blocks, block_offsets) = walks.blocks(n, &own)?;
         let pieces = (0..n)
             .map(|p| RoutePiece {
                 storage_um3: graph.pieces[p].storage_um3,
                 own: if block_offsets[p] == block_offsets[p + 1] {
                     f64::INFINITY
                 } else {
-                    flows.own[p]
+                    own[p]
                 },
             })
             .collect();
@@ -752,6 +805,7 @@ impl Routes {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::trees::delay::tests::SplitMix64;
     use crate::trees::{GraphEdge, GraphPiece, GraphRoot, GraphWell, TreeGraph};
     use vessels::TreeId;
 
@@ -785,6 +839,58 @@ pub(super) mod tests {
                 .map(|&(piece, out, into)| GraphWell { piece, out, into })
                 .collect(),
         }
+    }
+
+    /// A random tree of `n` pieces from `seed`: piece 0 its root, each other piece's parent one
+    /// of the pieces before it, storages in `[0.05, 1.05)` um^3, a well at every leaf and at
+    /// about a third of the other pieces with a flow in `[0.1, 1.1)` um^3/s; `draining`, the
+    /// wells drain the tissue into the tree and the root takes the outflow (the routes from the
+    /// tissue to the root), else the root feeds the tree and the wells feed the tissue.
+    pub(in crate::trees) fn random_tree(seed: u64, n: usize, draining: bool) -> TreeGraph {
+        let mut random = SplitMix64(seed);
+        let parent: Vec<usize> = (0..n)
+            .map(|p| (random.uniform() * p as f64) as usize)
+            .collect();
+        let storages: Vec<f64> = (0..n).map(|_| 0.05 + random.uniform()).collect();
+        let mut leaf = vec![true; n];
+        for p in 1..n {
+            leaf[parent[p]] = false;
+        }
+        let mut wells = Vec::new();
+        for (p, &leaf) in leaf.iter().enumerate() {
+            if leaf || random.uniform() < 0.3 {
+                wells.push((p as u32, 0.1 + random.uniform()));
+            }
+        }
+        // Each piece's flow: its wells' and its subtree's, a parent before its children.
+        let mut q = vec![0.0; n];
+        for &(p, flow) in &wells {
+            q[p as usize] += flow;
+        }
+        for p in (1..n).rev() {
+            q[parent[p]] += q[p];
+        }
+        let p32 = |p: usize| p as u32;
+        let edges: Vec<(u32, u32, f64)> = (1..n)
+            .map(|p| {
+                if draining {
+                    (p32(p), p32(parent[p]), q[p])
+                } else {
+                    (p32(parent[p]), p32(p), q[p])
+                }
+            })
+            .collect();
+        let wells: Vec<(u32, f64, f64)> = (wells.iter())
+            .map(|&(p, flow)| {
+                if draining {
+                    (p, 0.0, flow)
+                } else {
+                    (p, flow, 0.0)
+                }
+            })
+            .collect();
+        let root = if draining { -q[0] } else { q[0] };
+        graph(&storages, &edges, &[(0, root)], &wells)
     }
 
     /// The blocks of the piece `p`.
@@ -1003,5 +1109,51 @@ pub(super) mod tests {
         let error = Routes::build(&g).unwrap_err();
         assert!(matches!(error, VoxelError::Contract(_)), "{error}");
         assert!(error.to_string().contains("piece 1"), "{error}");
+    }
+
+    #[test]
+    fn the_windows_of_a_route_s_pieces_meet_exactly() {
+        // Each piece of a route holds the ages [a, a + own) of its window: the windows tile
+        // [0, tau) to the bit, by inlet and by outlet alike, so the pieces' cuts of a packet
+        // are the same doubles on both sides of every boundary.
+        let mut to_outlet = 0;
+        for seed in 0..20 {
+            for draining in [false, true] {
+                let routes = Routes::build(&random_tree(seed, 60, draining)).unwrap();
+                let n = routes.routes.len();
+                let (mut young, mut old) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+                for (p, piece) in routes.pieces.iter().enumerate() {
+                    for block in blocks(&routes, p) {
+                        for r in block.routes.clone() {
+                            let a = match block.window {
+                                Window::FromInlet(d) => d,
+                                Window::ToOutlet(d) => {
+                                    to_outlet += 1;
+                                    routes.routes[r as usize].tau - d
+                                }
+                            };
+                            young[r as usize].push(a);
+                            old[r as usize].push(a + piece.own);
+                        }
+                    }
+                }
+                for r in 0..n {
+                    young[r].sort_by(f64::total_cmp);
+                    old[r].sort_by(f64::total_cmp);
+                    let what = format!("seed {seed}, draining {draining}, route {r}");
+                    let bits = |x: &[f64]| x.iter().map(|a| a.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(young[r][0], 0.0, "{what}");
+                    assert_eq!(old[r].last(), Some(&routes.routes[r].tau), "{what}");
+                    assert_eq!(
+                        bits(&young[r][1..]),
+                        bits(&old[r][..old[r].len() - 1]),
+                        "{what}: {:?} against {:?}",
+                        young[r],
+                        old[r]
+                    );
+                }
+            }
+        }
+        assert!(to_outlet > 100, "{to_outlet} routes in blocks by outlet");
     }
 }

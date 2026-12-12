@@ -47,6 +47,9 @@ pub trait Packet:
     /// `a + f (b - a)`, in this increment form so that equal values stay to the bit, without a
     /// fused multiply-add.
     fn interpolate(a: Self::Value, b: Self::Value, f: f64) -> Self::Value;
+
+    /// The packet in double: its amount, or its units.
+    fn to_f64(self) -> f64;
 }
 
 impl Packet for f64 {
@@ -71,6 +74,10 @@ impl Packet for f64 {
 
     fn interpolate(a: f64, b: f64, f: f64) -> f64 {
         a + f * (b - a)
+    }
+
+    fn to_f64(self) -> f64 {
+        self
     }
 }
 
@@ -102,11 +109,15 @@ impl Packet for i64 {
     fn interpolate(a: f32, b: f32, f: f64) -> f32 {
         a + f as f32 * (b - a)
     }
+
+    fn to_f64(self) -> f64 {
+        self as f64
+    }
 }
 
 /// A step in the time ring: its start and its length in s.
 #[derive(Debug, Clone, Copy, Default)]
-struct Slot {
+pub(super) struct Slot {
     /// The step's start.
     start: f64,
     /// Its length.
@@ -115,7 +126,7 @@ struct Slot {
 
 impl Slot {
     /// The step's end, `start + h`: its packet's time, the next step's delivery's start.
-    fn end(self) -> f64 {
+    pub(super) fn end(self) -> f64 {
         self.start + self.h
     }
 }
@@ -185,9 +196,9 @@ fn layout(
 /// and taken amounts `[outlet][K]` and the trees' content per lane.
 pub struct Delays<P: Packet> {
     /// The routes.
-    routes: Arc<Routes>,
+    pub(super) routes: Arc<Routes>,
     /// The lanes, K.
-    lanes: usize,
+    pub(super) lanes: usize,
     /// The run's step in s: no step is longer.
     dt: f64,
     /// The steps a restored pass may go back: the rings keep the packets they read.
@@ -204,11 +215,11 @@ pub struct Delays<P: Packet> {
     /// ring.
     times: Vec<Slot>,
     /// The step to run next or running.
-    head: i64,
+    pub(super) head: i64,
     /// The latest step run, -1 before the first: a step up to it runs again after a rewind.
     high: i64,
     /// The running step, between [`Delays::begin`] and [`Delays::finish`].
-    step: Option<Slot>,
+    pub(super) step: Option<Slot>,
     /// The inlets fed by a root, in their order.
     root_inlets: Vec<usize>,
     /// The inlets fed by the tissue, in their order.
@@ -400,7 +411,7 @@ impl<P: Packet> Delays<P> {
     }
 
     /// Step `j` in the time ring.
-    fn time(&self, j: i64) -> Slot {
+    pub(super) fn time(&self, j: i64) -> Slot {
         self.times[slot(j, self.times.len())]
     }
 
@@ -685,6 +696,47 @@ impl<P: Packet> Delays<P> {
         }
     }
 
+    /// The time `t - tau` at route `r`'s outlet up to which the route has delivered its inlet's
+    /// packets after the last step run (`t` its end, at time 0 the prefill's cut): the `to - tau`
+    /// of its last delivery, clamped as [`Delays::deliver`] clamps a route from a tissue inlet to
+    /// a well outlet, `min(t - tau, end_{s-1})`. The route still carries the parts of its packets
+    /// after it.
+    pub(super) fn delivered_to(&self, r: usize) -> f64 {
+        let to = self.time(self.head - 1).end() - self.reads[r].tau;
+        if self.routes.routes[r].tissue_to_tissue {
+            to.min(self.time(self.head - 2).end())
+        } else {
+            to
+        }
+    }
+
+    /// The parts of route `r`'s packets of lane `k` up to step `newest` whose inlet times lie in
+    /// `(lo, hi]`: each packet's route part cut by its cumulative fractions at `lo` and `hi` (the
+    /// delivery's floors, [`Packet::time_part`]), summed from the newest packet back. The ring
+    /// holds every packet after `lo` where `lo` is not before the route's delivered cut
+    /// ([`Delays::delivered_to`]): those a delivery still reads.
+    pub(super) fn between(&self, r: usize, k: usize, newest: i64, lo: f64, hi: f64) -> P {
+        let read = self.reads[r];
+        let ring = self.rings[read.inlet];
+        let oldest = self.high - ring.len as i64 + 1;
+        let mut sum = P::default();
+        if hi <= lo {
+            return sum;
+        }
+        let mut j = self.step_at(oldest, newest, hi);
+        while j >= oldest {
+            let time = self.time(j);
+            if time.end() <= lo {
+                break;
+            }
+            let at = ring.at + slot(j, ring.len) * self.lanes + k;
+            let part = self.packets[at].route_part(read.share, read.before, read.upto);
+            sum = sum + part.time_part(time.start, time.h, lo, hi);
+            j -= 1;
+        }
+        sum
+    }
+
     /// Grows by a slot each ring whose slot for step `s` (ending at `end`) holds a packet a
     /// route still reads: in step `s`, or in a pass restored from step `s - window` on.
     fn grow(&mut self, s: i64, end: f64) {
@@ -740,7 +792,7 @@ impl<P: Packet> Delays<P> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use super::*;
@@ -749,10 +801,10 @@ mod tests {
     use crate::trees::{End, Routes};
 
     /// SplitMix64: uniform numbers in `[0, 1)`.
-    struct SplitMix64(u64);
+    pub(in crate::trees) struct SplitMix64(pub(in crate::trees) u64);
 
     impl SplitMix64 {
-        fn uniform(&mut self) -> f64 {
+        pub(in crate::trees) fn uniform(&mut self) -> f64 {
             self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
             let mut z = self.0;
             z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -764,7 +816,7 @@ mod tests {
 
     /// The pipe of three pieces of the routes' tests, its middle piece's storage `middle` um^3:
     /// one root of 4 um^3/s, one well, `tau = 0.5 + middle / 4` s.
-    fn pipe(middle: f64) -> Arc<Routes> {
+    pub(in crate::trees) fn pipe(middle: f64) -> Arc<Routes> {
         let g = graph(
             &[1.0, middle, 1.0],
             &[(0, 1, 4.0), (1, 2, 4.0)],
@@ -800,7 +852,7 @@ mod tests {
 
     /// A terminal draining its ball (well 0) into a piece that feeds the terminal of well 1: one
     /// route from the tissue to the tissue of 0.05 + 0.05 s, lagged below a step of 0.1 s.
-    fn lagged() -> Arc<Routes> {
+    pub(in crate::trees) fn lagged() -> Arc<Routes> {
         let g = graph(
             &[0.05, 0.05],
             &[(0, 1, 1.0)],
@@ -823,7 +875,7 @@ mod tests {
     }
 
     /// The routes' cases with every kind of inlet and outlet.
-    fn cases() -> Vec<(&'static str, Arc<Routes>)> {
+    pub(in crate::trees) fn cases() -> Vec<(&'static str, Arc<Routes>)> {
         vec![
             ("pipe", pipe(2.5)),
             ("branches", branches()),
@@ -836,15 +888,15 @@ mod tests {
     /// `[root inlet][K]` and the packets the consumer collects into the tissue inlets with their
     /// values `[tissue inlet][K]`.
     #[derive(Clone)]
-    struct Step<P: Packet = f64> {
-        h: f64,
-        roots: Vec<(P, P::Value)>,
-        collects: Vec<(P, P::Value)>,
+    pub(in crate::trees) struct Step<P: Packet = f64> {
+        pub(in crate::trees) h: f64,
+        pub(in crate::trees) roots: Vec<(P, P::Value)>,
+        pub(in crate::trees) collects: Vec<(P, P::Value)>,
     }
 
     impl Step {
         /// The step in fixed point: each packet `floor(x 2^bits)` units, each value in single.
-        fn fixed(&self, bits: i32) -> Step<i64> {
+        pub(in crate::trees) fn fixed(&self, bits: i32) -> Step<i64> {
             let units =
                 |&(x, c): &(f64, f64)| ((x * f64::from(bits).exp2()).floor() as i64, c as f32);
             Step {
@@ -869,9 +921,9 @@ mod tests {
 
     /// What a step delivers: each outlet's value and units `[outlet][K]` (a root outlet's value
     /// 0, its units its root's outflow) and the continuity of each lane.
-    struct Delivered<P: Packet = f64> {
-        outlets: Vec<(P::Value, P)>,
-        continuity: Vec<P>,
+    pub(in crate::trees) struct Delivered<P: Packet = f64> {
+        pub(in crate::trees) outlets: Vec<(P::Value, P)>,
+        pub(in crate::trees) continuity: Vec<P>,
     }
 
     impl<P: Packet> Delivered<P> {
@@ -901,7 +953,7 @@ mod tests {
 
     /// One step of a fake consumer: it takes every well outlet's whole delivery and collects
     /// the step's packets into the tissue inlets; a root outlet's units are its root's outflow.
-    fn drive<P: Packet>(
+    pub(in crate::trees) fn drive<P: Packet>(
         delays: &mut Delays<P>,
         routes: &Routes,
         lanes: usize,
@@ -946,7 +998,7 @@ mod tests {
 
     /// Steps of the lengths `hs` from time 0: random root packets and values and random
     /// collected packets from `random` while `busy(s)`, nothing after.
-    fn steps(
+    pub(in crate::trees) fn steps(
         routes: &Routes,
         lanes: usize,
         hs: &[f64],
@@ -1044,7 +1096,7 @@ mod tests {
 
     /// 400 steps of random lengths in `[dt / 64, dt]` with random packets, then 40 empty steps
     /// of `dt`, long enough for every packet to leave.
-    fn unequal_run(routes: &Routes, lanes: usize, dt: f64) -> Vec<Step> {
+    pub(in crate::trees) fn unequal_run(routes: &Routes, lanes: usize, dt: f64) -> Vec<Step> {
         let mut random = SplitMix64(7);
         let mut hs: Vec<f64> = (0..400)
             .map(|_| dt / 64.0 + random.uniform() * (dt - dt / 64.0))
@@ -1260,7 +1312,12 @@ mod tests {
         let routes = lagged();
         assert_eq!(routes.routes.len(), 1);
         assert!(routes.routes[0].tissue_to_tissue);
-        assert_eq!(routes.routes[0].tau, 0.1);
+        // 0.05 + 0.05 s on the routes' grid of delays, within a few 2^-52 of it.
+        assert!(
+            (routes.routes[0].tau - 0.1).abs() <= 1e-16,
+            "{}",
+            routes.routes[0].tau
+        );
         let dt = 0.25;
         let mut delays = Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (0.0, 0.0));
         let mut got = Vec::new();

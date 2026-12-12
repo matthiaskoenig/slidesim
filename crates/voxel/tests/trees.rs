@@ -14,7 +14,7 @@ use vessels::TreeId;
 use vessels::VesselTrees;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::reduce::Accumulator;
-use voxel::trees::{Delays, End, GraphEdge, PREFIX_ONE, Routes, TreeGraph};
+use voxel::trees::{Delays, End, GraphEdge, PREFIX_ONE, Routes, TreeGraph, Window};
 use voxel::{Device, PerfusionProblem, bile};
 
 /// The threads of these tests.
@@ -306,6 +306,8 @@ impl SplitMix64 {
 #[test]
 fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow() {
     let (dt, lanes, c0) = (1.0, 2, 0.1);
+    // The worst piece's value off c0 under a constant inflow, relative.
+    let mut worst: f64 = 0.0;
     for (what, routes) in shipped_routes() {
         let routes = Arc::new(routes);
         let tissue: Vec<usize> = (0..routes.inlets.len())
@@ -323,6 +325,23 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                 }
             })
             .fold(0.0, f64::max);
+        // The pieces that hold a lagged route's packets older than its raw delay: its last.
+        let tails: Vec<bool> = (0..routes.pieces.len())
+            .map(|p| {
+                let own = routes.pieces[p].own;
+                let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
+                routes.blocks[blocks].iter().any(|block| {
+                    block.routes.clone().any(|r| {
+                        let route = &routes.routes[r as usize];
+                        let young = match block.window {
+                            Window::FromInlet(d) => d,
+                            Window::ToOutlet(d) => route.tau - d,
+                        };
+                        route.tissue_to_tissue && route.tau < dt && young + own == route.tau
+                    })
+                })
+            })
+            .collect();
         // Random packets while `busy`, then the full step until every packet has left; and a
         // constant inflow at c0 from trees full at c0.
         for constant in [false, true] {
@@ -403,6 +422,30 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                         (content - pending).abs() <= 1e-12 * scale,
                         "{what}: step {s}, lane {k}: content {content}, pending {pending}"
                     );
+                    // The pieces tile the content.
+                    let pieces: f64 = delays.piece_amounts(k).iter().sum();
+                    assert!(
+                        (pieces - content).abs() <= 1e-12 * scale,
+                        "{what}: step {s}, lane {k}: pieces {pieces}, content {content}"
+                    );
+                    if constant {
+                        for (p, &value) in delays.piece_values(k, 1.0, c0).iter().enumerate() {
+                            if tails[p] {
+                                // A lagged route's packets wait up to `dt` at its last piece,
+                                // which holds them over its storage.
+                                assert!(value >= c0 * (1.0 - 1e-9), "{what}: piece {p}");
+                                continue;
+                            }
+                            let off = (value - c0).abs() / c0;
+                            worst = worst.max(off);
+                            // A window's fluid is the piece's storage to the cuts' rounding:
+                            // `t - age` rounds at the ulp of `t` (up to 1e-14 s here) and the
+                            // own transit on the routes' grid moves by up to 2^-53 of the
+                            // longest delay, against the smallest pieces' own transits of a few
+                            // microseconds.
+                            assert!(off <= 1e-8, "{what}: step {s}, piece {p}: {value}");
+                        }
+                    }
                 }
                 t += h;
                 s += 1;
@@ -424,4 +467,6 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
             );
         }
     }
+    eprintln!("the worst piece under a constant inflow is off by {worst:e} relative");
+    assert!(worst > 0.0, "the pieces' values were checked");
 }
