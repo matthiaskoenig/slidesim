@@ -20,7 +20,12 @@ from pathlib import Path
 
 KEEP_MARKER = "voxstrata-rename: keep"
 
-SKIPPED_PREFIXES = ("docs/superpowers/", "schemas/", "scripts/rename/")
+SKIPPED_PREFIXES = (
+    "docs/superpowers/",
+    "docs/results/",
+    "schemas/",
+    "scripts/rename/",
+)
 SKIPPED_NAMES = {"Cargo.lock", "package-lock.json", "LICENSE"}
 SKIPPED_FILES = {
     "scripts/tests/test_rename_voxstrata.py",
@@ -33,27 +38,33 @@ PROTECTED = (
     r"/data/slidesim[\w./-]*"
     r"|/work/slidesim[\w./-]*"
     r"|/datam2/(?:workspaces|worktrees)/slidesim[\w./-]*"
+    r"|/lustre/biologie/koenigmx/slidesim[\w./-]*"
     r"|slidesim-work[\w./-]*"
     r")"
 )
 
 # Each rule is (compiled pattern, replacement). Order matters: identifiers,
 # then formats, then the name. A rule never matches inside a protected span.
+# Formats need a non-word character before and after (`result/3d`, `myresult/2`
+# stay); the anchors `#result2` and `#result3` only need one after.
 RULES = [
     (re.compile(PROTECTED + r"|RESULT_3_CONTRACT"), "RESULT_VOXEL_CONTRACT"),
     (re.compile(PROTECTED + r"|Result3Meta"), "VoxelResultMeta"),
     (re.compile(PROTECTED + r"|schema_result3"), "schema_result_voxel"),
-    (re.compile(PROTECTED + r"|result3(?=::|;|\.rs)"), "result_voxel"),
-    (re.compile(PROTECTED + r"|result/2(?!\d)"), "result/4"),
-    (re.compile(PROTECTED + r"|result/3(?!\d)"), "result/5"),
-    (re.compile(PROTECTED + r"|result-2(?!\d)"), "result-4"),
-    (re.compile(PROTECTED + r"|result-3(?!\d)"), "result-5"),
-    (re.compile(PROTECTED + r"|#result2(?!\d)"), "#result4"),
-    (re.compile(PROTECTED + r"|#result3(?!\d)"), "#result5"),
+    (re.compile(PROTECTED + r"|(?<!#)result3(?![0-9d])"), "result_voxel"),
+    (re.compile(PROTECTED + r"|(?<!\w)result/2(?!\w)"), "result/4"),
+    (re.compile(PROTECTED + r"|(?<!\w)result/3(?!\w)"), "result/5"),
+    (re.compile(PROTECTED + r"|(?<!\w)result-2(?!\w)"), "result-4"),
+    (re.compile(PROTECTED + r"|(?<!\w)result-3(?!\w)"), "result-5"),
+    (re.compile(PROTECTED + r"|#result2(?!\w)"), "#result4"),
+    (re.compile(PROTECTED + r"|#result3(?!\w)"), "#result5"),
 ]
 
+# The name is not preceded by a letter or digit, except right after a regex
+# escape such as `\b` or `\B`, and not followed by a lowercase letter or digit.
 NAME = re.compile(
-    PROTECTED + r"|(?<![A-Za-z0-9])(?P<name>slidesim|Slidesim|SLIDESIM)(?![a-z0-9])"
+    PROTECTED + r"|(?:(?<![A-Za-z0-9])|(?<=\\b)|(?<=\\B))"
+    r"(?P<name>slidesim|Slidesim|SLIDESIM)(?![a-z0-9])"
 )
 NAME_TO = {"slidesim": "voxstrata", "Slidesim": "Voxstrata", "SLIDESIM": "VOXSTRATA"}
 
@@ -90,8 +101,6 @@ def is_skipped(path: str) -> bool:
     path = path.removeprefix("./")
     if path.startswith(SKIPPED_PREFIXES) or path in SKIPPED_FILES:
         return True
-    if path.startswith("docs/results/") and path.endswith(".json"):
-        return True
     return path.rsplit("/", 1)[-1] in SKIPPED_NAMES
 
 
@@ -109,31 +118,50 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
-def _tracked_files() -> list[str]:
+def _toplevel() -> Path:
     out = subprocess.run(
-        ["git", "ls-files", "-z"], capture_output=True, check=True
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout
+    return Path(out.strip())
+
+
+def _tracked_files(top: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(top), "ls-files", "-z"], capture_output=True, check=True
     ).stdout
     return [p for p in out.decode("utf-8").split("\0") if p]
 
 
+def _relative(arg: str, top: Path) -> str:
+    """The path `arg` as a repository-relative posix path."""
+    try:
+        return Path(arg).resolve().relative_to(top.resolve()).as_posix()
+    except ValueError:
+        sys.exit(f"voxstrata.py: {arg} is outside the repository {top}")
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
-    paths = [a for a in argv if a != "--check"]
-    explicit = bool(paths)
-    if not explicit:
-        paths = _tracked_files()
+    args = [a for a in argv if a != "--check"]
+    top = _toplevel()
+    paths = [_relative(a, top) for a in args] if args else _tracked_files(top)
 
     findings: list[str] = []
+    unreadable = 0
     for rel in paths:
         if is_skipped(rel):
             continue
-        if not explicit and "slidesim" in rel.lower():
+        if "slidesim" in rel.lower():
             findings.append(f"{rel}: path contains slidesim")
-        path = Path(rel)
+        path = top / rel
         if not path.is_file():
             continue
         text = _read_text(path)
         if text is None:
+            unreadable += 1
             continue
         new = rename_text(text)
         if new == text:
@@ -151,6 +179,7 @@ def main(argv: list[str]) -> int:
     if check:
         for finding in findings:
             print(finding)
+        print(f"skipped {unreadable} binary or non-UTF-8 files")
         return 1 if findings else 0
     return 0
 

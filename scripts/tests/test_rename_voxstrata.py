@@ -66,13 +66,14 @@ def test_voxel_identifiers_move():
     assert rename.rename_text("result3::x") == "result_voxel::x"
     assert rename.rename_text("src/result3.rs") == "src/result_voxel.rs"
     assert rename.rename_text("schema_result3()") == "schema_result_voxel()"
-    assert rename.rename_text("let result3 = 1") == "let result3 = 1"
+    assert rename.rename_text("let result3 = 1") == "let result_voxel = 1"
 
 
 def test_records_and_slide_words_and_kept_lines_stay():
     for same in [
         "/data/slidesim/performance/target/release/slidesim",
         "/work/slidesim/x slidesim-work/y",
+        "/lustre/biologie/koenigmx/slidesim/run",
         "/datam2/workspaces/slidesim-remote/remote-check.sh",
         "/datam2/worktrees/slidesim-split",
         "slide slides whole-slide slideviz",
@@ -98,6 +99,7 @@ def test_skipped_paths():
     for path in [
         "docs/superpowers/specs/x.md",
         "docs/results/a/raw/b.json",
+        "docs/results/a.md",
         "Cargo.lock",
         "wasm/js/package-lock.json",
         "schemas/result-2.schema.json",
@@ -107,7 +109,7 @@ def test_skipped_paths():
         "LICENSE",
     ]:
         assert rename.is_skipped(path), path
-    for path in ["docs/results/a.md", "crates/voxel/src/lib.rs"]:
+    for path in ["docs/resultsx/a.md", "crates/voxel/src/lib.rs"]:
         assert not rename.is_skipped(path), path
 
 
@@ -147,3 +149,46 @@ def test_check_reports_and_fails(tmp_path):
     )
     assert _run(tmp_path, "--check").returncode == 0
     assert _run(tmp_path).returncode == 0
+
+
+def test_a_name_after_a_regex_escape_is_renamed():
+    line = '    (re.compile(r"\\bslidesim_parallel(?:_with_env)?\\("), "1"),'
+    assert rename.rename_text(line) == line.replace("slidesim", "voxstrata")
+    assert rename.rename_text(r"\Bslidesim") == r"\Bvoxstrata"
+    assert rename.rename_text("bslidesim") == "bslidesim"
+
+
+def test_format_rules_need_word_boundaries():
+    for same in ["result/3d", "result/2x", "myresult/2", "result-2x", "x#result3d"]:
+        assert rename.rename_text(same) == same
+    assert rename.rename_text("(result/2)") == "(result/4)"
+    assert rename.rename_text("#result3") == "#result5"
+    assert rename.rename_text("a.md#result2.") == "a.md#result4."
+
+
+def test_result3_moves_inside_identifiers():
+    assert (
+        rename.rename_text("fn a_result3_store_opens()")
+        == "fn a_result_voxel_store_opens()"
+    )
+    for same in ["RESULT_3D", "3D", "result3d", "result30"]:
+        assert rename.rename_text(same) == same
+
+
+def test_explicit_paths_are_normalised_and_checked(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "docs" / "results").mkdir(parents=True)
+    (tmp_path / "docs" / "results" / "a.md").write_text("slidesim\n", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "slidesim_x.txt").write_text("slidesim\n", encoding="utf-8")
+    (tmp_path / "b.bin").write_bytes(b"\0")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+
+    inside = _run(tmp_path / "sub", "--check", "slidesim_x.txt", "../docs/results/a.md")
+    assert inside.returncode == 1
+    assert "sub/slidesim_x.txt:1:" in inside.stdout
+    assert "sub/slidesim_x.txt: path contains slidesim" in inside.stdout
+    assert "docs/results" not in inside.stdout
+
+    counted = _run(tmp_path, "--check")
+    assert "skipped 1 binary or non-UTF-8 files" in counted.stdout
