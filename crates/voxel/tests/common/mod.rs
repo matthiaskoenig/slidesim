@@ -18,6 +18,7 @@ pub mod reference;
 pub mod studies;
 pub mod sweep;
 pub mod transport;
+pub mod trees_pde;
 
 /// The FNV-1a hash of the bits of `values` from the hash `hash` (`0xcbf2_9ce4_8422_2325` to
 /// start), each value's eight bytes from the lowest.

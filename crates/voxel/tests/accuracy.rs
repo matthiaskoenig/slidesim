@@ -2,6 +2,8 @@
 //! the step; at the default step ([`DEFAULT_DT`]) its time error against a run at a 16th of the
 //! step stays within its gate and its amounts at 1000 um stay pinned; at 400 um the default step
 //! meets every gate of the design ([`Gates::LIMITS`]) against the frozen explicit extracts.
+//! Today's trees mode, the pieces swept as cells, is frozen on three cases before the delay trees
+//! replace it ([`common::trees_pde`]).
 
 use std::time::Instant;
 
@@ -13,6 +15,7 @@ use common::reference::{
     CANDIDATES, Case, DEFAULT_DT, END_S, Extract, Gates, OUTPUTS, Perfused, compare, outputs_to,
     peaks, significant_regions,
 };
+use common::trees_pde::{PDE_CASES, PDE_THREADS, PdeExtract};
 
 /// The CPU threads of the tests of the CI: the sweep at 1000 um runs no faster on more (Task 3,
 /// one step of set 10 trees 16.3 ms on one thread, 6.6 ms on four, 7.6 ms on eight).
@@ -337,5 +340,67 @@ fn write_the_sweep_extracts_at_the_default_step() {
         let path = Extract::sweep_path(&case);
         run.write_to_digits(&path, 17);
         eprintln!("{}: {}", case.name(), path.display());
+    }
+}
+
+#[test]
+#[ignore = "writes testdata: run with SLIDESIM_WRITE_TREES_PDE=1"]
+fn write_the_tree_pde_extracts() {
+    // Today's trees mode (the pieces swept as cells) on the three cases of
+    // common::trees_pde::PDE_CASES, written once before the delay trees replace it, in a checkout
+    // of the commit they name, set 1000 from outside the repository:
+    //
+    //   SLIDESIM_WRITE_TREES_PDE=1 SLIDESIM_VESSELS_1000=.../Rectangle_quad_1000 \
+    //     cargo nextest run -p voxel --test accuracy --run-ignored only \
+    //     -E 'test(=write_the_tree_pde_extracts)' --no-capture
+    if std::env::var("SLIDESIM_WRITE_TREES_PDE").as_deref() != Ok("1") {
+        eprintln!("SKIP: SLIDESIM_WRITE_TREES_PDE is not 1");
+        return;
+    }
+    let commit = common::reference::clean_commit();
+    for case in PDE_CASES {
+        let start = Instant::now();
+        let mut extract = on_threads(PDE_THREADS, || case.run());
+        extract.commit = commit.clone();
+        let path = case.path();
+        extract.write(&path);
+        eprintln!(
+            "{}: {} ({:.1} s)",
+            case.name,
+            path.display(),
+            start.elapsed().as_secs_f64()
+        );
+    }
+}
+
+#[test]
+fn the_tree_pde_extracts_cover_their_times() {
+    // The frozen extracts of today's trees mode: every second from 0 to the case's end (the
+    // infusions' 301 times to 300 s, the bolus's 61 to 60 s), every amount finite, the commit
+    // and the step they were written at named.
+    for case in PDE_CASES {
+        let extract = PdeExtract::load(case.path());
+        let name = case.name;
+        assert_eq!(extract.case, name);
+        assert_eq!(extract.commit.len(), 40, "{name}: the commit");
+        assert_eq!(extract.dt_s, DEFAULT_DT, "{name}: the step");
+        let times: Vec<f64> = (0..=case.end_s as u32).map(f64::from).collect();
+        assert_eq!(extract.t, times, "{name}: the times");
+        assert_eq!(
+            extract.t.len(),
+            [301, 61][usize::from(case.bolus)],
+            "{name}"
+        );
+        for (what, series) in [
+            ("tissue", &extract.tissue),
+            ("lumen", &extract.lumen),
+            ("v_out", &extract.v_out),
+        ] {
+            assert_eq!(series.len(), times.len(), "{name}: {what}");
+            assert!(
+                series.iter().all(|x| x.is_finite()),
+                "{name}: {what} not finite"
+            );
+        }
     }
 }

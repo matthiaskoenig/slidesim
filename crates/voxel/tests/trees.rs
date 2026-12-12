@@ -23,6 +23,13 @@ const THREADS: usize = 4;
 /// The problems of the shipped bile study of set 10 trees at 1000 um, the blood's and the
 /// bile's, each with its perfusion on [`THREADS`] CPU threads.
 fn bile_study_1000() -> Vec<(PerfusionProblem, PerfusionSolution)> {
+    bile_study_on(None)
+}
+
+/// [`bile_study_1000`] on the vessel set in the directory `vessels` in place of the scene's set
+/// 10 where given (as `scripts/slurm/derive_study.py --vessels` swaps it), the calibrated
+/// perfusion of set 10 kept.
+fn bile_study_on(vessels: Option<&Path>) -> Vec<(PerfusionProblem, PerfusionSolution)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let study = Study::load(dir.join("vessels_10_ged_trees_bile.study.json")).unwrap();
     let scene = Scene::load(&study.scene).unwrap();
@@ -30,6 +37,9 @@ fn bile_study_1000() -> Vec<(PerfusionProblem, PerfusionSolution)> {
         panic!("not a voxels scene");
     };
     spec.voxel_um = 1000.0;
+    if let Some(vessels) = vessels {
+        spec.path = vessels.to_path_buf();
+    }
     let raw = VesselTrees::load(&spec.path).unwrap();
     let (perfusion, bile) = (study.perfusion.unwrap(), study.bile.unwrap());
     let phases = on_threads(THREADS, || bile::assemble(&spec, &perfusion, &bile, &raw)).unwrap();
@@ -504,4 +514,130 @@ fn the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point() {
         }
     }
     eprintln!("the worst piece of the draining perfusion is off by {worst:e} relative");
+}
+
+/// The step of the measured delays' ring slots in s, the study's.
+const MEASURED_DT: f64 = 0.25;
+
+/// The routes of each tree of the shipped bile study on set 10 at 1000 um at [`MEASURED_DT`], as
+/// `tree_delays` measured them on main's code (aa99423a with the trees, Ruling T-d): the tree,
+/// its terminals (the outlets of A and P, the inlets of V and B), the least, the median and the
+/// largest delay in s, and the ring slots. The design's values, measured on the spike's base
+/// (docs/superpowers/specs/2026-12-12-voxel-delay-trees-design.md, "The delays of every tree"),
+/// agree to their digits: A 0.614, 3.537, 5.302 s and 23 slots; P 0.641, 2.394, 4.264 s and 19;
+/// V 0.214, 2.569, 3.158 s and 105; B 4.204, 19.941, 28.740 s and 739.
+const SET_10_DELAYS: [(TreeId, u32, [f64; 3], u64); 4] = [
+    (TreeId::A, 11, [0.613630, 3.536613, 5.302424], 23),
+    (TreeId::P, 11, [0.640920, 2.393688, 4.264280], 19),
+    (TreeId::V, 11, [0.214299, 2.568631, 3.158376], 105),
+    (TreeId::B, 11, [4.204342, 19.941297, 28.739713], 739),
+];
+
+/// The least, the median and the largest delay in s of set 10000's biliary routes from a
+/// terminal to the root at 1000 um, as `tree_delays` measured them on main's code (Ruling T-d):
+/// the design's 2.51, 46.1 and 709.479 s on the spike's base, which counted these routes alone.
+const SET_10000_B_TO_ROOT_S: [f64; 3] = [2.508212, 46.108817, 709.478948];
+
+/// The step at which set 10000's shortest biliary route from the tissue to the tissue, 0.483 s,
+/// is lagged; at [`MEASURED_DT`] none is.
+const SET_10000_LAGGED_DT: f64 = 0.5;
+
+#[test]
+fn the_routes_of_set_10_have_the_measured_delays() {
+    // The bile study of set 10 at 1000 um on the CPU: per tree its terminals, its delays within
+    // 1e-3 s and its ring slots at 0.25 s as measured, and no lagged route.
+    let stats: Vec<_> = (bile_study_1000().iter())
+        .flat_map(|(problem, flow)| {
+            let graph = on_threads(THREADS, || TreeGraph::of(problem, flow));
+            Routes::build(&graph).unwrap().stats(MEASURED_DT)
+        })
+        .collect();
+    let trees: Vec<TreeId> = stats.iter().map(|s| s.tree).collect();
+    assert_eq!(trees, SET_10_DELAYS.map(|(tree, ..)| tree));
+    for (stats, &(tree, terminals, tau_s, ring_slots)) in stats.iter().zip(&SET_10_DELAYS) {
+        eprintln!("{stats:?}");
+        let ends = match tree {
+            TreeId::A | TreeId::P => stats.outlets,
+            _ => stats.inlets,
+        };
+        assert_eq!(ends, terminals, "{tree:?}: terminals");
+        assert_eq!(stats.lagged, 0, "{tree:?}: lagged routes");
+        for (k, (&got, want)) in stats.tau_s.iter().zip(tau_s).enumerate() {
+            assert!(
+                (got - want).abs() <= 1e-3,
+                "{tree:?}: delay {k} is {got} s, not {want} s"
+            );
+        }
+        assert_eq!(stats.ring_slots, ring_slots, "{tree:?}: ring slots");
+    }
+}
+
+#[test]
+#[ignore = "heavy: set 10000 (SLIDESIM_VESSELS_10000), hu-gpu"]
+fn set_10000_s_biliary_tree_has_feeding_terminals() {
+    // The bile study on set 10000 at 1000 um: the biliary tree's 10 001 terminals drain their
+    // balls and 1723 of them also feed theirs (a draining tree's terminal feeding the tissue).
+    // Each of those takes a route from its ball back to its ball through its own piece, the
+    // shortest 0.483 s: none is lagged at 0.25 s, one at 0.5 s. The routes to the root keep the
+    // design's delays.
+    let vessels = std::env::var_os("SLIDESIM_VESSELS_10000")
+        .expect("SLIDESIM_VESSELS_10000: the directory of the vessel set 10000");
+    let phases = bile_study_on(Some(Path::new(&vessels)));
+    let (problem, flow) = &phases[1];
+    let graph = on_threads(THREADS, || TreeGraph::of(problem, flow));
+    let routes = Routes::build(&graph).unwrap();
+    let feeding = |w: u32| {
+        let well = &graph.wells[w as usize];
+        graph.pieces[well.piece as usize].tree == TreeId::B && well.out > 0.0
+    };
+    let wells = (0..graph.wells.len() as u32)
+        .filter(|&w| feeding(w))
+        .count();
+    assert_eq!(wells, 1723, "the biliary terminals that feed their balls");
+    let (mut to_root, mut back) = (Vec::new(), 0);
+    for (r, route) in routes.routes.iter().enumerate() {
+        let inlet = routes.inlets[route.inlet as usize].end;
+        match routes.outlets[route.outlet as usize].end {
+            End::Root { .. } => to_root.push(route.tau),
+            End::Well { well } => {
+                assert_eq!(inlet, End::Well { well }, "route {r}: not back to its ball");
+                assert!(feeding(well), "route {r}: well {well}");
+                back += 1;
+            }
+        }
+    }
+    assert_eq!(back, wells, "the routes from a ball back to it");
+    to_root.sort_by(f64::total_cmp);
+    let measured = [
+        to_root[0],
+        to_root[to_root.len() / 2],
+        to_root[to_root.len() - 1],
+    ];
+    eprintln!(
+        "{} routes to the root: delays {measured:?} s",
+        to_root.len()
+    );
+    assert_eq!(to_root.len(), 10_001, "the routes to the root");
+    for (k, (got, want)) in measured.into_iter().zip(SET_10000_B_TO_ROOT_S).enumerate() {
+        assert!(
+            (got - want).abs() <= 1e-3,
+            "delay {k} to the root is {got} s, not {want} s"
+        );
+    }
+    for (dt, lagged) in [(MEASURED_DT, false), (SET_10000_LAGGED_DT, true)] {
+        let stats = routes.stats(dt);
+        eprintln!("at {dt} s: {stats:?}");
+        let [b] = &stats[..] else {
+            panic!("the bile phase's trees: {stats:?}");
+        };
+        assert_eq!(b.tree, TreeId::B);
+        assert_eq!(b.inlets, 10_001, "the biliary tree's inlets");
+        assert_eq!(b.outlets, 1724, "the root and the feeding terminals");
+        assert_eq!(b.lagged >= 1, lagged, "at {dt} s: {} lagged", b.lagged);
+        assert!(
+            (b.tau_s[2] - SET_10000_B_TO_ROOT_S[2]).abs() <= 1.0,
+            "the longest delay {} s",
+            b.tau_s[2]
+        );
+    }
 }

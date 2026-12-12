@@ -252,12 +252,15 @@ filter = """
                                   | test(=a_study_with_draining_terminals_falls_back_to_the_chain))) \
 | (binary_id(voxel::trees) & (test(=the_tree_graph_of_set_10_balances_each_piece) \
                               | test(=every_inlet_s_shares_sum_to_one) \
+                              | test(=the_routes_of_set_10_have_the_measured_delays) \
+                              | test(=set_10000_s_biliary_tree_has_feeding_terminals) \
                               | test(=the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow) \
                               | test(=the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                 | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
-                                | test(=write_the_sweep_extracts_at_the_default_step))) \
+                                | test(=write_the_sweep_extracts_at_the_default_step) \
+                                | test(=write_the_tree_pde_extracts))) \
 """
 threads-required = 4
 
@@ -326,6 +329,7 @@ test(=parallel_on_2_processes) \
                       | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting) \
                       | test(=run::transport::tests::a_bile_study_that_cannot_fit_is_refused_before_the_solve))) \
 | (binary_id(voxel::example/perfusion_flows) & test(=tests::the_shipped_trees_study_gives_every_number_the_calibration_reads)) \
+| (binary_id(voxel::example/tree_delays) & test(=tests::the_bile_study_of_set_10_gives_a_line_per_phase_tree_and_step)) \
 | (binary_id(voxel::example/bile_calibration) \
    & (test(=tests::the_calibration_of_set_10_at_1000_um_meets_its_target_within_1_percent) \
       | test(=tests::a_target_no_k_reaches_is_refused_naming_the_drop_along_b)))\
@@ -714,12 +718,15 @@ filter = """
                                      | test(=a_study_with_draining_terminals_falls_back_to_the_chain))) \
    | (binary_id(voxel::trees) & (test(=the_tree_graph_of_set_10_balances_each_piece) \
                                  | test(=every_inlet_s_shares_sum_to_one) \
+                                 | test(=the_routes_of_set_10_have_the_measured_delays) \
+                                 | test(=set_10000_s_biliary_tree_has_feeding_terminals) \
                                  | test(=the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow) \
                                  | test(=the_draining_perfusion_tiles_and_reads_a_constant_inflow_in_fixed_point))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                    | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
-                                   | test(=write_the_sweep_extracts_at_the_default_step)))) \
+                                   | test(=write_the_sweep_extracts_at_the_default_step) \
+                                   | test(=write_the_tree_pde_extracts)))) \
 | (test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
    | (binary_id(cells::batched) & (test(=balance_evens_the_work) \
                                   | test(=process_without_points_counts_nothing) \
@@ -776,6 +783,7 @@ filter = """
                          | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting) \
                          | test(=run::transport::tests::a_bile_study_that_cannot_fit_is_refused_before_the_solve))) \
    | (binary_id(voxel::example/perfusion_flows) & test(=tests::the_shipped_trees_study_gives_every_number_the_calibration_reads)) \
+   | (binary_id(voxel::example/tree_delays) & test(=tests::the_bile_study_of_set_10_gives_a_line_per_phase_tree_and_step)) \
    | (binary_id(voxel::example/bile_calibration) \
       & (test(=tests::the_calibration_of_set_10_at_1000_um_meets_its_target_within_1_percent) \
          | test(=tests::a_target_no_k_reaches_is_refused_naming_the_drop_along_b))))\
