@@ -413,18 +413,29 @@ gates to PR 7.
 The rename PR merges as one squashed commit S on main. Before merging, two local tags keep its
 structure: `voxstrata/base` (the main it was built on, P) and `voxstrata/moves` (the pure-move
 commit). Each branch B then crosses in three hops, with `backup/<B>-pre-voxstrata` made first (the
-repository's backup convention); `scripts/rename/cross.sh <branch>` runs them:
+repository's backup convention); `bash <renamed main checkout>/scripts/rename/cross.sh <branch>`,
+run in B's worktree with a clean tree, runs them. It refuses, changing nothing, a dirty tree, a
+missing tag, an existing backup branch and a branch which already crossed or holds main's commits
+after P. Every rebase runs with git's defaults pinned (no update-refs, so the backup never moves;
+no rerere), so the outcome depends on the commits alone:
 
-1. `git rebase P` (B up to date with the main before the rename);
+1. `git rebase P` (B up to date with the main before the rename); on a conflict B goes back to
+   its old tip and the backup branch goes, for the session to resolve that rebase by hand and run
+   again;
 2. `git -c merge.directoryRenames=true rebase --onto voxstrata/moves P B`: only pure renames lie
    between, so git's rename detection carries every edit from `crates/slidesim/...` to
-   `crates/voxstrata/...`, and the directory rename setting places files the branch added in a
-   moved directory into the new one;
+   `crates/voxstrata/...`, and the directory rename setting places files the branch added in an
+   existing moved directory into the new one; a conflict (a moved file the branch deleted) takes
+   the branch's side;
 3. `git rebase --onto S voxstrata/moves B`: only content changes lie between, so conflicts are
-   lines both sides changed; each conflicted file takes the branch's side and then the rename
-   script; afterwards the script runs over the whole tree and anything it changes (names the branch
-   added) becomes one commit "chore: voxstrata names"; then the grep check and the branch's focused
-   tests on hu-gpu.
+   lines both sides changed. Each conflicted file takes the branch's side, renamed, and keeps
+   main's other changes: its three versions pass the rename script and are merged again with every
+   conflicting hunk the branch's (`git merge-file --theirs`), so a rename alone no longer
+   conflicts and main's changes elsewhere in the file are not reverted. Afterwards files the branch
+   added in a new subdirectory of a moved directory (which git's directory rename detection leaves
+   at the old path) move to the new one, the script runs over the whole tree, and what these change
+   (paths and names the branch added) becomes one commit "chore: voxstrata names"; then the grep
+   check and the branch's focused tests on hu-gpu.
 
 Uncommitted files do not cross: a worktree commits them first (the lobule worktree holds three
 untracked files under `crates/slidesim/`). The branches in flight, in the order they cross (by how
