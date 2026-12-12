@@ -196,8 +196,8 @@ same on every runner.
 The package `wasm/js` already is (today `slidesim`, private), published from now on:
 `voxstrata.mjs`, `voxstrata.d.ts`,
 `pool.mjs`, `kernel-worker.mjs`, the built `voxstrata.wasm`, sbmlsim-core's `compile.mjs`,
-`kernel.mjs`, `compiler.wasm` and `mathlib.wasm`, the build record (today `artifacts.env`, as
-`artifacts.json`), and **the inputs of the live runs** (`live/`: the slab scenes, their study and
+`kernel.mjs`, `compiler.wasm` and `mathlib.wasm`, the build record (`artifacts.env`), and
+**the inputs of the live runs** (`live/`: the slab scenes, their study and
 `spt_liver_cell.xml`) **(call: they must match the wasm build that reads them, so they travel with
 it; the viewer then imports them instead of keeping a TypeScript copy, which removes the
 `live-study.test.ts` seam)**. It gains `voxel.wasm` (the voxel engine in the browser) when the
