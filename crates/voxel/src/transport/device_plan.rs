@@ -1756,7 +1756,7 @@ impl Builder<'_> {
             links = self.read(&counts, groups, "the held links")? as usize;
             held_links = Some(records);
         }
-        let first_root = if has_held { problem.held.len() } else { 0 };
+        let first_root = super::plan::first_root_boundary(problem);
         let roots = problem.graph.roots.len();
         let count = links + roots;
         let mut faces = Faces {

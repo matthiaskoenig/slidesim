@@ -165,8 +165,9 @@ pub struct TreeStats {
     /// Its routes from the tissue to the tissue whose delay is below the step: taken at one
     /// step.
     pub lagged: u32,
-    /// The least, the median and the largest of its routes' delays in s (the median the delay
-    /// at half the count of the sorted delays, rounded down), 0 for a tree without routes.
+    /// The least, the median and the largest of its routes' raw delays in s ([`Route::tau`],
+    /// a lagged route's below the step, not the step it is taken at; the median the delay at
+    /// half the count of the sorted delays, rounded down), 0 for a tree without routes.
     pub tau_s: [f64; 3],
     /// The slots of its inlets' rings at the step: the sum over its inlets of `floor(tau_max /
     /// dt) + 2`, `tau_max` the longest delay of the inlet's routes, a lagged route's at least the
@@ -260,23 +261,34 @@ fn median<T: Copy + Default>(sorted: &[T]) -> T {
     sorted.get(sorted.len() / 2).copied().unwrap_or_default()
 }
 
-impl Routes {
-    /// The routes of `graph`: its inlets (the roots with a flow into their piece, the wells with
-    /// an `into` above 0) and its outlets (the roots with a flow out of their piece, the wells
-    /// with an `out` above 0), the inlets depth-first over each component of the graph from its
-    /// first root; from each inlet a depth-first walk along the flows that ends a route at each
-    /// outlet it reaches, a piece's share of each of its out-flows (its outlets, then its edges in
-    /// their order) its flow over the piece's out-flows, the delay summing each piece's own
-    /// transit `S / q_in`; each inlet's prefixes from the double cumulative sum of its routes'
-    /// shares rounded once, the last [`PREFIX_ONE`]; and each piece's blocks of the routes
-    /// through it.
+/// The flows of a graph's pieces and its items by piece: the first phase of [`Routes::build`].
+struct Flows {
+    /// The flow into each piece in um^3/s: its edges', its roots' and its wells' in-flows.
+    q_in: Vec<f64>,
+    /// The flow out of each piece in um^3/s: its edges', its roots' and its wells' out-flows.
+    q_out: Vec<f64>,
+    /// The own transit of each piece in s, `S / q_in` ([`f64::INFINITY`] without in-flow).
+    own: Vec<f64>,
+    /// The edges out of each piece, in their order.
+    out_edges: ByPiece,
+    /// The edges at each piece, out of it or into it, in their order.
+    touching: ByPiece,
+    /// The roots of each piece, in their order.
+    roots_at: ByPiece,
+    /// The wells of each piece, in their order.
+    wells_at: ByPiece,
+}
+
+impl Flows {
+    /// The flows of the pieces of `graph`, each a sum of its edges', then its roots', then its
+    /// wells' flows in their orders.
     ///
-    /// Errors: a [`VoxelError::Contract`] where a walk reaches a piece twice (the flows make no
-    /// tree), where it reaches a piece without an out-flow, where an item names a piece the
-    /// graph does not hold, or where the routes exceed 32-bit indices.
-    pub fn build(graph: &TreeGraph) -> Result<Routes, VoxelError> {
+    /// Errors: a [`VoxelError::Contract`] where an item names a piece the graph does not hold or
+    /// where the pieces or the edges' ends exceed 32-bit indices.
+    fn of(graph: &TreeGraph) -> Result<Flows, VoxelError> {
         let n = graph.pieces.len();
         index(n, "pieces")?;
+        index(2 * graph.edges.len(), "edges' ends")?;
         let piece = |p: u32, what: &str, i: usize| -> Result<usize, VoxelError> {
             if (p as usize) < n {
                 Ok(p as usize)
@@ -306,7 +318,7 @@ impl Routes {
                 q_out[p] += well.out;
             }
         }
-        let own: Vec<f64> = (graph.pieces.iter().zip(&q_in))
+        let own = (graph.pieces.iter().zip(&q_in))
             .map(|(piece, &q)| {
                 if q > 0.0 {
                     piece.storage_um3 / q
@@ -315,26 +327,57 @@ impl Routes {
                 }
             })
             .collect();
-
-        index(2 * graph.edges.len(), "edges' ends")?;
         let numbered = (0u32..).zip(&graph.edges);
-        let out_edges = ByPiece::new(n, numbered.clone().map(|(e, edge)| (edge.a, e)));
-        let touching = ByPiece::new(n, numbered.flat_map(|(e, edge)| [(edge.a, e), (edge.b, e)]));
-        let roots_at = ByPiece::new(
-            n,
-            (0u32..).zip(&graph.roots).map(|(r, root)| (root.piece, r)),
-        );
-        let wells_at = ByPiece::new(
-            n,
-            (0u32..).zip(&graph.wells).map(|(w, well)| (well.piece, w)),
-        );
+        Ok(Flows {
+            q_in,
+            q_out,
+            own,
+            out_edges: ByPiece::new(n, numbered.clone().map(|(e, edge)| (edge.a, e))),
+            touching: ByPiece::new(n, numbered.flat_map(|(e, edge)| [(edge.a, e), (edge.b, e)])),
+            roots_at: ByPiece::new(
+                n,
+                (0u32..).zip(&graph.roots).map(|(r, root)| (root.piece, r)),
+            ),
+            wells_at: ByPiece::new(
+                n,
+                (0u32..).zip(&graph.wells).map(|(w, well)| (well.piece, w)),
+            ),
+        })
+    }
+}
 
-        // The inlets and the outlets, each component depth-first from its first root.
-        let (mut inlets, mut outlets) = (Vec::new(), Vec::new());
-        let mut inlet_piece = Vec::new();
-        let mut well_inlet = vec![u32::MAX; graph.wells.len()];
-        let mut well_outlet = vec![u32::MAX; graph.wells.len()];
-        let mut root_outlet = vec![u32::MAX; graph.roots.len()];
+/// The inlets and the outlets of a graph in their order: the second phase of [`Routes::build`].
+struct Ends {
+    /// The inlets, their routes still empty.
+    inlets: Vec<Inlet>,
+    /// The piece of each inlet.
+    inlet_piece: Vec<u32>,
+    /// The outlets.
+    outlets: Vec<Outlet>,
+    /// The inlet of each well, `u32::MAX` for none.
+    well_inlet: Vec<u32>,
+    /// The outlet of each well, `u32::MAX` for none.
+    well_outlet: Vec<u32>,
+    /// The outlet of each root, `u32::MAX` for none.
+    root_outlet: Vec<u32>,
+}
+
+impl Ends {
+    /// The inlets and the outlets of `graph` with its `flows`: each component of the graph
+    /// depth-first from its first root (the roots in their order, then the pieces in theirs), the
+    /// edges at a piece in their order, at each piece its roots, then its wells.
+    ///
+    /// Errors: a [`VoxelError::Contract`] where the inlets or the outlets exceed 32-bit indices.
+    fn of(graph: &TreeGraph, flows: &Flows) -> Result<Ends, VoxelError> {
+        let n = graph.pieces.len();
+        let mut ends = Ends {
+            inlets: Vec::new(),
+            inlet_piece: Vec::new(),
+            outlets: Vec::new(),
+            well_inlet: vec![u32::MAX; graph.wells.len()],
+            well_outlet: vec![u32::MAX; graph.wells.len()],
+            root_outlet: vec![u32::MAX; graph.roots.len()],
+        };
         let mut seen = vec![false; n];
         let mut stack = Vec::new();
         let starts = (graph.roots.iter().map(|r| r.piece as usize)).chain(0..n);
@@ -345,56 +388,8 @@ impl Routes {
                     continue;
                 }
                 seen[p] = true;
-                let tree = graph.pieces[p].tree;
-                for &r in roots_at.of(p) {
-                    let root = &graph.roots[r as usize];
-                    let end = End::Root {
-                        boundary: root.boundary,
-                    };
-                    if root.flow > 0.0 {
-                        inlet_piece.push(p as u32);
-                        inlets.push(Inlet {
-                            end,
-                            tree,
-                            tissue: false,
-                            flow: root.flow,
-                            routes: 0..0,
-                        });
-                    } else if root.flow < 0.0 {
-                        root_outlet[r as usize] = index(outlets.len(), "outlets")?;
-                        outlets.push(Outlet {
-                            end,
-                            tree,
-                            tissue: false,
-                            flow: -root.flow,
-                        });
-                    }
-                }
-                for &w in wells_at.of(p) {
-                    let well = &graph.wells[w as usize];
-                    let end = End::Well { well: w };
-                    if well.into > 0.0 {
-                        well_inlet[w as usize] = index(inlets.len(), "inlets")?;
-                        inlet_piece.push(p as u32);
-                        inlets.push(Inlet {
-                            end,
-                            tree,
-                            tissue: true,
-                            flow: well.into,
-                            routes: 0..0,
-                        });
-                    }
-                    if well.out > 0.0 {
-                        well_outlet[w as usize] = index(outlets.len(), "outlets")?;
-                        outlets.push(Outlet {
-                            end,
-                            tree,
-                            tissue: true,
-                            flow: well.out,
-                        });
-                    }
-                }
-                for &e in touching.of(p).iter().rev() {
+                ends.at(graph, flows, p)?;
+                for &e in flows.touching.of(p).iter().rev() {
                     let edge = &graph.edges[e as usize];
                     let other = if edge.a as usize == p { edge.b } else { edge.a } as usize;
                     if !seen[other] {
@@ -403,20 +398,100 @@ impl Routes {
                 }
             }
         }
-        index(inlets.len(), "inlets")?;
+        index(ends.inlets.len(), "inlets")?;
+        Ok(ends)
+    }
 
-        // The walks: the routes and the pieces of each one's path.
-        let mut routes: Vec<Route> = Vec::new();
-        // The pieces of route r's path: `paths[path_offsets[r]..path_offsets[r + 1]]`.
-        let (mut paths, mut path_offsets) = (Vec::new(), vec![0usize]);
-        let mut stamp = vec![u32::MAX; n];
+    /// Adds the inlets and the outlets of the piece `p`: its roots, then its wells.
+    fn at(&mut self, graph: &TreeGraph, flows: &Flows, p: usize) -> Result<(), VoxelError> {
+        let tree = graph.pieces[p].tree;
+        for &r in flows.roots_at.of(p) {
+            let root = &graph.roots[r as usize];
+            let end = End::Root {
+                boundary: root.boundary,
+            };
+            if root.flow > 0.0 {
+                self.inlet(p, end, tree, root.flow)?;
+            } else if root.flow < 0.0 {
+                self.root_outlet[r as usize] = self.outlet(end, tree, -root.flow)?;
+            }
+        }
+        for &w in flows.wells_at.of(p) {
+            let well = &graph.wells[w as usize];
+            let end = End::Well { well: w };
+            if well.into > 0.0 {
+                self.well_inlet[w as usize] = self.inlet(p, end, tree, well.into)?;
+            }
+            if well.out > 0.0 {
+                self.well_outlet[w as usize] = self.outlet(end, tree, well.out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the inlet `end` of the piece `p` with the flow `flow`; returns its index.
+    fn inlet(&mut self, p: usize, end: End, tree: TreeId, flow: f64) -> Result<u32, VoxelError> {
+        let i = index(self.inlets.len(), "inlets")?;
+        self.inlet_piece.push(p as u32);
+        self.inlets.push(Inlet {
+            end,
+            tree,
+            tissue: matches!(end, End::Well { .. }),
+            flow,
+            routes: 0..0,
+        });
+        Ok(i)
+    }
+
+    /// Adds the outlet `end` with the flow `flow`; returns its index.
+    fn outlet(&mut self, end: End, tree: TreeId, flow: f64) -> Result<u32, VoxelError> {
+        let o = index(self.outlets.len(), "outlets")?;
+        self.outlets.push(Outlet {
+            end,
+            tree,
+            tissue: matches!(end, End::Well { .. }),
+            flow,
+        });
+        Ok(o)
+    }
+}
+
+/// The routes of a graph and the pieces of their paths: the third phase of [`Routes::build`].
+struct Walks {
+    /// The routes, inlet after inlet.
+    routes: Vec<Route>,
+    /// The pieces of route `r`'s path, from its inlet's piece to its outlet's:
+    /// `paths[path_offsets[r]..path_offsets[r + 1]]`.
+    paths: Vec<u32>,
+    /// Where each route's path starts in `paths`, and its end: one more than the routes.
+    path_offsets: Vec<usize>,
+}
+
+impl Walks {
+    /// The walks from each inlet of `ends` along the flows of `graph`: depth-first, at each piece
+    /// its own outlets (its roots, then its wells), then the edges out of it in their order, each
+    /// with its flow over the piece's out-flow of the share that reached the piece; the delay
+    /// accumulating each piece's own transit from the inlet's piece on; the prefixes of each
+    /// inlet's routes from the double cumulative sum of their shares rounded once, the last
+    /// [`PREFIX_ONE`]. Sets each inlet's routes.
+    ///
+    /// Errors: a [`VoxelError::Contract`] where a walk reaches a piece twice (the flows make no
+    /// tree) or a piece without an out-flow, or where the routes or their pieces exceed 32-bit
+    /// indices.
+    fn of(graph: &TreeGraph, flows: &Flows, ends: &mut Ends) -> Result<Walks, VoxelError> {
+        let mut walks = Walks {
+            routes: Vec::new(),
+            paths: Vec::new(),
+            path_offsets: vec![0],
+        };
+        let mut stamp = vec![u32::MAX; graph.pieces.len()];
         let mut path = Vec::new();
         let mut steps = Vec::new();
-        for (i, inlet) in inlets.iter_mut().enumerate() {
+        for (i, inlet) in ends.inlets.iter_mut().enumerate() {
             let i = i as u32;
-            let first = index(routes.len(), "routes")?;
+            let first = index(walks.routes.len(), "routes")?;
             steps.push(Step::Enter {
-                piece: inlet_piece[i as usize],
+                piece: ends.inlet_piece[i as usize],
                 share: 1.0,
                 before: 0.0,
             });
@@ -440,44 +515,45 @@ impl Routes {
                     )));
                 }
                 stamp[p] = i;
-                if q_out[p] <= 0.0 || q_out[p].is_nan() {
+                let q_out = flows.q_out[p];
+                if q_out <= 0.0 || q_out.is_nan() {
                     return Err(invalid(format!(
                         "the walk from inlet {i} ({:?}) reaches piece {p} of the tree {tree}, \
                          which has an in-flow of {:e} um^3/s and no out-flow",
-                        inlet.end, q_in[p]
+                        inlet.end, flows.q_in[p]
                     )));
                 }
                 path.push(piece);
-                let tau = before + own[p];
+                let tau = before + flows.own[p];
                 steps.push(Step::Leave);
-                for &e in out_edges.of(p).iter().rev() {
+                for &e in flows.out_edges.of(p).iter().rev() {
                     let edge = &graph.edges[e as usize];
                     steps.push(Step::Enter {
                         piece: edge.b,
-                        share: share * (edge.flow / q_out[p]),
+                        share: share * (edge.flow / q_out),
                         before: tau,
                     });
                 }
-                let own_outlets = (roots_at.of(p).iter())
-                    .map(|&r| root_outlet[r as usize])
-                    .chain(wells_at.of(p).iter().map(|&w| well_outlet[w as usize]))
+                let own_outlets = (flows.roots_at.of(p).iter())
+                    .map(|&r| ends.root_outlet[r as usize])
+                    .chain((flows.wells_at.of(p).iter()).map(|&w| ends.well_outlet[w as usize]))
                     .filter(|&o| o != u32::MAX);
                 for o in own_outlets {
-                    let outlet = &outlets[o as usize];
-                    routes.push(Route {
+                    let outlet = &ends.outlets[o as usize];
+                    walks.routes.push(Route {
                         inlet: i,
                         outlet: o,
-                        share: share * (outlet.flow / q_out[p]),
+                        share: share * (outlet.flow / q_out),
                         prefix: 0,
                         tau,
                         tissue_to_tissue: inlet.tissue && outlet.tissue,
                     });
-                    paths.extend_from_slice(&path);
-                    path_offsets.push(paths.len());
+                    walks.paths.extend_from_slice(&path);
+                    walks.path_offsets.push(walks.paths.len());
                 }
             }
-            let last = index(routes.len(), "routes")?;
-            let mine = &mut routes[first as usize..last as usize];
+            let last = index(walks.routes.len(), "routes")?;
+            let mine = &mut walks.routes[first as usize..last as usize];
             let mut cumulative = 0.0;
             for route in mine.iter_mut() {
                 cumulative += route.share;
@@ -488,21 +564,27 @@ impl Routes {
             }
             inlet.routes = first..last;
         }
+        index(walks.paths.len(), "pieces on the routes")?;
+        Ok(walks)
+    }
 
-        // The outlets' routes.
-        let by_outlet = ByPiece::new(
-            outlets.len(),
-            (0u32..).zip(&routes).map(|(r, route)| (route.outlet, r)),
-        );
+    /// The pieces of the path of the route `r`.
+    fn path(&self, r: u32) -> &[u32] {
+        &self.paths[self.path_offsets[r as usize]..self.path_offsets[r as usize + 1]]
+    }
 
-        // The blocks: each piece's routes in as few contiguous ranges as share an inlet or an
-        // outlet.
-        index(paths.len(), "pieces on the routes")?;
-        let path_of = |r: u32| &paths[path_offsets[r as usize]..path_offsets[r as usize + 1]];
+    /// The blocks of each piece of the `n` pieces with the own transits `own`, and where each
+    /// piece's start ([`Routes::blocks`], [`Routes::block_offsets`]): the routes through it in as
+    /// few contiguous ranges sharing an inlet or an outlet as either gives, by inlet on a tie;
+    /// a block's window start the delay over its first route's path before the piece (by inlet)
+    /// or from the piece on (by outlet), summed in the walk's order or from the outlet back.
+    ///
+    /// Errors: a [`VoxelError::Contract`] where the blocks exceed 32-bit indices.
+    fn blocks(&self, n: usize, own: &[f64]) -> Result<(Vec<PieceBlock>, Vec<u32>), VoxelError> {
+        let routes = &self.routes;
         let through = ByPiece::new(
             n,
-            (0..index(routes.len(), "routes")?)
-                .flat_map(|r| path_of(r).iter().map(move |&p| (p, r))),
+            (0..routes.len() as u32).flat_map(|r| self.path(r).iter().map(move |&p| (p, r))),
         );
         let mut blocks = Vec::new();
         let mut block_offsets = Vec::with_capacity(n + 1);
@@ -525,10 +607,10 @@ impl Routes {
                 runs
             };
             let by_inlet = runs(&|r| r.inlet);
-            let by_outlet_runs = runs(&|r| r.outlet);
-            let to_outlet = by_outlet_runs.len() < by_inlet.len();
-            for run in if to_outlet { by_outlet_runs } else { by_inlet } {
-                let path = path_of(run.start);
+            let by_outlet = runs(&|r| r.outlet);
+            let to_outlet = by_outlet.len() < by_inlet.len();
+            for run in if to_outlet { by_outlet } else { by_inlet } {
+                let path = self.path(run.start);
                 let k = (path.iter().position(|&q| q as usize == p))
                     .expect("a piece lies on the paths of its routes");
                 let window = if to_outlet {
@@ -551,27 +633,58 @@ impl Routes {
             }
             block_offsets.push(index(blocks.len(), "blocks")?);
         }
+        Ok((blocks, block_offsets))
+    }
+}
+
+impl Routes {
+    /// The routes of `graph`: its inlets (the roots with a flow into their piece, the wells with
+    /// an `into` above 0) and its outlets (the roots with a flow out of their piece, the wells
+    /// with an `out` above 0), the inlets depth-first over each component of the graph from its
+    /// first root; from each inlet a depth-first walk along the flows that ends a route at each
+    /// outlet it reaches, a piece's share of each of its out-flows (its outlets, then its edges in
+    /// their order) its flow over the piece's out-flows, the delay summing each piece's own
+    /// transit `S / q_in`; each inlet's prefixes from the double cumulative sum of its routes'
+    /// shares rounded once, the last [`PREFIX_ONE`]; and each piece's blocks of the routes
+    /// through it. In four phases: the pieces' flows, the inlets' and the outlets' order, the
+    /// walks, the blocks.
+    ///
+    /// Errors: a [`VoxelError::Contract`] where a walk reaches a piece twice (the flows make no
+    /// tree), where it reaches a piece without an out-flow, where an item names a piece the
+    /// graph does not hold, or where the routes exceed 32-bit indices.
+    pub fn build(graph: &TreeGraph) -> Result<Routes, VoxelError> {
+        let n = graph.pieces.len();
+        let flows = Flows::of(graph)?;
+        let mut ends = Ends::of(graph, &flows)?;
+        let walks = Walks::of(graph, &flows, &mut ends)?;
+        let by_outlet = ByPiece::new(
+            ends.outlets.len(),
+            (0u32..)
+                .zip(&walks.routes)
+                .map(|(r, route)| (route.outlet, r)),
+        );
+        let (blocks, block_offsets) = walks.blocks(n, &flows.own)?;
         let pieces = (0..n)
             .map(|p| RoutePiece {
                 storage_um3: graph.pieces[p].storage_um3,
-                own: if through.of(p).is_empty() {
+                own: if block_offsets[p] == block_offsets[p + 1] {
                     f64::INFINITY
                 } else {
-                    own[p]
+                    flows.own[p]
                 },
             })
             .collect();
         Ok(Routes {
-            inlets,
-            routes,
-            outlets,
+            inlets: ends.inlets,
+            routes: walks.routes,
+            outlets: ends.outlets,
             outlet_routes: by_outlet.items,
             outlet_offsets: by_outlet.offsets,
             pieces,
             blocks,
             block_offsets,
-            well_outlet,
-            well_inlet,
+            well_outlet: ends.well_outlet,
+            well_inlet: ends.well_inlet,
         })
     }
 

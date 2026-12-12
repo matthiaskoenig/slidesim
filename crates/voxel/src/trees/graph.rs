@@ -7,6 +7,7 @@ use vessels::TreeId;
 
 use crate::PerfusionProblem;
 use crate::perfusion::PerfusionSolution;
+use crate::transport::plan::first_root_boundary;
 use crate::wells::BallSum;
 
 /// The trees of a phase as a graph of pieces with the perfusion's flows, oriented by their signs.
@@ -14,8 +15,9 @@ use crate::wells::BallSum;
 pub struct TreeGraph {
     /// The pieces, in the order of the graph's nodes ([`crate::VesselGraph::nodes`]).
     pub pieces: Vec<GraphPiece>,
-    /// The edges that carry a flow (above 0 in magnitude), in the order of the graph's edges,
-    /// each oriented along its flow.
+    /// The edges that carry a flow (above 0 in magnitude) to a piece with a way out, in the order
+    /// of the graph's edges, each oriented along its flow: those into a dead end, whose flow is
+    /// the solve's round-off, are left out.
     pub edges: Vec<GraphEdge>,
     /// The roots, in the order of the graph's roots ([`crate::VesselGraph::roots`]).
     pub roots: Vec<GraphRoot>,
@@ -49,9 +51,9 @@ pub struct GraphEdge {
 pub struct GraphRoot {
     /// The root's piece, by its index in [`TreeGraph::pieces`].
     pub piece: u32,
-    /// The root's boundary, by its index in the transport plan's boundaries: after the held
-    /// boundaries of the problem ([`PerfusionProblem::held`], none in the trees mode), the roots
-    /// in their order.
+    /// The root's boundary, by its index in the transport plan's boundaries: the roots in their
+    /// order after the held tags where the problem has held voxels (none in the trees mode), as
+    /// the plan numbers them.
     pub boundary: u32,
     /// The flow from the root point into the piece in um^3/s: above 0 into the piece, below 0
     /// out of it.
@@ -73,17 +75,23 @@ pub struct GraphWell {
 
 impl TreeGraph {
     /// The graph of the trees of `problem` with the flows of `flow`: each edge with a flow
-    /// oriented along it, each root with its flow, and each well with the sums of its links'
-    /// flows out of its piece and into it, the links' flows `g (p_node - p_voxel)` as the
-    /// perfusion's ([`PerfusionSolution::well_flows`]), the wells on the threads of the rayon
-    /// pool (the same bits on any number). Empty where the problem has no wells (the beads mode
-    /// and a lobules scene).
+    /// oriented along it but those into a dead end (round-off, [`TreeGraph::edges`]), each root
+    /// with its flow, and each well with the sums of its links' flows out of its piece and into
+    /// it, the links' flows `g (p_node - p_voxel)` as the perfusion's
+    /// ([`PerfusionSolution::well_flows`]), the wells on the threads of the rayon pool (the same
+    /// bits on any number). Empty where the problem has no wells (the beads mode and a lobules
+    /// scene).
+    ///
+    /// Panics where `flow` has not a flow per edge and per root and a pressure per node.
     pub fn of(problem: &PerfusionProblem, flow: &PerfusionSolution) -> TreeGraph {
         let wells = problem.wells.wells();
         if wells.is_empty() {
             return TreeGraph::default();
         }
         let graph = &problem.graph;
+        assert_eq!(flow.edge_flow.len(), graph.edges.len(), "a flow per edge");
+        assert_eq!(flow.root_flow.len(), graph.roots.len(), "a flow per root");
+        assert_eq!(flow.node_pa.len(), graph.nodes.len(), "a pressure per node");
         let pieces = (graph.nodes.iter())
             .map(|node| GraphPiece {
                 tree: node.tree,
@@ -109,16 +117,17 @@ impl TreeGraph {
                 }
             })
             .collect();
-        let held = problem.held.len();
-        let roots = (graph.roots.iter().zip(&flow.root_flow).enumerate())
+        let first_root = first_root_boundary(problem);
+        let roots: Vec<GraphRoot> = (graph.roots.iter().zip(&flow.root_flow).enumerate())
             .map(|(r, (root, &q))| GraphRoot {
                 piece: root.node,
-                boundary: u32::try_from(held + r).expect("the boundaries have 32-bit indices"),
+                boundary: u32::try_from(first_root + r)
+                    .expect("the boundaries have 32-bit indices"),
                 flow: q,
             })
             .collect();
         let tissue = &problem.fractions;
-        let wells = (0..wells.len())
+        let wells: Vec<GraphWell> = (0..wells.len())
             .into_par_iter()
             .map_init(BallSum::default, |scratch, w| {
                 let piece = wells[w].node;
@@ -133,6 +142,7 @@ impl TreeGraph {
                 }
             })
             .collect();
+        let edges = without_dead_ends(graph.nodes.len(), edges, &roots, &wells);
         TreeGraph {
             pieces,
             edges,
@@ -140,6 +150,48 @@ impl TreeGraph {
             wells,
         }
     }
+}
+
+/// `edges` without those into a dead end, a piece without an out-flow (no edge out of it, no root
+/// it flows out of, no well with an `out` above 0), repeated up the tree as long as a piece loses
+/// its last edge out: by the balance of each piece only the solve's round-off flows into a piece
+/// that nothing leaves (the last pieces of a vessel whose terminal's ball holds no tissue, a
+/// branch without a terminal), and a walk along the flows that entered such a piece would find
+/// no way out of it ([`crate::trees::Routes::build`]). The edges kept stay in their order.
+fn without_dead_ends(
+    n: usize,
+    edges: Vec<GraphEdge>,
+    roots: &[GraphRoot],
+    wells: &[GraphWell],
+) -> Vec<GraphEdge> {
+    // The ways out of each piece, and the edges into each, by piece.
+    let mut ways = vec![0u32; n];
+    let mut into: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (e, edge) in (0u32..).zip(&edges) {
+        ways[edge.a as usize] += 1;
+        into[edge.b as usize].push(e);
+    }
+    for root in roots.iter().filter(|r| r.flow < 0.0) {
+        ways[root.piece as usize] += 1;
+    }
+    for well in wells.iter().filter(|w| w.out > 0.0) {
+        ways[well.piece as usize] += 1;
+    }
+    let mut kept = vec![true; edges.len()];
+    let mut dead: Vec<usize> = (0..n).filter(|&p| ways[p] == 0).collect();
+    while let Some(p) = dead.pop() {
+        for &e in &into[p] {
+            let a = edges[e as usize].a as usize;
+            kept[e as usize] = false;
+            ways[a] -= 1;
+            if ways[a] == 0 {
+                dead.push(a);
+            }
+        }
+    }
+    (edges.into_iter().zip(kept))
+        .filter_map(|(edge, kept)| kept.then_some(edge))
+        .collect()
 }
 
 /// `x` where it is above 0, else 0 (for -0.0 and NaN too).

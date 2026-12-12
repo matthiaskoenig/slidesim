@@ -516,6 +516,17 @@ fn hmean(a: f32, b: f32) -> f64 {
     harmonic_mean(f64::from(a), f64::from(b))
 }
 
+/// The boundary of the first root of `problem` in [`TransportPlan::boundaries`]: after the held
+/// tags where the problem has held voxels ([`boundaries_of`]), else 0; the root `r`'s is `r`
+/// places further.
+pub(crate) fn first_root_boundary(problem: &PerfusionProblem) -> usize {
+    if problem.held_tag.is_empty() {
+        0
+    } else {
+        problem.held.len()
+    }
+}
+
 /// The boundary of the held voxels of `tag` (a value of [`PerfusionProblem::held_tag`] above 0)
 /// in [`TransportPlan::boundaries`]: the held tags come first, in the order of
 /// [`PerfusionProblem::held`], as the tags count from 1.
@@ -560,7 +571,8 @@ impl TransportPlan {
             check_flow(problem, flow)?;
         }
         let boundaries = boundaries_of(problem, field, options)?;
-        let first_root = boundaries.len() - problem.graph.roots.len();
+        let first_root = first_root_boundary(problem);
+        debug_assert_eq!(first_root + problem.graph.roots.len(), boundaries.len());
 
         let (voxel_cell, tissue_cells) = cells_of_voxels(problem);
         let nodes = problem.graph.nodes.len();
