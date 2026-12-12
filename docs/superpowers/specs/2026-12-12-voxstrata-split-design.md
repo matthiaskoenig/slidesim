@@ -383,7 +383,7 @@ environment of `README-viewer.md` for the viewer); long runs go to hu-hpc. In ou
 
 1. **Before.** The baseline on hu-gpu at the freeze commit (the full check's test counts, the
    viewer's unit and e2e counts, the FEM timing gates, screenshots of every site page, the old
-   site's page list); #94 and #95 merge first if green and reviewed; a freeze on main while PR S1
+   site's page list); #95 merges first if green and reviewed (#94 merged); a freeze on main while PR S1
    is open.
 2. **PR S1, the rename in this repository, before the split** **(call: one PR moves every consumer
    of the keys and formats at once, verified by the full check whose viewer e2e still runs the
@@ -432,7 +432,7 @@ close each is to merging; they are independent of each other):
 
 | Branch | State | Crossing |
 |---|---|---|
-| `feat/voxel-delay-trees` | PR #94 in CI (26 commits: `crates/voxel`, docs, testdata) | merges before S1 if green and reviewed; else first to cross |
+| `feat/voxel-delay-trees` | PR #94 merged (0103f627); later PRs branch from main | a branch of it made before the rename crosses first |
 | `feat/voxel-mid-fronts` | PR #95 (1 docs commit) | merges before S1 if green and reviewed; else crosses (docs only) |
 | `feat/voxel-batched-transport` | Task 4 of 16 (10 commits: `crates/voxel`, docs, scripts) | crosses at its next task boundary, by its own session |
 | `feat/voxel-lobule-two-engines` | lobule PRs 4 to 6 to come; untracked work in `crates/slidesim/` | commit the untracked files, then cross; its viewer parts go to the viewer repository |

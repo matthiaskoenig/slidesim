@@ -28,7 +28,7 @@ Implementers never push, tag a remote, create a repository or a release, or publ
 | Step | When | What | Outward |
 |---|---|---|---|
 | C0 | before Task 1 | Baseline at main F on hu-gpu: `remote-check.sh <worktree>` (full), the viewer's `npm test` and `run-e2e.sh` (README-viewer), the FEM timing gates (`run-perf.sh`); record test counts (`cargo nextest list --workspace \| wc -l`, vitest and Playwright totals), screenshots of every site page (chrome-devtools-axi, 1400 and 900 px, light and dark), the old site's page list (`site/**/index.html` of `zensical build`). Announce the freeze of main while S1 is open. | no |
-| C1 | before S1 opens | Merge #94 (`feat/voxel-delay-trees`) and #95 (`feat/voxel-mid-fronts`) if green and reviewed; otherwise they cross later. | no |
+| C1 | before S1 opens | Merge #95 (`feat/voxel-mid-fronts`) if green and reviewed; otherwise it crosses later (#94 merged as 0103f627). | no |
 | C2 | after Task 6, before S1 merges | **Rename the GitHub repository** `matthiaskoenig/slidesim` to `matthiaskoenig/voxstrata`. Never create a repository named `slidesim` afterwards. | yes |
 | C3 | after C2 | **Upload the remade example stores** of Task 6 as prereleases on `matthiaskoenig/voxstrata`, with exactly the tags and files Task 6 pinned. | yes |
 | C4 | S1 green and reviewed | Push `chore/voxstrata-rename`, open PR S1; before merging, tag locally `voxstrata/base` (its base on main) and `voxstrata/moves` (its pure-move commit, Task 3 Step 3); squash-merge; tag `voxstrata/squash` (the squash commit). | yes (push, merge) |
@@ -55,7 +55,7 @@ Each crosses after C4 with `scripts/rename/cross.sh <branch>` (Task 2), run by i
 
 | Branch | State (2026-12-12) | Crossing |
 |---|---|---|
-| `feat/voxel-delay-trees` | PR #94 in CI, 26 commits (`crates/voxel`, docs, testdata) | merged at C1 if green; else first |
+| `feat/voxel-delay-trees` | PR #94 merged (0103f627); its PR 2 and later branch from main | a branch made before C4 crosses first |
 | `feat/voxel-mid-fronts` | PR #95, 1 docs commit | merged at C1 if green; else crosses (docs only) |
 | `feat/voxel-batched-transport` | at Task 4 of 16, 10 commits (`crates/voxel`, docs, scripts) | at its next task boundary |
 | `feat/voxel-lobule-two-engines` | lobule PRs 4-6 to come; 3 untracked files in `crates/slidesim/` | commit the untracked files, then cross; its viewer tasks go to the viewer repository and pin an rc |
