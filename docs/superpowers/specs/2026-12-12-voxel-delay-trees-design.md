@@ -67,6 +67,15 @@ wells and balls stay as the coupling to the tissue.
    comparison with today's trees mode on the shipped tree studies (set 10, set 1000, the bile
    study): outflow curves, totals, run times; accepted numbers from the spike's measurements
    (section "Gates and accepted numbers").
+9. **(decided, Ruling T-a) The trees-mode gates of the batched transport for K > 1 are this
+   project's.** The batched project runs its many-field gates in the beads mode as interim gates
+   (its Ruling B-d); their trees-mode versions are gated here, once the delay trees are on the
+   batched transport: set 1000 trees at 100 um at K = 8 on an hu-hpc 80 GB card through Slurm,
+   the sweep per field at most 1/3 of K = 1's; set 10 trees at 200 um at K = 40, the sweep per
+   field within the batched project's threshold at 200 um (at most 1/10 of K = 1's); the
+   draining trees' per-field rings count in the memory rule and in these gates' measured peak.
+   Reason: otherwise no trees-mode gate for K > 1 exists. Cost: one Slurm phase and the
+   trees-mode pins for K > 1.
 
 ## Goals
 
@@ -420,6 +429,16 @@ should they bind, the draining trees' history can live in host memory, copied up
 per step, since only the root's outflow (booked at curve times) and the pieces' amounts (at curve
 and output times) read it (a lever, not built).
 
+**(decided, Ruling T-a) The rings count in the memory rule.** The batched transport's rule
+(its Ruling B-a: \(40 + 16\,F + s_m F_D\) bytes per voxel in single for one advective phase) has
+no term for the trees. The draining trees' rings are per field, so they count in its per-field
+term: the early check adds each batch's ring bytes (the slots of every draining inlet times 8
+bytes, times its lanes, the outlets' 20 bytes a lane besides) to the need it tests, and the
+measured peak of every gate includes them. On the shipped sets they are far below a byte per
+voxel (set 1000 at 100 um, K = 8: about 1 MB against 1.8e8 voxels), so the rule's 16 bytes per
+field keep them with room; a study whose rings would break the rule is refused by the early
+check, naming the fields and the ring bytes.
+
 ### The ring lengths
 
 - A root ring: \(\lfloor \tau_{\max}/h_{\min} \rfloor + 2\) slots over its routes, \(h_{\min}\) the
@@ -654,6 +673,16 @@ All on hu-gpu through the remote check of the worktree
   half the steps, each about 7 % cheaper), the run end to end reported beside it.
 - **Balance** exactly 0 in single, at most 1e-12 in double; **bits** as in Tests; **memory** the
   steps' peak per voxel not above main's on set 10 trees at 200 um.
+- **(decided, Ruling T-a) Many fields in the trees mode**, on hu-hpc's 80 GB cards (A100 or
+  H100) through Slurm, the synthetic studies of the batched project (`derive_study.py --fields
+  K`) on the trees studies, medians of three alternating rounds, the sweep per field measured as
+  the batched project measures it:
+  - set 1000 trees at 100 um, K = 8: the sweep per field at most 1/3 of K = 1's;
+  - set 10 trees at 200 um, K = 40: the sweep per field at most 1/10 of K = 1's (the batched
+    project's threshold at 200 um), the whole transport step per field reported;
+  - in both, the steps' peak (the draining trees' rings included) within the batched memory
+    rule, and the trees-mode pins for K > 1 taken (each lane equal to its run alone, bit for
+    bit).
 
 ## Other projects: files and order
 
