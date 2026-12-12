@@ -66,8 +66,9 @@ pub fn left_by(x: i64, phi: u64) -> i64 {
 /// per mM um^3 (the lane's `2^e`, as [`crate::trees::Delays::piece_values`] takes it) over the
 /// fluid of the step that carried it, `q_h_um3 = q h` um^3 (above 0): `sum / (scale q h)` in
 /// mM, the product `scale q h` and the quotient in double (the product exact for a power of 2),
-/// the quotient rounded to single. The device's consumer sums the links' units into the slot with integer atomics; the
-/// sum, an integer, is the same in any order of the atomics, so the value is too.
+/// the quotient rounded to single. The device's consumer sums the links' units into the slot
+/// with integer atomics; the sum, an integer, is the same in any order of the atomics, so the
+/// value is too.
 pub fn value_of(sum: i64, q_h_um3: f64, scale: f64) -> f32 {
     debug_assert!(q_h_um3 > 0.0, "a slot of {q_h_um3} um^3");
     (sum as f64 / (scale * q_h_um3)) as f32
