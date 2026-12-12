@@ -236,8 +236,8 @@ jobs:
         # asset of a prerelease of voxstrata, example-vessels-ged-<short sha>. A new store is a new
         # release and a new pin here: the download must have the sha256 pinned.
         env:
-          VESSELS_URL: https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-5cc006e/vessels-ged-5cc006e.result.zarr.tar
-          VESSELS_SHA256: c6fa58799cc026f5aab7538714413f16968aca6e41b17bcc2ce58a88646b5f22
+          VESSELS_URL: https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-308f3c9/vessels-ged-308f3c9.result.zarr.tar
+          VESSELS_SHA256: 665982414d9ced78b549663028f9c76c98ca68905eecd7ba7018780ff88ffa19
         run: |
           dir="$RUNNER_TEMP/vessels"
           mkdir -p "$dir"
@@ -294,8 +294,8 @@ jobs:
             tar -xf "$dir/store.tar" -C "$dir" result.zarr
             rm "$dir/store.tar"
           done <<'EOF'
-          bile-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-500um-3f31465/voxel-bile-500um-3f31465.result.zarr.tar c0d79b9aba60c33eb840e3c4dafe67a870a0d1df847b37967a1d6978b33ebee7
-          bile-set1000-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-set1000-500um-3f31465/voxel-bile-set1000-500um-3f31465.result.zarr.tar f06f51bf0b2881031e6d80e36f6a7204b2c278799d23b6e92184ce73cc6df091
+          bile-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-500um-308f3c9/voxel-bile-500um-308f3c9.result.zarr.tar 42643a4500e27ce0bf780713bb4b1ab4312116aef3f68ff8381c192f82e6b91a
+          bile-set1000-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-set1000-500um-308f3c9/voxel-bile-set1000-500um-308f3c9.result.zarr.tar 56bf5c4599f1887616d8b4bd53cec94855d1e690fe7a38eeb2800e6368b46c08
           EOF
       - name: Size of the 3D stores
         # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
