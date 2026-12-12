@@ -25,7 +25,7 @@ import { gateMessage, QuietGpu } from './gpu-share'
 
 const LOBULES7 =
   process.env.VOXSTRATA_PERF_LOBULES7 ??
-  join(homedir(), 'results/voxstrata/lobules7-h150-174a949/result.zarr')
+  join(homedir(), 'results/voxstrata/lobules7-h150-308f3c9/result.zarr')
 const FRAMES = 60
 const WARM = 10
 const TURN_GATE_MS = 16

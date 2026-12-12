@@ -533,7 +533,7 @@ overview). The local gates `e2e/view3d.perf.ts` (the project `perf`, on the mach
 ms, the median of 60, timed from the start of its work to the GPU having done it
 (`renderer3dStats().frameMs`), on a store of
 `testdata/studies/lobules3d/perfusion.study.json` at `VOXSTRATA_PERF_LOBULES7` (default
-`~/results/voxstrata/lobules7-h150-174a949/result.zarr`; without it the gate is skipped, saying so),
+`~/results/voxstrata/lobules7-h150-308f3c9/result.zarr`; without it the gate is skipped, saying so),
 a move of the clip on 10^6 tetrahedra under 100 ms, in the iso mode on 10^6 tetrahedra a change
 of a level and a new time (its values loaded before) under 200 ms each, and in the volume mode on
 10^6 tetrahedra a new time under 500 ms at opacity 100 % and 5 % (its values resampled and its

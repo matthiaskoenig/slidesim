@@ -8,7 +8,7 @@
 //   which warm it up, each timed from the start of its work to the GPU having done it
 //   (`renderer3dStats().frameMs`); the intervals of the animation frames are printed beside.
 //   The store is a run of voxstrata kept outside the repository, at `VOXSTRATA_PERF_LOBULES7`
-//   (default ~/results/voxstrata/lobules7-h150-174a949/result.zarr): without it the gate is
+//   (default ~/results/voxstrata/lobules7-h150-308f3c9/result.zarr): without it the gate is
 //   skipped, saying so;
 // - a move of the clip plane on 10^6 tetrahedra (the Kuhn box of the 3D fixture, n = 55: 998,250)
 //   drawn within 100 ms, from the slider's input to the frame on the screen, as the slice's gate
@@ -38,7 +38,7 @@ import { gateMessage, QuietGpu } from './gpu-share'
 /** The store of the seven lobules. */
 const LOBULES7 =
   process.env.VOXSTRATA_PERF_LOBULES7 ??
-  join(homedir(), 'results/voxstrata/lobules7-h150-174a949/result.zarr')
+  join(homedir(), 'results/voxstrata/lobules7-h150-308f3c9/result.zarr')
 /** The frames of a turn timed, after those which warm it up; the gate on their median, ms. */
 const FRAMES = 60
 const WARM = 10
