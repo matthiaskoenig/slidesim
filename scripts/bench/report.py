@@ -127,7 +127,8 @@ def draw(report, output):
             "axes.spines.right": False,
             "axes.spines.left": False,
             "axes.edgecolor": "#aab2b8",
-            "svg.hashsalt": "voxstrata-performance",
+            # the salt of the records' SVGs, which stay byte-reproducible
+            "svg.hashsalt": "slidesim-performance",  # voxstrata-rename: keep
         }
     )
     groups = sorted(
