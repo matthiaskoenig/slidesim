@@ -48,6 +48,7 @@ nav = [
       { "Perfusion" = "methods/voxel/perfusion.md" },
       { "Linear solver" = "methods/voxel/solver.md" },
       { "Transport" = "methods/voxel/transport.md" },
+      { "The trees as delays" = "methods/voxel/trees.md" },
       { "Cell models on the GPU" = "methods/voxel/cells.md" },
       { "The gadoxetate model" = "methods/voxel/gadoxetate.md" },
       { "Observation: MRI and CT" = "methods/voxel/observation.md" },
