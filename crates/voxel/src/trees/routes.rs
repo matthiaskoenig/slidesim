@@ -129,8 +129,9 @@ pub struct RoutePiece {
     /// geometric storage. Not what a piece's value divides by:
     /// [`crate::trees::Delays::piece_values`] divides by the effective storage the routes fill,
     /// the sum over its routes of each one's flow times its window, which a lagged route
-    /// stretches on its last piece by its wait `max(tau, dt) - tau`. Where no lagged route ends in the piece the two agree to the
-    /// rounding of its own transit onto the routes' grid and of the shares.
+    /// stretches on its last piece by its wait `max(tau, dt) - tau`. Where no lagged route ends
+    /// in the piece the two agree to the rounding of its own transit onto the routes' grid and
+    /// of the shares.
     pub storage_um3: f64,
     /// Its own transit in s, its storage over its in-flow `S / q_in` rounded to the nearest
     /// multiple of the routes' grid of delays ([`Routes::build`]); [`f64::INFINITY`] where no
