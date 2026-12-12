@@ -1721,17 +1721,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "slidesim-host"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde_json",
- "wasmtime",
- "wasmtime-wasi",
- "zarrs",
-]
-
-[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2057,6 +2046,17 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "voxstrata-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "wasmtime",
+ "wasmtime-wasi",
+ "zarrs",
+]
 
 [[package]]
 name = "walkdir"

@@ -1,6 +1,6 @@
 # Installation
 
-slidesim is built from source: a Rust workspace against PETSc, PT-Scotch, Mmg and libCEED, which
+voxstrata is built from source: a Rust workspace against PETSc, PT-Scotch, Mmg and libCEED, which
 `scripts/deps/build-native.sh` builds at the versions pinned in `deps/versions.env`.
 
 ## Requirements
@@ -57,7 +57,7 @@ so that the numbers are the same on every target.
 
 ## Build
 
-Build the dependencies, then slidesim against them:
+Build the dependencies, then voxstrata against them:
 
 ```bash
 scripts/deps/build-native.sh check   # or: debug, opt
@@ -65,7 +65,7 @@ scripts/deps/build-native.sh check   # or: debug, opt
 cargo build --workspace              # with native-opt: cargo build --release
 ```
 
-The `slidesim` binary has an absolute RUNPATH into the installation it was built against
+The `voxstrata` binary has an absolute RUNPATH into the installation it was built against
 (`deps/install/native-<mode>/lib`, for PETSc, PT-Scotch and libCEED; Mmg is part of
 `libpetsc.so`): it runs without `env.sh`, but not after `deps/install` is moved or removed.
 

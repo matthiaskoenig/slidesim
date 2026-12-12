@@ -82,7 +82,7 @@ export interface TotalTerm {
 
 /**
  * What the tests (and a curious reader) can see of a run: its inputs, the newest frame (the L2
- * norm of S of slidesim's summary and the sum of the squares of S's nodal values, the page's
+ * norm of S of voxstrata's summary and the sum of the squares of S's nodal values, the page's
  * arithmetic), whether it is done, its mode, the calls of its kernel pool (`null` without one)
  * and the bytes of its wasm memory (the peak so far; `null` before the first frame).
  */
@@ -104,13 +104,13 @@ export interface RunRequest {
 }
 
 interface Modules {
-  slidesim: WebAssembly.Module
+  voxstrata: WebAssembly.Module
   compiler: WebAssembly.Module
   mathlib: WebAssembly.Module
   sbml: string
 }
 
-interface Slidesim {
+interface Voxstrata {
   lobuleScene(params: LobuleParams, tags: typeof TAGS): object
 }
 
@@ -183,7 +183,7 @@ export const PENDING_TOTALS: TotalTerm[] = totals(
 ).map(({ term }) => ({ term, value: '-' }))
 
 /**
- * The live runs of the bundle at `base` (the folder of worker.mjs, slidesim.mjs, the wasm
+ * The live runs of the bundle at `base` (the folder of worker.mjs, voxstrata.mjs, the wasm
  * modules and the SBML), `workers` kernel workers at first (`?workers=N`; `null`: the machine's
  * cores but one), the isolation skipped with `skipIsolation` (`?coi=0`).
  */
@@ -229,7 +229,7 @@ export function useLiveRuns(
   let run: Run | null = null
   let worker: Worker | null = null
   let assets: Promise<Modules> | null = null
-  let library: Promise<Slidesim> | null = null
+  let library: Promise<Voxstrata> | null = null
   let disposed = false
 
   void settleIsolation(new URL('coi.js', base), skipIsolation).then((isolated) => {
@@ -251,13 +251,13 @@ export function useLiveRuns(
     assets ??= (async () => {
       const compile = async (name: string) =>
         WebAssembly.compile(await (await fetchOk(name)).arrayBuffer())
-      const [slidesim, compiler, mathlib, sbml] = await Promise.all([
-        compile('slidesim.wasm'),
+      const [voxstrata, compiler, mathlib, sbml] = await Promise.all([
+        compile('voxstrata.wasm'),
         compile('compiler.wasm'),
         compile('mathlib.wasm'),
         fetchOk('spt_liver_cell.xml').then((r) => r.text()),
       ])
-      return { slidesim, compiler, mathlib, sbml }
+      return { voxstrata, compiler, mathlib, sbml }
     })()
     assets.catch(() => {
       assets = null
@@ -265,12 +265,12 @@ export function useLiveRuns(
     return assets
   }
 
-  /** slidesim.mjs of the bundle, for `lobuleScene`. */
-  function loadLibrary(): Promise<Slidesim> {
-    const url = new URL('slidesim.mjs', base).href
-    library ??= (import(/* @vite-ignore */ url) as Promise<Slidesim>).catch((error: unknown) => {
+  /** voxstrata.mjs of the bundle, for `lobuleScene`. */
+  function loadLibrary(): Promise<Voxstrata> {
+    const url = new URL('voxstrata.mjs', base).href
+    library ??= (import(/* @vite-ignore */ url) as Promise<Voxstrata>).catch((error: unknown) => {
       library = null
-      throw new Error(`slidesim.mjs: ${String(error)}. ${NO_BUILD}`, { cause: error })
+      throw new Error(`voxstrata.mjs: ${String(error)}. ${NO_BUILD}`, { cause: error })
     })
     return library
   }
@@ -316,16 +316,16 @@ export function useLiveRuns(
     state.progress = null
     state.mode = planned(request.cores)
     state.phase = 'loading'
-    state.status = 'Loading slidesim…'
+    state.status = 'Loading voxstrata…'
     const what = isSlab(request.scene) ? 'slab' : 'lobule'
     if (!source.value) state.note = `The ${what} is meshed and set up in your browser…`
     const kernelWorkers = state.isolated ? request.cores - 1 : 0
     Promise.all([loadAssets(), loadLibrary()])
-      .then(([modules, slidesim]) => {
+      .then(([modules, voxstrata]) => {
         if (run !== current || !current.active) return
         const scene = isSlab(request.scene)
           ? SLABS[request.scene].scene
-          : slidesim.lobuleScene(request.lobule, TAGS)
+          : voxstrata.lobuleScene(request.lobule, TAGS)
         const study = demoStudy(request.minutes)
         liveRun.inputs = { scene, study }
         state.phase = 'meshing'
@@ -441,7 +441,7 @@ export function useLiveRuns(
     }
   }
 
-  /** Stops the run, also while slidesim loads (if `say`, telling where). */
+  /** Stops the run, also while voxstrata loads (if `say`, telling where). */
   function stop(say = true): void {
     const current = run
     if (!current?.active) return
@@ -458,7 +458,7 @@ export function useLiveRuns(
       state.status = `Stopped at t = ${formatTime(current.time, current.unit)}.`
     } else {
       state.status = loading
-        ? 'Stopped while loading slidesim.'
+        ? 'Stopped while loading voxstrata.'
         : 'Stopped before the first output time.'
       if (!current.source) {
         state.progress = null

@@ -125,7 +125,7 @@
     },
     "BuildInfo": {
       "additionalProperties": false,
-      "description": "A build of slidesim.",
+      "description": "A build of voxstrata.",
       "properties": {
         "commit": {
           "description": "The git commit it was built from (12 hex digits), `unknown` outside a git checkout.",
@@ -797,7 +797,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Tagged polygons (`polygons/1`), meshed by slidesim with the given size field.",
+          "description": "Tagged polygons (`polygons/1`), meshed by voxstrata with the given size field.",
           "properties": {
             "format": {
               "const": "polygons",
@@ -821,7 +821,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Parametric hexagonal lobules, generated and meshed by slidesim.",
+          "description": "Parametric hexagonal lobules, generated and meshed by voxstrata.",
           "properties": {
             "area_tag": {
               "description": "Tag of the tissue area; no default.",
@@ -940,7 +940,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.",
+          "description": "A liver vessel set, read from its Arrow graphs and meshed by voxstrata. 3D only.",
           "properties": {
             "bounds_um": {
               "description": "Lower and upper corner of the block in um. Given here rather than read from the data,\nbecause the block is deliberately larger than the box the trees were generated in.",
@@ -1459,7 +1459,7 @@
     },
     "ResultOptions": {
       "additionalProperties": false,
-      "description": "Options of the result store `result/2`.",
+      "description": "Options of the result store `result/4`.",
       "properties": {
         "raster": {
           "anyOf": [
@@ -1818,7 +1818,7 @@
       ]
     },
     "ThreadsSource": {
-      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
+      "description": "Where the number of threads came from: `voxstrata run --threads` (`cli`), the environment\nvariable `VOXSTRATA_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
       "enum": [
         "cli",
         "env",
@@ -2098,7 +2098,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The attributes of the group `run` of `result/2`.",
+  "description": "The attributes of the group `run` of `result/4`.",
   "properties": {
     "finished": {
       "description": "When it finished, UTC; absent for a run which has not (or ended early).",
@@ -2140,10 +2140,6 @@
       "$ref": "#/$defs/Scene",
       "description": "The scene of the study, its paths their file names."
     },
-    "slidesim": {
-      "$ref": "#/$defs/BuildInfo",
-      "description": "The build of slidesim which ran it."
-    },
     "solver": {
       "$ref": "#/$defs/SolverSummary",
       "description": "The solver settings in effect (`solver` of the summary)."
@@ -2163,13 +2159,17 @@
     "threads": {
       "$ref": "#/$defs/ThreadsSummary",
       "description": "The threads of process 0 (`threads` of the summary)."
+    },
+    "voxstrata": {
+      "$ref": "#/$defs/BuildInfo",
+      "description": "The build of voxstrata which ran it."
     }
   },
   "required": [
     "study_file",
     "study",
     "scene",
-    "slidesim",
+    "voxstrata",
     "sbmlsim_core",
     "petsc_options",
     "solver",

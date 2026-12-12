@@ -522,7 +522,7 @@ fn spt_over(dir: &Path, end: f64, scene: Option<&Path>) -> PathBuf {
 }
 
 /// The run of the lobule study `study` mapped to the voxel engine at 10 um on the CPU on one
-/// thread into `out`, as `slidesim run --engine voxel --voxel-um 10` runs it; asserts that every
+/// thread into `out`, as `voxstrata run --engine voxel --voxel-um 10` runs it; asserts that every
 /// balance closes to rounding, that S enters at the portal walls and P leaves at the central
 /// walls by the end, and the parts of a lobule's store and summary. Returns the summary and the
 /// totals.
@@ -571,7 +571,7 @@ fn run_mapped_lobule(study: &Path, out: &Path) -> (VoxelSummary, BTreeMap<String
     // The store: the zonation and the veins beside the properties of every run, no vessels.
     let store = out.join(RESULT_STORE);
     let root = json(&store.join("zarr.json"));
-    let meta = &root["attributes"]["slidesim"];
+    let meta = &root["attributes"]["voxstrata"];
     assert_eq!(
         meta["properties"],
         json!([
@@ -726,7 +726,7 @@ fn a_flat_grid_s_levels_stay_one_voxel_thick() {
     let levels = contracts::level_dims(summary.grid.dims);
     assert_eq!(levels.len(), 4, "{levels:?}");
     let store = out.join(RESULT_STORE);
-    let meta = json(&store.join("zarr.json"))["attributes"]["slidesim"].clone();
+    let meta = json(&store.join("zarr.json"))["attributes"]["voxstrata"].clone();
     assert_eq!(meta["mri_level"], 1);
     let mut seen = 0;
     for group in ["properties", "fields"] {

@@ -1,6 +1,6 @@
-//! End to end tests of 3D lobules through the binary: `slidesim mesh` of a 3D scene (its
+//! End to end tests of 3D lobules through the binary: `voxstrata mesh` of a 3D scene (its
 //! `mesh.json`, `mesh.vtu`, `faces.vtu` and `quality.json`), `faces.vtu` of a 2D scene, and
-//! `slidesim run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
+//! `voxstrata run` of 3D studies: a tracer carried by the Darcy flow, a tracer diffusing without
 //! perfusion, the refusal of raster output, the vessel trees of a vessels scene in its store,
 //! and, on two processes, the run with perfusion (as on one) and an error of the generator.
 
@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use common::{
     assert_stored_flow, assert_success, balances, max_balance_difference, max_relative_difference,
-    mesh_args, minima, numbers, property, relative_difference, residual, slidesim,
-    slidesim_parallel, summary, summary_json, variant, vtu_array, vtu_names,
+    mesh_args, minima, numbers, property, relative_difference, residual, summary, summary_json,
+    variant, voxstrata, voxstrata_parallel, vtu_array, vtu_names,
 };
 use serde_json::Value;
 
@@ -97,7 +97,7 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// The steps of the 3D mesher which `slidesim mesh` and `slidesim run` print, in order.
+/// The steps of the 3D mesher which `voxstrata mesh` and `voxstrata run` print, in order.
 const MESHER_STEPS: [&str; 7] = [
     "meshing: background box: ",
     "meshing: adapted: ",
@@ -115,14 +115,14 @@ fn has_mesher_steps(lines: &[&str]) -> bool {
             .all(|(step, line)| line.starts_with(step) && line.ends_with(" s)"))
 }
 
-/// `slidesim mesh` of the small 3D lobule scene: a line per step of the mesher, then one line
+/// `voxstrata mesh` of the small 3D lobule scene: a line per step of the mesher, then one line
 /// of the quality of its tetrahedra; the `TetMesh` with the tags of the scene, its quality (one
 /// piece, the walls within the tolerance), `mesh.vtu` of its tetrahedra (a cell array per volume
 /// tag) and `faces.vtu` of its tagged faces, an array per face tag.
 #[test]
 fn mesh_writes_a_3d_lobule() {
     let out = scratch("mesh_writes_a_3d_lobule").join("out");
-    let run = slidesim(&mesh_args(&studies("lobules3d/small.scene.json"), &out));
+    let run = voxstrata(&mesh_args(&studies("lobules3d/small.scene.json"), &out));
     assert_success(&run);
     let lines: Vec<&str> = run.stdout.lines().collect();
     assert_eq!(lines.len(), MESHER_STEPS.len() + 1, "{}", run.stdout);
@@ -197,7 +197,7 @@ fn mesh_writes_a_3d_lobule() {
 #[test]
 fn mesh_writes_faces_in_2d() {
     let out = scratch("mesh_writes_faces_in_2d").join("out");
-    assert_success(&slidesim(&mesh_args(&studies("lobules/scene.json"), &out)));
+    assert_success(&voxstrata(&mesh_args(&studies("lobules/scene.json"), &out)));
     let mesh: mesher::TaggedMesh =
         serde_json::from_str(&std::fs::read_to_string(out.join("mesh.json")).unwrap()).unwrap();
     let faces = out.join("faces.vtu");
@@ -219,11 +219,11 @@ fn mesh_writes_faces_in_2d() {
     assert_eq!(points, flat);
 }
 
-/// `slidesim run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
+/// `voxstrata run` of the tracer study with perfusion on the small 3D lobule scene, the first 3D
 /// run: it meshes (the steps of the mesher and the quality line of the tetrahedra), solves the
 /// Darcy flow on the tetrahedra with its conservative velocity, and carries the tracer from the
 /// portal tracts (AFC and BDF2 in 3D). Exit code 0; the pressure, the velocity (3 components) and
-/// the tracer at each output time on the tetrahedra, `result.zarr` (`result/2` of dimension 3, its
+/// the tracer at each output time on the tetrahedra, `result.zarr` (`result/4` of dimension 3, its
 /// tetrahedra those of the VTU files, every output time written) and `summary.json`: the tracer not
 /// below zero, every interval balance closed to 1e-10 of its largest term, its amount growing, and
 /// the flow in through the portal tracts and out through the central vein, balanced.
@@ -231,7 +231,7 @@ fn mesh_writes_faces_in_2d() {
 fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     let out = scratch("run_of_a_3d_lobule_writes_vtu_and_summary").join("out");
     let study = studies("lobules3d/small.study.json");
-    let run = slidesim(&[
+    let run = voxstrata(&[
         "run".to_string(),
         study.display().to_string(),
         "--out".to_string(),
@@ -299,7 +299,7 @@ fn run_of_a_3d_lobule_writes_vtu_and_summary() {
     assert!((portal + central).abs() <= 1e-8 * portal, "{flows}");
 }
 
-/// `slidesim run` of the tracer study with perfusion on the small 3D lobule, shortened to 5 s
+/// `voxstrata run` of the tracer study with perfusion on the small 3D lobule, shortened to 5 s
 /// (outputs at 0, 2.5 and 5 s), on one process and on two: the same output times, and
 /// `l2_norm`, `total_mass`, the flows through the portal tracts and the central vein and every
 /// term of the mass balances within 1e-10 relative (the bounds of the 2D twin,
@@ -326,11 +326,11 @@ fn two_ranks_match_one_3d() {
     };
     let serial = dir.join("serial");
     let started = Instant::now();
-    assert_success(&slidesim(&args(&serial)));
+    assert_success(&voxstrata(&args(&serial)));
     eprintln!("1 process: {:.1} s", started.elapsed().as_secs_f64());
     let parallel = dir.join("parallel");
     let started = Instant::now();
-    let Some(run) = slidesim_parallel(2, &args(&parallel)) else {
+    let Some(run) = voxstrata_parallel(2, &args(&parallel)) else {
         return;
     };
     assert_success(&run);
@@ -372,7 +372,7 @@ fn two_ranks_match_one_3d() {
     );
 }
 
-/// `slidesim run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
+/// `voxstrata run` of a tracer diffusing from the portal tracts of the small 3D lobule, without
 /// perfusion: exit code 0, the field at each output time, `result.zarr` (without `flow` and
 /// `vessels`) and `summary.json` (no flow), the tracer not below zero, its amount growing, every
 /// interval balance closed to 1e-10 of its largest term.
@@ -391,7 +391,7 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
         },
     );
     let out = dir.join("out");
-    let run = slidesim(&[
+    let run = voxstrata(&[
         "run".to_string(),
         study.display().to_string(),
         "--out".to_string(),
@@ -418,13 +418,13 @@ fn run_of_a_3d_lobule_without_perfusion_writes_vtu_and_summary() {
 }
 
 /// Asserts of `result.zarr` of a finished 3D run in `out` of `tetrahedra` tetrahedra and
-/// `outputs` output times: `result/2` of dimension 3, complete, its mesh of as many tetrahedra
+/// `outputs` output times: `result/4` of dimension 3, complete, its mesh of as many tetrahedra
 /// (`[N, 4]`) on vertices of three coordinates, the faces of the walls tagged (`[k, 3]`), and the
 /// tracer and its extent at every output time.
 fn assert_result_3d(out: &Path, tetrahedra: usize, outputs: usize) {
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let meta = &data.meta;
-    assert_eq!((meta.version.as_str(), meta.dimension), ("result/2", 3));
+    assert_eq!((meta.version.as_str(), meta.dimension), ("result/4", 3));
     assert_eq!((meta.written, meta.complete), (outputs, true));
     assert_eq!(data.mesh.dimension, 3);
     assert_eq!(data.mesh.cell_count(), tetrahedra);
@@ -466,8 +466,8 @@ fn assert_tracer(out: &Path, summary: &Value, outputs: usize) {
     assert!(mass.windows(2).all(|m| m[1] > m[0]), "{mass:?}");
 }
 
-/// `slidesim run` of the small 3D lobule study with raster output: refused before anything is
-/// meshed or written (the raster of `result/2` is 2D only), exit code 1 with the error naming
+/// `voxstrata run` of the small 3D lobule study with raster output: refused before anything is
+/// meshed or written (the raster of `result/4` is 2D only), exit code 1 with the error naming
 /// `result.raster`, not a panic.
 #[test]
 fn raster_output_of_a_3d_run_is_refused() {
@@ -479,7 +479,7 @@ fn raster_output_of_a_3d_run_is_refused() {
         |doc| doc["result"] = serde_json::json!({"raster": {"um_per_px": 2.0, "levels": 1}}),
     );
     let out = dir.join("out");
-    let run = slidesim(&[
+    let run = voxstrata(&[
         "run".to_string(),
         study.display().to_string(),
         "--out".to_string(),
@@ -492,7 +492,7 @@ fn raster_output_of_a_3d_run_is_refused() {
     assert!(!out.exists(), "{}", out.display());
 }
 
-/// `slidesim mesh` of a scene of vessel trees writes `terminals.json`: one row per terminal of
+/// `voxstrata mesh` of a scene of vessel trees writes `terminals.json`: one row per terminal of
 /// the synthetic set, in the order of the trees, each with the place and area of the terminal
 /// itself and the radius and meshed face area of the bead which stands in for it.
 ///
@@ -522,7 +522,7 @@ fn mesh_writes_the_terminal_table_of_a_vessels_scene() {
     )
     .unwrap();
     let out = dir.join("out");
-    let run = slidesim(&mesh_args(&scene, &out));
+    let run = voxstrata(&mesh_args(&scene, &out));
     assert_success(&run);
 
     let table = read_json(&out.join("terminals.json"));
@@ -538,7 +538,7 @@ fn mesh_writes_the_terminal_table_of_a_vessels_scene() {
     }
 }
 
-/// `slidesim mesh` of a scene whose terminals are points writes the anatomy the mesh no longer
+/// `voxstrata mesh` of a scene whose terminals are points writes the anatomy the mesh no longer
 /// holds: `vessels.vtp`, the trees as polylines a viewer can draw as tubes, and `terminals.vtu`,
 /// the terminals as points with the pressure and the flow their files state.
 ///
@@ -569,7 +569,7 @@ fn mesh_writes_the_trees_and_the_terminals_of_a_vessels_scene() {
     )
     .unwrap();
     let out = dir.join("out");
-    let run = slidesim(&mesh_args(&scene, &out));
+    let run = voxstrata(&mesh_args(&scene, &out));
     assert_success(&run);
 
     // One line per segment of all four trees, the biliary one among them.
@@ -652,7 +652,7 @@ fn vessels_study(dir: &Path) -> (PathBuf, PathBuf) {
     (study, scene_path)
 }
 
-/// `slidesim run` of the study of [`vessels_study`] on 2 processes writes the vessel trees of 1,
+/// `voxstrata run` of the study of [`vessels_study`] on 2 processes writes the vessel trees of 1,
 /// byte for byte (process 0 meshes the scene and writes them).
 #[test]
 fn vessels_alike_on_two_processes() {
@@ -667,8 +667,8 @@ fn vessels_alike_on_two_processes() {
         ]
     };
     let (one, two) = (dir.join("one"), dir.join("two"));
-    assert_success(&slidesim(&args(&one)));
-    let Some(run) = slidesim_parallel(2, &args(&two)) else {
+    assert_success(&voxstrata(&args(&one)));
+    let Some(run) = voxstrata_parallel(2, &args(&two)) else {
         return;
     };
     assert_success(&run);
@@ -682,8 +682,8 @@ fn vessels_alike_on_two_processes() {
     );
 }
 
-/// `slidesim run` of a study on the vessel trees of `vessels_10` writes the trees into
-/// `result.zarr`, the segments of `vessels.vtp` of `slidesim mesh` of the same scene: as many,
+/// `voxstrata run` of a study on the vessel trees of `vessels_10` writes the trees into
+/// `result.zarr`, the segments of `vessels.vtp` of `voxstrata mesh` of the same scene: as many,
 /// each with its two nodes and its radius (um) and its tree, `trees` naming the four trees in the
 /// order of the set.
 ///
@@ -695,7 +695,7 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
     let dir = scratch("run_writes_the_vessel_trees_of_a_vessels_scene");
     let (study, scene_path) = vessels_study(&dir);
     let out = dir.join("run");
-    let run = |args: Vec<String>| assert_success(&slidesim(&args));
+    let run = |args: Vec<String>| assert_success(&voxstrata(&args));
     run(vec![
         "run".to_string(),
         study.display().to_string(),
@@ -754,7 +754,7 @@ fn run_writes_the_vessel_trees_of_a_vessels_scene() {
     let porosity = ascii_array(&meshed.join("cells.vtu"), "porosity");
     assert_eq!(property(&data, "mesh.porosity").values, porosity);
     assert!(porosity.iter().any(|&p| p < 1.0));
-    // The volume of each tetrahedron of the mesh of `slidesim mesh`, in the order of the coarse
+    // The volume of each tetrahedron of the mesh of `voxstrata mesh`, in the order of the coarse
     // elements (no refinement), as the run has it.
     let mesh_json = read_json(&meshed.join("mesh.json"));
     let point = |v: &Value| -> [f64; 3] { std::array::from_fn(|k| v[k].as_f64().unwrap()) };
@@ -809,7 +809,7 @@ fn failure_of_a_3d_lobule_on_process_0_stops_all() {
     let path = dir.join("study.json");
     std::fs::write(&path, study.to_string()).unwrap();
     let out = dir.join("out");
-    let Some(run) = slidesim_parallel(
+    let Some(run) = voxstrata_parallel(
         2,
         &[
             "run".to_string(),

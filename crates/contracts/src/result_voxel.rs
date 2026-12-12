@@ -1,9 +1,9 @@
-//! `result/3`: the store `result.zarr` of a run of the voxel engine, OME-Zarr 0.5 multiscale
+//! `result/5`: the store `result.zarr` of a run of the voxel engine, OME-Zarr 0.5 multiscale
 //! images of the voxel grid on Zarr v3.
 //!
-//! Its root attributes are `{"slidesim": <Result3Meta>}`. `docs/contracts.md` has the layout of
-//! the store: the images `fields/<name>` (`t, z, y, x`) and `properties/<name>` (`z, y, x`), each
-//! a pyramid of float32 levels in shards of 4 x 4 x 4 chunks of 64^3 voxels, the vessel pieces
+//! Its root attributes are `{"voxstrata": <VoxelResultMeta>}`. `docs/contracts.md` has the layout
+//! of the store: the images `fields/<name>` (`t, z, y, x`) and `properties/<name>` (`z, y, x`),
+//! each a pyramid of float32 levels in shards of 4 x 4 x 4 chunks of 64^3 voxels, the vessel pieces
 //! `vessels/*` and the time courses `totals/*`.
 
 use std::collections::{BTreeMap, HashSet};
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ContractError, DeviceChoice, Precision, VoxelDevice};
 
-/// The contract of the store, the value of [`Result3Meta::contract`].
-pub const RESULT_3_CONTRACT: &str = "result/3";
+/// The contract of the store, the value of [`VoxelResultMeta::contract`].
+pub const RESULT_VOXEL_CONTRACT: &str = "result/5";
 
 /// The voxel grid of a store, as `voxel::Grid` holds it: voxel `(i, j, k)` spans `min_um + [i, i
 /// + 1) * voxel_um` along x, and alike along y and z.
@@ -32,12 +32,12 @@ pub struct GridMeta {
     pub dims: [usize; 3],
 }
 
-/// The root attributes of a `result/3` store, under the key `slidesim`.
+/// The root attributes of a `result/5` store, under the key `voxstrata`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Result3Meta {
-    /// The contract, exactly `result/3`.
-    #[schemars(extend("const" = "result/3"))]
+pub struct VoxelResultMeta {
+    /// The contract, exactly `result/5`.
+    #[schemars(extend("const" = "result/5"))]
     pub contract: String,
     /// The voxel grid of every image.
     pub grid: GridMeta,
@@ -59,8 +59,8 @@ pub struct Result3Meta {
     pub provenance: Option<Provenance>,
 }
 
-impl Result3Meta {
-    /// Whether the attributes are those of a `result/3` store: the contract, a grid of positive
+impl VoxelResultMeta {
+    /// Whether the attributes are those of a `result/5` store: the contract, a grid of positive
     /// voxel size and dims and a finite corner, finite output times strictly increasing, and the
     /// names of the fields and of the properties each unique among them, none empty and none
     /// holding `/` (a name is a node of the store), no field named as an array of the vessel
@@ -73,10 +73,10 @@ impl Result3Meta {
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
     pub fn check(&self) -> Result<(), ContractError> {
-        if self.contract != RESULT_3_CONTRACT {
+        if self.contract != RESULT_VOXEL_CONTRACT {
             return Err(ContractError::UnsupportedVersion {
                 found: self.contract.clone(),
-                expected: RESULT_3_CONTRACT,
+                expected: RESULT_VOXEL_CONTRACT,
             });
         }
         let GridMeta {
@@ -172,7 +172,7 @@ impl Result3Meta {
     }
 }
 
-/// The directory of a `result/3` store the copies of a run's input files lie in.
+/// The directory of a `result/5` store the copies of a run's input files lie in.
 pub const INPUTS_DIR: &str = "inputs";
 
 /// Whether `name` is the name of an input file in [`INPUTS_DIR`] of a store: a plain file name of
@@ -227,22 +227,22 @@ fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// The arrays of the vessel pieces in `vessels` of a `result/3` store, which no field may be
-/// named as: a field's lumen concentrations are `vessels/<field>` beside them. [`Result3Meta`]
+/// The arrays of the vessel pieces in `vessels` of a `result/5` store, which no field may be
+/// named as: a field's lumen concentrations are `vessels/<field>` beside them. [`VoxelResultMeta`]
 /// refuses such a field, and so does [`crate::check_voxels`], before a run reads the vessel set
 /// or touches its outputs.
 pub const VESSEL_ARRAYS: [&str; 5] = ["start", "end", "radius", "tree", "flow"];
 
 fn invalid(message: String) -> ContractError {
-    ContractError::Invalid(format!("result/3 attributes: {message}"))
+    ContractError::Invalid(format!("result/5 attributes: {message}"))
 }
 
-/// The JSON schema of [`Result3Meta`], the attributes under the root key `slidesim`.
-pub fn schema_result3() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(Result3Meta)).expect("schema is JSON")
+/// The JSON schema of [`VoxelResultMeta`], the attributes under the root key `voxstrata`.
+pub fn schema_result_voxel() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(VoxelResultMeta)).expect("schema is JSON")
 }
 
-/// The JSON schema of [`ImageInfo`], the attribute `slidesim` of each image group of the store.
+/// The JSON schema of [`ImageInfo`], the attribute `voxstrata` of each image group of the store.
 pub fn schema_image_info() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(ImageInfo)).expect("schema is JSON")
 }
@@ -555,9 +555,9 @@ pub struct Source {
 mod tests {
     use super::*;
 
-    fn meta() -> Result3Meta {
-        Result3Meta {
-            contract: RESULT_3_CONTRACT.into(),
+    fn meta() -> VoxelResultMeta {
+        VoxelResultMeta {
+            contract: RESULT_VOXEL_CONTRACT.into(),
             grid: GridMeta {
                 min_um: [0.0, -1.0, 2.0],
                 voxel_um: 10.0,
@@ -572,13 +572,13 @@ mod tests {
     }
 
     /// A change of the attributes.
-    type Change = fn(&mut Result3Meta);
+    type Change = fn(&mut VoxelResultMeta);
 
     #[test]
     fn attributes_of_another_contract_or_with_bad_values_are_refused() {
         meta().check().unwrap();
         let cases: [(&str, Change); 8] = [
-            ("result/2", |m| m.contract = "result/2".into()),
+            ("result/4", |m| m.contract = "result/4".into()),
             ("voxel_um", |m| m.grid.voxel_um = 0.0),
             ("min_um", |m| m.grid.min_um[1] = f64::NAN),
             ("dims", |m| m.grid.dims[2] = 0),
@@ -599,7 +599,7 @@ mod tests {
 
     /// The attributes of [`meta`] with a record whose input files are `study.json`, stored, and
     /// `scene.json`, `set` and `model.xml`, not.
-    fn recorded() -> Result3Meta {
+    fn recorded() -> VoxelResultMeta {
         let file = |name: &str, stored: Option<&str>| InputFile {
             name: name.into(),
             sha256: "0123456789abcdef".repeat(4),
@@ -663,7 +663,7 @@ mod tests {
                 devices: Vec::new(),
             },
         };
-        Result3Meta {
+        VoxelResultMeta {
             provenance: Some(provenance),
             ..meta()
         }

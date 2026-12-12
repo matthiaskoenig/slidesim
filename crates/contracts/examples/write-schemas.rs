@@ -9,10 +9,10 @@ fn main() {
         ("scene-1.schema.json", contracts::schema_scene()),
         ("polygons-1.schema.json", contracts::schema_polygons()),
         ("study-1.schema.json", contracts::schema_study()),
-        ("result-2.schema.json", contracts::schema_result()),
-        ("result-2-run.schema.json", contracts::schema_run()),
+        ("result-4.schema.json", contracts::schema_result()),
+        ("result-4-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
-        ("result-3.schema.json", contracts::schema_result3()),
+        ("result-5.schema.json", contracts::schema_result_voxel()),
         ("image-info.schema.json", contracts::schema_image_info()),
         (
             "voxel-summary-2.schema.json",

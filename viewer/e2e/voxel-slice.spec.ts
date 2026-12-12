@@ -167,7 +167,7 @@ test.describe('a flat store', () => {
   let dir: string
   let server: Served
   test.beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-flat-'))
+    dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-flat-'))
     await fixtureVoxel(join(dir, 'flat.zarr'), flatFixture())
     server = await serve(dir)
   })
@@ -193,7 +193,7 @@ test.describe('a flat store', () => {
     const state = await page.evaluate(() => window.voxelViewer?.state())
     expect(state?.panels.map((p) => [p.image, p.view, p.axis])).toEqual([['S', 'slice', 2]])
     expect(state?.slice[2]).toBe(5)
-    const viewer = page.locator('slidesim-voxel-viewer')
+    const viewer = page.locator('voxstrata-voxel-viewer')
     await expect(viewer.locator('input[aria-label="plane position"]')).toBeDisabled()
     await expect(viewer.locator('.panel-note')).not.toContainText('layer')
     // the slice's values at voxel centres are the stored ones, at level 0

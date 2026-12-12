@@ -1,4 +1,4 @@
-//! A mesh of the mesher of either dimension, and its quality: what a run, `slidesim mesh` and the
+//! A mesh of the mesher of either dimension, and its quality: what a run, `voxstrata mesh` and the
 //! browser build pass on without looking at the dimension.
 
 use std::fmt;
@@ -11,7 +11,7 @@ use crate::{MeshTag, Quality, TaggedMesh, TetMesh, TetQuality};
 
 /// A generated mesh: triangles in 2D ([`TaggedMesh`]), tetrahedra in 3D ([`TetMesh`]). As JSON
 /// it is the mesh itself (untagged): a `TaggedMesh` (its `triangles`) or a `TetMesh` (its
-/// `tetrahedra`), so the 2D `mesh.json` of `slidesim mesh` reads as before.
+/// `tetrahedra`), so the 2D `mesh.json` of `voxstrata mesh` reads as before.
 ///
 /// It is read in one pass by the key `triangles` or `tetrahedra` (rather than by trying each
 /// variant on a buffered copy of the document, as serde's untagged enums do): an error names the

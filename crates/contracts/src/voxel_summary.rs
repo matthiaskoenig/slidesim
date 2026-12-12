@@ -19,7 +19,7 @@ use crate::{
 /// The version of the summary, the value of [`VoxelSummary::version`].
 pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/2";
 
-/// The device a voxel run asks for (`slidesim run --device`).
+/// The device a voxel run asks for (`voxstrata run --device`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceChoice {
@@ -68,7 +68,7 @@ pub struct VoxelSummary {
     /// The time of each phase.
     pub phases: VoxelPhases,
     /// The mapping of a lobule study of the finite elements to the voxel engine the run ran
-    /// (`slidesim run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel
+    /// (`voxstrata run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel
     /// edge and every difference in setup from the finite elements' run; `None` (`null`) for a
     /// study run as it is.
     pub mapping: Option<VoxelMappingSummary>,

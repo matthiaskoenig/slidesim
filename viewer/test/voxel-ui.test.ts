@@ -618,7 +618,7 @@ describe('the panel of a voxel store', () => {
     // level 0 of ged written at the first time only: level 1 is the finest written at every time
     const value = (level: number, t: number, x: number, y: number, z: number): number =>
       1 + level * 1000 + t * 100 + x + 3 * y + 7 * z
-    const dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-panel-'))
+    const dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-panel-'))
     try {
       await fixtureVoxel(join(dir, 'a.zarr'), {
         grid: { minUm: [0, 0, 0], voxelUm: 10, dims: [16, 16, 8] },

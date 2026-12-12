@@ -145,7 +145,7 @@ def submit(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess, Pat
     site.write_text(
         "\n".join(
             [
-                f'SLIDESIM_PREFIX="{tmp_path}"',
+                f'VOXSTRATA_PREFIX="{tmp_path}"',
                 f'RUNS_DIR="{tmp_path}/runs"',
                 f'LOG_DIR="{tmp_path}/logs"',
                 f'VESSELS_DIR="{tmp_path}/vessels"',
@@ -166,7 +166,7 @@ def submit(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess, Pat
         check=False,
         capture_output=True,
         text=True,
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLIDESIM_SITE": str(site)},
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "VOXSTRATA_SITE": str(site)},
     )
     return run, calls
 

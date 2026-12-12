@@ -1,4 +1,4 @@
-// The source of a result/3 store (src/source/voxel.ts): its variables in the groups of the FEM
+// The source of a result/5 store (src/source/voxel.ts): its variables in the groups of the FEM
 // viewer, its ranges from the levels' metadata, the times it offers while the engine writes it, and
 // its frame; stores of scripts/fixture-voxel.ts served by scripts/serve.ts.
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -114,7 +114,7 @@ let dir: string
 let server: Served
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-source-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-source-'))
   await fixtureVoxel(join(dir, 'images.zarr'), IMAGES)
   await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
   await fixtureVoxel(join(dir, 'trees.zarr'), TREES(2))
@@ -144,7 +144,7 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-describe('the source of a result/3 store', () => {
+describe('the source of a result/5 store', () => {
   test('the_images_of_a_voxel_store_are_grouped_as_the_fem_variables', async () => {
     const source = await openVoxelSource(`${server.url}images.zarr`)
     expect(source.layers().map((l) => l.key)).toEqual([

@@ -1,6 +1,6 @@
-"""Reading the outputs of a slidesim run on a slideviz mesh: VTU files, wall tags, wall pieces, the direction map.
+"""Reading the outputs of a voxstrata run on a slideviz mesh: VTU files, wall tags, wall pieces, the direction map.
 
-Shared by the analysis and figure scripts of scripts/e2e/m2_real_slide.sh. slidesim writes one VTU file with a
+Shared by the analysis and figure scripts of scripts/e2e/m2_real_slide.sh. voxstrata writes one VTU file with a
 piece per process; `read_vtu` merges the pieces, and `Run` merges the points they share, so that every cell and
 every node is there once.
 """
@@ -21,7 +21,7 @@ from scipy.spatial import cKDTree
 TYPES = {"Float64": "<f8", "Float32": "<f4", "Int32": "<i4", "Int64": "<i8", "UInt8": "u1"}
 ARRAY = re.compile(r'type="(\w+)" Name="([^"]+)"\s+NumberOfComponents="(\d+)" format="appended" offset="(\d+)"')
 # The two Gauss points of an edge from its first end, exact for cubic integrands: where the mass
-# balance of milestone 2 took the velocity. slidesim's balance now takes the flux through each
+# balance of milestone 2 took the velocity. voxstrata's balance now takes the flux through each
 # facet of the boundary from the conservative velocity (pde's Flow::boundary_fluxes).
 EDGE_GAUSS = np.array([0.5 - 0.5 / np.sqrt(3.0), 0.5 + 0.5 / np.sqrt(3.0)])
 
@@ -36,7 +36,7 @@ class Vtu:
 
 
 def read_vtu(path: Path) -> Vtu:
-    """A VTU file of slidesim (PETSc's writer: raw appended data with 64 bit headers), all pieces."""
+    """A VTU file of voxstrata (PETSc's writer: raw appended data with 64 bit headers), all pieces."""
     raw = path.read_bytes()
     start = raw.index(b"<AppendedData")
     head = raw[:start].decode()
@@ -78,8 +78,8 @@ def weighted_quantiles(values: np.ndarray, weights: np.ndarray, qs: list[float])
 
 
 class DirectionMap:
-    """The map of the scene that slidesim takes the direction of the permeability from, with its gradient as
-    slidesim computes it: central differences at the pixel centres (one-sided at the array border), interpolated
+    """The map of the scene that voxstrata takes the direction of the permeability from, with its gradient as
+    voxstrata computes it: central differences at the pixel centres (one-sided at the array border), interpolated
     bilinearly."""
 
     def __init__(self, scene_path: Path, map_id: str) -> None:
@@ -121,7 +121,7 @@ def permeability(perfusion: dict, direction: DirectionMap, x: np.ndarray) -> np.
 
 
 class Run:
-    """A slidesim run on a slideviz mesh: the merged mesh of its pressure.vtu, the tags of its boundary edges (from
+    """A voxstrata run on a slideviz mesh: the merged mesh of its pressure.vtu, the tags of its boundary edges (from
     the slideviz mesh record and _view.npz) and its study."""
 
     def __init__(self, run_dir: Path, study_path: Path, record_path: Path) -> None:
@@ -215,7 +215,7 @@ class Run:
 
     def consistent_inflow(self, direction: DirectionMap) -> np.ndarray:
         """The consistent inflow of the pressure equation at each point, R_i = int K grad p . grad v_i / mu, by a
-        3-point rule of degree 2 on each cell (slidesim integrates with PETSc's degree 2 rule; the sums over the
+        3-point rule of degree 2 on each cell (voxstrata integrates with PETSc's degree 2 rule; the sums over the
         nodes of a tag agree with its tag_flows to the error of the rules). Zero at free points up to the solver
         tolerance; at the points of a pressure tag the flow into the domain there."""
         perfusion = self.study["perfusion"]

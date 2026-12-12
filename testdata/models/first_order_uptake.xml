@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A cell model of first-order uptake for the tests of slidesim: the species A_ext in the blood
+  A cell model of first-order uptake for the tests of voxstrata: the species A_ext in the blood
   (Vext) is taken up into the cell (Vli) at the rate k A_ext per blood volume, and nothing comes
   back. Concentrations in mM, time in s. Written by hand.
 

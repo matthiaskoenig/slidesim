@@ -1,5 +1,5 @@
 //! Ignored CUDA P1 operator benchmark. Run one dimension per process with
-//! `SLIDESIM_BENCH_DIM=2|3 CUDA_VISIBLE_DEVICES=<one GPU>` and the test harness `--nocapture`.
+//! `VOXSTRATA_BENCH_DIM=2|3 CUDA_VISIBLE_DEVICES=<one GPU>` and the test harness `--nocapture`.
 //! The JSON line reports wall times including the final CUDA fence of each batch.
 
 #[path = "../../tests/common/mod.rs"]
@@ -64,7 +64,7 @@ fn assembled_vs_matrix_free_p1() -> Result<()> {
             "benchmark requires one MPI rank and exactly one visible CUDA device".into(),
         ));
     }
-    let dim: usize = std::env::var("SLIDESIM_BENCH_DIM")
+    let dim: usize = std::env::var("VOXSTRATA_BENCH_DIM")
         .unwrap_or_else(|_| "2".into())
         .parse()
         .expect("benchmark dimension 2 or 3");

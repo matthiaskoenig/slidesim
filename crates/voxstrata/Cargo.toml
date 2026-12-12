@@ -1,6 +1,6 @@
 [package]
-name = "slidesim"
-description = "The slidesim command line: runs a study/1 end to end"
+name = "voxstrata"
+description = "The voxstrata command line: runs a study/1 end to end"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -30,5 +30,5 @@ serde_json = "1"
 test-support = { path = "../test-support" }
 # The synthetic vessel trees of the terminal table test.
 vessels = { path = "../vessels", features = ["fixture"] }
-# The totals and the fields of the store result/3 of a voxel run, read back.
+# The totals and the fields of the store result/5 of a voxel run, read back.
 zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }

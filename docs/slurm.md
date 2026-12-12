@@ -8,7 +8,7 @@ only (the downloads of the setup are x86_64 builds).
 | Script | Where | What |
 | --- | --- | --- |
 | `setup.sh` | login node, after every `git pull` | installs rustup and wasi-sdk, fetches the sources, submits the build |
-| `build.sbatch` | a CPU node | builds the native dependencies and the release `slidesim` |
+| `build.sbatch` | a CPU node | builds the native dependencies and the release `voxstrata` |
 | `run.sbatch` | a GPU node | one voxel run on one GPU |
 | `array.sbatch` | GPU nodes | a job array of runs from a list, one GPU per task |
 | `submit.sh` | login node | submits the three jobs with the site's partitions and limits |
@@ -20,7 +20,7 @@ Everything that differs between clusters (partitions, GRES names, modules, paths
 file, `scripts/slurm/site.env`, which git ignores. Copy `scripts/slurm/site.env.example` there
 and fill in its placeholders; its comments explain each setting. The important ones:
 
-- `SLIDESIM_PREFIX`: the directory of everything slidesim puts on the cluster (rustup and cargo,
+- `VOXSTRATA_PREFIX`: the directory of everything voxstrata puts on the cluster (rustup and cargo,
   wasi-sdk, the build targets, the caches, the logs, the runs). Put it on the large parallel file
   system (Lustre, GPFS), not in the home directory, which often has a quota of a few tens of GB:
   the toolchain and the build take 4 GB and a store of 2e8 voxels 13 GB, and every node of the
@@ -32,7 +32,7 @@ and fill in its placeholders; its comments explain each setting. The important o
   when a run starts; its major version must not be newer than the "CUDA Version" that
   `nvidia-smi` prints on a GPU node (the driver loads the kernels it compiles).
 - `BUILD_PARTITION` and `DEPS_MARCH`: the build runs on a CPU node. The native dependencies are
-  compiled for `DEPS_MARCH`, which must run on every node that runs slidesim:
+  compiled for `DEPS_MARCH`, which must run on every node that runs voxstrata:
   `lscpu` in a short job on each kind of GPU node tells their CPUs.
 - `GPU_<name>_PARTITION` and `GPU_<name>_GRES` for each kind of card, for example
   `GPU_a100_GRES=gpu:a100:1`, and `GPU`, the default card. `sinfo -o "%P %G"` lists the GRES of
@@ -52,8 +52,8 @@ Clone the repository into the prefix, write the site settings, then run the setu
 node:
 
 ```bash
-PREFIX=/path/to/prefix   # SLIDESIM_PREFIX of the settings
-git clone https://github.com/matthiaskoenig/slidesim.git "$PREFIX/src"
+PREFIX=/path/to/prefix   # VOXSTRATA_PREFIX of the settings
+git clone https://github.com/matthiaskoenig/voxstrata.git "$PREFIX/src"
 cd "$PREFIX/src"
 cp scripts/slurm/site.env.example scripts/slurm/site.env   # then fill it in
 scripts/slurm/setup.sh
@@ -69,7 +69,7 @@ have none. It checks for the tools of the build, then runs:
 
 1. `scripts/deps/build-native.sh opt` with `DEPS_MARCH`: PETSc, PT-Scotch, Mmg and libCEED into
    `deps/install/native-opt`, with the compilers and MPI of the modules.
-2. `cargo build --release --offline -p slidesim` into `target/release/slidesim` of the prefix.
+2. `cargo build --release --offline -p voxstrata` into `target/release/voxstrata` of the prefix.
 3. A check that the binary resolves all its libraries, and the removal of the dependencies' build
    trees (`deps/build`).
 
@@ -101,18 +101,18 @@ GPU=any scripts/slurm/submit.sh run studies/trees_cells_100.study.json cells-100
 ```
 
 `submit.sh` prints the job ID; `squeue --me` shows the job, and its log is
-`$LOG_DIR/slidesim-run-<job ID>.out`. `STUDY` is a study of a voxels scene; `OUT` the output
+`$LOG_DIR/voxstrata-run-<job ID>.out`. `STUDY` is a study of a voxels scene; `OUT` the output
 directory, a relative one under `RUNS_DIR`. `PRECISION` (`single` or `double`), `VOXEL_UM` and
 `VESSELS` change the study's `voxel.precision`, the scene's `voxel_um` and the scene's vessel set
 (its `mesh.path`, a relative one under the site's `VESSELS_DIR`, by default
-`$SLIDESIM_PREFIX/vessels`) without editing them, so a study of set 10 runs on set 1000 alike; `-`
+`$VOXSTRATA_PREFIX/vessels`) without editing them, so a study of set 10 runs on set 1000 alike; `-`
 keeps the study's. `submit.sh` checks them before it submits: the study exists, the precision is
 `single`, `double` or `-`, the voxel size a number, the vessel set a directory. `run.sbatch` can
 also be submitted with `sbatch` and options of one's own, its arguments then also as the
-environment variables `SLIDESIM_STUDY`, `SLIDESIM_OUT`, `SLIDESIM_PRECISION`, `SLIDESIM_VOXEL_UM`
-and `SLIDESIM_VESSELS`.
+environment variables `VOXSTRATA_STUDY`, `VOXSTRATA_OUT`, `VOXSTRATA_PRECISION`, `VOXSTRATA_VOXEL_UM`
+and `VOXSTRATA_VESSELS`.
 
-The job runs `slidesim run --device cuda --threads $SLURM_CPUS_PER_TASK`. The output directory
+The job runs `voxstrata run --device cuda --threads $SLURM_CPUS_PER_TASK`. The output directory
 holds:
 
 - `result.zarr` and `summary.json`: the store and the summary of the run
@@ -125,7 +125,7 @@ holds:
   set size`, in KiB), and a digest of the phases from `summary.json`.
 
 A run into the directory of an earlier one first removes that run's `summary.json`, logs and
-`input/`, so that nothing of it is taken for this run's. Its `result.zarr` stays until slidesim
+`input/`, so that nothing of it is taken for this run's. Its `result.zarr` stays until voxstrata
 replaces it, once the study has passed its checks: a run which fails before leaves the earlier
 store without a summary beside it. A directory which holds files but none of a run (no
 `result.zarr`, `summary.json`, `run.log` or `input/`) is refused, so a mistyped `OUT` never loses
@@ -206,7 +206,7 @@ blanks in the paths), its relative studies relative to the list's directory; `#`
 comment, and carriage returns (a list written on Windows) are dropped. `submit.sh` checks every
 line before it submits, sizes the array to the list
 and runs at most `ARRAY_PARALLEL` tasks at once, each on one GPU with the options of a run. Task
-`i` runs the line `i` (from 0); its log is `$LOG_DIR/slidesim-array-<job ID>_<i>.out`.
+`i` runs the line `i` (from 0); its log is `$LOG_DIR/voxstrata-array-<job ID>_<i>.out`.
 `scripts/slurm/smoke.list` runs set 10 with beads at 1000 um in single and in double precision.
 A sweep over resolutions is a list of the same study with different `VOXEL_UM`:
 

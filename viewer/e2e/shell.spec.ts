@@ -84,7 +84,7 @@ let flatUrl: string
 let tinyUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-shell-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-shell-'))
   const options = { ...MESH, times: TIMES, field: gridField }
   await writeFixtureResult(join(dir, 'grid'), {
     ...options,
@@ -136,7 +136,7 @@ let copies = 0
 
 /**
  * The run of the copy `store` of `partial` goes on to the 4 written times of `partial-next`: the
- * chunks first, the root attributes last (as slidesim run writes them).
+ * chunks first, the root attributes last (as voxstrata run writes them).
  */
 async function growPartial(store: string): Promise<void> {
   const next = join(dir, 'partial-next/result.zarr')
@@ -340,7 +340,7 @@ test.describe('the shell on a synthetic store', () => {
     await expect(loop).toHaveAttribute('aria-pressed', 'false')
     // every frame the canvas shows, in order
     await page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const viewer = root?.querySelector('.viewer')
       if (!viewer) throw new Error('no viewer')
       const seen: string[] = []
@@ -554,7 +554,9 @@ test.describe('the shell on a synthetic store', () => {
         w.urlTimes.push(url ? new URL(url, location.href).searchParams.get('time') : null)
         replace(data, unused, url)
       }
-      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      const viewer = document
+        .querySelector('voxstrata-viewer')
+        ?.shadowRoot?.querySelector('.viewer')
       if (!viewer) throw new Error('no viewer')
       new MutationObserver(() => w.frames++).observe(viewer, {
         attributes: true,
@@ -600,7 +602,7 @@ test.describe('the shell on a synthetic store', () => {
     await rename(join(store, 'zarr.json'), join(store, 'zarr.json.away'))
     await page.getByRole('button', { name: 'Refresh' }).click()
     const alert = page.locator('.stage-errors')
-    await expect(alert).toContainText('No result/2 store at')
+    await expect(alert).toContainText('No result/4 store at')
     expect(await page.locator(CANVAS).boundingBox()).toEqual(canvas)
     await rename(join(store, 'zarr.json.away'), join(store, 'zarr.json'))
     await page.getByRole('button', { name: 'Refresh' }).click()
@@ -792,7 +794,7 @@ test.describe('the shell on a synthetic store', () => {
     await page.emulateMedia({ colorScheme: 'light' })
     expect(await colours(viewer)).toEqual(['rgb(255, 255, 255)', 'rgb(27, 31, 36)'])
     // the theme attribute wins over the page's scheme
-    await page.locator('slidesim-viewer').evaluate((element) => {
+    await page.locator('voxstrata-viewer').evaluate((element) => {
       element.setAttribute('theme', 'dark')
     })
     expect(await colours(viewer)).toEqual(['rgb(20, 23, 28)', 'rgb(230, 233, 238)'])
@@ -1096,7 +1098,7 @@ test.describe('several variables on a synthetic store', () => {
     await page.getByLabel('Range maximum of S').fill('2.5')
     await page.getByLabel('Range maximum of S').press('Enter')
     await page.getByLabel(`Range of ${ATP}`, { exact: true }).selectOption('time')
-    await page.locator('slidesim-viewer').evaluate((element, url) => {
+    await page.locator('voxstrata-viewer').evaluate((element, url) => {
       element.setAttribute('result', url)
     }, partialUrl)
     await expect(page.locator('.status')).toHaveText('2 of 5 times written')
@@ -1154,7 +1156,7 @@ test.describe('several variables on a synthetic store', () => {
     await page.keyboard.press('ArrowLeft')
     await drawnAll(page, [S, P], 3)
     await page.evaluate(() => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const viewer = root?.querySelector('.viewer')
       if (!viewer) throw new Error('no viewer')
       const seen: string[] = []
@@ -1232,7 +1234,7 @@ test.describe('several variables on a synthetic store', () => {
 async function checkLayout(page: Page, width: number): Promise<void> {
   const overflow = await page.evaluate(() => ({
     page: document.documentElement.scrollWidth,
-    viewer: document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+    viewer: document.querySelector('voxstrata-viewer')?.shadowRoot?.querySelector('.viewer')
       ?.scrollWidth,
   }))
   expect(overflow.page).toBeLessThanOrEqual(width)
@@ -1533,7 +1535,7 @@ test.describe('several pinned points on a synthetic store', () => {
     await page.getByRole('button', { name: 'Remove point 2' }).click()
     await expect.poll(() => markers(page)).toEqual(['1', '3'])
     // another store of the same scene: the points keep their numbers and colours
-    await page.locator('slidesim-viewer').evaluate((e, next) => {
+    await page.locator('voxstrata-viewer').evaluate((e, next) => {
       e.setAttribute('result', next)
     }, url)
     await firstFrames(page, [S])
@@ -1593,7 +1595,7 @@ test.describe('several pinned points on a synthetic store', () => {
 
   test('the_host_sets_points_without_a_pins_event', async ({ page }) => {
     await open(page)
-    const element = page.locator('slidesim-viewer')
+    const element = page.locator('voxstrata-viewer')
     await element.evaluate((e) => {
       const events: string[] = []
       e.addEventListener('pins', (event) => events.push((event as CustomEvent<[string]>).detail[0]))
@@ -1952,7 +1954,7 @@ test.describe('the shell at 1280 px', () => {
     await open(page)
     // embedded 400 px wide in the wide page: the narrow layout, its canvas 72 % of the element's
     // width tall (not of the page's: 60 % of its height, 480 px)
-    await page.locator('slidesim-viewer').evaluate((e: HTMLElement) => {
+    await page.locator('voxstrata-viewer').evaluate((e: HTMLElement) => {
       e.style.width = '400px'
       e.style.height = 'auto'
     })
@@ -2061,9 +2063,9 @@ for (const size of SIZES) {
   }
 }
 
-test.describe('the shell on a store of slidesim run', () => {
+test.describe('the shell on a store of voxstrata run', () => {
   const run = process.env[LOBULE_RUN_ENV]
-  test.skip(run === undefined, 'needs target/release/slidesim (scripts/check.sh)')
+  test.skip(run === undefined, 'needs target/release/voxstrata (scripts/check.sh)')
 
   let lobule: Served | undefined
   let store: string

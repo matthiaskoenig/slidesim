@@ -30,7 +30,7 @@ let server: Served
 
 test.beforeAll(async () => {
   test.setTimeout(300_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-perf-vessels-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-perf-vessels-'))
   await fixtureBox3d(join(dir, 'box'), {
     n: N,
     times: [0],
@@ -62,7 +62,7 @@ async function turn(page: Page): Promise<number[]> {
     async ({ count, warm }) => {
       const path = '/src/gpu3d/renderer3d.ts'
       const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const canvas = root?.querySelector('.mesh-view3d canvas')
       if (!canvas) throw new Error('no 3D canvas')
       const frame = () => new Promise<number>((done) => requestAnimationFrame(done))

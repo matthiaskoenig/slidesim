@@ -1,43 +1,43 @@
-//! slidesim in wasm32-wasip1, the browser build: a WASI reactor (no `main`; a host calls
-//! `_initialize` first) which runs a `study/1` as `slidesim run` does, in its own memory, and
+//! voxstrata in wasm32-wasip1, the browser build: a WASI reactor (no `main`; a host calls
+//! `_initialize` first) which runs a `study/1` as `voxstrata run` does, in its own memory, and
 //! exports a C ABI over that memory. Built by `scripts/wasm/build.sh` against the wasi builds of
 //! PETSc (MPIUNI, one process), libCEED and Mmg; `wasm/host` is a wasmtime host of it, Task 17's
 //! JavaScript the browser's.
 //!
 //! The cells run on the batched kernel of sbmlsim-core (`kernel/2`, `cells::KernelCells`): the
 //! host compiles the kernel of the cell model (`kernel.wasm` and its `kernel.json`, which the
-//! inputs carry), instantiates it with slidesim's memory and mathlib, and binds
-//! slidesim's imports `slidesim_kernel.init`, `slidesim_kernel.advance` and
-//! `slidesim_kernel.assign` to its `sbmlsim_kernel_init`, `sbmlsim_kernel_advance` and
+//! inputs carry), instantiates it with voxstrata's memory and mathlib, and binds
+//! voxstrata's imports `voxstrata_kernel.init`, `voxstrata_kernel.advance` and
+//! `voxstrata_kernel.assign` to its `sbmlsim_kernel_init`, `sbmlsim_kernel_advance` and
 //! `sbmlsim_kernel_assign`. Only `"solver": "batched"` runs; the
 //! engine path needs native code.
 //!
 //! The build reads and writes no files: the inputs are JSON, the results arrays in memory. A
 //! scene whose mesh or maps are files is refused, naming the file, unless the inputs carry the
-//! mesh (`mesh`, the `mesh.json` of `slidesim mesh`).
+//! mesh (`mesh`, the `mesh.json` of `voxstrata mesh`).
 //!
 //! The memory is imported (`env.memory`, linked with `--import-memory` by `build.rs`) and
 //! exported again (`memory`, for WASI hosts): the host creates it at the minimum of the import,
-//! which `scripts/wasm/build.sh` records in the custom section `slidesim.memory`
+//! which `scripts/wasm/build.sh` records in the custom section `voxstrata.memory`
 //! (`{"minimum_pages": n}`), with its cap as the maximum, and gives the same memory to the kernel.
 //!
-//! Exports (pointers and lengths are `u32` byte offsets and counts in slidesim's memory):
+//! Exports (pointers and lengths are `u32` byte offsets and counts in voxstrata's memory):
 //!
-//! - `slidesim_alloc(len) -> ptr`, `slidesim_free(ptr, len)`: memory for the caller's bytes
+//! - `voxstrata_alloc(len) -> ptr`, `voxstrata_free(ptr, len)`: memory for the caller's bytes
 //!   (the inputs, the name of an array).
-//! - `slidesim_create(ptr, len) -> i32`: the simulation of the JSON
+//! - `voxstrata_create(ptr, len) -> i32`: the simulation of the JSON
 //!   `{"scene", "study", "kernel", "mesh"?}` (`scene` a `scene/1`, `study` a `study/1`, `kernel`
 //!   the `kernel.json` of the cell model, required with `cells`, `mesh` a `mesh.json`): its
 //!   handle (>= 0), or -1 with the error. Every check, the mesh, the maps, the flow and the setup
 //!   of the fields and the cells (`simulation::Simulation::new`).
-//! - `slidesim_next_output(h) -> i32`: steps to the next output time and gives its index (the
+//! - `voxstrata_next_output(h) -> i32`: steps to the next output time and gives its index (the
 //!   first is at `times[0]`; it steps only when `times[0]` is later than the start, and at 0 it is
 //!   the initial state, without a step), -1 when there is none left (without a step: the last
 //!   output time is `time.end`, and the arrays stay those of it), -2 with the error.
-//! - `slidesim_time(h) -> f64`: the time the simulation reached (s).
-//! - `slidesim_array(h, name_ptr, name_len) -> ptr` and `slidesim_array_len() -> u32`: the bytes
-//!   of the array `name` now, valid until the next call of `slidesim_array`; the pointer 0 with
-//!   the error for a name there is none of. The arrays are those of `result/2`
+//! - `voxstrata_time(h) -> f64`: the time the simulation reached (s).
+//! - `voxstrata_array(h, name_ptr, name_len) -> ptr` and `voxstrata_array_len() -> u32`: the bytes
+//!   of the array `name` now, valid until the next call of `voxstrata_array`; the pointer 0 with
+//!   the error for a name there is none of. The arrays are those of `result/4`
 //!   (`docs/contracts.md`), little endian: `time` (f64), `mesh/vertices` (f64, `[V, d]` of a
 //!   scene of dimension `d`, 2 or 3), `mesh/cells` (u32, `[N, d + 1]`: triangles or
 //!   tetrahedra), `mesh/element` (u64), `mesh/tags/<name>` (u32, a tag of the cells),
@@ -51,30 +51,30 @@
 //!   the `k` totals of `totals` in its order, all of them in one call, NaN for the output times
 //!   not reached); and as JSON `meta` (the `ResultMeta`: `written` the output times
 //!   reached, `complete` after the last; it names the groups there as the store does),
-//!   `summary` (`summary.json` of `slidesim run`), `quality` (of a generated mesh, `null` for a
+//!   `summary` (`summary.json` of `voxstrata run`), `quality` (of a generated mesh, `null` for a
 //!   mesh of the inputs), `vessels` (`{"trees": [...]}`, the attributes of the group),
 //!   `properties` and `totals` (`[{name, units, description}]`, the properties with `location`,
 //!   in the order of the store) and `run` (the run information, `contracts::RunInfo`, its phases
 //!   final after the last output); and as UTF-8 text `log`, what the simulation reported (the
 //!   steps of the mesher of 3D lobules and the quality of a generated mesh), one line each.
-//! - `slidesim_error_ptr() -> ptr`, `slidesim_error_len() -> u32`: the message of the last
-//!   error (UTF-8), the error and its causes as `slidesim run` prints them.
-//! - `slidesim_destroy(h)`: frees the simulation.
-//! - With the feature `probe` only (`slidesim-probe.wasm` of `scripts/wasm/build.sh`, for the
-//!   tests of `wasm/host`): `slidesim_cells_probe(ptr, len) -> ptr`, the cells of a model alone
+//! - `voxstrata_error_ptr() -> ptr`, `voxstrata_error_len() -> u32`: the message of the last
+//!   error (UTF-8), the error and its causes as `voxstrata run` prints them.
+//! - `voxstrata_destroy(h)`: frees the simulation.
+//! - With the feature `probe` only (`voxstrata-probe.wasm` of `scripts/wasm/build.sh`, for the
+//!   tests of `wasm/host`): `voxstrata_cells_probe(ptr, len) -> ptr`, the cells of a model alone
 //!   on the kernel along prescribed paths (`cells::probe`) of the JSON `{"probe", "kernel"}`,
 //!   their states and exchanges after each advance as the JSON bytes of an array
-//!   (`slidesim_array_len`), null with the error (the agreement test of the kernel path); and
-//!   `slidesim_mmg_memory_limit() -> u32`, the memory Mmg allows itself in bytes
+//!   (`voxstrata_array_len`), null with the error (the agreement test of the kernel path); and
+//!   `voxstrata_mmg_memory_limit() -> u32`, the memory Mmg allows itself in bytes
 //!   (`mesher::mmg_memory_limit`), 0 with the error.
 //!
-//! slidesim prints nothing to stdout or stderr (a panic, a bug, writes its message to stderr and
-//! traps). PETSc is initialized once, at the first `slidesim_create`, and stays.
+//! voxstrata prints nothing to stdout or stderr (a panic, a bug, writes its message to stderr and
+//! traps). PETSc is initialized once, at the first `voxstrata_create`, and stays.
 //!
 //! After a trap (a panic, an allocation past the memory the host allows, any other) the instance
-//! must be discarded, with every simulation in it: the trap leaves the state of slidesim as it was
+//! must be discarded, with every simulation in it: the trap leaves the state of voxstrata as it was
 //! in the middle of a call (its `RefCell` borrowed, PETSc's objects half updated), so that every
-//! later call would trap again or worse. A host instantiates `slidesim.wasm`, mathlib and the
+//! later call would trap again or worse. A host instantiates `voxstrata.wasm`, mathlib and the
 //! kernel again for the next simulation. An error (-1, -2, a null array) is not a trap: the
 //! instance and its other simulations stay usable.
 //!
@@ -371,7 +371,7 @@ fn no_files(scene: &Scene, has_mesh: bool) -> Result<()> {
     let file = match &scene.mesh {
         MeshSource::Voxels(_) => bail!(
             "a scene of mesh.format voxels does not run in the browser: the voxel engine is part \
-             of the native slidesim only"
+             of the native voxstrata only"
         ),
         _ if has_mesh => None,
         MeshSource::Gmsh { path } => Some(("the gmsh mesh", path)),
@@ -382,7 +382,7 @@ fn no_files(scene: &Scene, has_mesh: bool) -> Result<()> {
     if let Some((what, path)) = file {
         bail!(
             "the browser build reads no files, and the mesh of the scene is {what} {}: give the \
-             mesh in the inputs (`mesh`, the mesh.json of `slidesim mesh`)",
+             mesh in the inputs (`mesh`, the mesh.json of `voxstrata mesh`)",
             path.display()
         );
     }
@@ -398,21 +398,21 @@ fn no_files(scene: &Scene, has_mesh: bool) -> Result<()> {
 
 /// Memory of `len` bytes for the caller: its address.
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_alloc(len: usize) -> *mut u8 {
+pub extern "C" fn voxstrata_alloc(len: usize) -> *mut u8 {
     let mut bytes = Vec::<u8>::with_capacity(len);
     let ptr = bytes.as_mut_ptr();
     std::mem::forget(bytes);
     ptr
 }
 
-/// Frees the memory of [`slidesim_alloc`] at `ptr` of `len` bytes.
+/// Frees the memory of [`voxstrata_alloc`] at `ptr` of `len` bytes.
 ///
 /// # Safety
-/// `ptr` and `len` are those of a [`slidesim_alloc`] not freed yet.
+/// `ptr` and `len` are those of a [`voxstrata_alloc`] not freed yet.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slidesim_free(ptr: *mut u8, len: usize) {
+pub unsafe extern "C" fn voxstrata_free(ptr: *mut u8, len: usize) {
     if len == 0 {
-        // Nothing was allocated: `slidesim_alloc(0)` gives a dangling pointer.
+        // Nothing was allocated: `voxstrata_alloc(0)` gives a dangling pointer.
         return;
     }
     // SAFETY: the memory of a `Vec<u8>` of the capacity `len` (the caller's contract).
@@ -436,7 +436,7 @@ unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 /// # Safety
 /// `ptr` points to `len` readable bytes (any pointer for 0 bytes).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slidesim_create(ptr: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn voxstrata_create(ptr: *const u8, len: usize) -> i32 {
     // SAFETY: the caller's contract.
     let bytes = unsafe { bytes(ptr, len) };
     with_state(|state| {
@@ -450,7 +450,7 @@ pub unsafe extern "C" fn slidesim_create(ptr: *const u8, len: usize) -> i32 {
 /// Steps the simulation `handle` to its next output time: its index, -1 at the end, -2 with the
 /// error.
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_next_output(handle: i32) -> i32 {
+pub extern "C" fn voxstrata_next_output(handle: i32) -> i32 {
     with_state(|state| match state.next_output(handle) {
         Ok(Some(index)) => i32::try_from(index).unwrap_or(i32::MAX),
         Ok(None) => -1,
@@ -463,7 +463,7 @@ pub extern "C" fn slidesim_next_output(handle: i32) -> i32 {
 
 /// The time the simulation `handle` reached (s); NaN for no simulation.
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_time(handle: i32) -> f64 {
+pub extern "C" fn voxstrata_time(handle: i32) -> f64 {
     with_state(|state| {
         state
             .run(handle)
@@ -477,7 +477,7 @@ pub extern "C" fn slidesim_time(handle: i32) -> f64 {
 /// # Safety
 /// `name_ptr` points to `name_len` readable bytes (any pointer for 0 bytes).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slidesim_array(
+pub unsafe extern "C" fn voxstrata_array(
     handle: i32,
     name_ptr: *const u8,
     name_len: usize,
@@ -502,21 +502,21 @@ pub unsafe extern "C" fn slidesim_array(
     })
 }
 
-/// The length in bytes of the array of the last [`slidesim_array`].
+/// The length in bytes of the array of the last [`voxstrata_array`].
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_array_len() -> usize {
+pub extern "C" fn voxstrata_array_len() -> usize {
     with_state(|state| state.array.len())
 }
 
 /// The message of the last error (UTF-8).
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_error_ptr() -> *const u8 {
+pub extern "C" fn voxstrata_error_ptr() -> *const u8 {
     with_state(|state| state.error.as_ptr())
 }
 
 /// The length in bytes of the message of the last error.
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_error_len() -> usize {
+pub extern "C" fn voxstrata_error_len() -> usize {
     with_state(|state| state.error.len())
 }
 
@@ -543,14 +543,14 @@ fn cells_probe(state: &mut State, bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// The cells of a model alone along prescribed paths, of the request at `ptr` of `len` bytes
 /// (see `cells_probe`): the JSON of the cells after each advance, as the bytes of an array
-/// ([`slidesim_array_len`], valid until the next call); null with the error. With the feature
+/// ([`voxstrata_array_len`], valid until the next call); null with the error. With the feature
 /// `probe` only.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes (any pointer for 0 bytes).
 #[cfg(feature = "probe")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slidesim_cells_probe(ptr: *const u8, len: usize) -> *const u8 {
+pub unsafe extern "C" fn voxstrata_cells_probe(ptr: *const u8, len: usize) -> *const u8 {
     // SAFETY: the caller's contract.
     let bytes = unsafe { bytes(ptr, len) };
     with_state(|state| match cells_probe(state, bytes) {
@@ -570,7 +570,7 @@ pub unsafe extern "C" fn slidesim_cells_probe(ptr: *const u8, len: usize) -> *co
 /// of wasm32, 4 GiB less a byte; 0 with the error. With the feature `probe` only.
 #[cfg(feature = "probe")]
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_mmg_memory_limit() -> usize {
+pub extern "C" fn voxstrata_mmg_memory_limit() -> usize {
     with_state(|state| match mesher::mmg_memory_limit() {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -582,7 +582,7 @@ pub extern "C" fn slidesim_mmg_memory_limit() -> usize {
 
 /// Frees the simulation `handle`; nothing for no simulation.
 #[unsafe(no_mangle)]
-pub extern "C" fn slidesim_destroy(handle: i32) {
+pub extern "C" fn voxstrata_destroy(handle: i32) {
     with_state(|state| {
         if let Some(slot) = usize::try_from(handle)
             .ok()

@@ -5,4 +5,4 @@ line-length = 120
 extend-select = ["I", "RUF", "FURB", "UP", "B"]
 
 [lint.isort]
-known-first-party = ["render", "slidesim_io"]
+known-first-party = ["render", "voxstrata_io"]

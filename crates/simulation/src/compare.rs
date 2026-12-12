@@ -1,6 +1,6 @@
 //! Two runs compared within a relative tolerance, for the yardstick of changes which may move the
 //! numbers by rounding only (`scripts/bench/bitwise_vs.sh` with `RTOL`, the example
-//! `compare_runs` of `slidesim`).
+//! `compare_runs` of `voxstrata`).
 //!
 //! - A summary (`summary.json`, as JSON values, [`compare_summaries`]): every number relative to
 //!   the largest magnitude, recursively and over both sides, of the element of the outermost

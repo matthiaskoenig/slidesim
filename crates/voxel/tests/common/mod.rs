@@ -239,7 +239,7 @@ pub fn spread_values(n: usize, seed: u64) -> Vec<f64> {
 /// and end, its command line and threads): what two runs of one study write the same.
 pub fn without_run_details(root: &[u8]) -> Vec<u8> {
     let mut root: serde_json::Value = serde_json::from_slice(root).unwrap();
-    let record = (root["attributes"]["slidesim"]["provenance"].as_object_mut())
+    let record = (root["attributes"]["voxstrata"]["provenance"].as_object_mut())
         .expect("a run's store has its record");
     for section in ["runtimes", "infrastructure", "run"] {
         assert!(record.remove(section).is_some(), "no section {section}");

@@ -92,7 +92,7 @@
       "type": "object"
     },
     "DeviceChoice": {
-      "description": "The device a voxel run asks for (`slidesim run --device`).",
+      "description": "The device a voxel run asks for (`voxstrata run --device`).",
       "oneOf": [
         {
           "const": "auto",
@@ -677,11 +677,11 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The root attributes of a `result/3` store, under the key `slidesim`.",
+  "description": "The root attributes of a `result/5` store, under the key `voxstrata`.",
   "properties": {
     "contract": {
-      "const": "result/3",
-      "description": "The contract, exactly `result/3`.",
+      "const": "result/5",
+      "description": "The contract, exactly `result/5`.",
       "type": "string"
     },
     "fields": {
@@ -738,6 +738,6 @@
     "fields",
     "properties"
   ],
-  "title": "Result3Meta",
+  "title": "VoxelResultMeta",
   "type": "object"
 }

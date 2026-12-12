@@ -1,5 +1,5 @@
 //! The progress of a voxel run on stderr ([`install`]): the lines the voxel engine logs at
-//! [`log::Level::Info`] and above (where it is, how long it has left), each prefixed `slidesim: `
+//! [`log::Level::Info`] and above (where it is, how long it has left), each prefixed `voxstrata: `
 //! as the command's other notes; its debug lines stay silent.
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -14,7 +14,7 @@ impl Log for Progress {
 
     fn log(&self, record: &Record<'_>) {
         if self.enabled(record.metadata()) {
-            eprintln!("slidesim: {}", record.args());
+            eprintln!("voxstrata: {}", record.args());
         }
     }
 

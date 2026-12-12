@@ -1,6 +1,6 @@
-// The custom element of the viewer, `<slidesim-viewer result="<url>" slide="<url>" vars="S,P"
+// The custom element of the viewer, `<voxstrata-viewer result="<url>" slide="<url>" vars="S,P"
 // pins="x1,y1;x2,y2" slice="z:150" time="960" view="3d" cam="..." clip="on" side="below">`
-// or, in live mode, `<slidesim-viewer live="<url>">`, with an open shadow root which holds the
+// or, in live mode, `<voxstrata-viewer live="<url>">`, with an open shadow root which holds the
 // shell and its styles: a page embeds the viewer without its styles reaching the page or the
 // page's reaching it (but for the theme tokens, `theme.css`).
 import { defineCustomElement } from 'vue'
@@ -8,11 +8,11 @@ import App from './App.vue'
 import type { LiveRun } from './live/run'
 
 /** The tag of the viewer. */
-export const VIEWER_TAG = 'slidesim-viewer'
+export const VIEWER_TAG = 'voxstrata-viewer'
 
-/** `<slidesim-viewer>`: its attributes, as properties too. */
-export interface SlidesimViewerHTMLElement extends HTMLElement {
-  /** The URL of a store (`result.zarr`, result/2 or the voxel engine's result/3), from the page. */
+/** `<voxstrata-viewer>`: its attributes, as properties too. */
+export interface VoxstrataViewerHTMLElement extends HTMLElement {
+  /** The URL of a store (`result.zarr`, result/4 or the voxel engine's result/5), from the page. */
   result?: string
   /** The GPU atlas's budget of a voxel store's panels, MiB (`512`); else 256. */
   budget?: string
@@ -70,7 +70,7 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
 }
 
 /**
- * The class of `<slidesim-viewer>`. Attributes: `result`, `budget`, `slide`, `vars`, `pins`,
+ * The class of `<voxstrata-viewer>`. Attributes: `result`, `budget`, `slide`, `vars`, `pins`,
  * `slice`, `time`, `view`, `mode`, `cam`, `clip`, `side`, `iso`, `trees`, `vop`, `wtrees`,
  * `plines`, `arrows`, `aop` and `theme`; `live`, `workers` and `scene` for live mode. It dispatches
  * `open`, with the URL in `detail[0]`, when a store is opened from the viewer's own form, `vars`,
@@ -86,27 +86,27 @@ export interface SlidesimViewerHTMLElement extends HTMLElement {
  * the user switches the pressure lines or the flow arrows or sets the arrows' opacity, and in live
  * mode `scene`, with the scene as `scene` takes it, when the user chooses another.
  */
-export const SlidesimViewerElement = build()
+export const VoxstrataViewerElement = build()
 
 declare global {
   interface HTMLElementTagNameMap {
-    'slidesim-viewer': SlidesimViewerHTMLElement
+    'voxstrata-viewer': VoxstrataViewerHTMLElement
   }
 }
 
 /** A class of the element: one per tag, as a custom element's class belongs to one tag. */
-function build(): new () => SlidesimViewerHTMLElement {
+function build(): new () => VoxstrataViewerHTMLElement {
   return typed(defineCustomElement(App))
 }
 
-/** Its properties are optional: any element class is one of `<slidesim-viewer>` for the types. */
-function typed(built: CustomElementConstructor): new () => SlidesimViewerHTMLElement {
+/** Its properties are optional: any element class is one of `<voxstrata-viewer>` for the types. */
+function typed(built: CustomElementConstructor): new () => VoxstrataViewerHTMLElement {
   return built
 }
 
 /** Defines the element under `tag`, unless that tag is taken; whether this call defined it. */
 export function register(tag: string = VIEWER_TAG): boolean {
   if (customElements.get(tag)) return false
-  customElements.define(tag, tag === VIEWER_TAG ? SlidesimViewerElement : build())
+  customElements.define(tag, tag === VIEWER_TAG ? VoxstrataViewerElement : build())
   return true
 }

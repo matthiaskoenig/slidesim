@@ -1,6 +1,6 @@
 [package]
-name = "slidesim-wasm"
-description = "slidesim in wasm32-wasip1: a reactor exporting a C ABI over its memory, the cells on the batched kernel of sbmlsim-core"
+name = "voxstrata-wasm"
+description = "voxstrata in wasm32-wasip1: a reactor exporting a C ABI over its memory, the cells on the batched kernel of sbmlsim-core"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -26,10 +26,10 @@ serde_json = "1"
 simulation = { path = "../simulation", default-features = false }
 
 [features]
-# The exports for the tests of wasm/host: `slidesim_cells_probe`, the cells of a model alone on
+# The exports for the tests of wasm/host: `voxstrata_cells_probe`, the cells of a model alone on
 # the kernel along prescribed paths (`cells::probe`), for the agreement test of the kernel path,
-# and `slidesim_mmg_memory_limit`, the memory Mmg allows itself. Built into a module of its own
-# (`slidesim-probe.wasm`, scripts/wasm/build.sh), not into `slidesim.wasm`.
+# and `voxstrata_mmg_memory_limit`, the memory Mmg allows itself. Built into a module of its own
+# (`voxstrata-probe.wasm`, scripts/wasm/build.sh), not into `voxstrata.wasm`.
 probe = []
 
 [profile.release]

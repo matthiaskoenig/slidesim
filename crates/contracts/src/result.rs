@@ -1,4 +1,4 @@
-//! `result/2`: what a viewer reads from a run (`result.zarr`), of a 2D or a 3D mesh.
+//! `result/4`: what a viewer reads from a run (`result.zarr`), of a 2D or a 3D mesh.
 //!
 //! The store is a Zarr v3 group with zstd compression; its root attributes are [`ResultMeta`].
 //! All coordinates are um, concentrations mM. A time index `t < written` is complete and
@@ -39,7 +39,7 @@
 //! gathers it onto process 0, and MPI counts the bytes in a 32-bit integer.
 //!
 //! `written` is the number of output times reached so far; in a finished run `complete` is true
-//! and `written == times.len()`. The live API (`wasm/js/slidesim.d.ts`) says the same: a created
+//! and `written == times.len()`. The live API (`wasm/js/voxstrata.d.ts`) says the same: a created
 //! simulation has `written == 1` (the initial state at `times[0]`), each step reaches one more.
 //!
 //! A store of `result/1` (2D only, before this version) is refused: rerun the study.
@@ -51,20 +51,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ContractError, Slide};
 
-pub const RESULT_VERSION: &str = "result/2";
+pub const RESULT_VERSION: &str = "result/4";
 
 /// The version before [`RESULT_VERSION`], refused with [`RESULT_1_REFUSED`].
 const RESULT_VERSION_1: &str = "result/1";
 
 /// The refusal of a store of [`RESULT_VERSION_1`]: what to do.
-const RESULT_1_REFUSED: &str = "result/1 is no longer read: rerun with this slidesim";
+const RESULT_1_REFUSED: &str = "result/1 is no longer read: rerun with this voxstrata";
 
 /// The root attributes of `result.zarr`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResultMeta {
-    /// Contract version, exactly `result/2`.
-    #[schemars(extend("const" = "result/2"))]
+    /// Contract version, exactly `result/4`.
+    #[schemars(extend("const" = "result/4"))]
     pub version: String,
     /// The study file the run was made from.
     pub study: String,

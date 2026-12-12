@@ -1,10 +1,10 @@
 # Licenses
 
-slidesim is MIT licensed ([`LICENSE`](https://github.com/matthiaskoenig/slidesim/blob/main/LICENSE)).
+voxstrata is MIT licensed ([`LICENSE`](https://github.com/matthiaskoenig/voxstrata/blob/main/LICENSE)).
 
 ## Third-party licenses
 
-The native dependencies are linked into slidesim (`deps/versions.env` pins their versions):
+The native dependencies are linked into voxstrata (`deps/versions.env` pins their versions):
 
 | Dependency | License |
 | --- | --- |
@@ -16,11 +16,11 @@ The native dependencies are linked into slidesim (`deps/versions.env` pins their
 
 Mmg, the remesher of the generated meshes, is linked statically into PETSc (natively into
 `libpetsc.so`, in WebAssembly into the module), with the patches of
-[`scripts/deps/patches`](https://github.com/matthiaskoenig/slidesim/tree/main/scripts/deps/patches).
+[`scripts/deps/patches`](https://github.com/matthiaskoenig/voxstrata/tree/main/scripts/deps/patches).
 The bindings of Mmg's 3D library (`crates/mmg-sys`) bind the same Mmg, linked through PETSc.
-The LGPL lets a user relink slidesim with another or a modified Mmg; since slidesim is built from
+The LGPL lets a user relink voxstrata with another or a modified Mmg; since voxstrata is built from
 source (`scripts/deps/build-native.sh`, `scripts/deps/build-wasi.sh`), its build is the way to do
-so. slidesim itself stays MIT.
+so. voxstrata itself stays MIT.
 
 The mesher builds on three Rust crates (`Cargo.lock` pins their versions):
 
@@ -38,5 +38,5 @@ whose engine links SUNDIALS (BSD-3-Clause) and parts of SuiteSparse (KLU and BTF
 LGPL-2.1-or-later; AMD and COLAMD: BSD-3-Clause); its
 [licenses page](https://matthiaskoenig.github.io/sbmlsim-core/licenses/) has the details.
 
-No dependency is under the GPL. Every build of slidesim (native and in the browser, 2D and 3D)
+No dependency is under the GPL. Every build of voxstrata (native and in the browser, 2D and 3D)
 is MIT, with its dependencies under the licenses above. The 3D meshes are cut by the same Mmg.

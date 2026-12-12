@@ -1,11 +1,11 @@
-//! `slidesim run` with other limits of the driven coupling (`simulation::set_driven_limits`): for
+//! `voxstrata run` with other limits of the driven coupling (`simulation::set_driven_limits`): for
 //! the benchmarks of the pass budget (`scripts/bench/split_step.sh`), never a setting of a study.
 //!
 //! `--pass-counters <file>` writes solver work per driven pass as JSON at the end.
 //!
 //! Usage: `driven_run [--max-passes N] [--safe-passes N] [--accept-tol X]
 //! [--pass-counters <file>] <study> --out <dir> [--no-vtu] [--no-zarr]
-//! [-- <petsc options>]`: the same study run and outputs as `slidesim run`, with the limits
+//! [-- <petsc options>]`: the same study run and outputs as `voxstrata run`, with the limits
 //! given (the constants of the library for those not given). `--max-passes`
 //! at least `--safe-passes` is the converged budget: passes until the fixed point, up to that
 //! many. Exit code 0 on success, else 1 with the error on stderr.

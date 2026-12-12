@@ -17,7 +17,7 @@ use std::process::Command;
 #[path = "../petsc-sys/wasi_sdk.rs"]
 mod wasi_sdk;
 
-/// C flags of every C file in slidesim (reproducible floating point on every target).
+/// C flags of every C file in voxstrata (reproducible floating point on every target).
 const C_FLAGS: [&str; 2] = ["-ffp-contract=off", "-fno-fast-math"];
 
 fn run(cmd: &str, args: &[&str]) -> String {

@@ -84,7 +84,7 @@ pub struct VesselReport {
     pub segments: Vec<SegmentRow>,
     /// One row per terminal of the mesh, in the order of the terminal table. Left out of the
     /// serialized quality, which would otherwise carry a row per terminal of a set of 10000;
-    /// `slidesim mesh` writes them to a `terminals.json` of their own.
+    /// `voxstrata mesh` writes them to a `terminals.json` of their own.
     #[serde(skip)]
     pub rows: Vec<TerminalRow>,
 }

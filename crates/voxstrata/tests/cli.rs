@@ -1,4 +1,4 @@
-//! End to end tests of `slidesim run`: the binary as a user runs it, on one process and under
+//! End to end tests of `voxstrata run`: the binary as a user runs it, on one process and under
 //! `mpiexec`, on `testdata/studies/tissue_oxygen` (oxygen from the vessel walls of
 //! `tissue_small.msh`) and `testdata/studies/lobule_toy` (a tracer carried by the Darcy flow
 //! between two holes, with a map), and with cell models on `testdata/studies/cells_toy`. The
@@ -14,8 +14,8 @@ use std::time::SystemTime;
 use common::{
     Files, assert_stored_flow, assert_success, balances, c_cache, cells_by_centroid, finished,
     max_balance_difference, max_relative_difference, mesh_args, numbers, points_by_position,
-    property, relative_difference, scale, slidesim, slidesim_parallel, slidesim_parallel_with_env,
-    slidesim_with_env, store_files, summary, summary_json, variant, vtu_array,
+    property, relative_difference, scale, store_files, summary, summary_json, variant, voxstrata,
+    voxstrata_parallel, voxstrata_parallel_with_env, voxstrata_with_env, vtu_array,
 };
 use serde_json::Value;
 use test_support::{Run, run_with_timeout};
@@ -39,7 +39,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `slidesim run <study> --out <out> -- <petsc_options>`, without `LD_LIBRARY_PATH`.
+/// `voxstrata run <study> --out <out> -- <petsc_options>`, without `LD_LIBRARY_PATH`.
 fn args(study: &Path, out: &Path, petsc_options: &[&str]) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
@@ -111,7 +111,7 @@ fn other_time_integration_runs_without_balance() {
         let out = scratch(&format!(
             "other_time_integration_runs_without_balance_{name}"
         ));
-        let run = slidesim(&args(&coarse_study(&out, 1), &out, &options));
+        let run = voxstrata(&args(&coarse_study(&out, 1), &out, &options));
         assert_success(&run);
         let notes: Vec<&str> = run
             .stdout
@@ -138,7 +138,7 @@ fn other_time_integration_runs_without_balance() {
 fn backward_euler_keeps_the_mass_balance() {
     let out = scratch("backward_euler_keeps_the_mass_balance");
     let options = ["-oxygen_ts_bdf_order", "1"];
-    let run = slidesim(&args(&coarse_study(&out, 1), &out, &options));
+    let run = voxstrata(&args(&coarse_study(&out, 1), &out, &options));
     assert_success(&run);
     assert!(!run.stdout.contains("no mass balance"), "{}", run.stdout);
     let [times, _, _] = summary(&out, "oxygen");
@@ -185,7 +185,7 @@ fn assert_closes(terms: &[(String, f64)]) {
 #[test]
 fn lobule_toy_flows_from_portal_to_central() {
     let out = scratch("lobule_toy_flows_from_portal_to_central");
-    assert_success(&slidesim(&args(&lobule_study(), &out, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &out, &[])));
     let summary = summary_json(&out);
     let islands = &summary["perfusion"]["pressure_islands"];
     assert_eq!(islands["count"].as_u64(), Some(0), "{islands}");
@@ -284,7 +284,7 @@ fn island_study(dir: &Path) -> PathBuf {
 fn island_reports_pressure_islands() {
     let dir = scratch("island_reports_pressure_islands");
     let out = dir.join("out");
-    let run = slidesim(&args(&island_study(&dir), &out, &[]));
+    let run = voxstrata(&args(&island_study(&dir), &out, &[]));
     assert_success(&run);
     let islands = &summary_json(&out)["perfusion"]["pressure_islands"];
     assert_eq!(islands["count"].as_u64(), Some(1), "{islands}");
@@ -332,7 +332,7 @@ fn summary_reports_linear_rtol() {
     ] {
         let study = variant(&lobule_study(), &dir, name, |doc| doc["solver"] = solver);
         let out = dir.join(name);
-        assert_success(&slidesim(&args(&study, &out, &[])));
+        assert_success(&voxstrata(&args(&study, &out, &[])));
         let summary = summary_json(&out);
         assert_eq!(
             summary["solver"]["linear_rtol"].as_f64(),
@@ -343,21 +343,21 @@ fn summary_reports_linear_rtol() {
     }
 }
 
-/// `slidesim run` of the arguments `args` with `SLIDESIM_THREADS` set to `env`, or not set.
-fn slidesim_with_threads_env(args: &[String], env: Option<&str>) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+/// `voxstrata run` of the arguments `args` with `VOXSTRATA_THREADS` set to `env`, or not set.
+fn voxstrata_with_threads_env(args: &[String], env: Option<&str>) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxstrata"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
-        .env_remove("SLIDESIM_THREADS")
+        .env_remove("VOXSTRATA_THREADS")
         .env("SBMLSIM_C_CACHE", c_cache());
     if let Some(env) = env {
-        cmd.env("SLIDESIM_THREADS", env);
+        cmd.env("VOXSTRATA_THREADS", env);
     }
     finished(run_with_timeout(cmd))
 }
 
 /// The threads of a run in `summary.json`, their count and its source: `--threads` before
-/// `SLIDESIM_THREADS` before the default, the CPUs of the process (here alone on its node). A
+/// `VOXSTRATA_THREADS` before the default, the CPUs of the process (here alone on its node). A
 /// count of 0 is an error before anything is solved, of either.
 #[test]
 fn summary_records_threads() {
@@ -373,7 +373,7 @@ fn summary_records_threads() {
         if let Some(threads) = cli {
             args.extend(["--threads".to_string(), threads.to_string()]);
         }
-        assert_success(&slidesim_with_threads_env(&args, env));
+        assert_success(&voxstrata_with_threads_env(&args, env));
         assert_summary_contract(&out);
         let summary = summary_json(&out);
         assert_eq!(
@@ -385,14 +385,14 @@ fn summary_records_threads() {
     let out = dir.join("zero");
     let mut zero = args(&lobule_study(), &out, &[]);
     zero.extend(["--threads".to_string(), "0".to_string()]);
-    let run = slidesim_with_threads_env(&zero, None);
+    let run = voxstrata_with_threads_env(&zero, None);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("--threads"), "{}", run.stderr);
-    let run = slidesim_with_threads_env(&args(&lobule_study(), &out, &[]), Some("0"));
+    let run = voxstrata_with_threads_env(&args(&lobule_study(), &out, &[]), Some("0"));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(
         run.stderr
-            .contains("SLIDESIM_THREADS=\"0\" is not a number of threads"),
+            .contains("VOXSTRATA_THREADS=\"0\" is not a number of threads"),
         "{}",
         run.stderr
     );
@@ -438,7 +438,7 @@ fn outputs_equal_across_threads(study: &Path, name: &str, threads: &[usize]) {
             let out = dir.join(format!("threads_{threads}"));
             let mut args = args(&study, &out, &[]);
             args.extend(["--threads".to_string(), threads.to_string()]);
-            assert_success(&slidesim_with_threads_env(&args, None));
+            assert_success(&voxstrata_with_threads_env(&args, None));
             assert_eq!(summary_json(&out)["threads"]["count"], threads);
             let summary = std::fs::read_to_string(out.join("summary.json")).unwrap();
             (
@@ -509,9 +509,9 @@ fn assert_summary_contract(out: &Path) {
 fn phases_sum_to_the_run(study: &Path, name: &str) {
     let out = scratch(name);
     // The cell model compiled before the clock starts.
-    assert_success(&slidesim(&args(study, &out, &[])));
+    assert_success(&voxstrata(&args(study, &out, &[])));
     let start = SystemTime::now();
-    let run = slidesim(&args(study, &out, &[]));
+    let run = voxstrata(&args(study, &out, &[]));
     assert_success(&run);
     let written = std::fs::metadata(out.join("summary.json"))
         .and_then(|m| m.modified())
@@ -550,7 +550,7 @@ fn phases_sum_to_the_run(study: &Path, name: &str) {
 #[test]
 fn lobule_toy_tracer_reaches_central() {
     let out = scratch("lobule_toy_tracer_reaches_central");
-    assert_success(&slidesim(&args(&lobule_study(), &out, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &out, &[])));
     // Nodes within 10 um of the wall of a hole (radius 20 um). The portal hole is at (90, 90).
     let portal = [90.0, 90.0];
     let end = mean_near(&out.join("sucrose_2.vtu"), CENTRAL, 30.0);
@@ -584,7 +584,7 @@ fn unknown_map_fails_before_solving() {
     std::fs::write(&bad, doc.to_string()).unwrap();
     let out = dir.join("out");
 
-    let run = slidesim(&args(&bad, &out, &[]));
+    let run = voxstrata(&args(&bad, &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("zonation2"), "{}", run.stderr);
     assert!(
@@ -610,7 +610,7 @@ fn runs_tissue_oxygen() {
     std::fs::write(out.join("oxygen_0.vtu"), "stale").unwrap();
     std::fs::write(out.join("summary.json"), "stale").unwrap();
     // PETSc options after `--`, per field with the prefix `<field id>_`.
-    let run = slidesim(&args(&coarse_study(&out, 1), &out, &["-oxygen_ts_monitor"]));
+    let run = voxstrata(&args(&coarse_study(&out, 1), &out, &["-oxygen_ts_monitor"]));
     assert_success(&run);
     assert!(
         run.stdout.contains("120 TS (oxygen_) dt 0.5 time 60."),
@@ -663,7 +663,7 @@ fn outputs_of_an_earlier_run_are_removed() {
     std::fs::write(&short, doc.to_string()).unwrap();
     let out = dir.join("out");
     let stale = ["oxygen_2.vtu", "oxygen_10.vtu"];
-    // Not outputs of slidesim for the field 'oxygen': kept.
+    // Not outputs of voxstrata for the field 'oxygen': kept.
     let other = ["oxygen_final.vtu", "oxygen_2.vtu.bak", "notes.txt"];
 
     for ranks in [1, 2] {
@@ -673,9 +673,9 @@ fn outputs_of_an_earlier_run_are_removed() {
         }
         let command = args(&short, &out, &[]);
         let run = if ranks == 1 {
-            slidesim(&command)
+            voxstrata(&command)
         } else {
-            let Some(run) = slidesim_parallel(ranks, &command) else {
+            let Some(run) = voxstrata_parallel(ranks, &command) else {
                 return;
             };
             run
@@ -712,7 +712,7 @@ fn snapshot_formats_can_be_disabled_independently() {
         std::fs::write(&old_vtu, "earlier").unwrap();
         let mut command = args(&study, &out, &[]);
         command.extend(flags.iter().map(|s| s.to_string()));
-        assert_success(&slidesim(&command));
+        assert_success(&voxstrata(&command));
         assert_eq!(out.join("oxygen_0.vtu").exists(), vtu);
         assert_eq!(store.join("zarr.json").exists(), zarr);
         assert_eq!(old_vtu.exists(), !vtu);
@@ -727,8 +727,8 @@ fn dm_vector_and_matrix_types_reach_the_solver() {
     let study = coarse_study(&dir, 1);
     let default = dir.join("default");
     let standard = dir.join("standard");
-    assert_success(&slidesim(&args(&study, &default, &[])));
-    assert_success(&slidesim(&args(
+    assert_success(&voxstrata(&args(&study, &default, &[])));
+    assert_success(&voxstrata(&args(
         &study,
         &standard,
         &["-dm_vec_type", "standard", "-dm_mat_type", "aij"],
@@ -738,7 +738,7 @@ fn dm_vector_and_matrix_types_reach_the_solver() {
         ("-dm_vec_type", "invalid_vec_type"),
         ("-dm_mat_type", "invalid_mat_type"),
     ] {
-        let invalid = slidesim(&args(&study, &dir.join(value), &[option, value]));
+        let invalid = voxstrata(&args(&study, &dir.join(value), &[option, value]));
         assert!(!invalid.status.unwrap().success());
         assert!(invalid.stderr.contains(value), "{}", invalid.stderr);
     }
@@ -757,13 +757,13 @@ fn unknown_tag_fails_cleanly() {
     let out = dir.join("out");
     let expected = "mesh has no tag 'portal_wall'; available:";
 
-    let run = slidesim(&args(&bad, &out, &[]));
+    let run = voxstrata(&args(&bad, &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains(expected), "{}", run.stderr);
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 
     // On two processes every process fails: the run ends, no process waits for another.
-    if let Some(run) = slidesim_parallel(2, &args(&bad, &out, &[])) {
+    if let Some(run) = voxstrata_parallel(2, &args(&bad, &out, &[])) {
         assert!(!run.status.unwrap().success(), "{}", run.stderr);
         assert!(run.stderr.contains(expected), "{}", run.stderr);
         assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
@@ -802,7 +802,7 @@ fn errors_on_every_process_end_without_abort() {
         (unknown, "invalid study: "),
         (unreadable, "cannot read the maps: "),
     ] {
-        let Some(run) = slidesim_parallel(2, &args(&path, &dir.join("out"), &[])) else {
+        let Some(run) = voxstrata_parallel(2, &args(&path, &dir.join("out"), &[])) else {
             return;
         };
         assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
@@ -833,7 +833,7 @@ fn abort_keeps_the_monitor_output() {
     let out = dir.join("out");
     std::fs::create_dir_all(out.join("summary.json")).unwrap();
 
-    let Some(run) = slidesim_parallel(2, &args(&short, &out, &["-oxygen_ts_monitor"])) else {
+    let Some(run) = voxstrata_parallel(2, &args(&short, &out, &["-oxygen_ts_monitor"])) else {
         return;
     };
     assert!(!run.status.unwrap().success(), "{}", run.stderr);
@@ -878,7 +878,7 @@ fn a_study_option_no_solver_reads_fails_the_run() {
             doc["solver"] = serde_json::json!({ "petsc_options": options });
         });
         let out = dir.join(name);
-        let run = slidesim(&args(&study, &out, &[]));
+        let run = voxstrata(&args(&study, &out, &[]));
         assert_eq!(
             run.status.unwrap().code(),
             Some(1),
@@ -920,8 +920,8 @@ fn an_option_read_at_the_first_solve_is_not_dead() {
         let out = dir.join(name);
         let args = args(&study, &out, &[]);
         match ranks {
-            1 => assert_success(&slidesim(&args)),
-            ranks => match slidesim_parallel(ranks, &args) {
+            1 => assert_success(&voxstrata(&args)),
+            ranks => match voxstrata_parallel(ranks, &args) {
                 Some(run) => assert_success(&run),
                 None => eprintln!("{name}: skipped, no mpiexec"),
             },
@@ -929,14 +929,14 @@ fn an_option_read_at_the_first_solve_is_not_dead() {
     }
 }
 
-/// An option slidesim reads itself counts as read, under the prefix of every field of a study
+/// An option voxstrata reads itself counts as read, under the prefix of every field of a study
 /// whose ids are upper case (`S` and `P` here). The prefix of a scope keeps the case it was made
 /// with and PETSc matches an option name without regard to case, so a read recorded in one case
 /// and an option set in another are the same option; counting them apart made
 /// `-afc_courant_limit`, which no PETSc solver reads, look dead and ended the run.
 #[test]
-fn an_option_slidesim_reads_is_not_dead_under_an_upper_case_field() {
-    let dir = scratch("an_option_slidesim_reads_is_not_dead_under_an_upper_case_field");
+fn an_option_voxstrata_reads_is_not_dead_under_an_upper_case_field() {
+    let dir = scratch("an_option_voxstrata_reads_is_not_dead_under_an_upper_case_field");
     let study = variant(&spt_study(), &dir, "limit", |doc| {
         assert_eq!(doc["fields"][0]["id"], "S");
         assert_eq!(doc["fields"][1]["id"], "P");
@@ -945,13 +945,13 @@ fn an_option_slidesim_reads_is_not_dead_under_an_upper_case_field() {
         doc["solver"] = serde_json::json!({ "petsc_options": "-afc_courant_limit 2" });
     });
     let out = dir.join("limit");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
 }
 
 #[test]
 fn bad_petsc_option_fails_cleanly() {
     let out = scratch("bad_petsc_option_fails_cleanly").join("out");
-    let run = slidesim(&args(&study(), &out, &["-oxygen_ksp_type", "no_such_ksp"]));
+    let run = voxstrata(&args(&study(), &out, &["-oxygen_ksp_type", "no_such_ksp"]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("no_such_ksp"), "{}", run.stderr);
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
@@ -964,7 +964,7 @@ fn bad_petsc_option_fails_cleanly() {
 fn failed_step_names_the_field_once() {
     let out = scratch("failed_step_names_the_field_once").join("out");
     let options = ["-oxygen_ksp_type", "gmres", "-oxygen_ksp_max_it", "1"];
-    let run = slidesim(&args(&study(), &out, &options));
+    let run = voxstrata(&args(&study(), &out, &options));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     let line = run
         .stderr
@@ -1011,7 +1011,7 @@ fn petsc_options_precedence() {
     let rtols = |study: &Path, command_line: &[&str]| {
         let mut options = vec!["-oxygen_snes_view"];
         options.extend(command_line);
-        let run = slidesim(&args(study, &out, &options));
+        let run = voxstrata(&args(study, &out, &options));
         assert_success(&run);
         let rtols = outer_rtols(&run.stdout);
         assert!(!rtols.is_empty(), "{}", run.stdout);
@@ -1027,10 +1027,10 @@ fn petsc_options_precedence() {
 
 #[test]
 fn usage_error_exits_1() {
-    let run = slidesim(&["frobnicate".to_string()]);
+    let run = voxstrata(&["frobnicate".to_string()]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("Usage"), "{}", run.stderr);
-    let run = slidesim(&["run".to_string(), "--help".to_string()]);
+    let run = voxstrata(&["run".to_string(), "--help".to_string()]);
     assert_success(&run);
     assert!(run.stdout.contains("oxygen_ksp_monitor"), "{}", run.stdout);
 }
@@ -1041,9 +1041,9 @@ fn two_ranks_match_one() {
     // A missing output directory is created, with its parents.
     let study = coarse_study(&dir, 1);
     let serial = dir.join("serial/out");
-    assert_success(&slidesim(&args(&study, &serial, &[])));
+    assert_success(&voxstrata(&args(&study, &serial, &[])));
     let parallel = dir.join("parallel/out");
-    let Some(run) = slidesim_parallel(2, &args(&study, &parallel, &[])) else {
+    let Some(run) = voxstrata_parallel(2, &args(&study, &parallel, &[])) else {
         return;
     };
     assert_success(&run);
@@ -1072,9 +1072,9 @@ fn two_ranks_match_one() {
 fn two_ranks_match_one_with_perfusion() {
     let dir = scratch("two_ranks_match_one_with_perfusion");
     let serial = dir.join("serial");
-    assert_success(&slidesim(&args(&lobule_study(), &serial, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &serial, &[])));
     let parallel = dir.join("parallel");
-    let Some(run) = slidesim_parallel(2, &args(&lobule_study(), &parallel, &[])) else {
+    let Some(run) = voxstrata_parallel(2, &args(&lobule_study(), &parallel, &[])) else {
         return;
     };
     assert_success(&run);
@@ -1160,13 +1160,13 @@ fn with_solver(study: &Path, solver: &str, dir: &Path) -> PathBuf {
 /// process by `steps_tolerance` times the steps (0: the same counts).
 fn cells_parallel_matches_one_on(study: &Path, dir: &Path, steps_tolerance: f64) -> bool {
     let serial = dir.join("serial");
-    assert_success(&slidesim(&args(study, &serial, &[])));
+    assert_success(&voxstrata(&args(study, &serial, &[])));
     let last = 3;
     let cell_values = ["A_ext", "A", "uptake_rate", "k", "Vext"];
     let one = summary_json(&serial);
     for ranks in [2, 3] {
         let parallel = dir.join(format!("parallel_{ranks}"));
-        let Some(run) = slidesim_parallel(ranks, &args(study, &parallel, &[])) else {
+        let Some(run) = voxstrata_parallel(ranks, &args(study, &parallel, &[])) else {
             return false;
         };
         assert_success(&run);
@@ -1263,7 +1263,7 @@ fn compile_once_on_cold_cache() {
         let _ = std::fs::remove_file(&log);
         let out = dir.join(solver);
         let env = [("CC", cc.as_path()), ("SBMLSIM_C_CACHE", cache.as_path())];
-        let Some(run) = slidesim_parallel_with_env(3, &args(&study, &out, &[]), &env) else {
+        let Some(run) = voxstrata_parallel_with_env(3, &args(&study, &out, &[]), &env) else {
             return;
         };
         assert_success(&run);
@@ -1286,7 +1286,7 @@ fn run_without_compiler_fails_before_solving() {
     let out = dir.join("out");
     // A cache of its own, so that the model is compiled.
     let cache = dir.join("cache");
-    let run = slidesim_with_env(
+    let run = voxstrata_with_env(
         &args(&cells_study(), &out, &[]),
         &[
             ("CC", Path::new("/nonexistent/cc")),
@@ -1316,7 +1316,7 @@ fn spt_toy_runs() {
     let study = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies/cells_toy/spt.study.json");
     let out = scratch("spt_toy_runs");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
     let summary = summary_json(&out);
     assert_eq!(numbers(&summary["fields"]["S"]["times"]).len(), 5);
     let mut started = None;
@@ -1343,19 +1343,19 @@ fn spt_toy_runs() {
     assert!(summary["cells"]["amounts"]["T"].as_array().is_some());
 }
 
-/// The file `name` of `testdata/studies/lobules`, the studies on the meshes slidesim generates.
+/// The file `name` of `testdata/studies/lobules`, the studies on the meshes voxstrata generates.
 fn lobules(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/studies/lobules")
         .join(name)
 }
 
-/// `slidesim mesh` of the lobule scene: the mesh as JSON (a `TaggedMesh` with the tags of the
+/// `voxstrata mesh` of the lobule scene: the mesh as JSON (a `TaggedMesh` with the tags of the
 /// scene), as VTU (a cell array per area tag) and its quality (also in one line on stdout).
 #[test]
 fn mesh_command_writes_mesh_and_quality() {
     let out = scratch("mesh_command_writes_mesh_and_quality").join("out");
-    let run = slidesim(&mesh_args(&lobules("scene.json"), &out));
+    let run = voxstrata(&mesh_args(&lobules("scene.json"), &out));
     assert_success(&run);
     for file in ["mesh.json", "mesh.vtu", "quality.json"] {
         assert!(out.join(file).is_file(), "{file}");
@@ -1386,7 +1386,7 @@ fn mesh_command_writes_mesh_and_quality() {
     let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/contracts/scene-polygons-two-areas.json");
     let out = out.with_file_name("polygons");
-    assert_success(&slidesim(&mesh_args(&scene, &out)));
+    assert_success(&voxstrata(&mesh_args(&scene, &out)));
     let mesh: mesher::TaggedMesh =
         serde_json::from_str(&std::fs::read_to_string(out.join("mesh.json")).unwrap()).unwrap();
     let names: Vec<&str> = mesh.tags.iter().map(|t| t.name.as_str()).collect();
@@ -1421,11 +1421,11 @@ fn mesh_command_writes_mesh_and_quality() {
     }
 }
 
-/// `slidesim mesh` meshes on one process: on two it is a usage error, and no process waits.
+/// `voxstrata mesh` meshes on one process: on two it is a usage error, and no process waits.
 #[test]
 fn mesh_command_on_two_processes_is_a_usage_error() {
     let out = scratch("mesh_command_on_two_processes_is_a_usage_error").join("out");
-    let Some(run) = slidesim_parallel(2, &mesh_args(&lobules("scene.json"), &out)) else {
+    let Some(run) = voxstrata_parallel(2, &mesh_args(&lobules("scene.json"), &out)) else {
         return;
     };
     assert!(!run.status.unwrap().success(), "{}", run.stderr);
@@ -1446,7 +1446,7 @@ fn lobule_spt_runs() {
         doc["solver"]["linear_rtol"] = Value::from(1e-10);
     });
     let out = dir.join("out");
-    let run = slidesim(&args(&study, &out, &[]));
+    let run = voxstrata(&args(&study, &out, &[]));
     assert_success(&run);
     assert!(run.stdout.contains("min angle"), "{}", run.stdout);
     for field in ["S", "P"] {
@@ -1518,7 +1518,7 @@ fn polygons_area(path: &Path) -> f64 {
         .sum()
 }
 
-/// `slidesim mesh` of each real-slide field: the mesh has portal and central walls, covers the
+/// `voxstrata mesh` of each real-slide field: the mesh has portal and central walls, covers the
 /// polygons exactly (the area of its triangles is that of the area features), and meets the
 /// quality bounds of the mesher (min angle 20 deg, SICN 0.4, edge length / size within [0.4,
 /// 2.0]): the polygons keep pixel steps of 1.77 um under 5 um triangles, which the cap of the
@@ -1529,7 +1529,7 @@ fn slide_field_examples_mesh() {
     let dir = scratch("slide_field_examples_mesh");
     for field in SLIDE_FIELDS {
         let out = dir.join(field);
-        let run = slidesim(&mesh_args(&slide_field(field, "scene.json"), &out));
+        let run = voxstrata(&mesh_args(&slide_field(field, "scene.json"), &out));
         assert_success(&run);
         let mesh: mesher::TaggedMesh =
             serde_json::from_str(&std::fs::read_to_string(out.join("mesh.json")).unwrap()).unwrap();
@@ -1582,7 +1582,7 @@ fn slide_field_spt_runs() {
         },
     );
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
     for field in ["S", "P"] {
         let balances = balances(&out, field);
         assert_eq!(balances.len(), 3);
@@ -1600,7 +1600,7 @@ fn slide_field_spt_runs() {
     assert_eq!(cells["clamped_drives"], 0, "{cells}");
 }
 
-/// [`cells_parallel_matches_one_on`] on the mesh slidesim generates for one lobule (process 0
+/// [`cells_parallel_matches_one_on`] on the mesh voxstrata generates for one lobule (process 0
 /// meshes, every process gets its part), with the linear study shortened to 15 min, the linear
 /// solves to 1e-12 and the cells to 1e-12 (rtol; atol 1e-16).
 ///
@@ -1644,7 +1644,7 @@ fn mesher_failure_on_process_0_stops_all() {
     });
     std::fs::write(&study, doc.to_string()).unwrap();
     let out = dir.join("out");
-    let Some(run) = slidesim_parallel(2, &args(&study, &out, &[])) else {
+    let Some(run) = voxstrata_parallel(2, &args(&study, &out, &[])) else {
         return;
     };
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
@@ -1671,7 +1671,7 @@ fn run_writes_the_raster_when_asked() {
         doc["result"] = serde_json::json!({"raster": {"um_per_px": 10.0, "levels": 3}});
     });
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&with, &out, &[])));
+    assert_success(&voxstrata(&args(&with, &out, &[])));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let raster = data.meta.raster.expect("raster attributes");
     assert_eq!((raster.um_per_px, raster.levels), (10.0, 3));
@@ -1685,7 +1685,7 @@ fn run_writes_the_raster_when_asked() {
     let huge = variant(&lobule_study(), &dir, "huge", |doc| {
         doc["result"] = serde_json::json!({"raster": {"um_per_px": 1e-5, "levels": 1}});
     });
-    let run = slidesim(&args(&huge, &dir.join("huge_out"), &[]));
+    let run = voxstrata(&args(&huge, &dir.join("huge_out"), &[]));
     assert!(!run.status.unwrap().success(), "{}", run.stderr);
     assert!(
         run.stderr.contains("result.raster.um_per_px"),
@@ -1693,7 +1693,7 @@ fn run_writes_the_raster_when_asked() {
         run.stderr
     );
     let plain = dir.join("plain");
-    assert_success(&slidesim(&args(&lobule_study(), &plain, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &plain, &[])));
     assert!(!plain.join(simulation::RESULT_STORE).join("raster").exists());
 }
 
@@ -1708,7 +1708,7 @@ fn run_writes_the_raster_when_asked() {
 fn run_writes_the_steady_flow() {
     let dir = scratch("run_writes_the_steady_flow");
     let lobule = dir.join("lobule");
-    assert_success(&slidesim(&args(&lobule_study(), &lobule, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &lobule, &[])));
     let meta = assert_stored_flow(&lobule).meta;
     // The root attributes name the groups there, and those alone.
     let groups = |m: &contracts::ResultMeta| [m.flow, m.vessels, m.properties, m.totals, m.run];
@@ -1720,7 +1720,7 @@ fn run_writes_the_steady_flow() {
                                          "outputs": [0.0, 5.0]});
     });
     let out = dir.join("channel");
-    assert_success(&slidesim(&args(&channel, &out, &[])));
+    assert_success(&voxstrata(&args(&channel, &out, &[])));
     let data = assert_stored_flow(&out);
     let flow = data.flow.unwrap();
     for (v, p) in flow.pressure.iter().enumerate() {
@@ -1744,7 +1744,7 @@ fn run_writes_the_steady_flow() {
         doc["fields"][0]["advection"] = Value::from(false);
     });
     let out = dir.join("still");
-    assert_success(&slidesim(&args(&still, &out, &[])));
+    assert_success(&voxstrata(&args(&still, &out, &[])));
     let store = out.join(simulation::RESULT_STORE);
     let data = simulation::read_result(&store).unwrap();
     assert_eq!(groups(&data.meta), [false, false, true, true, true]);
@@ -1775,7 +1775,7 @@ fn run_writes_the_properties() {
             serde_json::json!({"map": "zonation", "points": [[0.0, 0.1], [1.0, 0.3]]});
     });
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let names: Vec<&str> = data.properties.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
@@ -1840,7 +1840,7 @@ fn run_writes_the_properties() {
                                          "outputs": [0.0, 5.0]});
     });
     let out = dir.join("channel");
-    assert_success(&slidesim(&args(&channel, &out, &[])));
+    assert_success(&voxstrata(&args(&channel, &out, &[])));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let area: f64 = property(&data, "mesh.volume").values.iter().sum();
     assert!((area - 40000.0).abs() < 1e-12 * 40000.0, "{area}");
@@ -1864,7 +1864,7 @@ fn run_writes_the_totals() {
         doc["time"]["outputs"] = serde_json::json!([0.0, 150.0, 300.0]);
     });
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let summary = summary_json(&out);
     let total = |name: &str| -> &simulation::Total {
@@ -2017,7 +2017,7 @@ fn run_writes_the_run_information() {
     let out = dir.join("out");
     let log = dir.join("log.txt");
     let view = format!(":{}", log.display());
-    assert_success(&slidesim(&args(
+    assert_success(&voxstrata(&args(
         &study_path,
         &out,
         &["-ksp_atol", "1e-50", "-log_view", &view],
@@ -2043,8 +2043,8 @@ fn run_writes_the_run_information() {
         ["-ksp_atol", "1e-50", "-log_view", "log.txt"]
     );
     assert_eq!((run.processes, run.threads.count), (1, 1));
-    assert_eq!(run.slidesim.version, "0.1.0");
-    assert!(!run.slidesim.commit.is_empty() && run.sbmlsim_core != "unknown");
+    assert_eq!(run.voxstrata.version, "0.1.0");
+    assert!(!run.voxstrata.commit.is_empty() && run.sbmlsim_core != "unknown");
     let summary = summary_json(&out);
     assert_eq!(
         run.solver.linear_rtol,
@@ -2120,14 +2120,14 @@ fn refused_raster_leaves_the_output_untouched() {
         doc["time"]["end"] = Value::from(60.0);
         doc["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
     });
-    assert_success(&slidesim(&args(&first, &out, &[])));
+    assert_success(&voxstrata(&args(&first, &out, &[])));
     std::fs::remove_file(out.join("pressure.vtu")).ok();
     let before = tree(&out);
     assert!(before.contains_key("S_1.vtu") && before.keys().any(|k| k.starts_with("result.zarr")));
     let huge = variant(&lobule_study(), &dir, "huge", |doc| {
         doc["result"] = serde_json::json!({"raster": {"um_per_px": 1e-5, "levels": 1}});
     });
-    let run = slidesim(&args(&huge, &out, &[]));
+    let run = voxstrata(&args(&huge, &out, &[]));
     assert!(!run.status.unwrap().success(), "{}", run.stdout);
     assert!(
         run.stderr.contains("result.raster.um_per_px"),
@@ -2137,7 +2137,7 @@ fn refused_raster_leaves_the_output_untouched() {
     assert!(tree(&out) == before, "the output directory changed");
     assert!(!out.join("pressure.vtu").exists());
     // On two processes every process refuses, and nothing changes either.
-    if let Some(run) = slidesim_parallel(2, &args(&huge, &out, &[])) {
+    if let Some(run) = voxstrata_parallel(2, &args(&huge, &out, &[])) {
         assert!(!run.status.unwrap().success(), "{}", run.stdout);
         assert!(
             run.stderr.contains("result.raster.um_per_px"),
@@ -2158,7 +2158,7 @@ fn refused_raster_leaves_the_output_untouched() {
 fn earlier_store_goes_with_the_earlier_outputs() {
     let dir = scratch("earlier_store_goes_with_the_earlier_outputs");
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&lobule_study(), &out, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &out, &[])));
     let store = out.join(simulation::RESULT_STORE);
     assert!(store.is_dir());
     let lobule = lobule_study();
@@ -2179,7 +2179,7 @@ fn earlier_store_goes_with_the_earlier_outputs() {
     let failing = variant(&lobule, &dir, "failing", |doc| {
         doc["scene"] = Value::from(scene_path.display().to_string());
     });
-    let run = slidesim(&args(&failing, &out, &[]));
+    let run = voxstrata(&args(&failing, &out, &[]));
     assert!(!run.status.unwrap().success());
     assert!(run.stderr.contains("__x"), "{}", run.stderr);
     assert!(!store.exists(), "the earlier store is still there");
@@ -2194,7 +2194,7 @@ fn earlier_result_is_replaced() {
     let dir = scratch("earlier_result_is_replaced");
     let out = dir.join("out");
     let store = out.join(simulation::RESULT_STORE);
-    assert_success(&slidesim(&args(&lobule_study(), &out, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &out, &[])));
     assert!(store.join("fields/sucrose").is_dir());
     let first = simulation::read_result(&store).unwrap();
     assert_eq!(first.meta.study, "study.json");
@@ -2205,7 +2205,7 @@ fn earlier_result_is_replaced() {
         doc["time"]["end"] = Value::from(60.0);
         doc["time"]["outputs"] = serde_json::json!([0.0, 60.0]);
     });
-    assert_success(&slidesim(&args(&short, &out, &[])));
+    assert_success(&voxstrata(&args(&short, &out, &[])));
     let mut fields: Vec<String> = std::fs::read_dir(store.join("fields"))
         .unwrap()
         .map(|e| e.unwrap())
@@ -2238,14 +2238,14 @@ fn result_carries_the_slide() {
         },
     );
     let out = dir.join("out");
-    assert_success(&slidesim(&args(&study, &out, &[])));
+    assert_success(&voxstrata(&args(&study, &out, &[])));
     let data = simulation::read_result(&out.join(simulation::RESULT_STORE)).unwrap();
     let slide = data.meta.slide.expect("slide attributes");
     assert_eq!(slide.name, "mouse_apap_281mg_m1_he");
     assert_eq!(slide.um_per_px, 0.2210677572676025);
     // A scene without one writes none.
     let plain = dir.join("plain");
-    assert_success(&slidesim(&args(&lobule_study(), &plain, &[])));
+    assert_success(&voxstrata(&args(&lobule_study(), &plain, &[])));
     let data = simulation::read_result(&plain.join(simulation::RESULT_STORE)).unwrap();
     assert!(data.meta.slide.is_none());
 }
@@ -2312,7 +2312,7 @@ fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
 
 /// A voxel study runs on the voxel engine, before and without PETSc: PETSc's options name a file
 /// that does not exist, which would fail its initialization. The run writes `summary.json` of
-/// `voxel-summary/2` and the store `result/3`; the device is the one asked for.
+/// `voxel-summary/2` and the store `result/5`; the device is the one asked for.
 #[test]
 fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let dir = scratch("voxel_study_runs_without_petsc_and_writes_result_3");
@@ -2325,7 +2325,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
     let started = std::time::Instant::now();
-    let run = slidesim_with_env(&run_args, &[("PETSC_OPTIONS", &no_petsc)]);
+    let run = voxstrata_with_env(&run_args, &[("PETSC_OPTIONS", &no_petsc)]);
     assert_success(&run);
     println!("voxel run of set 10 at 1000 um: {:?}", started.elapsed());
     // The line of the solve names the device and the precision as the summary spells them.
@@ -2341,7 +2341,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     // A line on stderr at the start of each phase, and from the transport at each output time,
     // in their order: where the run is, and how long it has left.
     let progress: Vec<&str> = (run.stderr.lines())
-        .filter_map(|l| l.strip_prefix("slidesim: voxel run: "))
+        .filter_map(|l| l.strip_prefix("voxstrata: voxel run: "))
         .collect();
     let at = |start: &str| {
         (progress.iter())
@@ -2365,7 +2365,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         "{progress:?}"
     );
     // The same options stop a run of the finite elements, in PETSc's initialization.
-    let fem = slidesim_with_env(
+    let fem = voxstrata_with_env(
         &args(&lobule_study(), &dir.join("fem"), &[]),
         &[("PETSC_OPTIONS", &no_petsc)],
     );
@@ -2417,8 +2417,8 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let store = out.join("result.zarr");
     let root: Value =
         serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
-    let meta = &root["attributes"]["slidesim"];
-    assert_eq!(meta["contract"], "result/3");
+    let meta = &root["attributes"]["voxstrata"];
+    assert_eq!(meta["contract"], "result/5");
     assert_eq!(
         meta["properties"],
         serde_json::json!([
@@ -2462,7 +2462,7 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let name = study.file_name().unwrap().to_str().unwrap();
     assert_eq!(
         record["run"]["command"],
-        serde_json::json!(["slidesim", "run", name, "--out", "out", "--device", "cpu"])
+        serde_json::json!(["voxstrata", "run", name, "--out", "out", "--device", "cpu"])
     );
     assert_eq!(record["simulation"]["study"]["name"], name);
     let bytes = std::fs::read(&study).unwrap();
@@ -2494,17 +2494,17 @@ fn a_voxel_run_records_a_command_line_that_is_no_utf8() {
         "--device".into(),
         "cpu".into(),
     ];
-    let run = slidesim_with_env(&args, &[]);
+    let run = voxstrata_with_env(&args, &[]);
     assert_success(&run);
     let root = zarr_metadata(&out, "");
     let name = study.file_name().unwrap().to_str().unwrap();
     assert_eq!(
-        root["attributes"]["slidesim"]["provenance"]["run"]["command"],
-        serde_json::json!(["slidesim", "run", name, "--out", "out", "--device", "cpu"])
+        root["attributes"]["voxstrata"]["provenance"]["run"]["command"],
+        serde_json::json!(["voxstrata", "run", name, "--out", "out", "--device", "cpu"])
     );
 }
 
-/// A study of any file name runs: `slidesim run "my plain.study.json"` records the study by its
+/// A study of any file name runs: `voxstrata run "my plain.study.json"` records the study by its
 /// name and stores its copy by a plain name of its own.
 #[test]
 fn a_voxel_study_of_any_file_name_runs() {
@@ -2521,10 +2521,10 @@ fn a_voxel_study_of_any_file_name_runs() {
         "--device".into(),
         "cpu".into(),
     ];
-    let run = slidesim_with_env(&args, &[]);
+    let run = voxstrata_with_env(&args, &[]);
     assert_success(&run);
     let root = zarr_metadata(&out, "");
-    let record = &root["attributes"]["slidesim"]["provenance"]["simulation"]["study"];
+    let record = &root["attributes"]["voxstrata"]["provenance"]["simulation"]["study"];
     assert_eq!(record["name"], "my plain.study.json");
     assert_eq!(record["stored"], "inputs/my_plain.study.json");
     assert!(out.join("result.zarr/inputs/my_plain.study.json").is_file());
@@ -2540,19 +2540,19 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     let out = dir.join("out");
     let mut cuda = args(&study, &out, &[]);
     cuda.extend(["--device".to_string(), "cuda".to_string()]);
-    let run = slidesim_with_env(&cuda, &[("CUDA_VISIBLE_DEVICES", Path::new("-1"))]);
+    let run = voxstrata_with_env(&cuda, &[("CUDA_VISIBLE_DEVICES", Path::new("-1"))]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("CUDA"), "{}", run.stderr);
     assert!(run.stderr.contains("hint: --device cpu"), "{}", run.stderr);
 
-    let run = slidesim(&args(&study, &out, &["-ksp_monitor"]));
+    let run = voxstrata(&args(&study, &out, &["-ksp_monitor"]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("PETSc options"), "{}", run.stderr);
 
     for flag in ["--no-vtu", "--no-zarr"] {
         let mut no_format = args(&study, &out, &[]);
         no_format.push(flag.to_string());
-        let run = slidesim(&no_format);
+        let run = voxstrata(&no_format);
         assert_eq!(
             run.status.unwrap().code(),
             Some(1),
@@ -2564,7 +2564,7 @@ fn voxel_runs_refuse_what_they_cannot_do() {
 
     // Under mpiexec (as MPICH and Open MPI tell a process): one process only.
     for name in ["PMI_SIZE", "OMPI_COMM_WORLD_SIZE"] {
-        let run = slidesim_with_env(&args(&study, &out, &[]), &[(name, Path::new("2"))]);
+        let run = voxstrata_with_env(&args(&study, &out, &[]), &[(name, Path::new("2"))]);
         assert_eq!(
             run.status.unwrap().code(),
             Some(1),
@@ -2578,7 +2578,7 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     // the vessel set is read or anything allocated.
     let mut huge = args(&voxel_beads_study(&dir, 10.0), &out, &[]);
     huge.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&huge);
+    let run = voxstrata(&huge);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(
         run.stderr
@@ -2590,7 +2590,7 @@ fn voxel_runs_refuse_what_they_cannot_do() {
 
     let mut fem = args(&lobule_study(), &out, &[]);
     fem.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&fem);
+    let run = voxstrata(&fem);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("--device"), "{}", run.stderr);
 }
@@ -2631,7 +2631,7 @@ fn terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there() {
     let out = dir.join("out");
     let mut run_args = args(&path, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     assert!(!run.stderr.contains("no vessels"), "{}", run.stderr);
     let store = out.join("result.zarr");
@@ -2696,14 +2696,14 @@ fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
     let out = dir.join("out");
     let mut run_args = args(&path, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     let lines: Vec<&str> = (run.stderr.lines())
         .filter(|line| line.contains("no vessels"))
         .collect();
     assert_eq!(lines.len(), 1, "{}", run.stderr);
     assert!(
-        lines[0].starts_with("slidesim: the store has no vessels for a viewer's tubes"),
+        lines[0].starts_with("voxstrata: the store has no vessels for a viewer's tubes"),
         "{}",
         run.stderr
     );
@@ -2735,7 +2735,7 @@ fn a_mesh_study_with_voxel_options_is_told_to_leave_them_out() {
     value["voxel"] = serde_json::json!({"precision": "double"});
     std::fs::write(&study, value.to_string()).unwrap();
     let out = dir.join("out");
-    let run = slidesim(&args(&study, &out, &[]));
+    let run = voxstrata(&args(&study, &out, &[]));
     let stderr = &run.stderr;
     assert_eq!(run.status.unwrap().code(), Some(1), "{stderr}");
     assert!(
@@ -2768,7 +2768,7 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
         if let Some(device) = device {
             run_args.extend(["--device".to_string(), device.to_string()]);
         }
-        let run = slidesim_with_env(
+        let run = voxstrata_with_env(
             &run_args,
             &[
                 ("PETSC_OPTIONS", &no_petsc),
@@ -2789,7 +2789,7 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
 
     let mut absent = args(&dir.join("absent.study.json"), &out, &[]);
     absent.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim_with_env(&absent, &[("PETSC_OPTIONS", &no_petsc)]);
+    let run = voxstrata_with_env(&absent, &[("PETSC_OPTIONS", &no_petsc)]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("absent.study.json"), "{}", run.stderr);
     assert!(!run.stderr.contains("--device"), "{}", run.stderr);
@@ -2806,7 +2806,7 @@ fn voxel_run_writes_fields_at_every_output_time() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     assert!(run.stdout.contains("transport of ged: "), "{}", run.stdout);
 
@@ -2879,7 +2879,7 @@ fn an_image_selection_writes_what_it_names() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    assert_success(&slidesim(&run_args));
+    assert_success(&voxstrata(&run_args));
 
     let level_0 = out.join("result.zarr/fields/ged/0/c");
     assert!(level_0.join("0").is_dir());
@@ -2925,7 +2925,7 @@ fn totals_close_the_balance() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    assert_success(&slidesim(&run_args));
+    assert_success(&voxstrata(&run_args));
 
     let names = zarr_metadata(&out, "totals")["attributes"]["names"].clone();
     let mut expected = vec![
@@ -2984,7 +2984,7 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     let transport = &summary_json(&out)["transport"][0];
     let number = |key: &str| transport[key].as_f64().unwrap();
@@ -3015,7 +3015,7 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
 /// compact table, as set 10 at 1000 um has on any) and on the transport's and the perfusion's
 /// stdout lines; on the CPU it names none. On both its sweep takes the trees apart (no terminal
 /// of set 10 drains against the phases), `order` in the summary and on the transport's line.
-/// Skipped where no CUDA device opens, unless `SLIDESIM_REQUIRE_CUDA=1`.
+/// Skipped where no CUDA device opens, unless `VOXSTRATA_REQUIRE_CUDA=1`.
 #[test]
 fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
     let dir = scratch("a_voxel_run_on_cuda_names_the_way_to_the_well_links");
@@ -3024,8 +3024,8 @@ fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
         let out = dir.join(device);
         let mut run_args = args(&study, &out, &[]);
         run_args.extend(["--device".to_string(), device.to_string()]);
-        let run = slidesim(&run_args);
-        let required = std::env::var("SLIDESIM_REQUIRE_CUDA").is_ok_and(|v| v == "1");
+        let run = voxstrata(&run_args);
+        let required = std::env::var("VOXSTRATA_REQUIRE_CUDA").is_ok_and(|v| v == "1");
         if device == "cuda" && !run.status.is_some_and(|s| s.success()) && !required {
             assert!(run.stderr.contains("CUDA"), "{}", run.stderr);
             eprintln!("no CUDA device opens: skipped");
@@ -3064,7 +3064,7 @@ fn a_voxel_run_on_cuda_names_the_way_to_the_well_links() {
 /// names the observation's phase and summary and its images in the store.
 #[test]
 fn the_voxel_run_prints_its_observation() {
-    let help = slidesim(&["run".to_string(), "--help".to_string()]);
+    let help = voxstrata(&["run".to_string(), "--help".to_string()]);
     assert_success(&help);
     for named in [
         "cells, observation, output",
@@ -3086,7 +3086,7 @@ fn the_voxel_run_prints_its_observation() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     let summary = summary_json(&out);
     let observation = &summary["observation"];
@@ -3137,7 +3137,7 @@ fn the_voxel_summary_reports_the_cells() {
         study["cells"] = cells.clone();
         study["voxel"] = serde_json::json!({"precision": "double", "curve_dt": 1.0});
     });
-    let run = slidesim(&args(&refused, &dir.join("refused"), &[]));
+    let run = voxstrata(&args(&refused, &dir.join("refused"), &[]));
     assert!(!run.status.unwrap().success(), "{}", run.stdout);
     assert!(
         run.stderr.contains(
@@ -3155,7 +3155,7 @@ fn the_voxel_summary_reports_the_cells() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     assert!(
         run.stderr
@@ -3207,7 +3207,7 @@ fn the_voxel_summary_reports_the_cells() {
     assert!(amounts[3] > 0.0, "{amounts:?}");
 }
 
-/// The short SPT study of the lobule track through `slidesim run` on the CPU: set 10 beads at 1000
+/// The short SPT study of the lobule track through `voxstrata run` on the CPU: set 10 beads at 1000
 /// um, the SPT model (`testdata/models/spt_liver_cell.xml`) with `S_ext` linked to the field `S`
 /// (5 mM at the terminals) and `P_ext` to `P` (0), 20 s in split steps of 4 s. The stdout line
 /// names the cells of both fields, and the summary, valid against voxel-summary/2, reports the
@@ -3249,7 +3249,7 @@ fn a_voxel_run_of_the_spt_model_reports_both_links_and_their_law() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     let line = (run.stdout.lines())
         .find(|l| l.starts_with("cells of S, P: "))
@@ -3318,7 +3318,7 @@ fn a_bile_study_reports_the_bile_and_the_fluid_balance() {
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_success(&run);
     let summary = summary_json(&out);
     let schema: Value = serde_json::from_str(
@@ -3396,7 +3396,7 @@ fn a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion() {
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
     let cache = dir.join("c-cache");
-    let run = slidesim_with_env(
+    let run = voxstrata_with_env(
         &run_args,
         &[
             ("CXX", Path::new("false")),
@@ -3417,14 +3417,14 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     let dir = scratch("a_voxel_run_replaces_the_outputs_of_an_earlier_one");
     let out = dir.join("out");
     let store = out.join("result.zarr");
-    assert_success(&slidesim(&args(
+    assert_success(&voxstrata(&args(
         &voxel_study(&dir, "beads", 1000.0),
         &out,
         &[],
     )));
     assert!(store.join("properties/held_tag/zarr.json").is_file());
 
-    assert_success(&slidesim(&args(
+    assert_success(&voxstrata(&args(
         &voxel_study(&dir, "trees", 1000.0),
         &out,
         &[],
@@ -3454,7 +3454,7 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     let root: Value =
         serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
     assert_eq!(
-        root["attributes"]["slidesim"]["properties"],
+        root["attributes"]["voxstrata"]["properties"],
         serde_json::json!([
             "pressure",
             "lumen_fraction",
@@ -3477,7 +3477,7 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     study["perfusion"]["terminal_conductance_total_um3_per_s_pa"] =
         serde_json::json!({"A": 5.45e7});
     std::fs::write(&beads, study.to_string()).unwrap();
-    let run = slidesim(&args(&beads, &out, &[]));
+    let run = voxstrata(&args(&beads, &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(
         run.stderr
@@ -3495,7 +3495,7 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     let flow = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
         study["fields"][0]["id"] = Value::from("flow");
     });
-    let run = slidesim(&args(&flow, &out, &[]));
+    let run = voxstrata(&args(&flow, &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("field 'flow'"), "{}", run.stderr);
     assert!(run.stderr.contains("vessel pieces"), "{}", run.stderr);
@@ -3511,7 +3511,7 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
         out.join("summary.json"),
     )
     .unwrap();
-    let run = slidesim(&args(&voxel_study(&dir, "beads", 1000.0), &out, &[]));
+    let run = voxstrata(&args(&voxel_study(&dir, "beads", 1000.0), &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("cannot write"), "{}", run.stderr);
     assert!(!store.exists(), "a failed run leaves no partial store");
@@ -3519,7 +3519,7 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
 
     // At 4000 um a bead of 1200 um holds no voxel centre: the run fails after it has removed the
     // earlier outputs, and names the terminal.
-    let run = slidesim(&args(&voxel_study(&dir, "beads", 4000.0), &out, &[]));
+    let run = voxstrata(&args(&voxel_study(&dir, "beads", 4000.0), &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("terminal of tree"), "{}", run.stderr);
     assert!(!out.join("summary.json").exists());
@@ -3550,19 +3550,19 @@ fn spt_lobule_study(dir: &Path) -> PathBuf {
     path
 }
 
-/// `slidesim run --engine voxel --voxel-um 10` of a lobule study of the finite elements: the
+/// `voxstrata run --engine voxel --voxel-um 10` of a lobule study of the finite elements: the
 /// mapping's differences printed before the run, each with its key, what either engine runs and
 /// why (the SPT study's five: the perfusion made isotropic, the mesh, the cell solvers, the
 /// model's outputs and the linear solver), then the voxel run, which writes its summary and its
 /// store, the zonation among the properties and no vessels.
 #[test]
-fn slidesim_run_engine_voxel_maps_a_lobule_study() {
-    let dir = scratch("slidesim_run_engine_voxel_maps_a_lobule_study");
+fn voxstrata_run_engine_voxel_maps_a_lobule_study() {
+    let dir = scratch("voxstrata_run_engine_voxel_maps_a_lobule_study");
     let study = spt_lobule_study(&dir);
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--engine", "voxel", "--voxel-um", "10", "--device", "cpu"].map(String::from));
-    let run = slidesim(&run_args);
+    let run = voxstrata(&run_args);
     assert_eq!(run.status.unwrap().code(), Some(0), "{}", run.stderr);
     let stdout = &run.stdout;
     let head = stdout
@@ -3614,7 +3614,7 @@ fn slidesim_run_engine_voxel_maps_a_lobule_study() {
         .collect();
     assert_eq!(held, ["portal_wall", "central_wall"]);
     let root = zarr_metadata(&out, "");
-    let properties = &root["attributes"]["slidesim"]["properties"];
+    let properties = &root["attributes"]["voxstrata"]["properties"];
     assert!(
         properties
             .as_array()
@@ -3631,8 +3631,8 @@ fn slidesim_run_engine_voxel_maps_a_lobule_study() {
 /// without `--voxel-um`, `--voxel-um` without `--engine voxel` or of a voxel study, and the
 /// mapping of a scene of no lobules are refused, each with its reason, before anything is written.
 #[test]
-fn slidesim_run_refuses_an_engine_it_cannot_give() {
-    let dir = scratch("slidesim_run_refuses_an_engine_it_cannot_give");
+fn voxstrata_run_refuses_an_engine_it_cannot_give() {
+    let dir = scratch("voxstrata_run_refuses_an_engine_it_cannot_give");
     let lobule = spt_lobule_study(&dir);
     let voxels = voxel_beads_study(&dir, 1000.0);
     let out = dir.join("out");
@@ -3673,7 +3673,7 @@ fn slidesim_run_refuses_an_engine_it_cannot_give() {
     for (study, flags, reason) in cases {
         let mut run_args = args(study, &out, &[]);
         run_args.extend(flags.iter().map(|f| f.to_string()));
-        let run = slidesim(&run_args);
+        let run = voxstrata(&run_args);
         assert_eq!(
             run.status.unwrap().code(),
             Some(1),

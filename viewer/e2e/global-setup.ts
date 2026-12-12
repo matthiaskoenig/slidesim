@@ -1,10 +1,10 @@
-// Once for all end-to-end tests and workers: two stores of `slidesim run`, where the native
+// Once for all end-to-end tests and workers: two stores of `voxstrata run`, where the native
 // binary exists (scripts/check.sh builds it), made side by side: the default lobule with the SPT
 // model (6 outputs over 10 min) and the tiny 3D lobule (testdata/studies/lobules3d/spt.study.json,
 // 3 outputs over 30 min). Their directories (holding `result.zarr`) go to the tests in
 // `LOBULE_RUN_ENV` and `LOBULE3D_RUN_ENV`; without the binary the variables stay unset and the
 // tests which need the stores are skipped. The timing gates (`npm run e2e:perf`) need neither:
-// `SLIDESIM_VIEWER_NO_RUNS` set, nothing is run.
+// `VOXSTRATA_VIEWER_NO_RUNS` set, nothing is run.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -13,19 +13,19 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The environment variable which names the run's directory. */
-export const LOBULE_RUN_ENV = 'SLIDESIM_VIEWER_LOBULE_RUN'
+export const LOBULE_RUN_ENV = 'VOXSTRATA_VIEWER_LOBULE_RUN'
 
 /** The output times of the run, s. */
 export const LOBULE_TIMES = [0, 120, 240, 360, 480, 600]
 
 /** The environment variable which names the 3D run's directory. */
-export const LOBULE3D_RUN_ENV = 'SLIDESIM_VIEWER_LOBULE3D_RUN'
+export const LOBULE3D_RUN_ENV = 'VOXSTRATA_VIEWER_LOBULE3D_RUN'
 
 /** The output times of the 3D run, s. */
 export const LOBULE3D_TIMES = [0, 900, 1800]
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const SLIDESIM = join(REPO, 'target/release/slidesim')
+const VOXSTRATA = join(REPO, 'target/release/voxstrata')
 
 interface Study {
   scene: string
@@ -46,10 +46,10 @@ async function study(dir: string, file: string, times: number[], path: string): 
   await writeFile(path, JSON.stringify(s))
 }
 
-/** `slidesim run <file> --out <out>`; rejects with its output when it fails. */
+/** `voxstrata run <file> --out <out>`; rejects with its output when it fails. */
 function run(file: string, out: string): Promise<void> {
   return new Promise((done, fail) => {
-    const child = spawn(SLIDESIM, ['run', file, '--out', out], {
+    const child = spawn(VOXSTRATA, ['run', file, '--out', out], {
       env: { ...process.env, HWLOC_COMPONENTS: '-gl' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -61,14 +61,14 @@ function run(file: string, out: string): Promise<void> {
     child.on('close', (status) => {
       clearTimeout(timer)
       if (status === 0) done()
-      else fail(new Error(`slidesim run failed (${String(status)}):\n${output}`))
+      else fail(new Error(`voxstrata run failed (${String(status)}):\n${output}`))
     })
   })
 }
 
 export default async function globalSetup(): Promise<(() => Promise<void>) | undefined> {
-  if (!existsSync(SLIDESIM) || process.env.SLIDESIM_VIEWER_NO_RUNS) return undefined
-  const dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-lobule-'))
+  if (!existsSync(VOXSTRATA) || process.env.VOXSTRATA_VIEWER_NO_RUNS) return undefined
+  const dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-lobule-'))
   const studies = join(REPO, 'testdata/studies')
   const flat = join(dir, 'run.study.json')
   const tiny = join(dir, 'run3d.study.json')

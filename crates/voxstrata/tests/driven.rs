@@ -1,4 +1,4 @@
-//! End to end tests of the driven coupling of the cells to their blood (`slidesim run` with
+//! End to end tests of the driven coupling of the cells to their blood (`voxstrata run` with
 //! `cells`): conservation and non-negativity (also on tetrahedra), the parallel
 //! tube of a straight channel, the agreement of 1, 2 and 3 processes, a front into an empty
 //! field, outputs off the grid of the split steps, the errors of a failing cell and of a step
@@ -66,11 +66,11 @@ fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// `slidesim run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
-/// environment variables `env`, on one thread per process unless `env` sets `SLIDESIM_THREADS`
+/// `voxstrata run <study> --out <out>` on `ranks` processes (one without `mpiexec`) with the
+/// environment variables `env`, on one thread per process unless `env` sets `VOXSTRATA_THREADS`
 /// (the tests run beside each other); `None` for several processes without `mpiexec`.
 fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Option<Run> {
-    let program = env!("CARGO_BIN_EXE_slidesim");
+    let program = env!("CARGO_BIN_EXE_voxstrata");
     let mut cmd = if ranks == 1 {
         Command::new(program)
     } else {
@@ -88,7 +88,7 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     ])
     .env_remove("LD_LIBRARY_PATH")
     .env("SBMLSIM_C_CACHE", c_cache())
-    .env("SLIDESIM_THREADS", "1")
+    .env("VOXSTRATA_THREADS", "1")
     .envs(env.iter().copied());
     let run = run_with_timeout(cmd);
     assert!(
@@ -100,7 +100,7 @@ fn run_on(ranks: usize, study: &Path, out: &Path, env: &[(&str, &str)]) -> Optio
     Some(run)
 }
 
-/// `slidesim run <study> --out <out>` on one process, which succeeds.
+/// `voxstrata run <study> --out <out>` on one process, which succeeds.
 fn run(study: &Path, out: &Path) {
     let run = run_on(1, study, out, &[]).expect("one process");
     assert_success(&run);
@@ -130,7 +130,7 @@ fn bitwise_across_threads(
     let mut runs: Vec<(usize, Files, String)> = Vec::new();
     for (i, &threads) in threads.iter().enumerate() {
         let out = dir.join(format!("{ranks}_processes_run_{i}_{threads}_threads"));
-        let env = [("SLIDESIM_THREADS", threads.to_string())];
+        let env = [("VOXSTRATA_THREADS", threads.to_string())];
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let run = run_on(ranks, study, &out, &env)?;
         assert_success(&run);
@@ -315,7 +315,7 @@ fn driven_conservation() {
     assert_conserved(&summary_json(&out));
 }
 
-/// [`driven_conservation`] on the mesh which slidesim generates for one lobule.
+/// [`driven_conservation`] on the mesh which voxstrata generates for one lobule.
 #[test]
 fn driven_conservation_on_generated_lobule() {
     let dir = scratch("driven_conservation_on_generated_lobule");
@@ -875,7 +875,7 @@ fn cell_failure_in_pass_stops_all() {
 
 /// The study file of [`unaccepted_step_is_an_error`], from the test which starts its runs on
 /// several processes to the runs.
-const UNACCEPTED_STUDY: &str = "SLIDESIM_TEST_UNACCEPTED_STUDY";
+const UNACCEPTED_STUDY: &str = "VOXSTRATA_TEST_UNACCEPTED_STUDY";
 
 /// A flow-limited case (SPT with `f_metabolism` 100 on the toy lobule) with one pass per split
 /// step and no more for a safe remainder (the limits of the driven coupling set for the test,
@@ -883,7 +883,7 @@ const UNACCEPTED_STUDY: &str = "SLIDESIM_TEST_UNACCEPTED_STUDY";
 /// the whole uptake of the cells from the blood at its end, more than an element holds, also
 /// when halved down to `time.dt`. On 2 processes (the library, under `mpiexec`) every process
 /// ends with the same error naming the element, the species and the time, an error every
-/// process meets ([`simulation::OnEveryProcess`]: `slidesim run` ends without `MPI_Abort`); both
+/// process meets ([`simulation::OnEveryProcess`]: `voxstrata run` ends without `MPI_Abort`); both
 /// processes end the test normally (no `MPI_Abort`: the run of `mpiexec` succeeds, with a
 /// passed test on each process).
 #[test]

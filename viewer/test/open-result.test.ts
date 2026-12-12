@@ -1,5 +1,5 @@
-// Opening a store by what it is (src/source/open.ts): a result/2 store of scripts/fixture-result.ts
-// and a result/3 store of scripts/fixture-voxel.ts, served by scripts/serve.ts as the viewer reads
+// Opening a store by what it is (src/source/open.ts): a result/4 store of scripts/fixture-result.ts
+// and a result/5 store of scripts/fixture-voxel.ts, served by scripts/serve.ts as the viewer reads
 // them, or read from a local folder; the root's zarr.json tells them apart.
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,11 +15,11 @@ const TIMES = [0, 60, 120]
 
 let dir: string
 let server: Served
-/** The directory of the result/2 store `mesh/result.zarr`. */
+/** The directory of the result/4 store `mesh/result.zarr`. */
 let mesh: string
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-open-result-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-open-result-'))
   const { vertices, triangles } = fixtureGrid()
   mesh = await writeFixtureResult(join(dir, 'mesh'), {
     vertices,
@@ -77,7 +77,7 @@ describe('opening a result', () => {
     expect(source.written()).toBe(3)
   })
 
-  test('a_result3_store_opens_as_a_voxel_source', async () => {
+  test('a_result_voxel_store_opens_as_a_voxel_source', async () => {
     const requests = counting()
     const url = `${server.url}voxel.zarr`
     const source = await openResult(url, { fetch: requests.fetch })
@@ -104,7 +104,7 @@ describe('opening a result', () => {
     expect(Array.from(await source.field('S', 2))).toHaveLength(source.mesh.vertices.length / 2)
   })
 
-  test('a_result3_folder_opens_as_a_voxel_source', async () => {
+  test('a_result_voxel_folder_opens_as_a_voxel_source', async () => {
     const source = await openResult(fakeDirectory(join(dir, 'voxel.zarr')))
     expect(source.kind).toBe('voxel')
     expect(source.href).toBe('voxel.zarr')

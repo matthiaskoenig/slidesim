@@ -3,11 +3,11 @@
   bar, and beside them the legends, the probe and the time course. Each selected variable has a
   panel of its own (a PanelModel: its colormap, range, what its canvas shows and its time course);
   the panels share the camera, the time, the probe and the pinned points, the slide under the mesh
-  and the lines over it. What draws a panel is the source's: a result on a mesh (a result/2 store
+  and the lines over it. What draws a panel is the source's: a result on a mesh (a result/4 store
   or a live run) through the mesh renderers (MeshView, MeshView3d; mesh-shell.ts: frames through
   one loader, at most 4 requests in flight, which every panel uses; each canvas always ends on the
   time the slider shows; the slide of `slide`, a URL, shown when the result lies in its frame), a
-  result/3 store of the voxel engine through the one voxel engine of the page (VoxelView;
+  result/5 store of the voxel engine through the one voxel engine of the page (VoxelView;
   voxel-shell.ts: its atlas of `budget` MiB). A 3D result is shown on a slice (`slice`, as the URL
   holds it: `z:150`), which the slice bar moves: every panel shows the same plane, the probe and
   new pins are points of it, and the pinned points are 3D points (`x,y,z`). Or in the 3D view

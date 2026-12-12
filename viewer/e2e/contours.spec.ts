@@ -415,7 +415,7 @@ test.describe('in the viewer', () => {
   let wallsUrl: string
 
   test.beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-contours-'))
+    dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-contours-'))
     const box = { n: N, times: TIMES, written: TIMES.length }
     await fixtureBox3d(join(dir, 'box'), { ...box, flow: true })
     await fixtureBox3d(join(dir, 'plain'), box)

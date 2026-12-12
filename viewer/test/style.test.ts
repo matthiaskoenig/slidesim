@@ -1,4 +1,4 @@
-// The outline colours of the tags (src/gpu/style.ts): fixed for the tags of slidesim's scenes,
+// The outline colours of the tags (src/gpu/style.ts): fixed for the tags of voxstrata's scenes,
 // those of the vessel trees among them, and for any other tag a colour of its own within a mesh.
 import { describe, expect, it } from 'vitest'
 import { TAG_COLOURS, tagColour, tagNamesOf } from '../src/gpu/style'

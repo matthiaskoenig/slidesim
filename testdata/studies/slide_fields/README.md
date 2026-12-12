@@ -1,7 +1,7 @@
-Three fields of real mouse liver slides, as slidesim meshes and simulates them: the tagged
+Three fields of real mouse liver slides, as voxstrata meshes and simulates them: the tagged
 polygons of slideviz around a central vein with portal fields, with the zonation, CYP2E1 and
 necrosis maps of the field. One control and two dosed animals of the APAP study, run end to end
-by the tests of `crates/slidesim` (`slide_field_examples_mesh`, `slide_field_spt_runs`).
+by the tests of `crates/voxstrata` (`slide_field_examples_mesh`, `slide_field_spt_runs`).
 
 ## License and credit
 
@@ -45,7 +45,7 @@ from, with their SHA-256: `$SLIDEVIZ_DATA/...` relative to the slide folder (bel
 ## Provenance
 
 Made with slideviz commit `98b30a7` (branch `feat/tagged-polygons`: `zonation_layers.py`,
-`mesh_inputs.py`, `mesh/polygons.py`, `write_scene.py`) and slidesim's
+`mesh_inputs.py`, `mesh/polygons.py`, `write_scene.py`) and voxstrata's
 `scripts/e2e/m4_meshing.sh` as of the commit which last changed this folder (branch
 `feat/m4-lobules`, after `b0c84fa`), from the slides, the lumen masks
 `predictions/<animal>_lumen.npz`, the necrosis calls
@@ -65,7 +65,7 @@ holding a central lumen of at least 500 um^2 near the centre and as many portal 
 
 ## Meshes
 
-`slidesim mesh scene.json --out <dir>` (one process):
+`voxstrata mesh scene.json --out <dir>` (one process):
 
 | Field | Triangles | Min angle | Min SICN | Mean SICN | Edge length / size |
 | --- | --- | --- | --- | --- | --- |

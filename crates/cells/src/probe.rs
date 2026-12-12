@@ -1,7 +1,7 @@
 //! The cells of a model alone, driven along prescribed paths of the blood, with checkpoints and
 //! restores in between ([`run`]): what the agreement tests of the browser build compare, the
-//! kernel path in `slidesim.wasm` (the feature `probe` of `crates/slidesim-wasm`) against
-//! the batched path of the native build (the example `cells_probe` of `crates/slidesim`), without
+//! kernel path in `voxstrata.wasm` (the feature `probe` of `crates/voxstrata-wasm`) against
+//! the batched path of the native build (the example `cells_probe` of `crates/voxstrata`), without
 //! a mesh or a transport. The setup is given (the parameters of every cell), not computed from
 //! maps.
 

@@ -284,7 +284,7 @@ in single precision (a flush to zero, `--ftz=true`, was tried and removed: [the
 transport](transport.md#across-several-cards)), with the floating type `REAL` as a macro (`float`
 or `double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
-when a device is opened, so no CUDA toolkit is needed to build slidesim. Every NVRTC call runs on
+when a device is opened, so no CUDA toolkit is needed to build voxstrata. Every NVRTC call runs on
 one engine thread that lives until the process ends. NVRTC frees its per-thread state when a
 thread ends, and a thread that ended while the process was exiting corrupted the heap. On the
 GPU:

@@ -1,9 +1,9 @@
-//! Two runs of `slidesim run` compared within a relative tolerance (`simulation::compare`): the
+//! Two runs of `voxstrata run` compared within a relative tolerance (`simulation::compare`): the
 //! yardstick of a change which may move the numbers by rounding only
 //! (`scripts/bench/bitwise_vs.sh` with `RTOL`).
 //!
 //! Usage: `compare_runs <run_a> <run_b> [--rtol R]`. Each run is an output directory of
-//! `slidesim run` (its `result.zarr` and `summary.json`, those it has) or one part of it (a
+//! `voxstrata run` (its `result.zarr` and `summary.json`, those it has) or one part of it (a
 //! `result.zarr` store or a summary `.json` file); both sides must have the same parts. Prints
 //! every deviation above 0 (`<path>: <relative deviation>`) and every mismatch (`<path>: <what>`),
 //! then `largest <x>`, the largest relative deviation (0 for identical runs). Exit code 0 if no

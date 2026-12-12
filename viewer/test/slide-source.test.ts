@@ -46,7 +46,7 @@ const odd: SlideFixture = {
 }
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-slide-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-slide-'))
   await writeFixtureSlide(dir, 'v2.zarr', smallSlide('0.4'))
   await writeFixtureSlide(dir, 'v3.zarr', smallSlide('0.5'))
   await writeFixtureSlide(dir, 'odd.zarr', odd)
@@ -322,7 +322,7 @@ describe('SlideSource', () => {
   })
 
   test('what_a_registration_says_and_what_is_left_out', () => {
-    const parse = (fields: unknown) => registrationOf({ slidesim: fields })
+    const parse = (fields: unknown) => registrationOf({ voxstrata: fields })
     const note = (fields: unknown) =>
       registeredNote({ registered: parse(fields) } as unknown as SlideSource)
     // the frame is trimmed, and anything which is not a non-empty name is no registration at all

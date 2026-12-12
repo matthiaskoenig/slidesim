@@ -1,10 +1,10 @@
 <!--
   About this run, the same entry in the side panel for both kinds of store. Of a result on a mesh
   (its run information `run`, run-info.ts) a disclosure: the study and the scene, the builds of
-  slidesim and sbmlsim-core, the processes and threads, the solver's settings, when it started and
+  voxstrata and sbmlsim-core, the processes and threads, the solver's settings, when it started and
   finished, the wall time of each phase (a bar each, by the longest) and, in disclosures of their
   own, the study as run and its scene as JSON; nothing without it. Of a voxel store (the record of
-  its run, `slidesim.provenance`) a button which opens the record in a dialog
+  its run, `voxstrata.provenance`) a button which opens the record in a dialog
   (RunRecordDialog.vue), too wide for the side panel; a store written before the engine recorded
   its runs says so there. The shell reads the record again as the run goes on (its phases and its
   end change); a live run's arrives with its end.

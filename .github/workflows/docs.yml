@@ -22,7 +22,7 @@ concurrency:
 jobs:
   bundle:
     # The browser build of the lobule demo (scripts/wasm/build.sh --browser, then bundle.sh):
-    # slidesim.wasm against the wasi dependencies, which the job wasm of ci.yml caches under the
+    # voxstrata.wasm against the wasi dependencies, which the job wasm of ci.yml caches under the
     # same key (built here on a miss), sbmlsim-core's modules and the viewer's build. Nothing of
     # it is committed.
     name: bundle
@@ -89,7 +89,7 @@ jobs:
   release:
     # The browser bundle of the lobule demo, on the release of the tag.
     #
-    # Other projects draw the lobule with the viewer of this one: they hold `<slidesim-viewer>`
+    # Other projects draw the lobule with the viewer of this one: they hold `<voxstrata-viewer>`
     # and the wasm behind it, and they cannot build either, because that needs a Rust
     # toolchain, wasi-sdk and the native dependencies of this repository. So the bundle the job
     # bundle already builds travels with a release, as one archive: the viewer and the wasm are
@@ -110,30 +110,30 @@ jobs:
           name: lobule-demo
           path: lobule
       - name: Pack the bundle
-        # Under `slidesim/`, which is the folder the application unpacks it into: what takes it
+        # Under `voxstrata/`, which is the folder the application unpacks it into: what takes it
         # runs one `tar -x` into its public folder and moves nothing afterwards.
         run: |
-          mkdir -p pack/slidesim
-          cp -R lobule/. pack/slidesim/
-          archive="slidesim-lobule-${{ github.ref_name }}.tar.gz"
-          tar -czf "$archive" -C pack slidesim
+          mkdir -p pack/voxstrata
+          cp -R lobule/. pack/voxstrata/
+          archive="voxstrata-lobule-${{ github.ref_name }}.tar.gz"
+          tar -czf "$archive" -C pack voxstrata
           sha256sum "$archive" > "$archive.sha256"
           ls -l "$archive" "$archive.sha256"
       - name: Say what is in it
         # The files another project asks for by name. A bundle which lost one of them is a
         # release which installs and then draws nothing, so it is listed here where a release
         # can be read rather than discovered at a table.
-        run: tar -tzf "slidesim-lobule-${{ github.ref_name }}.tar.gz" | sort | head -40
+        run: tar -tzf "voxstrata-lobule-${{ github.ref_name }}.tar.gz" | sort | head -40
       - name: Put it on the release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
         with:
           files: |
-            slidesim-lobule-${{ github.ref_name }}.tar.gz
-            slidesim-lobule-${{ github.ref_name }}.tar.gz.sha256
+            voxstrata-lobule-${{ github.ref_name }}.tar.gz
+            voxstrata-lobule-${{ github.ref_name }}.tar.gz.sha256
 
   example:
     # The viewer's pages (docs/viewer/app, docs/viewer/app3d and docs/viewer/vessels) with their
-    # examples: the native slidesim, built against the native dependencies of the Open MPI leg of
+    # examples: the native voxstrata, built against the native dependencies of the Open MPI leg of
     # the job check of ci.yml from the same cache (built here on a miss), runs
     # testdata/studies/lobules/viewer_example.study.json (the default lobule, 30 min, an output
     # every minute) and testdata/studies/lobules3d/viewer_example.study.json (a 3D lobule of
@@ -205,17 +205,17 @@ jobs:
         with:
           key: ${{ steps.deps-key.outputs.key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build slidesim
+      - name: Build voxstrata
         run: |
           . deps/install/native-check/env.sh
-          cargo build --release --locked -p slidesim
+          cargo build --release --locked -p voxstrata
       - name: Run the example
         # Open MPI's hwloc without its GL probe (the X server), as in ci.yml.
         env:
           HWLOC_COMPONENTS: -gl
         run: |
           . deps/install/native-check/env.sh
-          target/release/slidesim run testdata/studies/lobules/viewer_example.study.json --out "$RUNNER_TEMP/example"
+          target/release/voxstrata run testdata/studies/lobules/viewer_example.study.json --out "$RUNNER_TEMP/example"
       - name: Run the 3D example
         # On 2 processes of 2 threads, the 4 CPUs of the runner: on 1 process the transport's
         # solves are LU factorizations of the whole mesh, several times slower than the algebraic
@@ -226,17 +226,17 @@ jobs:
           HWLOC_COMPONENTS: -gl
         run: |
           . deps/install/native-check/env.sh
-          mpiexec -n 2 --bind-to none target/release/slidesim run \
+          mpiexec -n 2 --bind-to none target/release/voxstrata run \
             testdata/studies/lobules3d/viewer_example.study.json \
             --out "$RUNNER_TEMP/example3d" --threads 2
       - name: Fetch the vessel tree example
         # The store of testdata/studies/vessels/vessels_10_ged.study.json (553,482 tetrahedra,
         # 300 s, 7 output times): about an hour on the runner, so scripts/examples/vessels_ged.sh
         # makes it once on 16 processes of a large machine and a maintainer publishes it as the
-        # asset of a prerelease of slidesim, example-vessels-ged-<short sha>. A new store is a new
+        # asset of a prerelease of voxstrata, example-vessels-ged-<short sha>. A new store is a new
         # release and a new pin here: the download must have the sha256 pinned.
         env:
-          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-5cc006e/vessels-ged-5cc006e.result.zarr.tar
+          VESSELS_URL: https://github.com/matthiaskoenig/voxstrata/releases/download/example-vessels-ged-5cc006e/vessels-ged-5cc006e.result.zarr.tar
           VESSELS_SHA256: c6fa58799cc026f5aab7538714413f16968aca6e41b17bcc2ce58a88646b5f22
         run: |
           dir="$RUNNER_TEMP/vessels"
@@ -277,12 +277,12 @@ jobs:
                   image["level"] = min(image["level"], 1)
           (out / "voxel.study.json").write_text(json.dumps(study))
           PY
-          target/release/slidesim run "$dir/voxel.study.json" --out "$RUNNER_TEMP/voxel" \
+          target/release/voxstrata run "$dir/voxel.study.json" --out "$RUNNER_TEMP/voxel" \
             --device cpu --threads 2
       - name: Fetch the voxel viewer's runs
         # The runs of the bile study the voxel viewer's page offers (docs/viewer.md, The runs on
         # the site): too long for the runner, so each is made once on one RTX 4090 of hu-gpu and
-        # published as the asset of a prerelease of slidesim, example-voxel-<name>-<short sha>.
+        # published as the asset of a prerelease of voxstrata, example-voxel-<name>-<short sha>.
         # A new store is a new release and a new pin here: each download must have the sha256
         # pinned. Each lands in $RUNNER_TEMP/voxel-runs/<name>/result.zarr.
         run: |
@@ -294,8 +294,8 @@ jobs:
             tar -xf "$dir/store.tar" -C "$dir" result.zarr
             rm "$dir/store.tar"
           done <<'EOF'
-          bile-500um https://github.com/matthiaskoenig/slidesim/releases/download/example-voxel-bile-500um-3f31465/voxel-bile-500um-3f31465.result.zarr.tar c0d79b9aba60c33eb840e3c4dafe67a870a0d1df847b37967a1d6978b33ebee7
-          bile-set1000-500um https://github.com/matthiaskoenig/slidesim/releases/download/example-voxel-bile-set1000-500um-3f31465/voxel-bile-set1000-500um-3f31465.result.zarr.tar f06f51bf0b2881031e6d80e36f6a7204b2c278799d23b6e92184ce73cc6df091
+          bile-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-500um-3f31465/voxel-bile-500um-3f31465.result.zarr.tar c0d79b9aba60c33eb840e3c4dafe67a870a0d1df847b37967a1d6978b33ebee7
+          bile-set1000-500um https://github.com/matthiaskoenig/voxstrata/releases/download/example-voxel-bile-set1000-500um-3f31465/voxel-bile-set1000-500um-3f31465.result.zarr.tar f06f51bf0b2881031e6d80e36f6a7204b2c278799d23b6e92184ce73cc6df091
           EOF
       - name: Size of the 3D stores
         # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
@@ -328,13 +328,13 @@ jobs:
         # (SI at 300 s, its walls, the cut through the beads) and the voxel viewer's (the run
         # above and the runs of the releases, each opened from its link), in Chromium with WebGPU on
         # SwiftShader as the job viewer of ci.yml runs them; their global setup runs nothing
-        # (SLIDESIM_VIEWER_NO_RUNS).
+        # (VOXSTRATA_VIEWER_NO_RUNS).
         env:
-          SLIDESIM_VIEWER_NO_RUNS: '1'
-          SLIDESIM_VIEWER_SITE3D_STORE: ${{ runner.temp }}/example3d/result.zarr
-          SLIDESIM_VIEWER_SITE_VESSELS_STORE: ${{ runner.temp }}/vessels/result.zarr
-          SLIDESIM_VIEWER_SITE_VOXEL_STORE: ${{ runner.temp }}/voxel/result.zarr
-          SLIDESIM_VIEWER_SITE_VOXEL_RUNS: ${{ runner.temp }}/voxel-runs
+          VOXSTRATA_VIEWER_NO_RUNS: '1'
+          VOXSTRATA_VIEWER_SITE3D_STORE: ${{ runner.temp }}/example3d/result.zarr
+          VOXSTRATA_VIEWER_SITE_VESSELS_STORE: ${{ runner.temp }}/vessels/result.zarr
+          VOXSTRATA_VIEWER_SITE_VOXEL_STORE: ${{ runner.temp }}/voxel/result.zarr
+          VOXSTRATA_VIEWER_SITE_VOXEL_RUNS: ${{ runner.temp }}/voxel-runs
         run: |
           cd viewer
           npx playwright install --with-deps chromium
@@ -393,7 +393,7 @@ jobs:
 
   deploy:
     needs: docs
-    # only the default branch publishes to https://matthiaskoenig.github.io/slidesim
+    # only the default branch publishes to https://matthiaskoenig.github.io/voxstrata
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

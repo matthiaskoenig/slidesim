@@ -6,7 +6,7 @@
 // loop.
 
 /** The key in sessionStorage of the one reload under the service worker. */
-const RELOADED = 'slidesim.lobule-demo.coi-reload'
+const RELOADED = 'voxstrata.lobule-demo.coi-reload'
 
 /** The longest wait for the service worker to activate, in ms. */
 const ACTIVATE_MS = 10_000

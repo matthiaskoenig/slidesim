@@ -1,10 +1,10 @@
-// Declarations of the live browser API of slidesim (implemented by `slidesim.mjs`).
-// The arrays are those of the `result/2` store at the current time index, see docs/contracts.md.
+// Declarations of the live browser API of voxstrata (implemented by `voxstrata.mjs`).
+// The arrays are those of the `result/4` store at the current time index, see docs/contracts.md.
 // Units: length um, time s, concentration mM.
 //
-// Errors and traps: an error of slidesim (a refused input, a failed step, an unknown array) is
-// thrown, or rejected by `createSimulation`, as an `Error` with slidesim's message; the
-// simulation stays usable. A trap of `slidesim.wasm` (a panic, an allocation past the memory
+// Errors and traps: an error of voxstrata (a refused input, a failed step, an unknown array) is
+// thrown, or rejected by `createSimulation`, as an `Error` with voxstrata's message; the
+// simulation stays usable. A trap of `voxstrata.wasm` (a panic, an allocation past the memory
 // cap, a failure of a host function) leaves the module in the middle of a call: its instance is
 // discarded with the simulation in it, the call which trapped throws (or rejects) an `Error`
 // naming the trap (and the memory, when an allocation failed), and every later call of that
@@ -32,7 +32,7 @@ export interface LobuleParams {
   interiorSizeUm?: number;
 }
 
-/** Tag and map names of a lobule scene; supplied by the caller, slidesim fixes none. */
+/** Tag and map names of a lobule scene; supplied by the caller, voxstrata fixes none. */
 export interface LobuleTags {
   centre: string;
   corner: string;
@@ -69,7 +69,7 @@ export interface RasterMeta {
 
 /** The root attributes of `result.zarr`: the JSON of the Rust `ResultMeta`. */
 export interface ResultMeta {
-  version: "result/2";
+  version: "result/4";
   study: string;
   scene: string;
   /** The dimension of the mesh: 2 (triangles) or 3 (tetrahedra). */
@@ -96,7 +96,7 @@ export interface ResultMeta {
   run?: boolean;
 }
 
-/** The steady perfusion of a run, `flow/` of `result/2`. */
+/** The steady perfusion of a run, `flow/` of `result/4`. */
 export interface SimulationFlow {
   /** `[V]` the pressure at each vertex, Pa. */
   pressure: Float64Array;
@@ -104,7 +104,7 @@ export interface SimulationFlow {
   velocity: Float64Array;
 }
 
-/** The vessel trees of a vessels scene, `vessels/` of `result/2`: every segment, whole. */
+/** The vessel trees of a vessels scene, `vessels/` of `result/4`: every segment, whole. */
 export interface SimulationVessels {
   /** `[n, 3]` row-major, the first node of each segment, um. */
   start: Float64Array;
@@ -118,7 +118,7 @@ export interface SimulationVessels {
   trees: readonly string[];
 }
 
-/** A fixed property of a run per cell or per vertex, `properties/<name>` of `result/2`. */
+/** A fixed property of a run per cell or per vertex, `properties/<name>` of `result/4`. */
 export interface SimulationProperty {
   name: string;
   units: string;
@@ -128,7 +128,7 @@ export interface SimulationProperty {
   values: Float64Array;
 }
 
-/** A total of a run over the output times, `totals/<name>` of `result/2`. */
+/** A total of a run over the output times, `totals/<name>` of `result/4`. */
 export interface SimulationTotal {
   name: string;
   units: string;
@@ -178,7 +178,7 @@ export type SimulationPhase =
  * when there is none left, after which `meta.complete` is true and the simulation stays at the
  * last output time: `time` is the last of `times` and `field()` and `cellValues()` return the
  * values of the last index. `written` is the number of output times reached so far, as in the
- * `result/2` store where an index `t < written` is complete.
+ * `result/4` store where an index `t < written` is complete.
  */
 export interface Simulation {
   readonly mesh: SimulationMesh;
@@ -196,7 +196,7 @@ export interface Simulation {
   /** Per-element values `[C]` of a cell value at the current time, a copy the caller owns. */
   cellValues(name: string): Float64Array;
   /**
-   * `summary.json` of `slidesim run` (`schemas/summary.schema.json`). `phases` is the wall time
+   * `summary.json` of `voxstrata run` (`schemas/summary.schema.json`). `phases` is the wall time
    * of the run in each phase (s): `setup`, `pressure`, `transport`, `exchange`, `cells` and
    * `output`. `threads` is the count of the threads of the run and where it came from (`default`
    * in the browser: one). `partition` is the partitioner of the mesh and the imbalance of its
@@ -233,14 +233,14 @@ export interface Simulation {
    */
   totals(): SimulationTotal[];
   /**
-   * The information of the run (the attributes of the group `run` of `result/2`: the study and
+   * The information of the run (the attributes of the group `run` of `result/4`: the study and
    * the scene without directories, the build, the processes and threads, the phases, when it
    * started and finished), `finished` and final `phases` once `step()` returned `null`.
    */
   runInfo(): Record<string, unknown> | null;
   /**
    * What the simulation reported (the array `log`), one line each: the lines of the steps of
-   * the mesher of 3D lobules and the quality line of a generated mesh, which `slidesim run`
+   * the mesher of 3D lobules and the quality line of a generated mesh, which `voxstrata run`
    * prints; empty for a loaded mesh.
    */
   log(): string;
@@ -249,7 +249,7 @@ export interface Simulation {
 }
 
 export interface CreateOptions {
-  slidesim: WebAssembly.Module | BufferSource;
+  voxstrata: WebAssembly.Module | BufferSource;
   compiler: WebAssembly.Module | BufferSource;
   mathlib: WebAssembly.Module | BufferSource;
   /** The SBML model text. */
@@ -262,9 +262,9 @@ export interface CreateOptions {
   mesh?: object;
   /**
    * Caps the wasm memory of the simulation, in 64 KiB wasm pages (an integer within 1 and 65536,
-   * 4 GiB): the maximum of the memory the host creates for it (slidesim.wasm imports its memory),
+   * 4 GiB): the maximum of the memory the host creates for it (voxstrata.wasm imports its memory),
    * for a compiled module and bytes alike. Exceeding it is an `Error` naming the cap: an error of
-   * slidesim when the allocation which failed was PETSc's (the simulation stays usable), a trap
+   * voxstrata when the allocation which failed was PETSc's (the simulation stays usable), a trap
    * when it was Rust's or libCEED's (the simulation is unusable afterwards); it holds for Mmg, the
    * remesher of the mesher, too, which allows itself the whole address space in wasm. Without a
    * cap the engine's limit holds, at most 4 GiB (some browsers refuse to grow a memory that far).
@@ -318,7 +318,7 @@ export interface KernelPoolOptions {
 }
 
 /**
- * The calls of `slidesim_kernel.advance` of the simulations of a pool which returned, since its
+ * The calls of `voxstrata_kernel.advance` of the simulations of a pool which returned, since its
  * creation (a call which broke the pool is not counted).
  */
 export interface KernelPoolStats {
@@ -360,8 +360,8 @@ export function createKernelPool(options: KernelPoolOptions): Promise<KernelPool
 /**
  * Compiles the kernel of the cell model (with `compiler`, sbmlsim-core's `kernel/2` with the linked
  * species of `cells.species` driven; not for a study without `cells`),
- * instantiates `slidesim.wasm`, the kernel and `mathlib` and creates the simulation: the checks,
- * the mesh, the maps, the flow and the setup, at output index 0. Errors of slidesim and traps
+ * instantiates `voxstrata.wasm`, the kernel and `mathlib` and creates the simulation: the checks,
+ * the mesh, the maps, the flow and the setup, at output index 0. Errors of voxstrata and traps
  * reject with an `Error` (see the top of this file).
  */
 export function createSimulation(options: CreateOptions): Promise<Simulation>;

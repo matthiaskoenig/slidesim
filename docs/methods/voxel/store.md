@@ -1,8 +1,8 @@
-# Result store: result/3
+# Result store: result/5
 
 !!! success "Implemented"
 
-    `result/3` is written with the properties of a run (pressure, lumen and tissue fractions,
+    `result/5` is written with the properties of a run (pressure, lumen and tissue fractions,
     the held voxels' tags, for a lobule its zonation, the tissue's Darcy velocities, with the bile
     phase the bile's pressure and velocities), each field's concentration in the blood at every
     output time, with cells the concentration of each species state the cells store, with MRI
@@ -10,7 +10,7 @@
     (none for a lobule), and the totals at every curve time, the regions' among them
     (`crates/voxel/src/store/`). The voxel viewer reads the pyramids, a flat store of a 2D lobule
     in its slice view ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by
-    key, is on the page [Contracts](../../contracts.md#result3).
+    key, is on the page [Contracts](../../contracts.md#result5).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
 (about 6 GB in single precision for a liver at 20 um), so a reader never holds a field in memory:
@@ -23,7 +23,7 @@ The store is a Zarr v3 hierarchy ([Zarr v3 core specification](#references)) who
 follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Environment
 ([Moore et al. 2021](#references); [Moore et al. 2023](#references); [OME-NGFF 0.5](#references)):
 
-- the root attributes `slidesim` hold the contract (`result/3`), the grid (`min_um`, `voxel_um`,
+- the root attributes `voxstrata` hold the contract (`result/5`), the grid (`min_um`, `voxel_um`,
   `dims`), the output times, the names of the fields and properties, `mri_level`, the level
   of the image `mri` that is the MRI volume (`null` without MRI), and `provenance`, the record
   of the run ([The record of a run](#the-record-of-a-run));
@@ -37,8 +37,8 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   voxel); the time axis is in seconds (unit `second`) with the output times' step where the times
   are uniform, and otherwise, as with the shipped studies' 0, 5, 15, 30, 60, 120 and 300 s, the
   index of the output time (scale 1, translation 0) and has no `unit`, so that a viewer does not
-  show the indices as seconds; the times are those of the root attributes `slidesim.times`;
-  each image group's attribute `slidesim` is its description
+  show the indices as seconds; the times are those of the root attributes `voxstrata.times`;
+  each image group's attribute `voxstrata` is its description
   ([The description of an image](#the-description-of-an-image));
 - the fields are the study's by their ids, then with cells `cells.<state>` per species state the
   cells store, then with `voxel.mri` the image `mri` and with `voxel.ct` the image `ct`
@@ -124,7 +124,7 @@ byte on any number of threads.
 
 ## The description of an image
 
-Each image says what it is, in its group's attribute `slidesim` (`ImageInfo`, schema
+Each image says what it is, in its group's attribute `voxstrata` (`ImageInfo`, schema
 `schemas/image-info.schema.json`; `crates/voxel/src/provenance/images.rs`): the name to show
 (`long_name`), its `units`, its `kind` (a field, a cell state, an observation or a property), a
 paragraph of what it shows (`description`), and its `derivation`: the method, the inputs (the
@@ -153,7 +153,7 @@ makes the image, so the description cannot drift from the computation:
   its veins and its boundary), the held voxels' tags, a lobule's zonation from its geometry.
 
 A value the study's file gives cites `the study`; a value it leaves out cites `the default of
-slidesim's study contract` and what that default is (the gadoxetate model's protocol for TR, TE,
+voxstrata's study contract` and what that default is (the gadoxetate model's protocol for TR, TE,
 the flip angle and M0, the liver tissue's for T1 and T2*, the bile's from its measurements and
 calibration). The run tells them apart by the keys of the study's file as it read it; the
 record's `settings` and `inputs/study.resolved.json` hold every value, defaults filled in. The
@@ -355,7 +355,7 @@ level the time holds is loaded first, so a frame never waits): zooming into a re
 liver loads finer bricks of that region, as zooming into a slide loads finer tiles. A level the
 time does not hold (`voxel.images` writes the image there from a coarser level) is never
 requested, and at a time that holds no level of an image the image is not drawn: the viewer
-says it is not written at that time. The viewer of `result/2` refuses a `result/3` store and names
+says it is not written at that time. The viewer of `result/4` refuses a `result/5` store and names
 the voxel viewer's page for it.
 
 ## References

@@ -4,8 +4,8 @@ The voxel simulator (the crate `voxel`) computes the perfusion of a block of liv
 transport of a blood-borne substance through it on a regular grid of cubic voxels: the arterial
 (A), portal (P) and venous (V) trees of a vessel set as graphs of vessel pieces, the tissue
 between them as a porous medium, and the two coupled where the trees end. It is the second engine
-of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It reads the
-same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
+of voxstrata, beside the finite elements of the other [Methods](../index.md) pages. It reads the
+same study contract, the same vessel sets and runs from the same `voxstrata run`; it needs no mesh
 and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
 perfusion solve, the transport of the fields, the cell models in every voxel and the MRI and CT
 of the tissue run on the CPU and on an NVIDIA GPU today. In its
@@ -123,8 +123,8 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion problem: faces, beads, wells, roots | [Perfusion](perfusion.md) | implemented |
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
-| `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
-| Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
+| `result/5` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `voxstrata run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
+| Transport: implicit upwind sweep, CPU and GPU, in `voxstrata run` | [Transport](transport.md) | implemented |
 | The vessel trees as pure delays: the routes, the delays and the pieces | [The trees as delays](trees.md) | in progress: the routes, the delays and the pieces built; the transport on them planned |
 | Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.74.0) |
 | The gadoxetate model: its variant, the compartments in litres, the bile phase | [The gadoxetate model](gadoxetate.md) | implemented: the model, its compartments, the bile solve with the calibrated permeability, the bile field, the cells coupled to both phases and their observation; the shipped study of the hepatobiliary phase |
@@ -226,15 +226,15 @@ tissue voxel, the MRI at 3 T and the curves of a periportal and a pericentral re
 ```bash
 # About 13 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
 # the CPU without a GPU).
-slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
+voxstrata run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
 # About 9 s on an RTX 4090; about 100 s on 8 CPU threads.
-slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
+voxstrata run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
 # About 1 s on an RTX 4090; about 6 s on 8 CPU threads.
-slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
+voxstrata run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 # With the cells, MRI and the regions: about 170 s with beads and 180 s with trees on 8 CPU
 # threads of an Intel Core i7-12700.
-slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json --out out --device cpu
-slidesim run testdata/studies/voxels/vessels_10_ged_trees_cells.study.json --out out --device cpu
+voxstrata run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json --out out --device cpu
+voxstrata run testdata/studies/voxels/vessels_10_ged_trees_cells.study.json --out out --device cpu
 ```
 
 The times are those of a release build (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). The
@@ -255,7 +255,7 @@ keys, the study's `voxel` options and the checks of a study are in
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
 `device_plan`, `sweep_cuda`, `run_cuda`, `residual`, `cells_cuda`, `observe_cuda` and
-`exit_cuda`) pass with a message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
+`exit_cuda`) pass with a message where no CUDA device opens; on a machine with one, `VOXSTRATA_REQUIRE_CUDA=1 cargo test -p
 voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
@@ -290,7 +290,7 @@ voxel` makes a missing device an error.
   the coupling of both fields and the cells over a split step, the balances of fluid and agent.
 - [Observation](observation.md): the compartments of a voxel and its lumen, MRI by the spoiled
   gradient echo with fast water exchange, CT as linear Hounsfield units, the region curves.
-- [Result store](store.md): `result/3`, OME-Zarr 0.5 multiscale images on Zarr v3, 3D pyramids
+- [Result store](store.md): `result/5`, OME-Zarr 0.5 multiscale images on Zarr v3, 3D pyramids
   and sharding.
 
 ## References

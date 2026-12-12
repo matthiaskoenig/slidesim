@@ -1,4 +1,4 @@
-"""Figures of one slidesim run of scripts/e2e/m2_real_slide.sh: pressure, flow over the H&E, tracer front.
+"""Figures of one voxstrata run of scripts/e2e/m2_real_slide.sh: pressure, flow over the H&E, tracer front.
 
 Writes <out>/pressure.png, <out>/velocity.png (or velocity_<label>.png with --suffix) and <out>/sucrose.png. Runs in
 the uv environment of slideviz (numpy, scipy, matplotlib, zarr):
@@ -19,7 +19,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
-from slidesim_io import Run
+from voxstrata_io import Run
 
 PORTAL, CENTRAL, OTHER = "#1f5fd6", "#d62728", "0.45"
 # The color scale of the velocity ends at this quantile of the area-weighted interstitial velocity.

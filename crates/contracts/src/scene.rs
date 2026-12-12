@@ -105,7 +105,7 @@ pub enum MeshSource {
         /// file (`Scene::load` stores the absolute path).
         path: PathBuf,
     },
-    /// Tagged polygons (`polygons/1`), meshed by slidesim with the given size field.
+    /// Tagged polygons (`polygons/1`), meshed by voxstrata with the given size field.
     #[serde(rename = "polygons")]
     Polygons {
         /// Path of the `polygons/1` file; relative paths resolve against the directory of the
@@ -114,10 +114,10 @@ pub enum MeshSource {
         /// Target element size over the domain.
         size: SizeField,
     },
-    /// Parametric hexagonal lobules, generated and meshed by slidesim.
+    /// Parametric hexagonal lobules, generated and meshed by voxstrata.
     #[serde(rename = "lobules")]
     Lobules(LobuleSpec),
-    /// A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.
+    /// A liver vessel set, read from its Arrow graphs and meshed by voxstrata. 3D only.
     #[serde(rename = "vessels")]
     Vessels(VesselSpec),
     /// A liver vessel set on a regular voxel grid, run by the voxel engine rather than meshed.

@@ -1,5 +1,5 @@
 // The page of the 3D renderer benchmark (bench/README.md), driven by bench/run.ts through
-// `window.bench`: one candidate per page, fed a result/2 store of tetrahedra.
+// `window.bench`: one candidate per page, fed a result/4 store of tetrahedra.
 //   A: the CPU slice (src/slice/slice.ts) in a Web Worker, drawn by the viewer's mesh and line
 //      passes;
 //   B: the slice in a WebGPU compute shader (src/slice/gpu-slice.ts), drawn by the same passes

@@ -2,12 +2,12 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vitest/config'
 
 // Every component is compiled as a custom element's (`features.customElement`): the viewer lives
-// in the shadow root of `<slidesim-viewer>` (src/element.ts), into which Vue puts the styles of
+// in the shadow root of `<voxstrata-viewer>` (src/element.ts), into which Vue puts the styles of
 // all of them.
 //
 // The build (`npm run build`) is the module of the viewer's pages, `src/main.ts`, as
-// `dist/slidesim-viewer.js`, and that of the voxel viewer's, `voxel/main.ts`, as
-// `dist/slidesim-voxel-viewer.js`: a stable name, which the pages of the docs load (the chunks it
+// `dist/voxstrata-viewer.js`, and that of the voxel viewer's, `voxel/main.ts`, as
+// `dist/voxstrata-voxel-viewer.js`: a stable name, which the pages of the docs load (the chunks it
 // imports carry a hash), with the styles inside; scripts/wasm/bundle.sh places it beside the live
 // page. Its URLs are relative to the module (`base: './'`), wherever a page loads it from. The
 // largest chunks are the codecs of numcodecs with their WebAssembly (zstd, blosc), which load
@@ -35,7 +35,7 @@ export default defineConfig({
     cssTarget: ['chrome123', 'edge123', 'firefox120', 'safari17.5'],
     chunkSizeWarningLimit: 800,
     rolldownOptions: {
-      input: { 'slidesim-viewer': 'src/main.ts', 'slidesim-voxel-viewer': 'voxel/main.ts' },
+      input: { 'voxstrata-viewer': 'src/main.ts', 'voxstrata-voxel-viewer': 'voxel/main.ts' },
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: 'chunks/[name]-[hash].js',

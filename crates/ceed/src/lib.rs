@@ -53,7 +53,7 @@ pub use qfunction::{EvalMode, QFunction};
 pub use restriction::ElemRestriction;
 pub use vector::{CVector, MemType};
 
-/// The backend slidesim uses on every target: always the full resource, since a prefix such as
+/// The backend voxstrata uses on every target: always the full resource, since a prefix such as
 /// `/cpu/self` resolves to different backends natively and in wasm.
 pub const DEFAULT_RESOURCE: &str = "/cpu/self/opt/blocked";
 

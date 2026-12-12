@@ -13,7 +13,7 @@ apply_patches() { # <name> <dir> <native|wasi>
   for p in "${patches[@]}"; do
     [[ -e "$p" ]] || continue
     echo "applying $(basename "$p")"
-    # The ceiling keeps git from taking slidesim's repository for that of a copy without its own
+    # The ceiling keeps git from taking voxstrata's repository for that of a copy without its own
     # (Mmg from its tarball): the paths of the patch are relative to `dir`.
     GIT_CEILING_DIRECTORIES="$(dirname "$dir")" git -C "$dir" apply --whitespace=nowarn "$p"
   done
@@ -31,7 +31,7 @@ build_mmg() { # <native|wasi> <build> <prefix> <Debug|Release> <flags> [cmake ar
   mkdir -p "$build/src"
   tar xzf "$DEPS_SRC/mmg-v$MMG_VERSION.tar.gz" -C "$build/src" --strip-components=1
   apply_patches mmg "$build/src" "$target"
-  # Mmg records the commit of the git repository around its sources: none (not slidesim's).
+  # Mmg records the commit of the git repository around its sources: none (not voxstrata's).
   GIT_CEILING_DIRECTORIES="$build" cmake -S "$build/src" -B "$build/build" \
     -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_BUILD_TYPE="$type" \

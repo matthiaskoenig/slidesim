@@ -31,7 +31,7 @@ export interface Session {
   pins?: Pin[] | undefined
 }
 
-export const SESSION: InjectionKey<Session> = Symbol('slidesim viewer session')
+export const SESSION: InjectionKey<Session> = Symbol('voxstrata viewer session')
 
 /** A session as it starts: looping at 2 a second, edges on, no variable's scale chosen yet. */
 export function createSession(): Session {

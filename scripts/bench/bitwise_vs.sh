@@ -2,7 +2,7 @@
 # The check of a change which is not to change the numbers: this tree against the commit REV, on a
 # lobule and on ring1, one process and one thread each, byte for byte.
 #
-# Builds `slidesim` (release) of this tree, in its target directory (`cargo metadata`, so also
+# Builds `voxstrata` (release) of this tree, in its target directory (`cargo metadata`, so also
 # CARGO_TARGET_DIR), and of REV, in a git worktree of its own, target/bitwise/worktrees/<REV>,
 # with the target directory target/bitwise/target. The worktree is kept for the next check
 # against REV, and made again where it is not a clean checkout of REV (an interrupted
@@ -14,7 +14,7 @@
 #   values.
 # Prints one line per study and part, `identical` or what differs, and exits 1 if anything does.
 #
-# With RTOL set, a part which differs is compared again by the example `compare_runs` of slidesim
+# With RTOL set, a part which differs is compared again by the example `compare_runs` of voxstrata
 # (`simulation::compare`, built with this tree's binary) within that relative tolerance: each
 # number of summary.json relative to the largest magnitude in the element of the outermost array
 # on its path (in no array, in the subtree of its top-level key), each array of result.zarr to its
@@ -22,7 +22,7 @@
 # prints `within RTOL (largest <x>)`, or the deviations and fails; a part compare_runs cannot read
 # is an error. Unset, the parts must be identical byte for byte.
 #
-# Both binaries get SLIDESIM_THREADS=1 (a REV before the threads ignores it). Every run goes
+# Both binaries get VOXSTRATA_THREADS=1 (a REV before the threads ignores it). Every run goes
 # through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS (0-9) at nice 10, with
 # a wall-clock limit, and taken down with the script however it ends.
 #
@@ -77,7 +77,7 @@ source "$PETSC_ENV"
 
 # The binaries: this tree's, and REV's from its worktree.
 (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release --locked \
-    -j "$JOBS" -p slidesim --bin slidesim ${RTOL:+--example compare_runs})
+    -j "$JOBS" -p voxstrata --bin voxstrata ${RTOL:+--example compare_runs})
 target=$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
 worktree=$ROOT/target/bitwise/worktrees/$short
 # Forget worktrees whose folder is gone, then make this one again unless it is a clean checkout
@@ -90,10 +90,10 @@ if [[ ! -d $worktree ]] || [[ $(git -C "$worktree" rev-parse HEAD 2>/dev/null) !
     git -C "$ROOT" worktree add --quiet --force --detach "$worktree" "$rev"
 fi
 (cd "$worktree" && CARGO_TARGET_DIR=$ROOT/target/bitwise/target taskset -c "$PROC_CPUS" \
-    nice -n 10 cargo build --quiet --release --locked -j "$JOBS" -p slidesim)
+    nice -n 10 cargo build --quiet --release --locked -j "$JOBS" -p voxstrata)
 declare -A binary=(
-    [new]=$target/release/slidesim
-    [old]=$ROOT/target/bitwise/target/release/slidesim
+    [new]=$target/release/voxstrata
+    [old]=$ROOT/target/bitwise/target/release/voxstrata
 )
 
 # A path of the study `$1`: `$2` as it is if absolute, else from the folder of the study.
@@ -140,7 +140,7 @@ for name in lobule ring1; do
         dir=$OUT/${name}_$side
         rm -rf "$dir"
         mkdir -p "$dir"
-        run_sim "$LIMIT" env SLIDESIM_THREADS=1 "${binary[$side]}" run "$study" --out "$dir" \
+        run_sim "$LIMIT" env VOXSTRATA_THREADS=1 "${binary[$side]}" run "$study" --out "$dir" \
             >"$dir/run.log" 2>&1 || {
             echo "$name: the run of $side failed (status $?, 124: over $LIMIT)" >&2
             tail -20 "$dir/run.log" >&2

@@ -1,4 +1,4 @@
-// The page of the 3D renderer's end-to-end tests: the mesh of a result/2 store drawn by the 3D
+// The page of the 3D renderer's end-to-end tests: the mesh of a result/4 store drawn by the 3D
 // renderer, and its 2D slice by the 2D renderer on a second canvas (the reference of the cut
 // face), driven by the tests through `window.harness`. The tests send the values themselves.
 import type { ColormapName } from '../../src/gpu/colormap'

@@ -1,4 +1,4 @@
-// Small synthetic result/2 stores for the tests, written with zarrita as docs/contracts.md lays
+// Small synthetic result/4 stores for the tests, written with zarrita as docs/contracts.md lays
 // them out (Zarr v3, zstd): the mesh, two fields, cell values, their extents and the tags.
 // `writeFixtureResult` writes a 2D store (triangles, one cell value per triangle, a tag of the
 // triangles and one of edges), `fixtureBox3d` a 3D one (the tetrahedra of a cube, the tags of
@@ -121,7 +121,7 @@ export function fixtureZonation(dx: number, width: number): number {
 
 /**
  * The fixed properties of a mesh (`[V, dimension]` vertices, `[N, dimension + 1]` cells), as
- * `slidesim run` names them: `mesh.volume` (the size of each cell, um^2 or um^3), `zonation`
+ * `voxstrata run` names them: `mesh.volume` (the size of each cell, um^2 or um^3), `zonation`
  * (per vertex, 0 at the smallest x to 1 at the largest, units `1`) and `S.diffusion` (per cell,
  * growing with the cell's index, um^2/s).
  */
@@ -212,7 +212,7 @@ export const FIXTURE_TOTALS = [
 
 /**
  * The totals of a run of `dimension` over `times`: `fixtureTotal` at the `written` times, NaN
- * after them, as `slidesim run` writes them at each output time.
+ * after them, as `voxstrata run` writes them at each output time.
  */
 export function fixtureTotals(dimension: 2 | 3, times: number[], written: number): Total[] {
   const amount = `mM*um^${String(dimension)}`
@@ -235,7 +235,7 @@ export function fixtureRun(dimension: 2 | 3, finished: boolean): RunInfo {
       time: { end: 3600, outputs: [0, 900, 1800, 3600] },
     },
     scene: { version: 'scene/1', dimension, units: 'um', mesh: { format: 'lobules' } },
-    slidesim: { version: '0.1.0', commit: '0123456789ab' },
+    voxstrata: { version: '0.1.0', commit: '0123456789ab' },
     sbmlsim_core: '0.64.0',
     petsc_options: ['-ksp_atol', '1e-50'],
     solver: { linear_rtol: 1e-8 },
@@ -401,7 +401,7 @@ interface StoreContent {
   cells: Uint32Array
   /** `[N]` the coarse element of each cell. */
   element: BigUint64Array
-  /** The tags of the cells and of the facets, sorted by name as `slidesim run` writes them. */
+  /** The tags of the cells and of the facets, sorted by name as `voxstrata run` writes them. */
   tags: ({ name: string; cells: Uint32Array } | { name: string; facets: Uint32Array })[]
   times: number[]
   written: number
@@ -754,7 +754,7 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
   const root = zarr.root(new FileSystemStore(path))
 
   const meta: ResultMeta = {
-    version: 'result/2',
+    version: 'result/4',
     study: 'fixture.study.json',
     scene: 'fixture.scene.json',
     dimension: dim,
@@ -802,7 +802,7 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
     await rows(root, `cells/${name}`, T, C, written, (t) => content.cellRow(name, t))
   }
   if (content.flow) {
-    // as `slidesim run` writes it, once at the setup (docs/contracts.md)
+    // as `voxstrata run` writes it, once at the setup (docs/contracts.md)
     const { pressure, velocity } = content.flow
     await zarr.create(root.resolve('flow'))
     await whole(root, 'flow/pressure', 'float64', [pressure.length], pressure, { units: 'Pa' })
@@ -841,7 +841,7 @@ async function writeStore(dir: string, content: StoreContent): Promise<string> {
     await zarr.create(root.resolve('run'), { attributes })
   }
 
-  // The root attributes last, as `slidesim run` writes `written` after the chunks it counts.
+  // The root attributes last, as `voxstrata run` writes `written` after the chunks it counts.
   await zarr.create(root, { attributes: meta as unknown as Record<string, unknown> })
   return path
 }

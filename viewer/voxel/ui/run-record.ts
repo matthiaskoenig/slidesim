@@ -1,4 +1,4 @@
-// The record of a run of the voxel engine (`slidesim.provenance`, docs/methods/voxel/store.md) in
+// The record of a run of the voxel engine (`voxstrata.provenance`, docs/methods/voxel/store.md) in
 // words, as the About panel (AboutRun.vue) shows it: per section its facts, each a label and a
 // value with its units; the inputs, the vessel trees, the phases and the fields as table rows.
 import { formatDuration } from '../../src/ui/run-info'

@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=slidesim-run
+#SBATCH --job-name=voxstrata-run
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-# One voxel run of slidesim on one GPU (docs/slurm.md).
+# One voxel run of voxstrata on one GPU (docs/slurm.md).
 # Usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]], or the same as the environment
-# variables SLIDESIM_STUDY, SLIDESIM_OUT, SLIDESIM_PRECISION, SLIDESIM_VOXEL_UM and
-# SLIDESIM_VESSELS; SLIDESIM_DEVICE (default cuda) is the run's --device.
+# variables VOXSTRATA_STUDY, VOXSTRATA_OUT, VOXSTRATA_PRECISION, VOXSTRATA_VOXEL_UM and
+# VOXSTRATA_VESSELS; VOXSTRATA_DEVICE (default cuda) is the run's --device.
 # STUDY is a study/1 file of a voxels scene; OUT the output directory, a relative one under the
 # site's RUNS_DIR; PRECISION single or double sets the study's voxel.precision, VOXEL_UM the
 # scene's voxel edge in um, VESSELS the directory of its vessel set, a relative one under the
 # site's VESSELS_DIR (`-` or empty keeps the file's). Writes OUT/input/ (the study and scene
-# that ran, derive_study.py), OUT/result.zarr and OUT/summary.json (slidesim), OUT/nvidia-smi.txt
+# that ran, derive_study.py), OUT/result.zarr and OUT/summary.json (voxstrata), OUT/nvidia-smi.txt
 # and OUT/gpu.csv (the card, and its memory and load every second), and at the end OUT/run.log,
 # the job's log. A run into the OUT of an earlier one first removes all of these but the store,
-# which slidesim replaces once the study passes its checks. Submit it with
+# which voxstrata replaces once the study passes its checks. Submit it with
 # scripts/slurm/submit.sh run, which adds the site's partition, GRES, CPUs, memory and time.
 set -euo pipefail
 
-REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"
+REPO="${VOXSTRATA_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$REPO/scripts/slurm/lib.sh"
 site_load "$REPO"
 
-STUDY="${1:-${SLIDESIM_STUDY:-}}"
-OUT="${2:-${SLIDESIM_OUT:-}}"
-PRECISION="${3:-${SLIDESIM_PRECISION:-}}"
-VOXEL_UM="${4:-${SLIDESIM_VOXEL_UM:-}}"
-VESSELS="${5:-${SLIDESIM_VESSELS:-}}"
-DEVICE="${SLIDESIM_DEVICE:-cuda}"
+STUDY="${1:-${VOXSTRATA_STUDY:-}}"
+OUT="${2:-${VOXSTRATA_OUT:-}}"
+PRECISION="${3:-${VOXSTRATA_PRECISION:-}}"
+VOXEL_UM="${4:-${VOXSTRATA_VOXEL_UM:-}}"
+VESSELS="${5:-${VOXSTRATA_VESSELS:-}}"
+DEVICE="${VOXSTRATA_DEVICE:-cuda}"
 [[ -n "$STUDY" && -n "$OUT" ]] || {
   echo "usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]" >&2
   exit 2
@@ -72,7 +72,7 @@ stop_sampler() {
 }
 trap 'stop_sampler; copy_log' EXIT
 
-echo "slidesim run on $(hostname) at $(date -Is): job ${SLURM_JOB_ID:-none}," \
+echo "voxstrata run on $(hostname) at $(date -Is): job ${SLURM_JOB_ID:-none}," \
   "$(git -C "$REPO" rev-parse --short HEAD) of $REPO"
 echo "study $STUDY, out $OUT, precision ${PRECISION:-of the study}," \
   "voxel ${VOXEL_UM:-of the scene} um, vessels ${VESSELS:-of the scene}, device $DEVICE"
@@ -97,7 +97,7 @@ status=0
 # The host's peak (Maximum resident set size) by GNU time where the node has it.
 timer=()
 [[ ! -x /usr/bin/time ]] || timer=(/usr/bin/time -v)
-${timer[@]+"${timer[@]}"} "$SLIDESIM_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
+${timer[@]+"${timer[@]}"} "$VOXSTRATA_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
   --threads "$threads" || status=$?
 stop_sampler
 

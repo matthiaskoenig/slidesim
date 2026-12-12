@@ -92,7 +92,7 @@ def test_slice_axes():
 
 
 def kuhn_cube(n: int):
-    """The unit cube in n^3 boxes of 6 Kuhn tetrahedra each, as slidesim's grid mesher."""
+    """The unit cube in n^3 boxes of 6 Kuhn tetrahedra each, as voxstrata's grid mesher."""
     grid = np.linspace(0.0, 1.0, n + 1)
     index = lambda i, j, k: (i * (n + 1) + j) * (n + 1) + k
     points = np.array([(x, y, z) for x in grid for y in grid for z in grid])

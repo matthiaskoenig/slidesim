@@ -63,7 +63,7 @@ def bars(ax, labels, values, colors, title, units):
 
 
 def draw(report, output):
-    plt.rcParams.update({"font.size": 10, "svg.hashsalt": "slidesim-followup"})
+    plt.rcParams.update({"font.size": 10, "svg.hashsalt": "voxstrata-followup"})
     device = report["device"]["cases"]
     large, tight = device["large-1"], device["large-tight-ilu-1"]
     coarse, init = report["coarse"]["coarse"], report["initializer"]

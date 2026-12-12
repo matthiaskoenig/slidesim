@@ -18,7 +18,7 @@ def main():
     run = json.loads((args.store / "run/zarr.json").read_text())["attributes"]
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     engine = next(p["version"] for p in packages if p["name"] == "sbmlsim-abi")
-    simulator = tomllib.loads((ROOT / "crates/slidesim/Cargo.toml").read_text())[
+    simulator = tomllib.loads((ROOT / "crates/voxstrata/Cargo.toml").read_text())[
         "package"
     ]
     study = json.loads(
@@ -26,7 +26,7 @@ def main():
     )
     expected = study["time"]["outputs"]
     if (
-        root.get("version") != "result/2"
+        root.get("version") != "result/4"
         or not root.get("complete")
         or root.get("written") != len(expected)
         or root.get("times") != expected
@@ -38,15 +38,15 @@ def main():
         raise SystemExit(
             f"stale vessel example: sbmlsim-core {run.get('sbmlsim_core')}, expected {engine}"
         )
-    build = run.get("slidesim", {})
+    build = run.get("voxstrata", {})
     if build.get("version") != simulator["version"]:
         raise SystemExit(
-            f"stale vessel example: slidesim {build.get('version')}, expected {simulator['version']}"
+            f"stale vessel example: voxstrata {build.get('version')}, expected {simulator['version']}"
         )
     if not re.fullmatch(r"[0-9a-f]{12,40}", build.get("commit", "")):
         raise SystemExit("vessel example does not identify its simulator commit")
     print(
-        f"vessel example: slidesim {build['version']} ({build['commit']}), "
+        f"vessel example: voxstrata {build['version']} ({build['commit']}), "
         f"sbmlsim-core {engine}, {len(expected)} complete output times"
     )
 

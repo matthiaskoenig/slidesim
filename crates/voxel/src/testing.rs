@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use contracts::{Derivation, ImageInfo, ImageKind, Precision, Result3Meta};
+use contracts::{Derivation, ImageInfo, ImageKind, Precision, VoxelResultMeta};
 
 use crate::cuda::memory::Buffer;
 pub use crate::cuda::wells::WellLinks;
@@ -36,7 +36,7 @@ pub fn image_info(name: &str) -> ImageInfo {
 
 /// The description of each field of `meta` ([`image_info`]), for [`crate::store::Store::create`]
 /// in a test.
-pub fn field_infos(meta: &Result3Meta) -> BTreeMap<String, ImageInfo> {
+pub fn field_infos(meta: &VoxelResultMeta) -> BTreeMap<String, ImageInfo> {
     (meta.fields.iter())
         .map(|name| (name.clone(), image_info(name)))
         .collect()
@@ -129,12 +129,12 @@ pub(crate) fn process_mib(csv: &str, pid: u32) -> Result<u64, String> {
 }
 
 /// Whether a test can measure this process's memory on `device` ([`process_memory`]): `true`
-/// where it can; else, where `SLIDESIM_REQUIRE_CUDA` is `1`, a panic naming why, otherwise a
+/// where it can; else, where `VOXSTRATA_REQUIRE_CUDA` is `1`, a panic naming why, otherwise a
 /// printed `SKIP` naming why and `false`, the test to return.
 ///
 /// # Panics
 ///
-/// Where the memory cannot be measured and `SLIDESIM_REQUIRE_CUDA` is `1`.
+/// Where the memory cannot be measured and `VOXSTRATA_REQUIRE_CUDA` is `1`.
 pub fn process_memory_or_skip(device: &CudaDevice) -> bool {
     match process_memory(device) {
         Ok(_) => true,
@@ -169,7 +169,7 @@ pub fn device_shared() -> RwLockReadGuard<'static, ()> {
 }
 
 /// The environment variable that names the test a process of its own runs ([`own_process`]).
-pub const OWN_PROCESS_ENV: &str = "SLIDESIM_OWN_PROCESS";
+pub const OWN_PROCESS_ENV: &str = "VOXSTRATA_OWN_PROCESS";
 
 /// Whether the test `name` (its full path in its test binary, `module::name` or `name`) runs its
 /// body in this process: where it has the process to itself, under nextest (a process a test)
@@ -328,12 +328,12 @@ impl Drop for BileBound {
 
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
-pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";
+pub const REQUIRE_CUDA_ENV: &str = "VOXSTRATA_REQUIRE_CUDA";
 
 /// The environment variable which, set to `1`, poisons every freed buffer of the engine for the
 /// whole test process from its first [`cuda_or_skip`] on ([`poison_freed_buffers`]): a run of
 /// the CUDA tests with it finds a kernel that reads a buffer after its free.
-pub const POISON_FREED_ENV: &str = "SLIDESIM_POISON_FREED";
+pub const POISON_FREED_ENV: &str = "VOXSTRATA_POISON_FREED";
 
 /// The CUDA device 0 for a test, or `None` after printing `SKIP: no CUDA device` (and why) where
 /// none opens: a test starts with `let Some(dev) = cuda_or_skip() else { return };`. Where

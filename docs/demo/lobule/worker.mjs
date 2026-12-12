@@ -1,6 +1,6 @@
 // The simulation of the lobule demo, off the page's thread: for each run the page posts the
 // compiled modules, the SBML text, the scene and study and the kernel workers it asks for; the
-// worker creates the simulation with slidesim.mjs and posts the mesh, then every output time with
+// worker creates the simulation with voxstrata.mjs and posts the mesh, then every output time with
 // all fields and cell values, then the end; each output time and the end with the bytes of the
 // simulation's wasm memory (its peak so far). The page keeps the worker across runs and stops a
 // run by terminating it, also in the middle of a step, which ends its kernel workers too.
@@ -14,7 +14,7 @@
 // of a run carries its mode: the cores (`workers + 1`), the kernel workers, why there are none
 // (`reason`, `null` on the pool or for one core chosen) and the error of the pool (`detail`).
 
-import { createKernelPool, createSimulation } from "./slidesim.mjs";
+import { createKernelPool, createSimulation } from "./voxstrata.mjs";
 
 /** The kernel pool and its workers, `null` without one. */
 let pool = null;
@@ -95,7 +95,7 @@ function poolStats(before) {
 }
 
 /**
- * What does not change with time, where the run has it, as a result/2 store holds it: the flow,
+ * What does not change with time, where the run has it, as a result/4 store holds it: the flow,
  * the vessel trees (the tree of each segment widened to the page's `Uint32Array`) and the
  * properties, with the buffers to transfer. The worker does not read them again, so the
  * simulation's own arrays are transferred, not copied (they are detached here afterwards).
@@ -119,10 +119,10 @@ self.onmessage = async ({ data }) => {
   const started = performance.now();
   let sim;
   try {
-    const { slidesim, compiler, mathlib, sbml, scene, study, workers } = data;
+    const { voxstrata, compiler, mathlib, sbml, scene, study, workers } = data;
     const prepared = await preparePool(workers);
     const before = pool?.stats();
-    const created = await simulate({ slidesim, compiler, mathlib, sbml, scene, study }, prepared);
+    const created = await simulate({ voxstrata, compiler, mathlib, sbml, scene, study }, prepared);
     sim = created.sim;
     const mode = created.mode;
     const meta = sim.meta;

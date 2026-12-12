@@ -58,7 +58,7 @@ export interface RootNode {
 
 /**
  * The root node of the store of `reader`, read past any HTTP cache and checked to be a Zarr v3
- * group; rejects naming `what` is looked for (`result/2 store`) where it is not there.
+ * group; rejects naming `what` is looked for (`result/4 store`) where it is not there.
  */
 export async function readRoot(reader: StoreReader, what: string): Promise<RootNode> {
   const { store, href } = reader

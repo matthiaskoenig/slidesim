@@ -13,7 +13,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use common::{assert_success, numbers, slidesim, summary_json, variant};
+use common::{assert_success, numbers, summary_json, variant, voxstrata};
 use contracts::{MeshSource, Scene};
 use serde_json::Value;
 
@@ -59,7 +59,7 @@ fn runs(study: &str, dir: &Path) -> [Value; 2] {
     [("2D", planar), ("3D", study)].map(|(name, study)| {
         let out = dir.join(name);
         let started = Instant::now();
-        let run = slidesim(&[
+        let run = voxstrata(&[
             "run".to_string(),
             study.display().to_string(),
             "--out".to_string(),

@@ -32,7 +32,7 @@ let boxUrl: string
 let plainUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-vessels-shell-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-vessels-shell-'))
   const box = { n: BOX_N, times: TIMES, written: TIMES.length }
   await fixtureBox3d(join(dir, 'box'), { ...box, vessels: fixtureVessels() })
   await fixtureBox3d(join(dir, 'plain'), box)

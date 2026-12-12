@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot completed slidesim benchmark cases from one or more performance.py run trees."""
+"""Plot completed voxstrata benchmark cases from one or more performance.py run trees."""
 
 import argparse
 import json
@@ -127,7 +127,7 @@ def draw(report, output):
             "axes.spines.right": False,
             "axes.spines.left": False,
             "axes.edgecolor": "#aab2b8",
-            "svg.hashsalt": "slidesim-performance",
+            "svg.hashsalt": "voxstrata-performance",
         }
     )
     groups = sorted(

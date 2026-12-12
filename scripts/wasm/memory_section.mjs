@@ -1,17 +1,17 @@
-// Records the memory slidesim.wasm imports in a custom section of the module, so that a host
+// Records the memory voxstrata.wasm imports in a custom section of the module, so that a host
 // which has only the compiled module (`WebAssembly.Module.customSections`) knows the least
 // memory to create for it: the JavaScript API cannot read the limits of an import.
 //
-// slidesim.wasm imports its memory (`env.memory`, linked with `--import-memory`): the host
-// creates it, with the maximum it allows, and gives the same memory to slidesim and the kernel.
-// The section `slidesim.memory` holds the JSON `{"minimum_pages": <n>}`, `n` the minimum of the
+// voxstrata.wasm imports its memory (`env.memory`, linked with `--import-memory`): the host
+// creates it, with the maximum it allows, and gives the same memory to voxstrata and the kernel.
+// The section `voxstrata.memory` holds the JSON `{"minimum_pages": <n>}`, `n` the minimum of the
 // import in 64 KiB pages. An existing section of that name is replaced.
 //
-// Usage: node memory_section.mjs <slidesim.wasm>
+// Usage: node memory_section.mjs <voxstrata.wasm>
 
 import { readFile, writeFile } from "node:fs/promises";
 
-const SECTION = "slidesim.memory";
+const SECTION = "voxstrata.memory";
 
 /** The unsigned LEB128 at `offset` of `bytes`: `[value, offset after it]`. */
 function readLeb(bytes, offset) {
@@ -45,7 +45,7 @@ function readName(bytes, offset) {
 
 const [path] = process.argv.slice(2);
 if (!path) {
-  console.error("usage: node memory_section.mjs <slidesim.wasm>");
+  console.error("usage: node memory_section.mjs <voxstrata.wasm>");
   process.exit(2);
 }
 const bytes = new Uint8Array(await readFile(path));

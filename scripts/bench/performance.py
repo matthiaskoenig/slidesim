@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compare serial slidesim builds on one Linux CPU, keeping logs and both result formats.
+"""Compare serial voxstrata builds on one Linux CPU, keeping logs and both result formats.
 
-Example: python3 scripts/bench/performance.py --baseline /data/base/slidesim \
-    --optimized /data/new/slidesim --out /data/bench/run01 --cpu 8 --gpu \
+Example: python3 scripts/bench/performance.py --baseline /data/base/voxstrata \
+    --optimized /data/new/voxstrata --out /data/bench/run01 --cpu 8 --gpu \
     --compare /data/new/examples/compare_results
 """
 

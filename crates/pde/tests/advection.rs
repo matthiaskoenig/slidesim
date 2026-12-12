@@ -49,7 +49,7 @@ const ACCURATE: &str = "-ksp_rtol 1e-8 -ksp_atol 1e-12";
 const CONSERVATIVE: &str = "-ksp_rtol 1e-12";
 
 /// Set in the runs of `parallel_on_*_processes` under `mpiexec`: the results on one process.
-const REFERENCE: &str = "SLIDESIM_TEST_ADVECTION_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_ADVECTION_REFERENCE";
 
 /// The nominal mesh size of `unit_square.msh` refined `refinements` times.
 fn mesh_size(refinements: u32) -> f64 {
@@ -767,7 +767,7 @@ fn mass_balance_of_a_uniform_flow() {
     }
 }
 
-/// The tracer of the study `testdata/studies/lobule_toy` (as `slidesim run` runs it): carried by
+/// The tracer of the study `testdata/studies/lobule_toy` (as `voxstrata run` runs it): carried by
 /// the flow from the portal wall to the central wall of `lobule_toy.msh`, with the permeability
 /// along the zonation map. With the conservative velocity the advection defect of the balance
 /// at every output time is zero (to the residuals of the solves; it was 11 to 20 % of the

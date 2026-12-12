@@ -5,8 +5,8 @@
 //! Usage: `cells_probe <probe.json> <model.xml>`: the probe (a `cells::probe::Probe`) and the
 //! SBML of its cell model, compiled with the linked species driven. Writes the cells after each
 //! advance (a JSON array of `cells::probe::ProbeAdvance`) to stdout; an error to stderr, with
-//! the status 1. One process, on the threads of `SLIDESIM_THREADS`, else the default of
-//! `slidesim run`.
+//! the status 1. One process, on the threads of `VOXSTRATA_THREADS`, else the default of
+//! `voxstrata run`.
 
 use std::process::ExitCode;
 

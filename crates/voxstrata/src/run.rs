@@ -1,11 +1,11 @@
-//! `slidesim run`: a study end to end, a loop over the library `simulation`.
+//! `voxstrata run`: a study end to end, a loop over the library `simulation`.
 //!
 //! By default the run writes both VTU and Zarr. Each format can be disabled independently,
 //! preserving earlier files of that format. The simulation always advances through every
 //! output time and writes the summary.
 //!
 //! Starts the threads of the process ([`Threads::from_options`]: `--threads`, else
-//! `SLIDESIM_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
+//! `VOXSTRATA_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
 //! study, its scene and its cell model) and makes the [`Simulation`] (every check, the cell model
 //! compiled, the mesh, the maps, the flow, the problems of the fields and the cells; its log, the
 //! steps of the mesher of 3D lobules and the quality of a generated mesh in one line, printed).
@@ -18,7 +18,7 @@
 //! the last at `time.end` ([`Simulation::next_output`], output 0 at time 0 before any step), and
 //! writes the fields and the cells there ([`Simulation::write_vtu`]:
 //! `<out>/<field id>_<index>.vtu`, `<out>/cells_<index>.vtu`). Beside the VTU files it writes the
-//! store `result/2`, `<out>/result.zarr`, of a 2D or a 3D mesh ([`ResultWriter`]: made before
+//! store `result/4`, `<out>/result.zarr`, of a 2D or a 3D mesh ([`ResultWriter`]: made before
 //! the first output time, an earlier store removed whole, each output time written as it is
 //! reached; `study` names the study by the file name given on the command line), and after the
 //! end its run information again, with the phases of the whole run ([`ResultWriter::finish`]).
@@ -48,7 +48,7 @@ pub struct OutputOptions {
 /// the module documentation) on `threads` threads (`--threads`, if given), for a process started
 /// at `started`. With `pass_counters`, process 0 also writes the work of the solvers per pass of
 /// the driven coupling ([`Simulation::pass_counters`], not a contract) as JSON to that file at
-/// the end: for `driven_run --pass-counters`, never `slidesim run`. Collective.
+/// the end: for `driven_run --pass-counters`, never `voxstrata run`. Collective.
 pub fn run(
     petsc: &Petsc,
     study_path: &Path,

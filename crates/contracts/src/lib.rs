@@ -1,5 +1,5 @@
-//! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
-//! output contracts `result/2` and `summary.json` of the finite elements and `result/3` and
+//! Versioned JSON input contracts of voxstrata: `scene/1`, `polygons/1` and `study/1`, and the
+//! output contracts `result/4` and `summary.json` of the finite elements and `result/5` and
 //! `voxel-summary/2` of the voxel engine. A scene of `format: "voxels"` and a study with `voxel`
 //! options are run by the voxel engine ([`runs_on_voxels`]), every other study by the finite
 //! elements; a lobule study of the finite elements maps to the voxel engine by
@@ -14,7 +14,7 @@ mod lobule_voxels;
 mod polygons;
 mod reserved;
 mod result;
-mod result3;
+mod result_voxel;
 mod run;
 mod scene;
 mod study;
@@ -30,12 +30,12 @@ pub use lobule_voxels::{
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
-pub use result3::{
+pub use result_voxel::{
     CompositionRecord, Derivation, DerivationInput, DeviceRecord, EngineRecord, FieldRuntime,
     GridMeta, INPUTS_DIR, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter,
-    Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord,
-    Source, VESSEL_ARRAYS, VoxelsRecord, is_file_name, is_input_name, schema_image_info,
-    schema_result3,
+    Provenance, RESULT_VOXEL_CONTRACT, RunRecord, RuntimesRecord, SimulationRecord, Source,
+    VESSEL_ARRAYS, VoxelResultMeta, VoxelsRecord, is_file_name, is_input_name, schema_image_info,
+    schema_result_voxel,
 };
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{

@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 0 800 370" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The levels of one image of result/3, drawn in voxels: level 0 is the voxel grid, 512 by 512 by 128 voxels in this example, in chunks of 64 cubed voxels grouped into shards of up to 4 chunks per axis. Each next level halves every axis, so level 1 is 256 by 256 by 64 voxels of twice the edge, level 2 128 by 128 by 32, level 3 64 by 64 by 16, the first that fits one chunk.">
+<svg class="vx-fig" viewBox="0 0 800 370" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The levels of one image of result/5, drawn in voxels: level 0 is the voxel grid, 512 by 512 by 128 voxels in this example, in chunks of 64 cubed voxels grouped into shards of up to 4 chunks per axis. Each next level halves every axis, so level 1 is 256 by 256 by 64 voxels of twice the edge, level 2 128 by 128 by 32, level 3 64 by 64 by 16, the first that fits one chunk.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }

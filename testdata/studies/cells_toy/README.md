@@ -1,5 +1,5 @@
 Studies with cell models on the scene of `../lobule_toy` (the same mesh and `zonation` map), run
-end to end by the tests of `crates/slidesim`:
+end to end by the tests of `crates/voxstrata`:
 
 - `cells.study.json`: the linear model `../../models/linear_uptake.xml` (uptake of `A_ext` from
   the blood into the cell at a rate from the zonation, no decay), coupled to the field

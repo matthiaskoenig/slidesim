@@ -1,5 +1,5 @@
 //! A voxel study end to end ([`run`]): the steady perfusion, the transport of the fields, the
-//! store `result/3` and the summary `voxel-summary/2`, without PETSc.
+//! store `result/5` and the summary `voxel-summary/2`, without PETSc.
 
 pub mod output;
 mod steps;
@@ -12,12 +12,12 @@ use std::time::Instant;
 
 use contracts::{
     BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo, LobuleSpec,
-    MeshOptions, MeshSource, PERFUSION_RTOL, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta,
-    RunRecord, RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    MeshOptions, MeshSource, PERFUSION_RTOL, Phase, Provenance, RESULT_VOXEL_CONTRACT, RunRecord,
+    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
     ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelMappingSummary, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
-    VoxelPhases, VoxelSpec, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision,
-    check_observation_grid, check_voxels, lobule_voxel_study,
+    VoxelPhases, VoxelResultMeta, VoxelSpec, VoxelSummary, VoxelTerminals, VoxelWellLinks,
+    check_cells_precision, check_observation_grid, check_voxels, lobule_voxel_study,
 };
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
@@ -41,7 +41,7 @@ use crate::{CudaDevice, Device, Grid, PerfusionProblem, VesselGraph, VoxelError,
 pub use contracts::DeviceChoice;
 
 /// The environment variable of the number of threads, below `--threads` and above the default.
-pub const THREADS_ENV: &str = "SLIDESIM_THREADS";
+pub const THREADS_ENV: &str = "VOXSTRATA_THREADS";
 
 /// The name of the summary in the output directory.
 pub const SUMMARY_FILE: &str = "summary.json";
@@ -70,7 +70,7 @@ const BILE_PROPERTIES: [&str; 4] = [
     "velocity_bile_z",
 ];
 
-/// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
+/// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/5`) and
 /// `<out>/summary.json` (`voxel-summary/2`, also returned), `out` created if missing and the
 /// store and the summary of an earlier run there removed once the study, its scene and the
 /// vessel set or the lobule are read and checked (a run that fails before leaves them in place;
@@ -344,7 +344,7 @@ fn run_solving_to(
     let not_run = parts_not_run(&study);
     if !not_run.is_empty() {
         eprintln!(
-            "slidesim: the voxel engine does not run the study's {}",
+            "voxstrata: the voxel engine does not run the study's {}",
             not_run.join(", ")
         );
     }
@@ -380,7 +380,7 @@ fn run_solving_to(
         DeviceChoice::Auto => match CudaDevice::open(0) {
             Ok(gpu) => Device::Cuda(gpu),
             Err(e) => {
-                eprintln!("slidesim: the voxel run is on the CPU, no CUDA device opens: {e}");
+                eprintln!("voxstrata: the voxel run is on the CPU, no CUDA device opens: {e}");
                 Device::Cpu {
                     threads: threads.count,
                 }
@@ -689,8 +689,8 @@ fn run_solving_to(
             runtimes: None,
             infrastructure: provenance::infrastructure(&devices),
         };
-        let meta = Result3Meta {
-            contract: RESULT_3_CONTRACT.to_string(),
+        let meta = VoxelResultMeta {
+            contract: RESULT_VOXEL_CONTRACT.to_string(),
             grid: GridMeta {
                 min_um: grid.min_um,
                 voxel_um: grid.voxel_um,
@@ -1067,7 +1067,7 @@ fn run_solving_to(
         // run's own error is the one returned; a removal that fails says so on stderr, so that
         // what it left behind is explained.
         if let Err(e) = prepare_out(out) {
-            eprintln!("slidesim: the failed voxel run's outputs remain: {e}");
+            eprintln!("voxstrata: the failed voxel run's outputs remain: {e}");
         }
     }
     ran

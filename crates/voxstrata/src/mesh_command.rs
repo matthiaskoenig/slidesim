@@ -1,4 +1,4 @@
-//! `slidesim mesh`: the mesh of a scene, to look at and to reuse.
+//! `voxstrata mesh`: the mesh of a scene, to look at and to reuse.
 //!
 //! Makes the mesh of a `scene/1` on one process ([`mesh::mesh_serial`]: a gmsh file read and
 //! converted, or the polygons or lobules meshed; 2D or 3D, as the scene) and writes into the

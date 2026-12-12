@@ -54,7 +54,7 @@ export function faintTagStyles(name: string, names: readonly string[]): LineStyl
 const HALO: LineStyle['colour'] = [0.06, 0.06, 0.06, 1]
 
 /**
- * The outline colours of the tags of slidesim's scenes, the walls of the lobules and the
+ * The outline colours of the tags of voxstrata's scenes, the walls of the lobules and the
  * terminals and walls of the vessel trees (arterial red, portal violet, venous blue, biliary
  * green: the colours of their trees' tubes in the 3D view) with the faces of their block, a
  * neutral grey (the outer box, no tree); other tags take one of `PALETTE`.

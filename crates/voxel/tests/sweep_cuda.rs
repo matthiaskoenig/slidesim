@@ -6,7 +6,7 @@
 //! device memory given back when the transport and its flows are dropped.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
-//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+//! fails where `VOXSTRATA_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -2073,7 +2073,7 @@ fn every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
     // dropped (`poison_freed_buffers`) and without: the same bits, so no kernel of the perfusion,
     // the build of the flows or the sweep reads a buffer after its free, in the trees mode or the
     // beads mode. The test takes the device alone, so that no other test's poison reaches its
-    // plain runs (with SLIDESIM_POISON_FREED=1 both are poisoned: the pins check those).
+    // plain runs (with VOXSTRATA_POISON_FREED=1 both are poisoned: the pins check those).
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let hashes = |case: &Case| {
@@ -2740,9 +2740,9 @@ fn a_dropped_gpu_sweep_gives_back_its_device_memory() {
 
 /// The cases of [`gpu_sweep_timings_on_set_10`] as `mode:um` (set 10 in its mode `trees` or
 /// `beads`) or `study:um` (a study's path, its first field and its voxel options), comma
-/// separated, from `SLIDESIM_TIMINGS_CASES`, set 10 trees at 200 um by default.
+/// separated, from `VOXSTRATA_TIMINGS_CASES`, set 10 trees at 200 um by default.
 fn timing_cases() -> Vec<(String, f64)> {
-    let cases = std::env::var("SLIDESIM_TIMINGS_CASES").unwrap_or_else(|_| "trees:200".into());
+    let cases = std::env::var("VOXSTRATA_TIMINGS_CASES").unwrap_or_else(|_| "trees:200".into());
     (cases.split(','))
         .map(|c| {
             let (mode, um) = c.trim().rsplit_once(':').expect("mode:um or study:um");
@@ -2790,15 +2790,15 @@ fn timing_case(
 fn gpu_sweep_timings_on_set_10() {
     // Set 10 trees at 200 um with the bolus in single precision on CUDA: the time of a step (a
     // launch of the graph, waited for) and the host time of the launch alone, over
-    // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms, their mean and median.
-    // SLIDESIM_TIMINGS_CASES (`beads:100` or a study's `path.study.json:100`, say) runs other
+    // VOXSTRATA_TIMINGS_STEPS steps (20) after one that warms, their mean and median.
+    // VOXSTRATA_TIMINGS_CASES (`beads:100` or a study's `path.study.json:100`, say) runs other
     // cases (set 10's perfusion on the CPU's 32 threads below 200 um, on CUDA from 200 um; a
-    // study's on CUDA). SLIDESIM_TIMINGS_LINKS `bins` walks the balls' bins for the well links,
+    // study's on CUDA). VOXSTRATA_TIMINGS_LINKS `bins` walks the balls' bins for the well links,
     // else they are read from their compact table.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
-    let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
-    let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
+    let steps: u32 = std::env::var("VOXSTRATA_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
+    let links = match std::env::var("VOXSTRATA_TIMINGS_LINKS").as_deref() {
         Ok("bins") => VoxelWellLinks::Bins,
         _ => VoxelWellLinks::Table,
     };
@@ -2886,7 +2886,7 @@ fn gpu_sweep_timings_on_set_10() {
 #[ignore = "a benchmark of minutes, for the report"]
 fn gpu_output_timings_on_set_10() {
     // The output phase of the cases of `gpu_sweep_timings_on_set_10` (set 10 trees at 200 um by
-    // default) in single precision on CUDA: SLIDESIM_TIMINGS_STEPS rounds (20) after a step that
+    // default) in single precision on CUDA: VOXSTRATA_TIMINGS_STEPS rounds (20) after a step that
     // warms, each a step alone and a step after an output's levels from level 0, both waited
     // for, then the levels read on 8 threads. The medians of the step alone, of the step after
     // the output (the levels made on the engine's stream before it), of their difference per
@@ -2895,7 +2895,7 @@ fn gpu_output_timings_on_set_10() {
     // CUDA from 200 um, a study's on CUDA, as `gpu_sweep_timings_on_set_10`.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
-    let rounds: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
+    let rounds: u32 = std::env::var("VOXSTRATA_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
         1e3 * v[v.len() / 2]
@@ -3225,19 +3225,19 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
 }
 
 #[test]
-#[ignore = "heavy: a study named by SLIDESIM_SWEEP_STUDY"]
+#[ignore = "heavy: a study named by VOXSTRATA_SWEEP_STUDY"]
 fn the_sweep_of_a_study_fits_its_estimate() {
-    // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
-    // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
-    // perfusion, no order: the graph at SLIDESIM_SWEEP_DEPTH launches, 0 by default), with the
+    // The estimate of the sweep of the study VOXSTRATA_SWEEP_STUDY (its scene's voxels at
+    // VOXSTRATA_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
+    // perfusion, no order: the graph at VOXSTRATA_SWEEP_DEPTH launches, 0 by default), with the
     // well links read from their compact table and found walking the bins (the run's choice on
     // the card, `ensure_run_fits`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the
     // build of its flows on the device at its peak: the bytes per voxel and what is left of 24 GB
     // with the output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep with
     // the output's images and for its build, and 10 % of the card free for set 1000 trees at 100
     // um).
-    let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
-        eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
+    let Ok(path) = std::env::var("VOXSTRATA_SWEEP_STUDY") else {
+        eprintln!("SKIP: VOXSTRATA_SWEEP_STUDY is not set");
         return;
     };
     let study = contracts::Study::load(&path).unwrap();
@@ -3245,10 +3245,10 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let contracts::MeshSource::Voxels(mut spec) = scene.mesh else {
         panic!("not a voxels scene");
     };
-    if let Ok(um) = std::env::var("SLIDESIM_SWEEP_UM") {
+    if let Ok(um) = std::env::var("VOXSTRATA_SWEEP_UM") {
         spec.voxel_um = um.parse().unwrap();
     }
-    let depth: u64 = std::env::var("SLIDESIM_SWEEP_DEPTH").map_or(0, |d| d.parse().unwrap());
+    let depth: u64 = std::env::var("VOXSTRATA_SWEEP_DEPTH").map_or(0, |d| d.parse().unwrap());
     let raw = vessels::VesselTrees::load(&spec.path).unwrap();
     let single = Precision::Single;
     let (sizes, solve) = on_threads(32, || {
@@ -3363,7 +3363,7 @@ fn timed_steps(transport: &mut Transport, steps: u32) -> Option<(f64, DiffusionT
 /// start. Asserts that the V-cycle converges, and Jacobi where the diffusion number takes it
 /// ([`voxel::transport::KAPPA_VCYCLE`]).
 fn preconditioners_row(name: &str, precision: Precision, make: impl Fn() -> Transport) {
-    let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(10, |s| s.parse().unwrap());
+    let steps: u32 = std::env::var("VOXSTRATA_TIMINGS_STEPS").map_or(10, |s| s.parse().unwrap());
     let timed = |preconditioner| {
         let _forced = testing::force_device_preconditioner(preconditioner);
         let mut transport = make();
@@ -3402,11 +3402,11 @@ fn measure_the_device_preconditioners_cost_by_kappa() {
     // The time of a step on the device with the diffusion's conjugate gradient preconditioned by
     // Jacobi and by the V-cycle, by the diffusion number, the measure behind KAPPA_VCYCLE on the
     // card that runs the heavy cases (rulings L4-a and L6-c): the cases of
-    // `gpu_sweep_timings_on_set_10` (SLIDESIM_TIMINGS_CASES, set 10 trees at 200 um by default)
+    // `gpu_sweep_timings_on_set_10` (VOXSTRATA_TIMINGS_CASES, set 10 trees at 200 um by default)
     // in single precision from the bolus at 20 s, at steps that give the vessel sets' diffusion
     // numbers and above (kappa scaling with the step); and a pulse of 1 mM in a block of 64^3
     // voxels of 5 um and in a flat one of 512 x 512 x 1 at the SPT's 700 um^2/s (the lobule's
-    // grids), in both precisions. Each step waited for, the mean of SLIDESIM_TIMINGS_STEPS (10)
+    // grids), in both precisions. Each step waited for, the mean of VOXSTRATA_TIMINGS_STEPS (10)
     // after one that warms; the sweep's part of a step is the same under either.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();

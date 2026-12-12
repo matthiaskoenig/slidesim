@@ -1,9 +1,9 @@
 # Example studies
 
-The studies under `testdata/studies/` run end to end in the tests of `crates/slidesim`, and
+The studies under `testdata/studies/` run end to end in the tests of `crates/voxstrata`, and
 show the parts of `study/1` one at a time. The gmsh meshes are written by
 `testdata/meshes/make_fixtures.py`, named as slideviz names its tags; the lobule studies run on
-meshes slidesim generates, the real-slide fields on meshes slidesim makes of slideviz's tagged
+meshes voxstrata generates, the real-slide fields on meshes voxstrata makes of slideviz's tagged
 polygons.
 
 | Study | Scene | What it shows |
@@ -20,7 +20,7 @@ polygons.
 | `lobules3d/viewer_example.study.json` | `lobules3d/viewer.scene.json`: one 3D lobule, 300 um high, generated | `S` and `P` with the SPT cells for 30 min, the 3D example of the [viewer](viewer.md) |
 | `lobules3d/spt_capacity.study.json`, `lobules3d/spt_flow.study.json` | `lobules3d/lobule.scene.json`: one 3D lobule, 600 um high | the regimes of `lobules/spt_capacity` and `lobules/spt_flow` in 3D, for 12 h and 3 h (24 h in 2D) |
 | `lobules3d/perfusion.study.json`, `lobules3d/perfusion_one.study.json` | `lobules3d/lobules7_h150.scene.json`: 7 3D lobules, 150 um high; `lobules3d/slab.scene.json`: one | Darcy perfusion and a tracer from the portal tracts for 60 s; the height cut from 600 um to fit 24 GB ([3D examples](results/2026-12-lobule-3d-examples.md#the-seven-lobules)) |
-| `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by slidesim | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
+| `slide_fields/<field>/spt.study.json`, `slide_fields/<field>/spt_batched.study.json` | `slide_fields/<field>/scene.json`: 500 um of a real slide, tagged polygons of slideviz, meshed by voxstrata | the SPT model on three real fields (control, 281 and 500 mg/kg), engine and batched path, with the slide's `zonation`, `cyp2e1` and `necrosis` maps |
 | `channel/study.json` | `channel/scene.json`: a straight channel of 1000 x 40 um (`meshes/channel.msh`, structured), its map `position` | the first-order uptake model `first_order_uptake.xml` in uniform flow (20 um/s in the blood) from a Dirichlet inlet: the steady outlet of the parallel tube, `exp(-k L / v)`, of the driven coupling; at its upwinding Courant number above 1 the steps of the transport agree on several processes only within about 2e-4, exactly with `-afc_courant_limit 2` in `solver.petsc_options` ([transport](methods/transport.md)) |
 | `cells_manufactured/study.json` | the unit square | a linear cell model in a closed domain whose coupled solution is known: the convergence of the driven coupling in the split step |
 | `m2_real_slide/*.study.json` | a real slide (not in the repository) | the four perfusion studies of the [milestone 2 results](results/2026-11-m2-real-slide.md): baseline, calibrated, whole blood, radial10 |
@@ -118,7 +118,7 @@ the portal walls) and `P` are carried by the flow, for 24 h with hourly outputs:
 
 ## Ideal lobules
 
-`testdata/studies/lobules` runs on meshes slidesim generates from parameters
+`testdata/studies/lobules` runs on meshes voxstrata generates from parameters
 ([Meshing](methods/meshing.md#ideal-lobules)): `scene.json` is one hexagonal lobule of 300 um
 circumradius with a central vein of 30 um radius and six portal fields of 25 um radius at the
 corners, `ring1.scene.json` the lobule with its ring of 6 neighbours (7 lobules, 24 portal
@@ -175,15 +175,15 @@ keep 30 s (not measured with the driven coupling), `cells_toy/spt.study.json` an
 with an output every minute, the example of the [viewer](viewer.md#the-example).
 
 ```bash
-target/debug/slidesim mesh testdata/studies/lobules/scene.json --out mesh
-target/release/slidesim run testdata/studies/lobules/spt_batched.study.json --out spt
+target/debug/voxstrata mesh testdata/studies/lobules/scene.json --out mesh
+target/release/voxstrata run testdata/studies/lobules/spt_batched.study.json --out spt
 ```
 
 ## 3D lobules
 
 `testdata/studies/lobules3d` holds the 3D examples: the lobules of the 2D examples extruded
 along z, their vessels wandering tubes ([Meshing](methods/meshing.md#lobules-in-3d)), meshed by
-slidesim into tetrahedra on which the fields and cells live (`refinements` 0). The six scenes
+voxstrata into tetrahedra on which the fields and cells live (`refinements` 0). The six scenes
 share one plan, that of part A's measured scenes
 ([the meshes of 3D lobules](results/2026-11-lobule-3d-meshing.md)): `lobule_radius_um` 300, a
 central vein of 30 um and portal tracts of 25 um, `jitter` 0.1, walls of 20 um and an interior of
@@ -251,9 +251,9 @@ factorizations of the whole mesh, several times slower in 3D than the algebraic 
 several processes, so the examples run under `mpiexec`:
 
 ```bash
-mpiexec -n 2 --bind-to none target/release/slidesim run \
+mpiexec -n 2 --bind-to none target/release/voxstrata run \
     testdata/studies/lobules3d/viewer_example.study.json --out viewer_example --threads 2
-mpiexec -n 10 --bind-to none target/release/slidesim run \
+mpiexec -n 10 --bind-to none target/release/voxstrata run \
     testdata/studies/lobules3d/spt_capacity.study.json --out spt_capacity --threads 1
 uv run scripts/render_vtu.py spt_capacity png --field S --slice z=300
 ```
@@ -264,7 +264,7 @@ uv run scripts/render_vtu.py spt_capacity png --field S --slice z=300
 4.0, see its README): `000mg_m1` (control), `281mg_m1` and `500mg_m1` (dosed), each a central vein
 with portal fields. Their scenes are `polygons` scenes: the tagged polygons of slideviz
 (`polygons.geojson`, areas `surviving` and `necrotic`, edge chains such as `portal_wall`,
-`central_wall` and `field_cut`), meshed by slidesim with 5 um triangles at the walls and 20 um far
+`central_wall` and `field_cut`), meshed by voxstrata with 5 um triangles at the walls and 20 um far
 from them ([Meshing](methods/meshing.md)), and the maps `zonation`, `cyp2e1` and `necrosis`
 cropped to the field:
 
@@ -298,8 +298,8 @@ lobule studies; `spt.study.json` on the engine path, `spt_batched.study.json` on
 one.
 
 ```bash
-target/release/slidesim mesh testdata/studies/slide_fields/281mg_m1/scene.json --out mesh
-target/release/slidesim run testdata/studies/slide_fields/281mg_m1/spt_batched.study.json --out spt
+target/release/voxstrata mesh testdata/studies/slide_fields/281mg_m1/scene.json --out mesh
+target/release/voxstrata run testdata/studies/slide_fields/281mg_m1/spt_batched.study.json --out spt
 ```
 
 ## Vessel trees
@@ -376,7 +376,7 @@ blood is drawn down between the terminals as they take it up, and the MRI signal
 hepatocytes.
 
 ```bash
-mpiexec -n 16 target/release/slidesim run testdata/studies/vessels/vessels_10_ged.study.json \
+mpiexec -n 16 target/release/voxstrata run testdata/studies/vessels/vessels_10_ged.study.json \
   --out ged
 uv run scripts/render3d.py flow ged figures --mesh ged --name ged
 uv run scripts/render3d.py fields ged figures --mesh ged --name ged --cells ged,SI
@@ -394,7 +394,7 @@ throughout:
 
 ![The MRI signal SI of the tissue at t = 300 s, cut at y = 50 mm](examples/vessels-ged-si-300s.png)
 
-The run also writes `result.zarr`, the `result/2` store, which the
+The run also writes `result.zarr`, the `result/4` store, which the
 [viewer](viewer.md) opens: in its [3D view](viewer.md#the-3d-view) the block turns, cut by a plane
 which moves through it with the terminals' walls tinted, or on the slice of that plane; the time
 bar plays the seven output times, and a click on the mesh pins a point and plots its value over
@@ -402,7 +402,7 @@ time. The site carries the store of this run:
 [the viewer's page of the vessel tree example](viewer/vessels/index.html) opens it on SI at 300 s,
 the block cut across z through 12 of the terminal beads
 ([The vessel tree example](viewer.md#the-vessel-tree-example)). The published store and the
-figures above use slidesim 0.1.0 (`5cc006e87da3`) and sbmlsim-core 0.80.0, with the original
+figures above use voxstrata 0.1.0 (`5cc006e87da3`) and sbmlsim-core 0.80.0, with the original
 study and all seven output times through 300 s.
 
 The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
@@ -411,7 +411,7 @@ more often than 0.5 s, and 1.0 s and 2.0 s are not reliably better. The looser l
 matters most, because `linear_rtol` sets the tolerances of the nonlinear solve and the window of
 the positivity clamp as well as the linear solve.
 
-The time integration is BDF2, which is slidesim's default and, measured against backward Euler on
+The time integration is BDF2, which is voxstrata's default and, measured against backward Euler on
 this study, the better of the two: order 1 takes 17 % more linear solves, 3 % more applications of
 the preconditioner, 10 % more arithmetic and 60 % more preconditioner builds. Backward Euler is
 asked for with `-ts_bdf_order 1` in `solver.petsc_options`, written without the field's prefix,
@@ -447,13 +447,13 @@ field of `vessels_10_ged`, from an empty tissue, and a fixed step of 0.25 s, at 
 | `vessels_10_ged_trees_bile.study.json` | the trees scene | the hepatobiliary phase over 1800 s, to see how ged distributes in the tissue (between the blood, the hepatocytes and the bile) under a constant supply: the inflow of the cell studies, 0.5 mM at A's and P's roots throughout, not a bolus; the cell study of the trees with the bile phase at its defaults (the calibrated permeability, [The bile's permeability](methods/voxel/perfusion.md#the-biles-permeability)), the bile field `ged_bile`, the model's variant `gdeobdtpa_liver_bile.xml` linked to both fields (`ged_ext` to `ged`, `ged_bi` to `ged_bile`), the MRI of the agent in the blood, the cells and the bile, and an output every 10 s: `ged`, `ged_bile`, `cells.ged` and `mri` from level 1 at every output time, every image at full resolution at 0, 600, 1200 and 1800 s |
 
 ```bash
-target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json \
+target/release/voxstrata run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json \
   --out ged-voxels --device cpu
 ```
 
 The run takes about 170 s with beads (measured 2026-12-07) and 220 s with trees (2026-12-08, the
 calibrated perfusion) on 8 CPU threads of an Intel Core i7-12700; without `--device cpu` the run
-takes a GPU where one opens. The store `ged-voxels/result.zarr` ([result/3](contracts.md#result3)) holds the blood's concentration,
+takes a GPU where one opens. The store `ged-voxels/result.zarr` ([result/5](contracts.md#result5)) holds the blood's concentration,
 each stored species of the cells, and the MRI signal per voxel at the seven output times, the MRI
 volume at level 2 (1.6 mm voxels), and the curves of the regions every 5 s. The two regions are
 boxes, `periportal` of 8 x 8 x 8 mm around the arterial terminal of row 0 of the set's `T.arrow` at

@@ -6,8 +6,8 @@
 //! bounds (a card with room takes the table, `voxel::cuda::memory::table_fits`).
 //!
 //! The test is heavy (set 1000 trees at 100 um takes some 13 GB of a card) and runs on hu-gpu,
-//! on the study named by `SLIDESIM_STUDY`, ignored but for `--run-ignored`; without a CUDA device
-//! it prints `SKIP: no CUDA device` and passes, and fails where `SLIDESIM_REQUIRE_CUDA=1`
+//! on the study named by `VOXSTRATA_STUDY`, ignored but for `--run-ignored`; without a CUDA device
+//! it prints `SKIP: no CUDA device` and passes, and fails where `VOXSTRATA_REQUIRE_CUDA=1`
 //! ([`voxel::testing::cuda_or_skip`]).
 
 use std::time::Instant;
@@ -91,11 +91,11 @@ struct Case {
 }
 
 impl Case {
-    /// The study of `SLIDESIM_STUDY` (its scene's voxels at `SLIDESIM_STUDY_UM` um where given),
+    /// The study of `VOXSTRATA_STUDY` (its scene's voxels at `VOXSTRATA_STUDY_UM` um where given),
     /// or `None` after printing `SKIP` where the variable is not set.
     fn from_env() -> Option<Case> {
-        let Ok(path) = std::env::var("SLIDESIM_STUDY") else {
-            eprintln!("SKIP: SLIDESIM_STUDY is not set");
+        let Ok(path) = std::env::var("VOXSTRATA_STUDY") else {
+            eprintln!("SKIP: VOXSTRATA_STUDY is not set");
             return None;
         };
         let study = Study::load(&path).unwrap();
@@ -103,8 +103,8 @@ impl Case {
         let MeshSource::Voxels(mut spec) = scene.mesh else {
             panic!("{path}: not a voxels scene");
         };
-        if let Ok(um) = std::env::var("SLIDESIM_STUDY_UM") {
-            spec.voxel_um = um.parse().expect("SLIDESIM_STUDY_UM: a voxel size in um");
+        if let Ok(um) = std::env::var("VOXSTRATA_STUDY_UM") {
+            spec.voxel_um = um.parse().expect("VOXSTRATA_STUDY_UM: a voxel size in um");
         }
         let raw = VesselTrees::load(&spec.path).unwrap();
         let threads = (std::thread::available_parallelism()).map_or(1, |n| n.get().min(THREADS));
@@ -227,9 +227,9 @@ impl Case {
 }
 
 #[test]
-#[ignore = "heavy: hu-gpu, SLIDESIM_STUDY"]
+#[ignore = "heavy: hu-gpu, VOXSTRATA_STUDY"]
 fn the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel() {
-    // The study SLIDESIM_STUDY (its voxels at SLIDESIM_STUDY_UM um where given) in single
+    // The study VOXSTRATA_STUDY (its voxels at VOXSTRATA_STUDY_UM um where given) in single
     // precision on one card with the well links found as a run finds them on a card without room
     // for their compact table, walking the bins, the way BYTES_PER_VOXEL_MAX bounds: a card of
     // BYTES_PER_VOXEL_MAX bytes per voxel holds the run so and its solve and its flows walk the

@@ -1,14 +1,14 @@
 {
-  "name": "slidesim",
+  "name": "voxstrata",
   "version": "0.1.0",
-  "description": "The live browser API of slidesim: slidesim.wasm with the batched kernel of sbmlsim-core, in browsers, workers and Node",
+  "description": "The live browser API of voxstrata: voxstrata.wasm with the batched kernel of sbmlsim-core, in browsers, workers and Node",
   "private": true,
   "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
-      "types": "./slidesim.d.ts",
-      "default": "./slidesim.mjs"
+      "types": "./voxstrata.d.ts",
+      "default": "./voxstrata.mjs"
     },
     "./kernel-worker.mjs": "./kernel-worker.mjs",
     "./pool.mjs": "./pool.mjs"

@@ -1,12 +1,12 @@
-// Synthetic result/3 stores of the voxel engine for the voxel viewer's tests, in the layout the
-// engine writes (docs/methods/voxel/store.md): the root's attributes `slidesim` (contract, grid,
+// Synthetic result/5 stores of the voxel engine for the voxel viewer's tests, in the layout the
+// engine writes (docs/methods/voxel/store.md): the root's attributes `voxstrata` (contract, grid,
 // times, field and property names, mri_level), `fields/<name>` and `properties/<name>` as
 // OME-Zarr 0.5 multiscale images (axes t, z, y, x and z, y, x; float32, NaN fill, zstd, each
 // level's attribute `range`: per output time for a field, `null` where the level is not written),
 // `vessels/` (start, end, radius, tree and per field the lumen concentration over time) and
 // `totals/` (`time` and the time courses, named in the group's attribute `names`); where the
-// caller gives them, the record of the run (the root's `slidesim.provenance`), each image's
-// description (its group's `slidesim`) and the stored inputs (plain files under `inputs/`).
+// caller gives them, the record of the run (the root's `voxstrata.provenance`), each image's
+// description (its group's `voxstrata`) and the stored inputs (plain files under `inputs/`).
 // `exampleProvenance`, `GED_INFO` and `MRI_INFO` are those of a run of the engine (the
 // hepatobiliary trees study at 1000 um), abridged.
 //
@@ -32,7 +32,7 @@ export interface FieldFixture {
   /** Whether `level` is written at `t` (default: all). */
   written?: (level: number, t: number) => boolean
   units?: string
-  /** The description of the image (its group's attribute `slidesim`). */
+  /** The description of the image (its group's attribute `voxstrata`). */
   info?: ImageInfo
 }
 
@@ -64,10 +64,10 @@ export interface VoxelFixture {
   totals?: { time: number[]; series: Record<string, number[]>; units?: Record<string, string> }
   /** The edge of a chunk (default 64). */
   chunk?: number
-  /** The contract in the root's attributes (default `result/3`). */
+  /** The contract in the root's attributes (default `result/5`). */
   contract?: string
   mriLevel?: number | null
-  /** The record of the run (the root's `slidesim.provenance`). */
+  /** The record of the run (the root's `voxstrata.provenance`). */
   provenance?: Provenance
   /** The stored inputs: their content by their path in the store (`inputs/<name>`). */
   inputs?: Record<string, string>
@@ -148,8 +148,8 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
   const { grid, times } = fixture
   await zarr.create(store, {
     attributes: {
-      slidesim: {
-        contract: fixture.contract ?? 'result/3',
+      voxstrata: {
+        contract: fixture.contract ?? 'result/5',
         grid: { min_um: grid.minUm, voxel_um: grid.voxelUm, dims: grid.dims },
         times,
         fields: fixture.fields.map((f) => f.name),
@@ -174,7 +174,7 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
             { name: field.name, axes: axes(true), datasets: datasets(fixture, field.levels, true) },
           ],
         },
-        ...(field.info ? { slidesim: field.info } : {}),
+        ...(field.info ? { voxstrata: field.info } : {}),
       },
     })
     for (let level = 0; level < field.levels; level++) {
@@ -226,7 +226,7 @@ export async function fixtureVoxel(dir: string, fixture: VoxelFixture): Promise<
             },
           ],
         },
-        ...(property.info ? { slidesim: property.info } : {}),
+        ...(property.info ? { voxstrata: property.info } : {}),
       },
     })
     for (let level = 0; level < property.levels; level++) {
@@ -345,7 +345,7 @@ const THE_STUDY = { citation: 'the study', doi: null }
 
 /** The default of the study contract `what` is (crates/voxel/src/provenance/images.rs). */
 function contractDefault(what: string): { citation: string; doi: null } {
-  return { citation: `the default of slidesim's study contract: ${what}`, doi: null }
+  return { citation: `the default of voxstrata's study contract: ${what}`, doi: null }
 }
 
 /**
@@ -422,7 +422,7 @@ export function exampleProvenance(grid: VoxelFixture['grid']): Provenance {
     run: {
       started_utc: '2026-12-09T13:57:32Z',
       ended_utc: '2026-12-09T13:58:06Z',
-      command: ['slidesim', 'run', 'voxel.study.json', '--out', 'voxel', '--device', 'cpu'],
+      command: ['voxstrata', 'run', 'voxel.study.json', '--out', 'voxel', '--device', 'cpu'],
       threads: 4,
       ranks: 1,
       device_requested: 'cpu',

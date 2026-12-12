@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use contracts::{
     FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, PERFUSION_RTOL, Phase, Precision,
-    RESULT_3_CONTRACT, Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+    RESULT_VOXEL_CONTRACT, Shares, VoxelOptions, VoxelRegion, VoxelResultMeta, VoxelSummary,
 };
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
@@ -381,8 +381,8 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
     assert_eq!(names, ["mri", "ct"]);
     let grid = observed.problem.grid;
     let out = dir("mri-mean");
-    let meta = Result3Meta {
-        contract: RESULT_3_CONTRACT.into(),
+    let meta = VoxelResultMeta {
+        contract: RESULT_VOXEL_CONTRACT.into(),
         grid: contracts::GridMeta {
             min_um: grid.min_um,
             voxel_um: grid.voxel_um,
@@ -1010,7 +1010,8 @@ fn a_run_writes_the_region_curves_and_the_images() {
     .unwrap();
     let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
     let root = zarrs::group::Group::open(storage, "/").unwrap();
-    let meta: Result3Meta = serde_json::from_value(root.attributes()["slidesim"].clone()).unwrap();
+    let meta: VoxelResultMeta =
+        serde_json::from_value(root.attributes()["voxstrata"].clone()).unwrap();
     assert_eq!(
         meta.fields,
         [
@@ -1607,7 +1608,7 @@ fn a_study_without_mri_has_no_mri_description() {
     let store = out.join(RESULT_STORE);
     let root: Value =
         serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
-    let fields = &root["attributes"]["slidesim"]["fields"];
+    let fields = &root["attributes"]["voxstrata"]["fields"];
     assert_eq!(fields[0], "ged", "{fields}");
     assert_eq!(fields.as_array().unwrap().last().unwrap(), "ct", "{fields}");
     assert!(
@@ -1618,5 +1619,5 @@ fn a_study_without_mri_has_no_mri_description() {
     let ct: Value =
         serde_json::from_str(&std::fs::read_to_string(store.join("fields/ct/zarr.json")).unwrap())
             .unwrap();
-    assert_eq!(ct["attributes"]["slidesim"]["long_name"], "CT attenuation");
+    assert_eq!(ct["attributes"]["voxstrata"]["long_name"], "CT attenuation");
 }

@@ -906,7 +906,7 @@ fn generated_mesh_round_trips_through_json() {
         serde_json::from_str::<GeneratedMesh>(&json).unwrap(),
         generated
     );
-    // A 2D mesh as `slidesim mesh` writes its `mesh.json` (a `TaggedMesh`) reads as triangles.
+    // A 2D mesh as `voxstrata mesh` writes its `mesh.json` (a `TaggedMesh`) reads as triangles.
     let tagged = TaggedMesh {
         tags: vec![tag("area", 2), tag("wall", 1)],
         vertices: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],

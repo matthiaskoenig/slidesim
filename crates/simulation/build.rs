@@ -1,5 +1,5 @@
 //! What the run information of a store names of the build (`contracts::RunInfo`): the git commit
-//! of the source (`SLIDESIM_COMMIT`, 12 hex digits, `unknown` outside a git checkout or without
+//! of the source (`VOXSTRATA_COMMIT`, 12 hex digits, `unknown` outside a git checkout or without
 //! git) and the version of sbmlsim-core in the workspace's `Cargo.lock` (`SBMLSIM_CORE_VERSION`,
 //! the version of its crate `sbmlsim-abi`, `unknown` without it). The commit is read again when
 //! the checkout's `HEAD` or its log moves (a commit, a checkout).
@@ -26,7 +26,7 @@ fn main() {
             println!("cargo:rerun-if-changed={dir}/{file}");
         }
     }
-    println!("cargo:rustc-env=SLIDESIM_COMMIT={commit}");
+    println!("cargo:rustc-env=VOXSTRATA_COMMIT={commit}");
 
     let lock = manifest.join("../../Cargo.lock");
     println!("cargo:rerun-if-changed={}", lock.display());

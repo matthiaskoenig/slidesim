@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the browser build of slidesim and what its tests need:
+# Builds the browser build of voxstrata and what its tests need:
 #
-# - target/wasm/slidesim.wasm: slidesim for wasm32-wasip1, a reactor (crates/slidesim-wasm),
+# - target/wasm/voxstrata.wasm: voxstrata for wasm32-wasip1, a reactor (crates/voxstrata-wasm),
 #   linked against the wasi builds of PETSc, libCEED and Mmg in deps/install/wasi
 #   (scripts/deps/build-wasi.sh) with wasi-sdk's wasm-ld and its wasi-libc;
 # - deps/install/sbmlsim-js/: compiler.wasm and mathlib.wasm of sbmlsim-core at
@@ -11,22 +11,22 @@
 #   of KERNELS with its linked species driven, compiled with that compiler.wasm in Node as a
 #   page compiles it;
 # - wasm/js/sbmlsim-core/: compile.mjs and kernel.mjs beside the JavaScript glue
-#   wasm/js/slidesim.mjs, which imports them from there (ignored by git);
-# - the native slidesim (release/slidesim of the caller's CARGO_TARGET_DIR, else of target/, with
+#   wasm/js/voxstrata.mjs, which imports them from there (ignored by git);
+# - the native voxstrata (release/voxstrata of the caller's CARGO_TARGET_DIR, else of target/, with
 #   deps/install/$NATIVE_DEPS, default native-check), which the agreement tests of wasm/host run
-#   beside the wasm build, and the example cells_probe of crates/slidesim (the cells alone along
+#   beside the wasm build, and the example cells_probe of crates/voxstrata (the cells alone along
 #   prescribed paths, natively);
-# - target/wasm/slidesim-probe.wasm: slidesim.wasm with the feature probe (the exports
-#   slidesim_cells_probe, the same cells on the kernel, for the agreement test of the kernel path,
-#   and slidesim_mmg_memory_limit, the memory Mmg allows itself);
+# - target/wasm/voxstrata-probe.wasm: voxstrata.wasm with the feature probe (the exports
+#   voxstrata_cells_probe, the same cells on the kernel, for the agreement test of the kernel path,
+#   and voxstrata_mmg_memory_limit, the memory Mmg allows itself);
 # - target/wasm/host/debug/dump: the wasmtime host as a program (wasm/host/src/bin/dump.rs), whose
 #   arrays the Node tests of wasm/js compare with theirs;
 # - target/wasm/artifacts.env: the paths of all of these, which the tests of wasm/host and
 #   wasm/js read.
 #
 # Usage: scripts/wasm/build.sh [--browser]
-#   --browser: only what a page needs (slidesim.wasm, sbmlsim-core's modules and JavaScript),
-#   without the kernels, the native slidesim and the host (no native dependencies needed).
+#   --browser: only what a page needs (voxstrata.wasm, sbmlsim-core's modules and JavaScript),
+#   without the kernels, the native voxstrata and the host (no native dependencies needed).
 # Needs: wasi-sdk (WASI_SDK_PATH, default ~/opt/wasi-sdk), Node (the kernels), git and network
 # for the first checkout of sbmlsim-core. The Cargo target directories lie under target/.
 # CARGO_BUILD_JOBS bounds the parallel jobs of cargo.
@@ -105,13 +105,13 @@ if [[ "$BROWSER" == 0 ]]; then
       "$JS/kernels/$name" "${entry#*:}"
   done
 
-  # The native slidesim.
+  # The native voxstrata.
   (
     # shellcheck source=/dev/null
     . "$ROOT/deps/install/$NATIVE_DEPS/env.sh"
     cd "$ROOT"
-    cargo build --quiet --locked --release -p slidesim
-    cargo build --quiet --locked --release -p slidesim --example cells_probe
+    cargo build --quiet --locked --release -p voxstrata
+    cargo build --quiet --locked --release -p voxstrata --example cells_probe
   )
 
   # The wasmtime host as a program, in the target directory (and profile) of its tests.
@@ -119,7 +119,7 @@ if [[ "$BROWSER" == 0 ]]; then
     --manifest-path "$ROOT/wasm/host/Cargo.toml" --bin dump
 fi
 
-# slidesim.wasm: a reactor, linked by wasi-sdk's wasm-ld against its wasi-libc (the one PETSc,
+# voxstrata.wasm: a reactor, linked by wasi-sdk's wasm-ld against its wasi-libc (the one PETSc,
 # libCEED and Mmg were compiled against, with the emulation libraries), not against Rust's
 # bundled one. wasm-ld itself, not clang: for a cdylib rustc gives clang `-shared`, which makes a
 # module of position independent code. So the link line is the one clang gives a reactor
@@ -127,8 +127,8 @@ fi
 # constructors, libc and the builtins of compiler-rt. The memory is imported (`env.memory`,
 # `--import-memory`): the host creates it with the maximum it allows and gives the same memory to
 # the kernel; scripts/wasm/memory_section.mjs records its minimum in the custom section
-# `slidesim.memory`, which a JavaScript host reads from the compiled module (the link argument is
-# in crates/slidesim-wasm/build.rs). The paths of the sources relative (in panic messages, which
+# `voxstrata.memory`, which a JavaScript host reads from the compiled module (the link argument is
+# in crates/voxstrata-wasm/build.rs). The paths of the sources relative (in panic messages, which
 # a page shows): crates/... for the repository, cargo/... for the crates of Cargo's home.
 (
   # shellcheck source=/dev/null
@@ -143,30 +143,30 @@ fi
   # shellcheck disable=SC2031 # this subshell's own target directory
   export CARGO_TARGET_DIR="$OUT"
   cargo build --quiet --locked --release --target wasm32-wasip1 \
-    --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml"
-  cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim.wasm"
+    --manifest-path "$ROOT/crates/voxstrata-wasm/Cargo.toml"
+  cp "$OUT/wasm32-wasip1/release/voxstrata_wasm.wasm" "$OUT/voxstrata.wasm"
   if [[ "$BROWSER" == 0 ]]; then
     cargo build --quiet --locked --release --target wasm32-wasip1 \
-      --manifest-path "$ROOT/crates/slidesim-wasm/Cargo.toml" --features probe
-    cp "$OUT/wasm32-wasip1/release/slidesim_wasm.wasm" "$OUT/slidesim-probe.wasm"
+      --manifest-path "$ROOT/crates/voxstrata-wasm/Cargo.toml" --features probe
+    cp "$OUT/wasm32-wasip1/release/voxstrata_wasm.wasm" "$OUT/voxstrata-probe.wasm"
   fi
 )
-node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/slidesim.wasm"
+node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/voxstrata.wasm"
 if [[ "$BROWSER" == 0 ]]; then
-  node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/slidesim-probe.wasm"
+  node "$ROOT/scripts/wasm/memory_section.mjs" "$OUT/voxstrata-probe.wasm"
 fi
 
 if [[ "$BROWSER" == 0 ]]; then
   cat > "$OUT/artifacts.env" <<EOF
 # Written by scripts/wasm/build.sh: the artifacts the tests of wasm/host and wasm/js use.
-SLIDESIM_WASM=$OUT/slidesim.wasm
-SLIDESIM_NATIVE=$NATIVE_TARGET/release/slidesim
-SLIDESIM_PROBE_WASM=$OUT/slidesim-probe.wasm
+VOXSTRATA_WASM=$OUT/voxstrata.wasm
+VOXSTRATA_NATIVE=$NATIVE_TARGET/release/voxstrata
+VOXSTRATA_PROBE_WASM=$OUT/voxstrata-probe.wasm
 CELLS_PROBE_NATIVE=$NATIVE_TARGET/release/examples/cells_probe
-SLIDESIM_HOST=$OUT/host/debug/dump
+VOXSTRATA_HOST=$OUT/host/debug/dump
 SBMLSIM_COMPILER=$JS/compiler.wasm
 SBMLSIM_MATHLIB=$JS/mathlib.wasm
 SBMLSIM_KERNELS=$JS/kernels
 EOF
 fi
-echo "slidesim.wasm: $(stat -c %s "$OUT/slidesim.wasm") bytes; artifacts in $OUT/artifacts.env"
+echo "voxstrata.wasm: $(stat -c %s "$OUT/voxstrata.wasm") bytes; artifacts in $OUT/artifacts.env"

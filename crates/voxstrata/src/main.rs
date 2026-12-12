@@ -1,15 +1,15 @@
-//! `slidesim`: spatial simulations of diffusing fields on tissue meshes.
+//! `voxstrata`: spatial simulations of diffusing fields on tissue meshes.
 //!
-//! `slidesim run <study.json> --out <dir> [--threads <n>] [-- <petsc options>]` runs a `study/1`
+//! `voxstrata run <study.json> --out <dir> [--threads <n>] [-- <petsc options>]` runs a `study/1`
 //! end to end (see [`run`], over the library `simulation`), on one process or under `mpiexec`, on
-//! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
+//! `n` threads per process. `voxstrata mesh <scene.json> --out <dir>` writes the mesh of a
 //! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
 //! A study whose scene is a voxel grid (`mesh.format` `voxels`) or which has a `voxel` section
 //! (read from the raw JSON of the study and its scene, `contracts::runs_on_voxels`) runs on the
 //! voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
-//! writes `result/3` and the summary `voxel-summary/2`, and tells its progress on stderr
+//! writes `result/5` and the summary `voxel-summary/2`, and tells its progress on stderr
 //! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options,
 //! `--no-vtu` or `--no-zarr`, and a study of the finite elements takes no `--device` (a study
 //! that does not load reports its own error first). `--engine fem|voxel` names the engine
@@ -43,7 +43,7 @@ use petsc::Petsc;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "slidesim",
+    name = "voxstrata",
     version,
     about = "Spatial simulations of diffusing fields and cell models on tissue meshes"
 )]
@@ -56,13 +56,13 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--engine <ENGINE>] [--voxel-um <UM>] [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
+        override_usage = "voxstrata run <STUDY> --out <DIR> [--threads <N>] [--engine <ENGINE>] [--voxel-um <UM>] [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
     /// Write the mesh of a scene/1 and its quality.
     #[command(
-        override_usage = "slidesim mesh <SCENE> --out <DIR>",
+        override_usage = "voxstrata mesh <SCENE> --out <DIR>",
         after_help = MESH_HELP
     )]
     Mesh(MeshArgs),
@@ -139,7 +139,7 @@ Output files in DIR:
                           transport, exchange, cells and output
   pressure.vtu            with perfusion: the pressure, point data 'pressure.Pa'
   velocity.vtu            with perfusion: the Darcy velocity (um/s), the point vector 'velocity'
-  result.zarr             the store result/2 for viewers (Zarr v3, zstd): the finest mesh
+  result.zarr             the store result/4 for viewers (Zarr v3, zstd): the finest mesh
                           (triangles or tetrahedra, with its tagged cells and facets), and per
                           output time every field at its vertices, the values of the cells and
                           the range of each; written by process 0 as the output times are
@@ -166,7 +166,7 @@ printed first. It writes in DIR:
                           projection; with voxel.regions, mri or ct the observation: its regions
                           (all first), the MRI's level, per phase the lumen voxels and those no
                           vessel piece of the phase reaches, and its times
-  result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
+  result.zarr             the store result/5 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd), each image a pyramid of levels down to one chunk of 64^3
                           voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction,
                           with beads and for lobules held_tag (the bead or the vein each voxel
@@ -187,12 +187,12 @@ The cell model of a study with cells is compiled at the start of the run: by the
 with $CC (or cc); by the voxel engine on the CPU as C++17 with $CXX -x c++ -std=c++17 (or c++),
 both cached in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c); by
 the voxel engine on a GPU with NVRTC, the model and its coupling in one program, its PTX cached
-in $XDG_CACHE_HOME/slidesim/nvrtc (or ~/.cache/slidesim/nvrtc) as the engine's other kernels.
+in $XDG_CACHE_HOME/voxstrata/nvrtc (or ~/.cache/voxstrata/nvrtc) as the engine's other kernels.
 
 PETSc options after '--' go to PETSc's options database. The solvers of a field take the
 prefix '<field id>_', for example '-oxygen_ksp_monitor' (residuals of the linear solves of the
 field 'oxygen'), '-oxygen_ts_monitor' (its time steps) or '-oxygen_ksp_rtol 1e-8'. Precedence,
-lowest first: slidesim's defaults ('-ksp_rtol 1e-10', solvers which do not converge are
+lowest first: voxstrata's defaults ('-ksp_rtol 1e-10', solvers which do not converge are
 errors), solver.petsc_options of the study, the options after '--'.";
 
 #[derive(Debug, Args)]
@@ -203,7 +203,7 @@ struct RunArgs {
     /// overwritten.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
-    /// The threads of each process, its own included. Default: $SLIDESIM_THREADS, else the CPUs
+    /// The threads of each process, its own included. Default: $VOXSTRATA_THREADS, else the CPUs
     /// it may use (its affinity mask, or its cgroup's CPU quota where lower), divided between the
     /// processes of its node when their masks overlap.
     #[arg(long, value_name = "N")]
@@ -348,7 +348,7 @@ fn mesh(args: &MeshArgs) -> ExitCode {
         // Each process finds this alone, and ends.
         if comm.rank() == 0 {
             eprintln!(
-                "error: slidesim mesh runs on one process, not on {}",
+                "error: voxstrata mesh runs on one process, not on {}",
                 comm.size()
             );
         }
@@ -363,7 +363,7 @@ fn mesh(args: &MeshArgs) -> ExitCode {
     }
 }
 
-/// `slidesim run` of a voxel study: `voxel::run::run`, without PETSc; a lobule study of the
+/// `voxstrata run` of a voxel study: `voxel::run::run`, without PETSc; a lobule study of the
 /// finite elements mapped at the voxel edge `map_at` in um where given, its differences from the
 /// finite elements' run printed first.
 fn voxel_command(args: &RunArgs, map_at: Option<f64>) -> ExitCode {

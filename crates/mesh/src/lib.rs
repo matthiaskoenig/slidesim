@@ -667,7 +667,7 @@ pub fn mesh_serial(
         ))),
         #[cfg(not(feature = "vessels"))]
         MeshSource::Vessels(spec) => Err(mesher(format!(
-            "cannot mesh the vessel trees {}: this build of slidesim has no vessels support",
+            "cannot mesh the vessel trees {}: this build of voxstrata has no vessels support",
             spec.path.display()
         ))),
         #[cfg(feature = "vessels")]

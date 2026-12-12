@@ -117,7 +117,7 @@ async function open(
 }
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-probe-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-probe-'))
   await fixtureVoxel(join(dir, 'all.zarr'), ALL)
   await fixtureVoxel(join(dir, 'early.zarr'), EARLY)
   await fixtureVoxel(join(dir, 'holes.zarr'), HOLES)

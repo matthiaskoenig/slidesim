@@ -3,7 +3,7 @@
 //! refused before anything is allocated.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
-//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+//! fails where `VOXSTRATA_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::path::Path;
 use std::time::Instant;
@@ -882,14 +882,14 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
 
 /// The measurements of the report: set 10 beads at 1000, 400 and 200 um and trees at 1000, 400
 /// and 200 um, in double and single precision on the GPU (the setup, the iterations and the time
-/// per iteration, the finish) and in double on `SLIDESIM_CPU_THREADS` CPU threads (default 32).
+/// per iteration, the finish) and in double on `VOXSTRATA_CPU_THREADS` CPU threads (default 32).
 /// Run on hu-gpu with `--ignored --nocapture`.
 #[test]
 #[ignore = "a benchmark of minutes, for the report on a CUDA machine"]
 fn gpu_perfusion_timings_on_set_10() {
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
-    let threads = std::env::var("SLIDESIM_CPU_THREADS")
+    let threads = std::env::var("VOXSTRATA_CPU_THREADS")
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(32);

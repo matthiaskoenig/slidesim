@@ -1,8 +1,8 @@
 # Meshing
 
 A scene gives its mesh in one of three ways (`mesh.format` of
-[`scene/1`](../contracts.md#mesh-sources)): a gmsh file, which slidesim reads, or tagged polygons or
-parametric lobules, which slidesim meshes itself when a run loads the scene. The mesher (crate
+[`scene/1`](../contracts.md#mesh-sources)): a gmsh file, which voxstrata reads, or tagged polygons or
+parametric lobules, which voxstrata meshes itself when a run loads the scene. The mesher (crate
 `mesher`) turns tagged polygons into a graded triangle mesh with the tags: a constrained Delaunay
 triangulation (`spade`), adapted to a size field by Mmg through PETSc's `DMAdaptMetric`, then
 improved locally. It is plain Rust but for Mmg, knows no tag names, and gives the same mesh, bit for
@@ -27,7 +27,7 @@ A run prints the quality of a generated mesh in one line:
 mesh: 5902 triangles, 3093 vertices, min angle 25.46 deg, SICN min 0.641 mean 0.960, edge length / size 0.51 to 1.58
 ```
 
-`slidesim mesh` writes the mesh of a scene without a run ([usage](../usage.md#meshes)). An input
+`voxstrata mesh` writes the mesh of a scene without a run ([usage](../usage.md#meshes)). An input
 the mesher cannot mesh is an error on every process which names the polygons file and the place
 in um, for example (the path shortened; the message has the absolute path of the file)
 `cannot mesh the polygons /data/field/tissue.geojson: rings or edges cross at (50, 50) um
@@ -220,7 +220,7 @@ not evaluate the distance again, so the mesh it cuts must already be as fine as 
 7. **Into a run.** Process 0 turns the tetrahedra into a DMPlex with a label per tag, which runs
    distribute and refine as in 2D.
 
-`slidesim mesh` and `slidesim run` print a line as each step ends, with its counts and the
+`voxstrata mesh` and `voxstrata run` print a line as each step ends, with its counts and the
 seconds since the meshing started, before the quality line (the slab of the examples):
 
 ```text
@@ -272,7 +272,7 @@ is needed: after the two cuts every face lies on its own surface.
 
 ### Quality and determinism
 
-The quality of a 3D mesh (`quality.json` of `slidesim mesh`, and the line a run prints) is the
+The quality of a 3D mesh (`quality.json` of `voxstrata mesh`, and the line a run prints) is the
 range of its dihedral angles with the place of the smallest, the share of the dihedral angles of
 at least 15 degrees, its pieces, the largest distance of a vertex of a tagged face from its
 surface against the tolerance (`wall_deviation`, at most 1 by the tagging) and the range of the
@@ -532,7 +532,7 @@ and the first branches lie where the mesh is not.
 
 ### The vessel files
 
-The mesh no longer holds the anatomy, so `slidesim mesh` writes it beside the mesh. `vessels.vtp`
+The mesh no longer holds the anatomy, so `voxstrata mesh` writes it beside the mesh. `vessels.vtp`
 is the four trees as polylines, one two-point line per segment, with `radius_um` and
 `pressure_Pa` on the points and `tree` and `meshed` on the lines; `terminals.vtu` is the terminal
 table as points, with `tree`, `radius_um`, `pressure_Pa`, `flow_um3_per_s`, `unmeshed_branch` and
@@ -643,7 +643,7 @@ tissue mesh stands in their space. That volume is carried rather than lost. `mes
 cell field `porosity`, the share of each tetrahedron that is tissue: 1.0 where no dropped capsule
 reaches, and otherwise \(1 - n/64\) from 64 sample points of a cube folded into the tetrahedron,
 counting a point only when it is inside a dropped capsule **and** outside every meshed one, so a
-lumen the mesh already carves is not counted twice. `slidesim mesh` writes it to `cells.vtu` for
+lumen the mesh already carves is not counted twice. `voxstrata mesh` writes it to `cells.vtu` for
 ParaView.
 
 The field is checked against the independent Monte Carlo estimate of the same volume, and the
@@ -697,9 +697,9 @@ dropped, and 34,163 of the 649,771 tetrahedra hold some unmeshed lumen.
   process with the error (`mesher_failure_on_process_0_stops_all`); and the coupled tests run on
   the generated lobule: conservation, agreement of 1, 2 and 3 processes, and the convergence of
   the driven coupling in the split step ([Cell models](cells.md#verification)).
-- Through the binary (`crates/slidesim/tests/mesh3d.rs`): `slidesim mesh` of a 3D lobule (the
+- Through the binary (`crates/voxstrata/tests/mesh3d.rs`): `voxstrata mesh` of a 3D lobule (the
   steps of the mesher and the quality line, `mesh.json`, `mesh.vtu` of its tetrahedra and
-  `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `slidesim run` of a 3D study meshes,
+  `faces.vtu` of its tagged faces) and `faces.vtu` in 2D; `voxstrata run` of a 3D study meshes,
   solves the flow and carries a tracer, writing the VTU files and `summary.json`
   (`run_of_a_3d_lobule_writes_vtu_and_summary`), and an error of the generator on process 0
   stops both processes. The browser build meshes a 3D lobule as the native one does, bit for bit

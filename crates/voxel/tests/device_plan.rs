@@ -9,7 +9,7 @@
 //! bytes those counted either way.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
-//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+//! fails where `VOXSTRATA_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use contracts::{
     FieldSpec, PERFUSION_RTOL, Precision, VoxelOptions, VoxelSweepOrder, VoxelWellLinks,

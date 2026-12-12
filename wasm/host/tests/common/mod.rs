@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
-use slidesim_host::{Outputs, run};
+use voxstrata_host::{Outputs, run};
 
 /// The repository.
 pub fn root() -> PathBuf {
@@ -17,11 +17,11 @@ pub fn root() -> PathBuf {
 
 /// The artifacts of `scripts/wasm/build.sh`.
 pub struct Artifacts {
-    pub slidesim_wasm: PathBuf,
-    pub slidesim_native: PathBuf,
-    /// `slidesim.wasm` with the export `slidesim_cells_probe`.
+    pub voxstrata_wasm: PathBuf,
+    pub voxstrata_native: PathBuf,
+    /// `voxstrata.wasm` with the export `voxstrata_cells_probe`.
     pub probe_wasm: PathBuf,
-    /// The example `cells_probe` of `crates/slidesim`, natively.
+    /// The example `cells_probe` of `crates/voxstrata`, natively.
     pub probe_native: PathBuf,
     pub mathlib: PathBuf,
     pub kernels: PathBuf,
@@ -39,9 +39,9 @@ impl Artifacts {
             .collect();
         let get = |key: &str| PathBuf::from(values.get(key).unwrap_or_else(|| panic!("{key}")));
         Artifacts {
-            slidesim_wasm: get("SLIDESIM_WASM"),
-            slidesim_native: get("SLIDESIM_NATIVE"),
-            probe_wasm: get("SLIDESIM_PROBE_WASM"),
+            voxstrata_wasm: get("VOXSTRATA_WASM"),
+            voxstrata_native: get("VOXSTRATA_NATIVE"),
+            probe_wasm: get("VOXSTRATA_PROBE_WASM"),
             probe_native: get("CELLS_PROBE_NATIVE"),
             mathlib: get("SBMLSIM_MATHLIB"),
             kernels: get("SBMLSIM_KERNELS"),
@@ -53,10 +53,10 @@ impl Artifacts {
         self.kernels.join("spt_liver_cell")
     }
 
-    /// Runs `inputs` in `slidesim.wasm` with the SPT kernel.
+    /// Runs `inputs` in `voxstrata.wasm` with the SPT kernel.
     pub fn run_wasm(&self, inputs: &Value, max_pages: Option<u64>) -> anyhow::Result<Outputs> {
         run(
-            &self.slidesim_wasm,
+            &self.voxstrata_wasm,
             &self.spt_kernel(),
             &self.mathlib,
             &inputs.to_string(),
@@ -64,17 +64,17 @@ impl Artifacts {
         )
     }
 
-    /// Runs the native `slidesim` with `args`, on one process.
+    /// Runs the native `voxstrata` with `args`, on one process.
     pub fn native(&self, args: &[&Path]) {
-        let output = Command::new(&self.slidesim_native)
+        let output = Command::new(&self.voxstrata_native)
             .args(args)
             // OpenMPI's hwloc probes X displays without this.
             .env("HWLOC_COMPONENTS", "-gl")
             .output()
-            .expect("the native slidesim runs");
+            .expect("the native voxstrata runs");
         assert!(
             output.status.success(),
-            "slidesim {args:?}: {}",
+            "voxstrata {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }

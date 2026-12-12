@@ -123,7 +123,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Tagged polygons (`polygons/1`), meshed by slidesim with the given size field.",
+          "description": "Tagged polygons (`polygons/1`), meshed by voxstrata with the given size field.",
           "properties": {
             "format": {
               "const": "polygons",
@@ -147,7 +147,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Parametric hexagonal lobules, generated and meshed by slidesim.",
+          "description": "Parametric hexagonal lobules, generated and meshed by voxstrata.",
           "properties": {
             "area_tag": {
               "description": "Tag of the tissue area; no default.",
@@ -266,7 +266,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.",
+          "description": "A liver vessel set, read from its Arrow graphs and meshed by voxstrata. 3D only.",
           "properties": {
             "bounds_um": {
               "description": "Lower and upper corner of the block in um. Given here rather than read from the data,\nbecause the block is deliberately larger than the box the trees were generated in.",

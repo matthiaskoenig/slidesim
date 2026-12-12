@@ -9,7 +9,7 @@ use petsc::Petsc;
 use test_support::run_with_timeout;
 
 /// The part a run of a test of this file plays.
-const ROLE: &str = "SLIDESIM_SESSION_TEST_ROLE";
+const ROLE: &str = "VOXSTRATA_SESSION_TEST_ROLE";
 const TEST: &str = "a_singleton_keeps_its_session_dir_while_another_finalizes";
 
 /// Open MPI 4 names every isolated singleton alike, so that by default all of them share one

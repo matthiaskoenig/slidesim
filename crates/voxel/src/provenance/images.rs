@@ -1,5 +1,5 @@
 //! The description of each image of a run's store ([`ImageInfo`]), its group's attribute
-//! `slidesim`: the name to show, the units, a paragraph of what the image shows and how its values
+//! `voxstrata`: the name to show, the units, a paragraph of what the image shows and how its values
 //! come about (the method, the inputs with their compartments, the parameters with their sources
 //! and the level). Each is made from the values the run computes the image with: a field's from
 //! the study ([`field_info`]), a cell state's from the SBML file and the study's `cells`
@@ -167,7 +167,7 @@ pub fn the_study() -> Source {
 /// The source of a value the study leaves out, its contract's default: `what` says what it is.
 pub fn contract_default(what: &str) -> Source {
     Source {
-        citation: format!("the default of slidesim's study contract: {what}"),
+        citation: format!("the default of voxstrata's study contract: {what}"),
         doi: None,
     }
 }

@@ -3,7 +3,7 @@
 !!! success "Implemented on the CPU and on the GPU"
 
     A voxel run computes an MRI signal and a CT attenuation for every voxel, writes them as
-    images of `result/3`, and reports the amounts, the mean concentrations and the signals over
+    images of `result/5`, and reports the amounts, the mean concentrations and the signals over
     the regions of the study as time courses (`crates/voxel/src/observe/`, on a GPU
     `crates/voxel/kernels/observe.cu`). The study asks for them with `voxel.regions`,
     `voxel.mri` and `voxel.ct` ([the contracts](../../contracts.md#the-voxel-engine)).
@@ -189,8 +189,8 @@ region and per field:
 - the mean MRI signal and the mean attenuation over the region's voxels with a finite signal.
 
 The lumen of a region is that of the pieces of the field's phase lying in its voxels; `all` adds the
-pieces outside the box, which lie in no region. These are the totals `region.<r>.*` of `result/3`
-([the contracts](../../contracts.md#result3)).
+pieces outside the box, which lie in no region. These are the totals `region.<r>.*` of `result/5`
+([the contracts](../../contracts.md#result5)).
 
 **Reduction.** Every sum over voxels runs per fixed brick of \(16^3\) voxels, the voxels of a
 brick dealt to 32 lanes in a fixed order, with compensated (Neumaier) sums in double, and the

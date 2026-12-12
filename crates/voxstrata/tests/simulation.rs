@@ -1,5 +1,5 @@
 //! The library `simulation` against the command line: the summary a [`Simulation`] holds in memory
-//! is the `summary.json` `slidesim run` writes, but for its wall times (`phases`,
+//! is the `summary.json` `voxstrata run` writes, but for its wall times (`phases`,
 //! `cells.seconds`). A test of this package, which builds the binary: the tests of the library
 //! cannot run it. nextest runs each test in its own process, so the test initializes PETSc once.
 
@@ -32,14 +32,14 @@ fn simulation_matches_cli() {
     if out.exists() {
         std::fs::remove_dir_all(&out).unwrap();
     }
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxstrata"));
     cmd.arg("run")
         .arg(&study)
         .arg("--out")
         .arg(&out)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", &cache)
-        .env("SLIDESIM_THREADS", "1");
+        .env("VOXSTRATA_THREADS", "1");
     let run = run_with_timeout(cmd);
     assert!(
         run.status.is_some_and(|s| s.success()),

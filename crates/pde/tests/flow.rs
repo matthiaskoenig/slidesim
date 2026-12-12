@@ -33,7 +33,7 @@ const SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
 const REFINEMENTS: [u32; 4] = [1, 2, 3, 4];
 
 /// Set in the runs of `parallel_on_*_processes` under `mpiexec`: the results on one process.
-const REFERENCE: &str = "SLIDESIM_TEST_FLOW_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_FLOW_REFERENCE";
 
 /// The perfusion with viscosity `viscosity` (Pa*s), constant permeabilities `k_along` and
 /// `k_across` (um^2) along the gradient of the map `direction` with `g0` (1/um), and the
@@ -772,7 +772,7 @@ const LOBULE_G0: f64 = 1.0 / LOBULE;
 /// `K = k_across I + w (k_along - k_across) t t^T = k_across I + b g g^T` with
 /// `b = (k_along - k_across) / (|g|^2 + g0^2)`. The map's central differences on the raster
 /// are exact for a quadratic, and their bilinear interpolation is exact for the linear `g`, so
-/// slidesim's `K` is this one at every point.
+/// voxstrata's `K` is this one at every point.
 mod lobule {
     use std::f64::consts::PI;
 

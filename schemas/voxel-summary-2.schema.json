@@ -34,7 +34,7 @@
       "type": "object"
     },
     "DeviceChoice": {
-      "description": "The device a voxel run asks for (`slidesim run --device`).",
+      "description": "The device a voxel run asks for (`voxstrata run --device`).",
       "oneOf": [
         {
           "const": "auto",
@@ -260,7 +260,7 @@
       ]
     },
     "ThreadsSource": {
-      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
+      "description": "Where the number of threads came from: `voxstrata run --threads` (`cli`), the environment\nvariable `VOXSTRATA_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
       "enum": [
         "cli",
         "env",
@@ -1089,7 +1089,7 @@
           "type": "null"
         }
       ],
-      "description": "The mapping of a lobule study of the finite elements to the voxel engine the run ran\n(`slidesim run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel\nedge and every difference in setup from the finite elements' run; `None` (`null`) for a\nstudy run as it is."
+      "description": "The mapping of a lobule study of the finite elements to the voxel engine the run ran\n(`voxstrata run --engine voxel --voxel-um UM`, [`crate::lobule_voxel_study`]): its voxel\nedge and every difference in setup from the finite elements' run; `None` (`null`) for a\nstudy run as it is."
     },
     "observation": {
       "anyOf": [

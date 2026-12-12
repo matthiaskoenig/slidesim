@@ -2,7 +2,7 @@
 // and the CI viewer job does not): a slider move on 10^6 tetrahedra (the Kuhn box of the 3D
 // fixture, n = 55: 998,250) drawn by the viewer's page within 100 ms, from the input to the frame
 // on the screen. On the machine's GPU (WebGPU on Vulkan) where Chromium finds one; else on
-// SwiftShader (`SLIDESIM_PERF_BACKEND=swiftshader` takes it anyway), which runs the slice and
+// SwiftShader (`VOXSTRATA_PERF_BACKEND=swiftshader` takes it anyway), which runs the slice and
 // draws the edges of the cut on the CPU, several times beyond the gate (about 300 ms on 19 cores,
 // the edges two thirds of it): there the numbers are printed and not gated. The adapter and the
 // numbers are printed either way. The moves are measured on a GPU the other processes leave alone
@@ -26,7 +26,7 @@ let server: Served
 
 test.beforeAll(async () => {
   test.setTimeout(300_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-perf-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-perf-'))
   await fixtureBox3d(join(dir, 'box'), { n: N, times: [0], written: 1 })
   server = await serve(dir)
 })
@@ -54,7 +54,7 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
     // each move: the slider set, its input event, until the frame of the new plane is drawn
     const measured = await quiet.measure(() =>
       page.evaluate(async (moves) => {
-        const root = document.querySelector('slidesim-viewer')?.shadowRoot
+        const root = document.querySelector('voxstrata-viewer')?.shadowRoot
         const viewer = root?.querySelector('.viewer')
         const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
         if (!viewer || !slider) throw new Error('no viewer')

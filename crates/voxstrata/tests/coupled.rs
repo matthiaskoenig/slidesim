@@ -1,4 +1,4 @@
-//! End to end tests of coupled runs of cell models and fields (`slidesim run` with `cells`): the
+//! End to end tests of coupled runs of cell models and fields (`voxstrata run` with `cells`): the
 //! convergence of the driven coupling in the split step against the solution of a linear system
 //! of ODEs (`testdata/studies/cells_manufactured`), and the conservation of the substance in the
 //! blood and the cells (`testdata/studies/cells_toy/cells.study.json`; the other tests of the
@@ -36,10 +36,10 @@ fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// `slidesim run <study> --out <out>` on one thread (the tests run beside each other), which
+/// `voxstrata run <study> --out <out>` on one thread (the tests run beside each other), which
 /// succeeds.
 fn run(study: &Path, out: &Path) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxstrata"));
     cmd.args([
         "run".as_ref(),
         study.as_os_str(),
@@ -48,7 +48,7 @@ fn run(study: &Path, out: &Path) {
     ])
     .env_remove("LD_LIBRARY_PATH")
     .env("SBMLSIM_C_CACHE", c_cache())
-    .env("SLIDESIM_THREADS", "1");
+    .env("VOXSTRATA_THREADS", "1");
     let Run {
         status,
         stdout,
@@ -194,7 +194,7 @@ const CELLS_TOY: &str = "studies/cells_toy/cells.study.json";
 /// The linear model on the generated lobule.
 const LOBULE: &str = "studies/lobules/linear.study.json";
 
-/// [`coupled_conservation`] on the mesh which slidesim generates for one lobule.
+/// [`coupled_conservation`] on the mesh which voxstrata generates for one lobule.
 #[test]
 fn coupled_conservation_on_generated_lobule() {
     conservation(

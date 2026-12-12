@@ -39,7 +39,7 @@ export interface SlideFixture {
   fill?: number
   /** Translations to write per level, um `[x, y]` (default: none, scales only). */
   translations?: (level: number) => [number, number]
-  /** The root `slidesim` attribute of a pyramid resampled onto another slide's frame. */
+  /** The root `voxstrata` attribute of a pyramid resampled onto another slide's frame. */
   registered?: {
     registered_to: string
     nonrigid_median_um?: number
@@ -141,7 +141,7 @@ async function writeV2(root: string, options: SlideFixture): Promise<void> {
   await json(join(root, '.zgroup'), { zarr_format: 2 })
   await json(join(root, '.zattrs'), {
     'bioformats2raw.layout': 3,
-    ...(options.registered ? { slidesim: options.registered } : {}),
+    ...(options.registered ? { voxstrata: options.registered } : {}),
   })
   await json(join(root, 'OME/.zgroup'), { zarr_format: 2 })
   await json(join(root, 'OME/.zattrs'), { series: ['0', '1'] })
@@ -237,7 +237,7 @@ async function writeV3(root: string, options: SlideFixture): Promise<void> {
           },
         ],
       },
-      ...(options.registered ? { slidesim: options.registered } : {}),
+      ...(options.registered ? { voxstrata: options.registered } : {}),
     },
   })
   const { tile } = options

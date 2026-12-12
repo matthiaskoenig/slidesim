@@ -32,7 +32,7 @@ let server: Served
 
 test.beforeAll(async () => {
   test.setTimeout(600_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-perf-arrows-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-perf-arrows-'))
   await fixtureBox3d(join(dir, 'box'), { n: N, times: [0], written: 1, flow: true })
   server = await serve(dir)
 })
@@ -58,7 +58,7 @@ function notGated(ms: number): void {
   console.log(`not gated: the ${String(ms)} ms are those of a GPU`)
   test.info().annotations.push({
     type: 'backend',
-    description: 'SwiftShader: no GPU found (or SLIDESIM_PERF_BACKEND=swiftshader), not gated',
+    description: 'SwiftShader: no GPU found (or VOXSTRATA_PERF_BACKEND=swiftshader), not gated',
   })
 }
 
@@ -83,7 +83,7 @@ function turn(page: Page): Promise<number[]> {
     async ({ count, warm }) => {
       const path = '/src/gpu3d/renderer3d.ts'
       const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const canvas = root?.querySelector('.mesh-view3d canvas')
       if (!canvas) throw new Error('no 3D canvas')
       const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
@@ -120,7 +120,7 @@ function turn(page: Page): Promise<number[]> {
 function moveClip(page: Page): Promise<number[]> {
   return page.evaluate(
     async ({ moves, side }) => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
+      const root = document.querySelector('voxstrata-viewer')?.shadowRoot
       const viewer = root?.querySelector('.viewer')
       const view = root?.querySelector('.mesh-view3d')
       const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')

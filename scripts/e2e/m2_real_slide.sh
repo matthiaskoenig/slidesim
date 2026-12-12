@@ -3,8 +3,8 @@
 #
 # 1. slideviz: the zonation layers and the CYP2E1 readout of one H&E/CYP2E1 pair, the mesh inputs
 #    of a square field, its polygons, the mesh (with portal and central wall tags) and the
-#    slidesim scene (scene.json with the zonation map as Zarr).
-# 2. slidesim: the studies of testdata/studies/m2_real_slide on that scene, on NP processes; the
+#    voxstrata scene (scene.json with the zonation map as Zarr).
+# 2. voxstrata: the studies of testdata/studies/m2_real_slide on that scene, on NP processes; the
 #    baseline also at every level of BASELINE_REFINEMENTS.
 # 3. Checks of each run's summary.json: every portal_wall flow > 0, every central_wall flow < 0,
 #    their sum within 1e-8 of the largest flow.
@@ -15,7 +15,7 @@
 #    figures into FIGURES. The figures take the H&E slide of SLIDEVIZ_DATA and the runs of the
 #    studies at their refinements; the velocity distribution and the cases figure all four studies.
 #
-# Every slidesim run goes through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS
+# Every voxstrata run goes through `run_sim` of scripts/lib/proc.sh: confined to the CPUs PROC_CPUS
 # (0-9) at nice 10, with a wall-clock limit, and taken down with the script however it ends.
 #
 # Nothing is written into SLIDEVIZ_DATA. Settings (environment variables, defaults in brackets):
@@ -32,7 +32,7 @@
 #   STUDIES              studies to run, may be empty [baseline calibrated whole_blood radial10]
 #   BASELINE_REFINEMENTS extra refinement levels of the baseline, may be empty [0 1]
 #   NP                   MPI processes, at most 4 [4]
-#   LIMIT                wall-clock limit of each slidesim run, a `timeout` duration [2h]
+#   LIMIT                wall-clock limit of each voxstrata run, a `timeout` duration [2h]
 #   PROC_CPUS            the CPUs of the runs and the build, for taskset [0-9]
 #   MPIEXEC_FLAGS        extra mpiexec flags, e.g. --oversubscribe []
 #   PETSC_ENV            env.sh of the PETSc/libCEED install [deps/install/native-opt/env.sh]
@@ -148,11 +148,11 @@ run() {
     jq --argjson level "$level" '.mesh.refinements = $level' \
         "$ROOT/testdata/studies/m2_real_slide/$name.study.json" >"$study"
     mkdir -p "$dir"
-    log "slidesim $name, $level refinements, $NP processes"
+    log "voxstrata $name, $level refinements, $NP processes"
     local start=$SECONDS
     # shellcheck disable=SC2086 # MPIEXEC_FLAGS is a list of flags
     run_sim "$LIMIT" mpiexec -n "$NP" --bind-to none $MPIEXEC_FLAGS \
-        "$ROOT/target/release/slidesim" run "$study" --out "$dir" >"$dir/run.log" 2>&1 || {
+        "$ROOT/target/release/voxstrata" run "$study" --out "$dir" >"$dir/run.log" 2>&1 || {
         echo "run $name failed (status $?, 124: over $LIMIT)" >&2
         tail -20 "$dir/run.log" >&2
         exit 1
@@ -166,7 +166,7 @@ runs() {
     [[ -f $OUT/scene/scene.json ]] || { echo "no scene in $OUT/scene; run the scene step" >&2; exit 1; }
     # shellcheck source=/dev/null
     source "$PETSC_ENV"
-    (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release -j 10 -p slidesim)
+    (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release -j 10 -p voxstrata)
     local name level
     for name in $STUDIES; do
         level=$(jq .mesh.refinements "$ROOT/testdata/studies/m2_real_slide/$name.study.json")

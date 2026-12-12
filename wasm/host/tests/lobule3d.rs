@@ -1,4 +1,4 @@
-//! A 3D lobule in the browser build: `slidesim.wasm` in wasmtime ([`slidesim_host::run`]) meshes
+//! A 3D lobule in the browser build: `voxstrata.wasm` in wasmtime ([`voxstrata_host::run`]) meshes
 //! and runs a 3D scene as the native build does. The artifacts are those of
 //! `scripts/wasm/build.sh`, as for `agreement.rs`.
 
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use common::{Artifacts, read_json, root};
 use serde_json::{Value, json};
-use slidesim_host::{Outputs, PAGE, mmg_memory_limit};
+use voxstrata_host::{Outputs, PAGE, mmg_memory_limit};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::Group;
@@ -140,7 +140,7 @@ fn lobule_3d_runs_in_the_browser_build() {
         "mesh": read_json(&dir.join("mesh/mesh.json")),
     });
     let wasm = a.run_wasm(&inputs, None).unwrap();
-    assert_eq!(wasm.stdout, "", "slidesim.wasm prints nothing");
+    assert_eq!(wasm.stdout, "", "voxstrata.wasm prints nothing");
     for key in [
         "version",
         "dimension",
@@ -289,7 +289,7 @@ fn mmg_allows_itself_the_address_space() {
 /// Under a cap of 3 GiB, part A's slab (150 um, 63,974 tetrahedra) with the demo's study fails
 /// with an error naming the cap and the failed allocation in setup, whether Rust or libCEED
 /// reaches the limit first, rather than hanging. Under a cap of 160 MiB the mesher
-/// fails first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of slidesim):
+/// fails first, in Mmg's own allocation (C's calloc, which Mmg reports as an error of voxstrata):
 /// named as well, and quickly (the mesh's first steps).
 #[test]
 fn slab_past_the_cap_names_it() {

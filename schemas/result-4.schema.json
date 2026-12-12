@@ -209,8 +209,8 @@
       "type": "boolean"
     },
     "version": {
-      "const": "result/2",
-      "description": "Contract version, exactly `result/2`.",
+      "const": "result/4",
+      "description": "Contract version, exactly `result/4`.",
       "type": "string"
     },
     "vessels": {

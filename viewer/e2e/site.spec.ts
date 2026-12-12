@@ -1,19 +1,19 @@
 // The viewer's page of the site (docs/viewer/app) in Chromium, as scripts/viewer/bundle.sh
 // assembles it and GitHub Pages serves it, with a synthetic store as its example (the docs
-// workflow bundles a run of slidesim): it opens its example by default, on S and P at the time
+// workflow bundles a run of voxstrata): it opens its example by default, on S and P at the time
 // its page names, the store and the slide of its URL parameters otherwise (at their first time,
 // the slide's tiles drawn), takes the colour scheme of the
 // documentation's palette (its own site's, also inside the element's shadow root, so in the
 // built bundle), and holds at 390 px without horizontal scroll. The page of the 3D example
 // (docs/viewer/app3d) opens its store in the 3D view, cut at mid-height, at the same time, and
 // on the slice at mid-height one click (or `?view=2d`) away: the 3D fixture, or the store of
-// `slidesim run` of testdata/studies/lobules3d/viewer_example.study.json which
-// SLIDESIM_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it. The page
+// `voxstrata run` of testdata/studies/lobules3d/viewer_example.study.json which
+// VOXSTRATA_VIEWER_SITE3D_STORE names (its result.zarr), as the docs workflow bundles it. The page
 // of the vessel tree example (docs/viewer/vessels) opens its store in the 3D view on SI at 300 s,
 // cut across z through the terminal beads: the store of the release which
-// SLIDESIM_VIEWER_SITE_VESSELS_STORE names (its result.zarr), else a 3D fixture of its times and
+// VOXSTRATA_VIEWER_SITE_VESSELS_STORE names (its result.zarr), else a 3D fixture of its times and
 // walls.
-// The site is served under /slidesim/, as GitHub Pages serves a project site.
+// The site is served under /voxstrata/, as GitHub Pages serves a project site.
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -37,17 +37,17 @@ const BUNDLE_MS = 120_000
 
 /** The environment variable which names a store of the 3D example for its page, else the 3D
  * fixture. */
-const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
+const SITE3D_STORE_ENV = 'VOXSTRATA_VIEWER_SITE3D_STORE'
 
 /** The environment variable which names the store of the vessel tree example for its page (the
  * result.zarr of the release asset the docs workflow downloads), else a 3D fixture standing in for
  * it, with its times and its walls. */
-const VESSELS_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VESSELS_STORE'
-/** The store of the voxel viewer's page (a result/3 store), as the docs workflow bundles it. */
-const VOXEL_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VOXEL_STORE'
+const VESSELS_STORE_ENV = 'VOXSTRATA_VIEWER_SITE_VESSELS_STORE'
+/** The store of the voxel viewer's page (a result/5 store), as the docs workflow bundles it. */
+const VOXEL_STORE_ENV = 'VOXSTRATA_VIEWER_SITE_VOXEL_STORE'
 /** A directory of the runs the voxel viewer's page offers, `<name>/result.zarr` each (the stores
  * of the releases the docs workflow downloads), else the page's store standing in for each. */
-const VOXEL_RUNS_ENV = 'SLIDESIM_VIEWER_SITE_VOXEL_RUNS'
+const VOXEL_RUNS_ENV = 'VOXSTRATA_VIEWER_SITE_VOXEL_RUNS'
 /** The runs of the releases the voxel viewer's page offers: the names of its links
  * `?store=<name>/result.zarr` but its own example's (`example`, the run of the docs workflow). */
 const VOXEL_RUNS = [
@@ -88,7 +88,7 @@ const SLIDE_PX = 1024
 const MESH_PX: [number, number] = [448, 576]
 
 let dir: string
-/** The folder GitHub Pages serves: the site under `slidesim/`. */
+/** The folder GitHub Pages serves: the site under `voxstrata/`. */
 let site: string
 let server: Served
 /** The site served as GitHub Pages serves it (`serve`'s `gzip`). */
@@ -96,8 +96,8 @@ let pages: Served
 
 test.beforeAll(async () => {
   test.setTimeout(3 * BUNDLE_MS + 60_000)
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-site-'))
-  site = join(dir, 'pages/slidesim')
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-site-'))
+  site = join(dir, 'pages/voxstrata')
   const grid = fixtureGrid()
   const example = await writeFixtureResult(join(dir, 'example'), {
     ...grid,
@@ -247,7 +247,7 @@ async function openPage(
   query = '',
   drawn = exampleDrawn(EXAMPLE_TIMES),
 ): Promise<void> {
-  await page.goto(`${server.url}slidesim/viewer/app/${query}`)
+  await page.goto(`${server.url}voxstrata/viewer/app/${query}`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
   await expect(viewer).toHaveAttribute('data-drawn', drawn)
@@ -263,7 +263,7 @@ function noScroll(page: Page): Promise<boolean> {
 
 test('site_page_opens_its_example', async ({ page }) => {
   await openPage(page)
-  await expect(page).toHaveTitle('Viewer - slidesim')
+  await expect(page).toHaveTitle('Viewer - voxstrata')
   await expect(page.locator('body > header h1')).toHaveText('Viewer')
   await expect(page.getByRole('link', { name: 'about the viewer' })).toHaveAttribute('href', '../')
   await expect(page.locator('.head .status')).toHaveText(`${String(EXAMPLE_TIMES.length)} times`)
@@ -273,7 +273,7 @@ test('site_page_opens_its_example', async ({ page }) => {
   // the example stays out of the URL: a link to the page is a link to whatever it shows first
   expect(new URL(page.url()).search).toBe('')
   // the viewer fills the page below its header, without scroll
-  const viewer = await page.locator('slidesim-viewer').boundingBox()
+  const viewer = await page.locator('voxstrata-viewer').boundingBox()
   const header = await page.locator('body > header').boundingBox()
   expect(viewer && header && viewer.y).toBe(header && header.y + header.height)
   expect(viewer && viewer.y + viewer.height).toBe(page.viewportSize()?.height)
@@ -287,8 +287,8 @@ test('site_page_opens_the_store_and_slide_of_its_url', async ({ page }) => {
     'field:S@0',
   )
   await expect(page.locator('.head .status')).toHaveText(`${String(OTHER_TIMES.length)} times`)
-  const result = `${server.url}slidesim/stores/small/result.zarr`
-  const slide = `${server.url}slidesim/slides/small.zarr`
+  const result = `${server.url}voxstrata/stores/small/result.zarr`
+  const slide = `${server.url}voxstrata/slides/small.zarr`
   await openPage(page, `?${new URLSearchParams({ result, slide }).toString()}`, 'field:S@0')
   await expect(page.getByRole('checkbox', { name: 'Slide' })).toBeChecked()
   await expect(page.locator('.slide-name')).toHaveText('small')
@@ -313,10 +313,10 @@ test('site_page_opens_a_store_of_its_form_as_a_reload_shows_it', async ({ page }
   await page.route('**/viewer/app/example/result.zarr/zarr.json', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: '{' }),
   )
-  await page.goto(`${server.url}slidesim/viewer/app/`)
+  await page.goto(`${server.url}voxstrata/viewer/app/`)
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'error')
-  const other = `${server.url}slidesim/stores/other/result.zarr`
+  const other = `${server.url}voxstrata/stores/other/result.zarr`
   await page.getByLabel('Result URL').fill(other)
   await page.getByRole('button', { name: 'Open', exact: true }).click()
   // it opens without the view of the example, as `?result=` does: a reload shows the same
@@ -341,7 +341,7 @@ test('site_page_takes_the_palette_of_the_documentation', async ({ page }) => {
   // another project site of the origin chose light: its key is not this site's
   await page.addInitScript(() => {
     localStorage.setItem(
-      '/slidesim/.__palette',
+      '/voxstrata/.__palette',
       JSON.stringify({ index: 2, color: { media: '', scheme: 'slate', primary: 'indigo' } }),
     )
     localStorage.setItem(
@@ -358,13 +358,15 @@ test('site_page_takes_the_palette_of_the_documentation', async ({ page }) => {
   // build which rewrote them, `cssTarget`, would not)
   const inner = () =>
     page.evaluate(() => {
-      const viewer = document.querySelector('slidesim-viewer')?.shadowRoot?.querySelector('.viewer')
+      const viewer = document
+        .querySelector('voxstrata-viewer')
+        ?.shadowRoot?.querySelector('.viewer')
       return viewer ? getComputedStyle(viewer).backgroundColor : ''
     })
   expect(await inner()).toBe(dark)
   // another site's choice alone sets nothing: the system's scheme, light
   await page.addInitScript(() => {
-    localStorage.removeItem('/slidesim/.__palette')
+    localStorage.removeItem('/voxstrata/.__palette')
     localStorage.setItem(
       '/zz-other/.__palette',
       JSON.stringify({ index: 2, color: { media: '', scheme: 'slate', primary: 'indigo' } }),
@@ -397,11 +399,11 @@ for (const scheme of ['light', 'dark'] as const) {
 test('site_3d_example_opens', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
-  const store = await openZarrResult(`${server.url}slidesim/viewer/app3d/example/result.zarr`)
+  const store = await openZarrResult(`${server.url}voxstrata/viewer/app3d/example/result.zarr`)
   const bounds = box3(store.mesh.vertices)
   const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
-  await page.goto(`${server.url}slidesim/viewer/app3d/?view=2d`)
-  await expect(page).toHaveTitle('3D example - Viewer - slidesim')
+  await page.goto(`${server.url}voxstrata/viewer/app3d/?view=2d`)
+  await expect(page).toHaveTitle('3D example - Viewer - voxstrata')
   await expect(page.locator('body > header h1')).toHaveText('Viewer, 3D example')
   await expect(page.getByRole('link', { name: 'about the 3D example' })).toHaveAttribute(
     'href',
@@ -435,17 +437,17 @@ test('site_3d_example_opens', async ({ page }) => {
   // the example and its slice stay out of the URL
   expect(new URL(page.url()).search).toBe('?view=2d')
   // the viewer fills the page below its header
-  const element = await page.locator('slidesim-viewer').boundingBox()
+  const element = await page.locator('voxstrata-viewer').boundingBox()
   expect(element && element.y + element.height).toBe(page.viewportSize()?.height)
 })
 
 test('the 3D example opens in the 3D view', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
-  const store = await openZarrResult(`${server.url}slidesim/viewer/app3d/example/result.zarr`)
+  const store = await openZarrResult(`${server.url}voxstrata/viewer/app3d/example/result.zarr`)
   const bounds = box3(store.mesh.vertices)
   const mid = Math.round(((bounds.min[2] + bounds.max[2]) / 2) * 10) / 10
-  await page.goto(`${server.url}slidesim/viewer/app3d/`)
+  await page.goto(`${server.url}voxstrata/viewer/app3d/`)
   // S and P at the example's time, in the 3D view cut at mid-height, the side below kept
   const viewer = page.locator('.viewer')
   await expect(viewer).toHaveAttribute('data-state', 'ready')
@@ -505,10 +507,10 @@ test('the 3D example opens in the 3D view', async ({ page }) => {
 test('the vessel example opens in the 3D view', async ({ page }) => {
   test.setTimeout(180_000)
   await page.setViewportSize({ width: 1280, height: 800 })
-  const store = await openZarrResult(`${server.url}slidesim/viewer/vessels/example/result.zarr`)
+  const store = await openZarrResult(`${server.url}voxstrata/viewer/vessels/example/result.zarr`)
   expect(Array.from(store.times)).toEqual(VESSELS_TIMES)
-  await page.goto(`${server.url}slidesim/viewer/vessels/`)
-  await expect(page).toHaveTitle('Vessel tree example - Viewer - slidesim')
+  await page.goto(`${server.url}voxstrata/viewer/vessels/`)
+  await expect(page).toHaveTitle('Vessel tree example - Viewer - voxstrata')
   await expect(page.locator('body > header h1')).toHaveText('Viewer, vessel tree example')
   await expect(page.getByRole('link', { name: 'about the vessel tree example' })).toHaveAttribute(
     'href',
@@ -576,7 +578,7 @@ test('the voxel viewer opens its first run', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
   // on GitHub Pages: a shard's index is read by a suffix range, not by a HEAD's gzipped length
-  await page.goto(`${pages.url}slidesim/viewer/voxel/`)
+  await page.goto(`${pages.url}voxstrata/viewer/voxel/`)
   await shown(page)
   const runs = page.getByRole('navigation', { name: 'Runs' }).getByRole('link')
   await expect(runs.first()).toHaveAttribute('aria-current', 'page')
@@ -588,7 +590,7 @@ test('the voxel viewer opens each of its runs from its link, with its record', a
   expect(VOXEL_RUNS.length).toBeGreaterThan(0)
   // the runs of the releases, and the run of the docs workflow
   for (const name of [...VOXEL_RUNS, 'example']) {
-    await page.goto(`${pages.url}slidesim/viewer/voxel/`)
+    await page.goto(`${pages.url}voxstrata/viewer/voxel/`)
     const nav = page.getByRole('navigation', { name: 'Runs' })
     await nav.locator(`a[href="?store=${name}/result.zarr"]`).click()
     await expect
@@ -602,7 +604,7 @@ test('the voxel viewer opens each of its runs from its link, with its record', a
     // the table below names it
     await expect(page.locator(`main.runs a[href="?store=${name}/result.zarr"]`)).not.toHaveCount(0)
     // the record of the run: its wall time and its phases
-    const viewer = page.locator('slidesim-voxel-viewer')
+    const viewer = page.locator('voxstrata-voxel-viewer')
     await viewer.getByRole('button', { name: 'About this run' }).click()
     const about = viewer.getByRole('dialog', { name: 'About this run' })
     await expect(about.locator('[data-section="Run"] dt:text-is("Wall time") + dd')).toHaveText(
@@ -617,14 +619,14 @@ test('the voxel viewer opens a store of another origin', async ({ page }) => {
   // host of the stores): the shard's index by an explicit range, which needs no CORS preflight
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
-  const store = `${server.url}slidesim/viewer/voxel/example/result.zarr`
-  await page.goto(`${pages.url}slidesim/viewer/voxel/?store=${encodeURIComponent(store)}`)
+  const store = `${server.url}voxstrata/viewer/voxel/example/result.zarr`
+  await page.goto(`${pages.url}voxstrata/viewer/voxel/?store=${encodeURIComponent(store)}`)
   await shown(page)
 })
 
 /** The voxel page's title and its example drawn, every brick arrived. */
 async function shown(page: Page): Promise<void> {
-  await expect(page).toHaveTitle('Voxel viewer - Viewer - slidesim')
+  await expect(page).toHaveTitle('Voxel viewer - Viewer - voxstrata')
   await expect(page.getByRole('link', { name: 'about the voxel viewer' })).toHaveAttribute(
     'href',
     '../#the-voxel-viewer',

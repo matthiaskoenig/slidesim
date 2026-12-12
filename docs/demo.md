@@ -2,12 +2,12 @@
 
 [Open the lobule demo](demo/lobule/index.html){ .md-button .md-button--primary }
 
-The demo runs slidesim in the browser: the browser build of slidesim (`slidesim.wasm`, PETSc,
+The demo runs voxstrata in the browser: the browser build of voxstrata (`voxstrata.wasm`, PETSc,
 libCEED and Mmg in WebAssembly) meshes a parametric liver lobule in 2D, or a slab of one in 3D,
 solves the perfusion and steps the SPT study on it, the transport of the substrate S and the product
 P with the SPT cell model in every element. Nothing is sent to a server: the page compiles the cell
 model from its SBML with sbmlsim-core's compiler, and the mesh, the flow, the fields and the cells
-are computed on your computer, in a worker beside the page. The page is slidesim's
+are computed on your computer, in a worker beside the page. The page is voxstrata's
 [viewer](viewer.md) in live mode: every output time appears as it is computed, and the time bar
 reaches all of them.
 
@@ -67,8 +67,8 @@ duration) is refused once its mesh is made.
 On a laptop the default lobule simulates 30 minutes in under ten seconds; each ring of neighbours
 multiplies the mesh about seven times, and the time with it. The slab takes about 20 s to mesh
 and set up before its first frame, and about a minute for 30 minutes on a desktop's Chromium.
-Errors of slidesim (veins which would
-touch, a mesh the mesher cannot make) appear in the panel with slidesim's message. The viewer
+Errors of voxstrata (veins which would
+touch, a mesh the mesher cannot make) appear in the panel with voxstrata's message. The viewer
 needs WebGPU: a recent Chrome, Edge or Safari (version 26 or later), or Firefox on Windows or
 macOS.
 
@@ -99,13 +99,13 @@ the same scene; another scene opens in its default view.
 
 ## The API under it
 
-The page uses the live API of the browser build (`wasm/js/slidesim.mjs`, declared in
-`wasm/js/slidesim.d.ts`, see [Contracts](contracts.md#live-api) and [Running a
+The page uses the live API of the browser build (`wasm/js/voxstrata.mjs`, declared in
+`wasm/js/voxstrata.d.ts`, see [Contracts](contracts.md#live-api) and [Running a
 study](usage.md#in-the-browser)): `lobuleScene` builds the 2D scene of the parameters (the slabs'
 scenes are those of `slab_h75.scene.json` and `slab.scene.json`), `createSimulation` creates the
 simulation, and each
 `step()` advances to the next output time, whose `field(id)` and `cellValues(name)` the worker
-(`worker.mjs`) posts to the page, where the viewer keeps them as the output times of a `result/2`
+(`worker.mjs`) posts to the page, where the viewer keeps them as the output times of a `result/4`
 store ([Development](development.md#live-mode)). On an isolated page the worker creates a
 `createKernelPool` with `kernel-worker.mjs`, keeps it across runs and hands it to
 `createSimulation`. It makes the pool anew when Cores changes or after an error. A pool which does
@@ -118,7 +118,7 @@ page is reloaded.
 The site's build in CI puts the browser build and the viewer's build beside the page. Locally:
 
 ```bash
-scripts/wasm/build.sh --browser              # slidesim.wasm and sbmlsim-core's modules
+scripts/wasm/build.sh --browser              # voxstrata.wasm and sbmlsim-core's modules
 npm ci --prefix viewer
 scripts/wasm/bundle.sh target/wasm/site      # builds the viewer too
 python3 -m http.server --directory target/wasm/site 8000

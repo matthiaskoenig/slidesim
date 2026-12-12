@@ -508,14 +508,14 @@ fn the_balance_closes_with_implicit_diffusion() {
 }
 
 #[test]
-#[ignore = "a measurement: run with --run-ignored only, alone, SLIDESIM_STUDY and SLIDESIM_OUT set"]
+#[ignore = "a measurement: run with --run-ignored only, alone, VOXSTRATA_STUDY and VOXSTRATA_OUT set"]
 fn measure_the_host_peak_of_a_study() {
-    // The peak resident memory of the run of the study SLIDESIM_STUDY on the CPU (its threads
-    // SLIDESIM_THREADS, else 32) into SLIDESIM_OUT, in bytes per voxel: what the figures of
+    // The peak resident memory of the run of the study VOXSTRATA_STUDY on the CPU (its threads
+    // VOXSTRATA_THREADS, else 32) into VOXSTRATA_OUT, in bytes per voxel: what the figures of
     // `voxel::host` are measured against.
-    let study = PathBuf::from(std::env::var("SLIDESIM_STUDY").expect("SLIDESIM_STUDY"));
-    let out = PathBuf::from(std::env::var("SLIDESIM_OUT").expect("SLIDESIM_OUT"));
-    let threads = std::env::var("SLIDESIM_THREADS").map_or(32, |t| t.parse().unwrap());
+    let study = PathBuf::from(std::env::var("VOXSTRATA_STUDY").expect("VOXSTRATA_STUDY"));
+    let out = PathBuf::from(std::env::var("VOXSTRATA_OUT").expect("VOXSTRATA_OUT"));
+    let threads = std::env::var("VOXSTRATA_THREADS").map_or(32, |t| t.parse().unwrap());
     let summary = run(
         &study,
         &out,

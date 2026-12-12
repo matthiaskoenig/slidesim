@@ -1,12 +1,12 @@
-"""The comparison of a gmsh mesh with slidesim's mesh of the same field, as a Markdown table (scripts/e2e/m4_meshing.sh).
+"""The comparison of a gmsh mesh with voxstrata's mesh of the same field, as a Markdown table (scripts/e2e/m4_meshing.sh).
 
 usage: compare.py NAME GMSH_OUT RUST_OUT POLYGONS GMSH_RECORD GMSH_MINSICN
 
-GMSH_OUT and RUST_OUT are `slidesim mesh` outputs of the gmsh scene and of the polygons scene, POLYGONS the polygons/1
+GMSH_OUT and RUST_OUT are `voxstrata mesh` outputs of the gmsh scene and of the polygons scene, POLYGONS the polygons/1
 file of the latter, GMSH_RECORD the build_mesh.py record and GMSH_MINSICN gmsh's own minSICN of the .msh, unrounded
 (gmsh_sicn.py; the record rounds it to 3 digits). Criteria: the same tag names, tissue area within 0.5 %, the length of
-each edge tag within 1 %, triangles within 25 %, the min SICN of slidesim's mesh at least gmsh's less 0.1, and the min
-SICN slidesim computes on the gmsh mesh equal to gmsh's within 1e-6 (and to the record's within its rounding).
+each edge tag within 1 %, triangles within 25 %, the min SICN of voxstrata's mesh at least gmsh's less 0.1, and the min
+SICN voxstrata computes on the gmsh mesh equal to gmsh's within 1e-6 (and to the record's within its rounding).
 """
 
 import json
@@ -99,7 +99,7 @@ check(
 check(
     "min SICN of the gmsh mesh = gmsh's",
     f"{gmsh_minsicn:.7f} (record {rec['quality_min']})",
-    f"{g['min_sicn']:.7f} (slidesim)",
+    f"{g['min_sicn']:.7f} (voxstrata)",
     f"{g['min_sicn'] - gmsh_minsicn:+.1e}",
     abs(g["min_sicn"] - gmsh_minsicn) <= 1e-6
     and abs(rec["quality_min"] - gmsh_minsicn) <= 5e-4,

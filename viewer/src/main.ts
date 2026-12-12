@@ -2,7 +2,7 @@
 // its HTML and gets one, on the store of `?result=<url>` and the slide of `?slide=<url>`; the
 // viewer's pages of the docs (docs/viewer/app, app3d) have theirs, on their example with the
 // view it opens on (`vars`, `time`), which another store, of `?result=` or of the viewer's form,
-// opens without; the live page (docs/demo/lobule) has its own, `<slidesim-viewer live="./">`,
+// opens without; the live page (docs/demo/lobule) has its own, `<voxstrata-viewer live="./">`,
 // whose kernel workers `?workers=N` sets and whose scene `?scene=slab3d` or `slab3d150` (a 3D
 // slab; else the 2D lobule). All show the variables of `?vars=S,P` and the pinned points of
 // `?pins=x1,y1;x2,y2` (um; `x,y,z` on a 3D result), a 3D result on the slice of `?slice=z:150`

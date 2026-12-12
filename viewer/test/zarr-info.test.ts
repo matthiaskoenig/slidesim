@@ -1,4 +1,4 @@
-// The fixed properties, the totals over time and the run information of a result/2 store
+// The fixed properties, the totals over time and the run information of a result/4 store
 // (`properties/`, `totals/`, `run`), read by the store's source where the root attributes name
 // them, and nothing asked for where they do not.
 import { spawnSync } from 'node:child_process'
@@ -23,7 +23,7 @@ import { serve, type Served } from '../scripts/serve'
 import type { MeshSource, RunInfo } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
 
-/** The run information of a result/2 store: its record's. */
+/** The run information of a result/4 store: its record's. */
 async function infoOf(source: MeshSource): Promise<RunInfo | undefined> {
   const record = await source.record()
   return record?.kind === 'fem' ? record.info : undefined
@@ -31,7 +31,7 @@ async function infoOf(source: MeshSource): Promise<RunInfo | undefined> {
 
 const TIMES = [0, 60, 120, 180]
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const SLIDESIM = join(REPO, 'target/release/slidesim')
+const VOXSTRATA = join(REPO, 'target/release/voxstrata')
 
 /** A grid of `n` x `n` vertices 10 um apart, two counterclockwise triangles per square. */
 function grid(n: number): { vertices: Float64Array; triangles: Uint32Array } {
@@ -59,7 +59,7 @@ function counting(): { fetch: (request: Request) => Promise<Response>; urls: str
   }
 }
 
-describe('the properties, totals and run information of a result/2 store', () => {
+describe('the properties, totals and run information of a result/4 store', () => {
   let dir: string
   let server: Served
   const { vertices, triangles } = grid(4)
@@ -68,7 +68,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
   const properties = fixtureProperties(2, vertices, triangles)
 
   beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-info-'))
+    dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-info-'))
     server = await serve(dir)
   })
 
@@ -255,8 +255,8 @@ describe('the properties, totals and run information of a result/2 store', () =>
     expect((await infoOf(source))?.scene).toMatchObject({ dimension: 3 })
   })
 
-  test.skipIf(!existsSync(SLIDESIM))(
-    'zarr_source_reads_the_groups_of_slidesim_run',
+  test.skipIf(!existsSync(VOXSTRATA))(
+    'zarr_source_reads_the_groups_of_voxstrata_run',
     async () => {
       // the default lobule with the SPT model for 2 outputs over 5 min
       const lobules = join(REPO, 'testdata/studies/lobules')
@@ -272,7 +272,7 @@ describe('the properties, totals and run information of a result/2 store', () =>
       const run = join(dir, 'run')
       const file = join(dir, 'run.study.json')
       await writeFile(file, JSON.stringify(study))
-      const ran = spawnSync(SLIDESIM, ['run', file, '--out', run], {
+      const ran = spawnSync(VOXSTRATA, ['run', file, '--out', run], {
         encoding: 'utf8',
         timeout: 120_000,
         env: { ...process.env, HWLOC_COMPONENTS: '-gl' },

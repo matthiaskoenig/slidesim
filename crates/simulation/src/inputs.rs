@@ -29,7 +29,7 @@ pub struct Inputs {
     /// links (see `cells::KernelCells`). Without the feature `native` (the browser build).
     #[cfg(not(feature = "native"))]
     pub kernel: Option<KernelLayout>,
-    /// The coarse mesh, in place of the mesh of the scene (as `slidesim mesh` writes it as
+    /// The coarse mesh, in place of the mesh of the scene (as `voxstrata mesh` writes it as
     /// `mesh.json`), of the dimension of the scene: the tags of the scene's mesh, refined
     /// `mesh.refinements` times. The scene gives the rest: its maps, and the zonation map of a
     /// `lobules` source, which is computed from the lobules at the vertices of this mesh. Only

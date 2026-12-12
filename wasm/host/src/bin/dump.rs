@@ -1,14 +1,14 @@
-//! Runs inputs in `slidesim.wasm` with [`slidesim_host::run`] and writes every array it gives
+//! Runs inputs in `voxstrata.wasm` with [`voxstrata_host::run`] and writes every array it gives
 //! into a directory, for a comparison with another host (the Node tests of `wasm/js` compare the
 //! JavaScript glue with this host bit for bit).
 //!
-//! Usage: `dump <slidesim.wasm> <kernel dir> <mathlib.wasm> <inputs.json> <out dir>`
+//! Usage: `dump <voxstrata.wasm> <kernel dir> <mathlib.wasm> <inputs.json> <out dir>`
 //!
-//! `<inputs.json>` is the JSON `{"scene", "study", "mesh"?}` of [`slidesim_host::run`]. The out
-//! directory gets the arrays of `result/2` under their names, as little endian bytes (`time`,
+//! `<inputs.json>` is the JSON `{"scene", "study", "mesh"?}` of [`voxstrata_host::run`]. The out
+//! directory gets the arrays of `result/4` under their names, as little endian bytes (`time`,
 //! `mesh/vertices`, `mesh/cells`, `mesh/element`, `mesh/tags/<name>`, `mesh/facets/<name>`,
 //! `cells/element`), each
-//! output time `k` in `outputs/<k>/` (`time`, the f64 of `slidesim_time`, `fields/<id>`,
+//! output time `k` in `outputs/<k>/` (`time`, the f64 of `voxstrata_time`, `fields/<id>`,
 //! `cells/<value>`, `raster/<field>/<level>` (f32), `meta.json`), and `meta.json`,
 //! `summary.json`, `quality.json` and `log.txt` of the end. An existing out directory is
 //! replaced.
@@ -16,16 +16,16 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use slidesim_host::run;
+use voxstrata_host::run;
 
 fn main() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [slidesim, kernel, mathlib, inputs, out] = args.as_slice() else {
-        bail!("usage: dump <slidesim.wasm> <kernel dir> <mathlib.wasm> <inputs.json> <out dir>");
+    let [voxstrata, kernel, mathlib, inputs, out] = args.as_slice() else {
+        bail!("usage: dump <voxstrata.wasm> <kernel dir> <mathlib.wasm> <inputs.json> <out dir>");
     };
     let text = std::fs::read_to_string(inputs)
         .with_context(|| format!("cannot read {}", inputs.display()))?;
-    let outputs = run(slidesim, kernel, mathlib, &text, None)?;
+    let outputs = run(voxstrata, kernel, mathlib, &text, None)?;
 
     if out.exists() {
         std::fs::remove_dir_all(out).with_context(|| format!("cannot remove {}", out.display()))?;

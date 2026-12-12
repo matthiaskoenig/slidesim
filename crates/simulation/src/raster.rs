@@ -1,4 +1,4 @@
-//! The raster pyramid of a result (`raster/<field>/<level>` of `result/2`, 2D only): the P1
+//! The raster pyramid of a result (`raster/<field>/<level>` of `result/4`, 2D only): the P1
 //! fields of the canonical mesh sampled at pixel centres, for a viewer which overlays results on
 //! a slide image.
 //!
@@ -125,7 +125,7 @@ impl Raster {
         Ok([rows as u64, cols as u64])
     }
 
-    /// The raster attributes of `result/2`.
+    /// The raster attributes of `result/4`.
     pub fn meta(&self) -> RasterMeta {
         RasterMeta {
             um_per_px: self.um_per_px,

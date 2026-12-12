@@ -1,8 +1,8 @@
 // The fixed properties (`properties/`), the totals over time (`totals/`) and the run information
-// (`run`) of a result/2 store (docs/contracts.md), read by the store's source (zarr.ts) only where
+// (`run`) of a result/4 store (docs/contracts.md), read by the store's source (zarr.ts) only where
 // the root attributes name them. The properties are read whole at the opening (written once,
 // with the mesh); the totals and the run information when asked for, again once more times are
-// written (`slidesim run` rewrites them at each output time and at its end), past any HTTP cache.
+// written (`voxstrata run` rewrites them at each output time and at its end), past any HTTP cache.
 // A group names its arrays in its attribute `names`: a reader over HTTP cannot list a group.
 import type * as zarr from 'zarrita'
 import type { Property, ResultMeta, RunInfo, Total, Totals } from './types'
@@ -156,7 +156,7 @@ const RUN_KEYS: Record<string, 'string' | 'object' | 'number'> = {
   study_file: 'string',
   study: 'object',
   scene: 'object',
-  slidesim: 'object',
+  voxstrata: 'object',
   sbmlsim_core: 'string',
   petsc_options: 'object',
   solver: 'object',
@@ -184,7 +184,7 @@ export function runReader(
     for (const [key, type] of Object.entries(RUN_KEYS)) {
       const value = attributes[key]
       if (typeof value !== type || value === null) {
-        throw access.error(`run: ${key} is not a ${type}, the run information of result/2`)
+        throw access.error(`run: ${key} is not a ${type}, the run information of result/4`)
       }
     }
     const threads = attributes.threads as Record<string, unknown>
@@ -195,7 +195,7 @@ export function runReader(
     ) {
       throw access.error(
         `run: threads is not a count from ${THREAD_SOURCES.join(', ')}, the run information of ` +
-          'result/2',
+          'result/4',
       )
     }
     return attributes as unknown as RunInfo

@@ -1,6 +1,6 @@
 // The browsers of the local timing gates (the project `perf`): Chromium on the machine's GPU
 // (WebGPU on Vulkan) where it finds one, else on SwiftShader, the CPU implementation of Vulkan the
-// e2e project draws with (playwright.config.ts); `SLIDESIM_PERF_BACKEND=swiftshader` takes
+// e2e project draws with (playwright.config.ts); `VOXSTRATA_PERF_BACKEND=swiftshader` takes
 // SwiftShader anyway. The gates hold on a GPU only: on SwiftShader their numbers are printed.
 import { chromium, type Browser } from '@playwright/test'
 
@@ -43,7 +43,7 @@ export async function adapterOf(browser: Browser, url: string): Promise<string |
 
 /**
  * Chromium on the machine's GPU where it finds one, else on SwiftShader (and always with
- * `SLIDESIM_PERF_BACKEND=swiftshader`), its adapter asked for on the page at `url`: the browser,
+ * `VOXSTRATA_PERF_BACKEND=swiftshader`), its adapter asked for on the page at `url`: the browser,
  * its adapter and whether that is the GPU.
  */
 export async function launchChromium(url: string): Promise<{
@@ -51,7 +51,7 @@ export async function launchChromium(url: string): Promise<{
   adapter: string | undefined
   hardware: boolean
 }> {
-  const forced = process.env.SLIDESIM_PERF_BACKEND === 'swiftshader'
+  const forced = process.env.VOXSTRATA_PERF_BACKEND === 'swiftshader'
   let browser = await chromium.launch({ args: forced ? SWIFTSHADER : HARDWARE })
   let adapter = await adapterOf(browser, url)
   const hardware = !forced && adapter !== undefined && !/swiftshader|fallback/.test(adapter)

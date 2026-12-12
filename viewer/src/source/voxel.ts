@@ -1,4 +1,4 @@
-// The source of a result/3 store of the voxel engine (docs/methods/voxel/store.md): its images as
+// The source of a result/5 store of the voxel engine (docs/methods/voxel/store.md): its images as
 // the variables of the FEM viewer, its frame in um, the times written so far and each variable's
 // range, all from the store's metadata (voxel/store/open.ts); the engine reads the bricks through
 // the source's one opened store. A store a run is still writing grows through `refresh()`. The
@@ -195,7 +195,7 @@ export interface VoxelSourceOptions extends Pick<OpenOptions, 'fetch' | 'root'> 
   workers?: () => PoolWorker
 }
 
-/** Opens the result/3 store at `location` as a source; rejects naming it where it is not one. */
+/** Opens the result/5 store at `location` as a source; rejects naming it where it is not one. */
 export async function openVoxelSource(
   location: StoreLocation,
   options: VoxelSourceOptions = {},

@@ -30,7 +30,7 @@
 #   over which the clearance of the cells changes little);
 # The output intervals are multiples of every split step: the split steps of a run are equal
 # steps from one output to the next, so another interval would shorten them.
-# The binary is the example driven_run (`slidesim run` with the limits of the passes set,
+# The binary is the example driven_run (`voxstrata run` with the limits of the passes set,
 # never a setting of a study). The cells write SIM_Vmax in addition, for the clearance of each
 # cell (scripts/bench/split_step.py).
 #
@@ -171,7 +171,7 @@ if [[ $COMPARE != 1 ]]; then
     source "$PETSC_ENV"
     if [[ -z $DRIVEN_RUN ]]; then
         (cd "$ROOT" && taskset -c "$PROC_CPUS" nice -n 10 cargo build --quiet --release -j 10 \
-            -p slidesim --example driven_run)
+            -p voxstrata --example driven_run)
         DRIVEN_RUN=$ROOT/target/release/examples/driven_run
     fi
     printf '%-28s %5s %3s %4s %6s %9s %8s %7s %6s %6s %3s %3s %3s %3s %7s %6s %6s\n' run split \

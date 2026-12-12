@@ -17,7 +17,7 @@ import numpy as np
 from matplotlib.lines import Line2D
 
 from render import CENTRAL, OTHER, PORTAL, frame, walls
-from slidesim_io import Run
+from voxstrata_io import Run
 
 
 def main() -> None:

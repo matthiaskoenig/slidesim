@@ -1,7 +1,7 @@
-//! `result/2`: the store `<out>/result.zarr` of a run, mesh native ([`ResultWriter`]), and its
+//! `result/4`: the store `<out>/result.zarr` of a run, mesh native ([`ResultWriter`]), and its
 //! reader ([`read_result`]), of a 2D or a 3D mesh.
 //!
-//! The store is the Zarr v3 group of the contract `result/2` (see `contracts::ResultMeta` and
+//! The store is the Zarr v3 group of the contract `result/4` (see `contracts::ResultMeta` and
 //! `docs/contracts.md`): the canonical finest mesh ([`mesh::Mesh::canonical`]: `mesh/vertices`,
 //! `mesh/cells`, `mesh/element`, `mesh/tags/<name>`, `mesh/facets/<name>`), the output times
 //! (`time`), every field at the canonical vertices per output time (`fields/<id>`, one chunk
@@ -131,7 +131,7 @@ const ZSTD_LEVEL: i32 = 3;
 #[cfg(not(target_os = "wasi"))]
 const RASTER_CHUNK: u64 = 256;
 
-/// The context of every error of the layout and the writer: of the store of `slidesim run`, or
+/// The context of every error of the layout and the writer: of the store of `voxstrata run`, or
 /// of the arrays in memory of the browser build, which writes no store.
 #[cfg(not(target_os = "wasi"))]
 pub(crate) const CANNOT_WRITE: OnEveryProcess = OnEveryProcess("cannot write result.zarr");
@@ -388,7 +388,7 @@ impl VesselData {
     }
 }
 
-/// What `result/2` holds of a simulation apart from the values of its output times, on process 0:
+/// What `result/4` holds of a simulation apart from the values of its output times, on process 0:
 /// the root attributes before the first output time (`written` 0), the canonical finest mesh,
 /// the element ids of the cells (`cells/element`), the raster of `result.raster` (if any), the
 /// steady flow (if the study has perfusion), the vessel trees (of a `vessels` scene) and the fixed
@@ -1630,7 +1630,7 @@ mod tests {
     /// and a later time widens it.
     #[test]
     fn extents_of_a_row_without_a_finite_value() {
-        let dir = std::env::temp_dir().join(format!("slidesim-extents-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("voxstrata-extents-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (store, scratch) = (dir.join("store"), dir.join("scratch"));
         std::fs::create_dir_all(&store).unwrap();

@@ -30,7 +30,7 @@ const RELATIVE: f64 = 4e-6;
 const ABSOLUTE: f64 = 4e-9;
 
 /// The results of one process for the runs on several processes (a file of them).
-const REFERENCE: &str = "SLIDESIM_TEST_BATCHED_REFERENCE";
+const REFERENCE: &str = "VOXSTRATA_TEST_BATCHED_REFERENCE";
 
 /// SplitMix64, a seeded generator of uniform numbers in `[0, 1)`, as sbmlsim-c's tests have it.
 struct Random(u64);
@@ -443,7 +443,7 @@ fn parity(ranks: usize, test: &str) {
                 text.push_str(&format!("{} {} {}\n", key[0], key[1], values.join(" ")));
             }
             let path = std::env::temp_dir().join(format!(
-                "slidesim-cells-batched-{ranks}-{}.txt",
+                "voxstrata-cells-batched-{ranks}-{}.txt",
                 std::process::id()
             ));
             std::fs::write(&path, text).unwrap();

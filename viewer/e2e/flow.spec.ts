@@ -44,7 +44,7 @@ let boxUrl: string
 let plainBoxUrl: string
 
 test.beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'slidesim-viewer-flow-'))
+  dir = await mkdtemp(join(tmpdir(), 'voxstrata-viewer-flow-'))
   const grid = { ...MESH, times: TIMES, written: TIMES.length }
   const flow = fixtureFlow(2, MESH.vertices, MESH.triangles)
   await writeFixtureResult(join(dir, 'flow'), { ...grid, flow })

@@ -1,6 +1,6 @@
 //! Compiles the QFunctions of `qfunctions/` (`CEED_QFUNCTION` style C headers, exported by
 //! `qfunctions/qfunctions.c`) against libCEED's headers (`DEP_CEED_INCLUDE`, from `ceed-sys`),
-//! and exports the absolute path of their directory as `SLIDESIM_PDE_QFUNCTIONS`: libCEED
+//! and exports the absolute path of their directory as `VOXSTRATA_PDE_QFUNCTIONS`: libCEED
 //! backends which compile QFunctions at run time (GPU JIT) read the sources from there.
 //!
 //! For wasm32-wasip1 the QFunctions are compiled with wasi-sdk's clang, its sysroot and the flags
@@ -12,14 +12,14 @@ use std::path::PathBuf;
 #[path = "../petsc-sys/wasi_sdk.rs"]
 mod wasi_sdk;
 
-/// C flags of every C file in slidesim (reproducible floating point on every target).
+/// C flags of every C file in voxstrata (reproducible floating point on every target).
 const C_FLAGS: [&str; 2] = ["-ffp-contract=off", "-fno-fast-math"];
 
 fn main() {
     let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("qfunctions");
     let dir = dir.canonicalize().expect("qfunctions directory");
     println!("cargo:rerun-if-changed={}", dir.display());
-    println!("cargo:rustc-env=SLIDESIM_PDE_QFUNCTIONS={}", dir.display());
+    println!("cargo:rustc-env=VOXSTRATA_PDE_QFUNCTIONS={}", dir.display());
 
     let includes = env::var_os("DEP_CEED_INCLUDE").expect("ceed-sys exports DEP_CEED_INCLUDE");
     let mut build = cc::Build::new();
@@ -45,5 +45,5 @@ fn main() {
     for flag in C_FLAGS {
         build.flag(flag);
     }
-    build.compile("slidesim_pde_qfunctions");
+    build.compile("voxstrata_pde_qfunctions");
 }

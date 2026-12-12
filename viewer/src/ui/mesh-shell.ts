@@ -1,4 +1,4 @@
-// The mesh part of the shell (ResultViewer.vue) for a result on a mesh (a result/2 store or a live
+// The mesh part of the shell (ResultViewer.vue) for a result on a mesh (a result/4 store or a live
 // run): the loader of frames which every panel uses (at most 4 requests in flight), the cell of
 // a point (the triangle under it, or the tetrahedron at a 3D point) for the probe and the pinned
 // points, the cell of each fine triangle, the boundary surface whose geometry the default view of

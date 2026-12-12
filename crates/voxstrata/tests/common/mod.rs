@@ -1,4 +1,4 @@
-//! Helpers of the end to end tests: running the binary (`slidesim`, `slidesim_parallel`, their
+//! Helpers of the end to end tests: running the binary (`voxstrata`, `voxstrata_parallel`, their
 //! arguments) and reading the `.vtu` files of a run (raw appended data, 64 bit headers, one piece
 //! per process).
 
@@ -11,10 +11,10 @@ use std::process::Command;
 use serde_json::Value;
 use test_support::{Mpiexec, Run, run_with_timeout};
 
-/// `slidesim` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
+/// `voxstrata` with `args`, on one process, without `LD_LIBRARY_PATH` (it finds PETSc and libCEED
 /// by its rpath) and with the C compiler cache [`c_cache`].
-pub fn slidesim(args: &[String]) -> Run {
-    slidesim_with_env(args, &[])
+pub fn voxstrata(args: &[String]) -> Run {
+    voxstrata_with_env(args, &[])
 }
 
 /// The C compiler cache of the tests: in the target directory, not the user's cache.
@@ -22,26 +22,26 @@ pub fn c_cache() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("sbmlsim-c-cache")
 }
 
-/// [`slidesim`] with the environment variables `env` (name, value), on one thread unless `env`
-/// sets `SLIDESIM_THREADS` (the tests run beside each other).
-pub fn slidesim_with_env(args: &[impl AsRef<OsStr>], env: &[(&str, &Path)]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
+/// [`voxstrata`] with the environment variables `env` (name, value), on one thread unless `env`
+/// sets `VOXSTRATA_THREADS` (the tests run beside each other).
+pub fn voxstrata_with_env(args: &[impl AsRef<OsStr>], env: &[(&str, &Path)]) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxstrata"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
-        .env("SLIDESIM_THREADS", "1")
+        .env("VOXSTRATA_THREADS", "1")
         .envs(env.iter().copied());
     finished(run_with_timeout(cmd))
 }
 
-/// `slidesim` on `ranks` processes, or `None` without `mpiexec`.
-pub fn slidesim_parallel(ranks: usize, args: &[String]) -> Option<Run> {
-    slidesim_parallel_with_env(ranks, args, &[])
+/// `voxstrata` on `ranks` processes, or `None` without `mpiexec`.
+pub fn voxstrata_parallel(ranks: usize, args: &[String]) -> Option<Run> {
+    voxstrata_parallel_with_env(ranks, args, &[])
 }
 
-/// [`slidesim_parallel`] with the environment variables `env` (name, value), one thread per
-/// process unless `env` sets `SLIDESIM_THREADS`.
-pub fn slidesim_parallel_with_env(
+/// [`voxstrata_parallel`] with the environment variables `env` (name, value), one thread per
+/// process unless `env` sets `VOXSTRATA_THREADS`.
+pub fn voxstrata_parallel_with_env(
     ranks: usize,
     args: &[String],
     env: &[(&str, &Path)],
@@ -50,11 +50,11 @@ pub fn slidesim_parallel_with_env(
         eprintln!("skipped: no mpiexec");
         return None;
     };
-    let mut cmd = mpiexec.command(ranks, env!("CARGO_BIN_EXE_slidesim"));
+    let mut cmd = mpiexec.command(ranks, env!("CARGO_BIN_EXE_voxstrata"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")
         .env("SBMLSIM_C_CACHE", c_cache())
-        .env("SLIDESIM_THREADS", "1")
+        .env("VOXSTRATA_THREADS", "1")
         .envs(env.iter().copied());
     Some(finished(run_with_timeout(cmd)))
 }
@@ -82,7 +82,7 @@ pub fn assert_success(run: &Run) {
     );
 }
 
-/// `slidesim mesh <scene> --out <out>`.
+/// `voxstrata mesh <scene> --out <out>`.
 pub fn mesh_args(scene: &Path, out: &Path) -> Vec<String> {
     vec![
         "mesh".to_string(),

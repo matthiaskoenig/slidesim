@@ -23,7 +23,7 @@ use super::transport::{balance, set_10_flow_on, set_10_flow_on_vessels, set_10_r
 pub enum PdeVessels {
     /// Set 10 with the shipped, calibrated trees study.
     Set10,
-    /// Set 1000 (`SLIDESIM_VESSELS_1000`, outside the repository) with the shipped trees study.
+    /// Set 1000 (`VOXSTRATA_VESSELS_1000`, outside the repository) with the shipped trees study.
     Set1000,
     /// Set 10 with the perfusion of the frozen explicit references
     /// ([`super::transport::recorded_perfusion`]), whose arterial terminals drain their balls.
@@ -123,13 +123,13 @@ impl PdeCase {
     ///
     /// # Panics
     ///
-    /// For set 1000 where `SLIDESIM_VESSELS_1000` names no vessel set.
+    /// For set 1000 where `VOXSTRATA_VESSELS_1000` names no vessel set.
     pub fn perfused(&self) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
         match self.vessels {
             PdeVessels::Set10 => set_10_flow_on("trees", PDE_VOXEL_UM, PDE_THREADS),
             PdeVessels::Set1000 => {
-                let dir = std::env::var_os("SLIDESIM_VESSELS_1000")
-                    .expect("SLIDESIM_VESSELS_1000: the directory of the vessel set 1000");
+                let dir = std::env::var_os("VOXSTRATA_VESSELS_1000")
+                    .expect("VOXSTRATA_VESSELS_1000: the directory of the vessel set 1000");
                 set_10_flow_on_vessels("trees", PDE_VOXEL_UM, Path::new(&dir), PDE_THREADS)
             }
             PdeVessels::Set10Draining => set_10_recorded_flow_at("trees", PDE_VOXEL_UM),

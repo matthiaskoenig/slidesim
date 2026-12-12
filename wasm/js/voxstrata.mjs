@@ -1,5 +1,5 @@
-// The live browser API of slidesim (declared in `slidesim.d.ts`, described in docs/contracts.md,
-// "Live API"): `slidesim.wasm` (crates/slidesim-wasm, a WASI preview 1 reactor) in a JavaScript
+// The live browser API of voxstrata (declared in `voxstrata.d.ts`, described in docs/contracts.md,
+// "Live API"): `voxstrata.wasm` (crates/voxstrata-wasm, a WASI preview 1 reactor) in a JavaScript
 // host, with the batched kernel of the cell model compiled in the page by sbmlsim-core.
 //
 // Plain ECMAScript without dependencies and without APIs of Node, so it runs in browsers, in
@@ -8,26 +8,26 @@
 //
 // The modules and how they are linked, as in the wasmtime host of `wasm/host`:
 //
-// - `slidesim.wasm` imports its memory (`env.memory`), which this file creates for each
-//   simulation (at the minimum the module records in its custom section `slidesim.memory`, with
+// - `voxstrata.wasm` imports its memory (`env.memory`), which this file creates for each
+//   simulation (at the minimum the module records in its custom section `voxstrata.memory`, with
 //   `memory.maximumPages` as its maximum), a few functions of WASI preview 1, which this file
-//   implements over nothing (no files, no environment, no arguments; what slidesim writes to
-//   stdout and stderr is kept for the messages of a trap), and `slidesim_kernel.init`,
-//   `slidesim_kernel.advance` and `slidesim_kernel.assign`, which are bound late, to the kernel
+//   implements over nothing (no files, no environment, no arguments; what voxstrata writes to
+//   stdout and stderr is kept for the messages of a trap), and `voxstrata_kernel.init`,
+//   `voxstrata_kernel.advance` and `voxstrata_kernel.assign`, which are bound late, to the kernel
 //   once it is instantiated.
 // - The kernel (`compileKernel` of the SBML text with `compiler.wasm`, of the contract `kernel/2`
 //   of sbmlsim-core, with the linked species of `cells.species` driven) is instantiated after
-//   slidesim, with the same memory and `mathlib.wasm`.
+//   voxstrata, with the same memory and `mathlib.wasm`.
 // - With a kernel pool (`createKernelPool` of `pool.mjs`, the option `pool`), the compiled kernel
-//   is attached to the pool's workers as well, and `slidesim_kernel.advance` runs a call of many
-//   points on the pool and the kernel on slidesim's memory together; `init` and `assign` stay on
+//   is attached to the pool's workers as well, and `voxstrata_kernel.advance` runs a call of many
+//   points on the pool and the kernel on voxstrata's memory together; `init` and `assign` stay on
 //   that kernel. `Simulation.free()` detaches the pool.
 //
-// Each simulation has its own instance of `slidesim.wasm`: after a trap (a panic, an allocation
+// Each simulation has its own instance of `voxstrata.wasm`: after a trap (a panic, an allocation
 // past the memory cap) the instance is in the middle of a call and is discarded with its
 // simulation, which is marked unusable; the next `createSimulation` instantiates afresh. An
-// error of slidesim (a refused input, a failed step) is not a trap: it is thrown as an `Error`
-// with slidesim's message and the simulation stays usable.
+// error of voxstrata (a refused input, a failed step) is not a trap: it is thrown as an `Error`
+// with voxstrata's message and the simulation stays usable.
 
 import { holdPool } from "./pool.mjs";
 import { createCompiler } from "./sbmlsim-core/compile.mjs";
@@ -41,16 +41,16 @@ const PAGE = 65536;
 /** The most wasm pages of a wasm32 memory (4 GiB). */
 const MAX_PAGES = 65536;
 
-/** The most bytes of slidesim's stdout and stderr each which are kept. */
+/** The most bytes of voxstrata's stdout and stderr each which are kept. */
 const STDIO_CAPACITY = 1 << 20;
 
 /**
  * A `scene/1` document of parametric lobules (`mesh.format` `lobules`, docs/contracts.md).
- * Parameters which are not given are left out, so that slidesim's defaults apply; the tag and
+ * Parameters which are not given are left out, so that voxstrata's defaults apply; the tag and
  * map names are the caller's.
  *
- * @param {import("./slidesim.d.ts").LobuleParams} params
- * @param {import("./slidesim.d.ts").LobuleTags} tags
+ * @param {import("./voxstrata.d.ts").LobuleParams} params
+ * @param {import("./voxstrata.d.ts").LobuleTags} tags
  * @returns {object}
  */
 export function lobuleScene(params, tags) {
@@ -108,33 +108,33 @@ async function toModule(source, what) {
   }
 }
 
-/** The custom section in which scripts/wasm/build.sh records the memory slidesim imports. */
-const MEMORY_SECTION = "slidesim.memory";
+/** The custom section in which scripts/wasm/build.sh records the memory voxstrata imports. */
+const MEMORY_SECTION = "voxstrata.memory";
 
 /**
- * The least memory `module` (slidesim.wasm) imports, in wasm pages: from its custom section
- * `slidesim.memory`, since the JavaScript API cannot read the limits of an import.
+ * The least memory `module` (voxstrata.wasm) imports, in wasm pages: from its custom section
+ * `voxstrata.memory`, since the JavaScript API cannot read the limits of an import.
  */
 function minimumPages(module) {
   const imports = WebAssembly.Module.imports(module);
   if (!imports.some((i) => i.module === "env" && i.name === "memory" && i.kind === "memory")) {
-    throw new Error("slidesim.wasm does not import env.memory: build it with scripts/wasm/build.sh");
+    throw new Error("voxstrata.wasm does not import env.memory: build it with scripts/wasm/build.sh");
   }
   const [section] = WebAssembly.Module.customSections(module, MEMORY_SECTION);
   const pages = section && JSON.parse(new TextDecoder().decode(section)).minimum_pages;
   if (!Number.isInteger(pages) || pages < 1) {
     throw new Error(
-      `slidesim.wasm has no custom section ${MEMORY_SECTION} with its least memory: build it ` +
+      `voxstrata.wasm has no custom section ${MEMORY_SECTION} with its least memory: build it ` +
         "with scripts/wasm/build.sh",
     );
   }
   return pages;
 }
 
-/** A `proc_exit` of slidesim: it ends the instance like a trap. */
+/** A `proc_exit` of voxstrata: it ends the instance like a trap. */
 class WasiExit extends Error {
   constructor(code) {
-    super(`slidesim.wasm exited with code ${code}`);
+    super(`voxstrata.wasm exited with code ${code}`);
     this.name = "WasiExit";
   }
 }
@@ -143,7 +143,7 @@ class WasiExit extends Error {
 const ERRNO = { success: 0, badf: 8, inval: 28, nosys: 52 };
 
 /**
- * The functions of WASI preview 1 which slidesim imports, over nothing: no files (no preopened
+ * The functions of WASI preview 1 which voxstrata imports, over nothing: no files (no preopened
  * directories, every descriptor but 0, 1 and 2 is bad), no environment, the clocks of the host,
  * random bytes of `crypto`; stdout and stderr are kept as text (up to `STDIO_CAPACITY` bytes).
  */
@@ -238,7 +238,7 @@ class Wasi {
     };
   }
 
-  /** What slidesim wrote to the descriptor `fd` (1 or 2). */
+  /** What voxstrata wrote to the descriptor `fd` (1 or 2). */
   text(fd) {
     const all = new Uint8Array(this.length[fd]);
     let offset = 0;
@@ -263,7 +263,7 @@ const TRAP_ALLOCATION_FAILED = new RegExp(
 );
 
 /**
- * A failed allocation in the message of an error of slidesim: PETSc's `PETSC_ERR_MEM` (55) as the
+ * A failed allocation in the message of an error of voxstrata: PETSc's `PETSC_ERR_MEM` (55) as the
  * petsc crate formats it, the whole message or a cause in its chain (after ": ").
  */
 const ERROR_ALLOCATION_FAILED = /(?:^|: )PETSc error 55: Out of memory/;
@@ -273,7 +273,7 @@ const mebibytes = (bytes) => Math.round(bytes / (1 << 20));
 
 /**
  * When `text` tells of a failed allocation by `pattern` (`TRAP_ALLOCATION_FAILED` for stderr of
- * a trap, `ERROR_ALLOCATION_FAILED` for a message of slidesim): what the memory of `instance`
+ * a trap, `ERROR_ALLOCATION_FAILED` for a message of voxstrata): what the memory of `instance`
  * was, against its cap if it has one; else `null`.
  */
 function memoryNote(instance, text, pattern) {
@@ -281,10 +281,10 @@ function memoryNote(instance, text, pattern) {
   const used = mebibytes(instance.memory.buffer.byteLength);
   const pages = instance.maximumPages;
   return pages !== undefined
-    ? `slidesim.wasm needs more memory than its maximum of ${pages} wasm pages ` +
+    ? `voxstrata.wasm needs more memory than its maximum of ${pages} wasm pages ` +
         `(${mebibytes(pages * PAGE)} MiB, memory.maximumPages): an allocation failed with ` +
         `${used} MiB in use`
-    : `slidesim.wasm ran out of memory: an allocation failed with ${used} MiB in use`;
+    : `voxstrata.wasm ran out of memory: an allocation failed with ${used} MiB in use`;
 }
 
 /** The `Error` of a trap of `instance` in the call `what` (`cause` what the engine threw). */
@@ -294,12 +294,12 @@ function trapError(instance, what, cause) {
   const note = memoryNote(instance, stderr, TRAP_ALLOCATION_FAILED);
   if (note) parts.push(note);
   const message = cause instanceof Error ? cause.message : String(cause);
-  parts.push(`slidesim.wasm trapped in ${what} (${message}) and was discarded`);
+  parts.push(`voxstrata.wasm trapped in ${what} (${message}) and was discarded`);
   if (stderr) parts.push(`it wrote to stderr: ${stderr}`);
   return new Error(parts.join("; "), { cause });
 }
 
-/** An instance of `slidesim.wasm` with its kernel, and the calls of its C ABI. */
+/** An instance of `voxstrata.wasm` with its kernel, and the calls of its C ABI. */
 class Instance {
   constructor(exports, memory, wasi, maximumPages) {
     this.exports = exports;
@@ -324,31 +324,31 @@ class Instance {
   /** The `Error` of a call after the trap. */
   unusable() {
     return new Error(
-      `the simulation is unusable: slidesim.wasm trapped before and was discarded (${this.trap.message})`,
+      `the simulation is unusable: voxstrata.wasm trapped before and was discarded (${this.trap.message})`,
     );
   }
 
-  /** `bytes` copied into memory slidesim allocated: its address (free with `release`). */
+  /** `bytes` copied into memory voxstrata allocated: its address (free with `release`). */
   write(bytes) {
-    const ptr = bytes.length === 0 ? 0 : this.call("slidesim_alloc", bytes.length) >>> 0;
+    const ptr = bytes.length === 0 ? 0 : this.call("voxstrata_alloc", bytes.length) >>> 0;
     if (ptr === 0 && bytes.length > 0) {
-      throw new Error(`slidesim_alloc of ${bytes.length} bytes failed`);
+      throw new Error(`voxstrata_alloc of ${bytes.length} bytes failed`);
     }
     new Uint8Array(this.memory.buffer).set(bytes, ptr);
     return ptr;
   }
 
   release(ptr, length) {
-    if (length > 0) this.call("slidesim_free", ptr, length);
+    if (length > 0) this.call("voxstrata_free", ptr, length);
   }
 
   /**
-   * slidesim's message of the last error, after the note on the memory when it tells of a
+   * voxstrata's message of the last error, after the note on the memory when it tells of a
    * failed allocation.
    */
   error() {
-    const ptr = this.call("slidesim_error_ptr") >>> 0;
-    const len = this.call("slidesim_error_len") >>> 0;
+    const ptr = this.call("voxstrata_error_ptr") >>> 0;
+    const len = this.call("voxstrata_error_len") >>> 0;
     const message = new TextDecoder().decode(new Uint8Array(this.memory.buffer, ptr, len));
     const note = memoryNote(this, message, ERROR_ALLOCATION_FAILED);
     return note ? `${note}: ${message}` : message;
@@ -360,12 +360,12 @@ class Instance {
     const namePtr = this.write(bytes);
     let ptr;
     try {
-      ptr = this.call("slidesim_array", handle, namePtr, bytes.length) >>> 0;
+      ptr = this.call("voxstrata_array", handle, namePtr, bytes.length) >>> 0;
     } finally {
       if (!this.trap) this.release(namePtr, bytes.length);
     }
     if (ptr === 0) throw new Error(this.error());
-    const len = this.call("slidesim_array_len") >>> 0;
+    const len = this.call("voxstrata_array_len") >>> 0;
     return this.memory.buffer.slice(ptr, ptr + len);
   }
 
@@ -374,7 +374,7 @@ class Instance {
   }
 }
 
-/** A running simulation (see `Simulation` in `slidesim.d.ts`). */
+/** A running simulation (see `Simulation` in `voxstrata.d.ts`). */
 class Simulation {
   #instance;
   #handle;
@@ -453,17 +453,17 @@ class Simulation {
     return this.#instance;
   }
 
-  /** `slidesim_next_output`: the index reached, `null` at the end. */
+  /** `voxstrata_next_output`: the index reached, `null` at the end. */
   #advance() {
     const instance = this.#instance;
-    const index = instance.call("slidesim_next_output", this.#handle);
+    const index = instance.call("voxstrata_next_output", this.#handle);
     if (index === -2) throw new Error(instance.error());
     if (index === -1) {
       this.#done = true;
       return null;
     }
-    if (index < 0) throw new Error(`slidesim_next_output gave ${index}`);
-    this.#time = instance.call("slidesim_time", this.#handle);
+    if (index < 0) throw new Error(`voxstrata_next_output gave ${index}`);
+    this.#time = instance.call("voxstrata_time", this.#handle);
     this.#meta = instance.json(this.#handle, "meta");
     return index;
   }
@@ -561,7 +561,7 @@ class Simulation {
     if (this.#freed) return;
     this.#freed = true;
     try {
-      if (!this.#instance.trap) this.#instance.call("slidesim_destroy", this.#handle);
+      if (!this.#instance.trap) this.#instance.call("voxstrata_destroy", this.#handle);
     } finally {
       this.#instance = null;
       this.#pool?.release();
@@ -571,17 +571,17 @@ class Simulation {
 }
 
 /**
- * Creates a simulation (see `createSimulation` in `slidesim.d.ts`).
+ * Creates a simulation (see `createSimulation` in `voxstrata.d.ts`).
  *
- * @param {import("./slidesim.d.ts").CreateOptions} options
- * @returns {Promise<import("./slidesim.d.ts").Simulation>}
+ * @param {import("./voxstrata.d.ts").CreateOptions} options
+ * @returns {Promise<import("./voxstrata.d.ts").Simulation>}
  */
 export async function createSimulation(options) {
   if (options === null || typeof options !== "object") {
     throw new TypeError("createSimulation needs its options");
   }
-  const { slidesim, compiler, mathlib, sbml, scene, study, mesh, memory, pool } = options;
-  for (const [name, value] of Object.entries({ slidesim, compiler, mathlib })) {
+  const { voxstrata, compiler, mathlib, sbml, scene, study, mesh, memory, pool } = options;
+  for (const [name, value] of Object.entries({ voxstrata, compiler, mathlib })) {
     if (!value) throw new TypeError(`createSimulation needs ${name}`);
   }
   if (scene === null || typeof scene !== "object") {
@@ -617,13 +617,13 @@ export async function createSimulation(options) {
 
 /** The rest of `createSimulation`, with the checked options and the held pool `held`. */
 async function create(options, maximumPages, cells, held) {
-  const { slidesim, compiler, mathlib, sbml, scene, study, mesh } = options;
-  const slidesimModule = await toModule(slidesim, "slidesim.wasm");
-  // The memory slidesim imports and the kernel works in: created here, capped at maximumPages.
-  const initial = minimumPages(slidesimModule);
+  const { voxstrata, compiler, mathlib, sbml, scene, study, mesh } = options;
+  const voxstrataModule = await toModule(voxstrata, "voxstrata.wasm");
+  // The memory voxstrata imports and the kernel works in: created here, capped at maximumPages.
+  const initial = minimumPages(voxstrataModule);
   if (maximumPages !== undefined && initial > maximumPages) {
     throw new Error(
-      `slidesim.wasm needs at least ${initial} wasm pages of memory, more than ` +
+      `voxstrata.wasm needs at least ${initial} wasm pages of memory, more than ` +
         `memory.maximumPages ${maximumPages}`,
     );
   }
@@ -645,13 +645,13 @@ async function create(options, maximumPages, cells, held) {
   /** The advance of the pool once it is attached. */
   let pooled = null;
   const kernelCall = (name) => {
-    if (!bound) throw new Error(`slidesim_kernel.${name} called before the kernel is instantiated`);
+    if (!bound) throw new Error(`voxstrata_kernel.${name} called before the kernel is instantiated`);
     return bound[name];
   };
   const imports = {
     env: { memory: wasmMemory },
     wasi_snapshot_preview1: wasi.imports,
-    slidesim_kernel: {
+    voxstrata_kernel: {
       init: (n, parameters, state) => kernelCall("init")(n, parameters, state),
       advance: (n, state, parameters, control, counts, context, scratch) =>
         pooled
@@ -663,9 +663,9 @@ async function create(options, maximumPages, cells, held) {
   };
   let exports;
   try {
-    ({ exports } = await WebAssembly.instantiate(slidesimModule, imports));
+    ({ exports } = await WebAssembly.instantiate(voxstrataModule, imports));
   } catch (error) {
-    throw new Error(`cannot instantiate slidesim.wasm: ${error.message}`, { cause: error });
+    throw new Error(`cannot instantiate voxstrata.wasm: ${error.message}`, { cause: error });
   }
   wasi.memory = wasmMemory;
   const instance = new Instance(exports, wasmMemory, wasi, maximumPages);
@@ -687,7 +687,7 @@ async function create(options, maximumPages, cells, held) {
   if (mesh !== undefined) request.mesh = mesh;
   const bytes = new TextEncoder().encode(JSON.stringify(request));
   const ptr = instance.write(bytes);
-  const handle = instance.call("slidesim_create", ptr, bytes.length);
+  const handle = instance.call("voxstrata_create", ptr, bytes.length);
   instance.release(ptr, bytes.length);
   if (handle < 0) throw new Error(instance.error());
   return new Simulation(instance, handle, held);
