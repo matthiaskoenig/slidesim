@@ -192,9 +192,31 @@ watchEffect(() => {
   drawn.value = plot.value !== undefined
 })
 
+/** A line's point of the plot. */
+interface Circle {
+  t: number
+  value: number
+  cx: number
+  cy: number
+}
+/**
+ * The point of each line at the time shown, where it has one: looked up once per time shown, not
+ * at each of the template's reads, each of which read the time shown through the props at every
+ * point (playback steps it at up to 10 a second, and a voxel store's totals have many points).
+ */
+const current = computed(() => {
+  const t = props.t
+  const found = new Map<object, Circle | undefined>()
+  for (const lane of plot.value?.lanes ?? []) {
+    for (const line of lane.lines) {
+      const point = line.circles.find((p) => p.t === t)
+      found.set(line, point)
+    }
+  }
+  return found
+})
 /** The point of `line` at the time shown, where it has one. */
-const at = (line: { circles: { t: number; value: number; cx: number; cy: number }[] }) =>
-  line.circles.find((p) => p.t === props.t)
+const at = (line: object): Circle | undefined => current.value.get(line)
 
 /** A line of number `n`, while another one is highlighted. */
 const dimmed = (n: number) => props.highlight !== undefined && props.highlight !== n
