@@ -233,6 +233,9 @@ struct Vessels {
     written: Vec<Vec<bool>>,
 }
 
+/// The key of the root attributes before the rename to voxstrata.
+const PRE_VOXSTRATA_KEY: &str = "slidesim"; // voxstrata-rename: keep
+
 /// A [`VoxelError::Store`] of the node `path`.
 fn error(path: &str, e: impl std::fmt::Display) -> VoxelError {
     VoxelError::Store(format!("{path}: {e}"))
@@ -755,6 +758,40 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// The root attributes of the store `<out>/result.zarr`, read and checked
+    /// ([`VoxelResultMeta::check`]).
+    ///
+    /// Errors: [`VoxelError::Store`] for a store that cannot be read, and for a root with the
+    /// key of the attributes before the rename and none of `voxstrata`: it is refused
+    /// with [`contracts::PRE_VOXSTRATA_REFUSED`]; [`VoxelError::Contract`] for attributes that
+    /// are not those of `result/5`.
+    pub fn read_meta(out: &Path) -> Result<VoxelResultMeta, VoxelError> {
+        let dir = out.join(RESULT_STORE);
+        let storage =
+            Arc::new(FilesystemStore::new(&dir).map_err(|e| error(&dir.display().to_string(), e))?);
+        let root = Group::open(storage, "/").map_err(|e| error(&dir.display().to_string(), e))?;
+        let attributes = root.attributes();
+        let Some(held) = attributes.get("voxstrata") else {
+            let message = if attributes.contains_key(PRE_VOXSTRATA_KEY) {
+                format!(
+                    "the root attribute {PRE_VOXSTRATA_KEY}: {}",
+                    contracts::PRE_VOXSTRATA_REFUSED
+                )
+            } else {
+                "the root attributes hold no voxstrata".to_string()
+            };
+            return Err(error(&dir.display().to_string(), message));
+        };
+        let meta: VoxelResultMeta = serde_json::from_value(held.clone()).map_err(|e| {
+            error(
+                &dir.display().to_string(),
+                format!("the root attributes: {e}"),
+            )
+        })?;
+        meta.check()?;
+        Ok(meta)
     }
 
     /// Writes the root group with the attributes `{"voxstrata": <meta>}`.

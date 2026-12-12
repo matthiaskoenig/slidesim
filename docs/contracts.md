@@ -644,7 +644,7 @@ What a viewer reads from a run: the Zarr v3 store `result.zarr` (zstd compressio
 checked by `ResultMeta::check`). Units: length um, time s, concentration mM, pressure Pa,
 velocity um/s. `dim` below is the
 `dimension` of the attributes: 2 (triangles) or 3 (tetrahedra). A store of `result/1` (2D only,
-written before 3D results) is refused by every reader: rerun the study.
+written before 3D results) is refused by every reader: rerun the study. A store written before the rename to voxstrata is refused too, with the message of `contracts::PRE_VOXSTRATA_REFUSED`.
 
 | Array | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |

@@ -11,10 +11,13 @@ use std::collections::{BTreeMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, DeviceChoice, Precision, VoxelDevice};
+use crate::{ContractError, DeviceChoice, PRE_VOXSTRATA_REFUSED, Precision, VoxelDevice};
 
 /// The contract of the store, the value of [`VoxelResultMeta::contract`].
 pub const RESULT_VOXEL_CONTRACT: &str = "result/5";
+
+/// The contract before the rename to voxstrata, refused with [`PRE_VOXSTRATA_REFUSED`].
+const RESULT_VOXEL_CONTRACT_3: &str = "result/3"; // voxstrata-rename: keep
 
 /// The voxel grid of a store, as `voxel::Grid` holds it: voxel `(i, j, k)` spans `min_um + [i, i
 /// + 1) * voxel_um` along x, and alike along y and z.
@@ -73,6 +76,11 @@ impl VoxelResultMeta {
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
     pub fn check(&self) -> Result<(), ContractError> {
+        if self.contract == RESULT_VOXEL_CONTRACT_3 {
+            return Err(ContractError::Invalid(format!(
+                "{RESULT_VOXEL_CONTRACT_3}: {PRE_VOXSTRATA_REFUSED}"
+            )));
+        }
         if self.contract != RESULT_VOXEL_CONTRACT {
             return Err(ContractError::UnsupportedVersion {
                 found: self.contract.clone(),

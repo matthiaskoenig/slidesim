@@ -9,6 +9,10 @@
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,
 //! velocity um/s, porosity dimensionless, `g0` 1/um.
 
+/// What the refusal of a store written before the rename to voxstrata says to do, after what was
+/// found (the old version of a store or its root attribute).
+pub const PRE_VOXSTRATA_REFUSED: &str = "written by slidesim: rerun it with voxstrata"; // voxstrata-rename: keep
+
 mod error;
 mod lobule_voxels;
 mod polygons;

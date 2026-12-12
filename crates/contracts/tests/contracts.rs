@@ -5277,3 +5277,46 @@ fn an_image_info_round_trips_with_its_sources() {
     let back: contracts::ImageInfo = serde_json::from_value(json).unwrap();
     assert_eq!(back, info);
 }
+
+/// A store of the FEM version written before the rename is refused naming what to do.
+#[test]
+fn a_pre_voxstrata_result_store_is_refused() {
+    let mut doc = json("result-meta-minimal.json");
+    doc["version"] = serde_json::json!("result/2"); // voxstrata-rename: keep
+    let e = ResultMeta::from_value(doc.clone()).unwrap_err().to_string();
+    assert_eq!(e, format!("result/2: {}", contracts::PRE_VOXSTRATA_REFUSED)); // voxstrata-rename: keep
+    let meta: ResultMeta = serde_json::from_value(doc).unwrap();
+    assert!(
+        meta.check()
+            .unwrap_err()
+            .to_string()
+            .contains(contracts::PRE_VOXSTRATA_REFUSED)
+    );
+}
+
+/// The attributes of the voxel contract written before the rename are refused naming what to do.
+#[test]
+fn a_pre_voxstrata_voxel_meta_is_refused() {
+    let meta = contracts::VoxelResultMeta {
+        contract: "result/3".into(), // voxstrata-rename: keep
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 20.0,
+            dims: [2, 2, 2],
+        },
+        times: vec![0.0],
+        fields: vec![],
+        properties: vec![],
+        mri_level: None,
+        provenance: None,
+    };
+    let e = meta.check().unwrap_err().to_string();
+    assert_eq!(e, format!("result/3: {}", contracts::PRE_VOXSTRATA_REFUSED)); // voxstrata-rename: keep
+}
+
+/// `result/1` is refused as before the rename, with its own message.
+#[test]
+fn result_1_is_still_refused_as_before() {
+    let e = result_meta("result-meta-bad-version.json").unwrap_err();
+    assert_eq!(e, "result/1 is no longer read: rerun with this voxstrata");
+}
