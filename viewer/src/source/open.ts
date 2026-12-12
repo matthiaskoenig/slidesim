@@ -3,10 +3,12 @@
 // (`voxstrata.contract: 'result/5'`) as a voxel source (voxel.ts); anything else is refused, naming
 // what was found.
 import type { RequestFetch } from './index-fetch'
-import { readerOf, readRoot } from './location'
+import { preVoxstrataContract, PRE_VOXSTRATA_REFUSED, readerOf, readRoot } from './location'
 import type { ResultSource, StoreLocation } from './types'
 import { openVoxelSource } from './voxel'
 import { openZarrResult } from './zarr'
+
+export { PRE_VOXSTRATA_REFUSED }
 
 export interface OpenResultOptions {
   /** The fetch of every request of the store (to count, authenticate or remap them). */
@@ -27,6 +29,10 @@ export async function openResult(
   if (version === 'result/4') return openZarrResult(location, { ...options, root })
   if (voxstrata?.contract === 'result/5') {
     return openVoxelSource(location, { ...options, root })
+  }
+  const before = preVoxstrataContract(root.attributes)
+  if (before !== undefined) {
+    throw new Error(`the store at ${reader.href}: ${before}, ${PRE_VOXSTRATA_REFUSED}`)
   }
   const found =
     version !== undefined

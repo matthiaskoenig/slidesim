@@ -11,7 +11,15 @@
 import * as zarr from 'zarrita'
 import { fileTitle } from '../ui/format'
 import type { RequestFetch } from './index-fetch'
-import { NO_STORE, readerOf, readRoot, type ReadOptions, type RootNode } from './location'
+import {
+  NO_STORE,
+  preVoxstrataContract,
+  PRE_VOXSTRATA_REFUSED,
+  readerOf,
+  readRoot,
+  type ReadOptions,
+  type RootNode,
+} from './location'
 import { meshBox, meshCaps, meshLayers } from './mesh'
 import type {
   CellTag,
@@ -256,6 +264,8 @@ function meshMeta(root: RootNode, href: string): ResultMeta {
   if (voxel?.contract === 'result/5') {
     throw storeError(href, 'a result/5 store of the voxel engine, not result/4')
   }
+  const before = preVoxstrataContract(root.attributes)
+  if (before !== undefined) throw storeError(href, `${before}, ${PRE_VOXSTRATA_REFUSED}`)
   if ((meta.version as string | undefined) === 'result/1') {
     throw storeError(href, 'result/1 is no longer read: rerun with this voxstrata')
   }

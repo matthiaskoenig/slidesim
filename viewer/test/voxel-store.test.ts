@@ -98,6 +98,13 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'voxstrata-voxel-store-'))
   await fixtureVoxel(join(dir, 'result.zarr'), FIXTURE)
   await fixtureVoxel(join(dir, 'other.zarr'), { ...FIXTURE, contract: 'result/4' })
+  await fixtureVoxel(join(dir, 'nokey.zarr'), FIXTURE)
+  const rootFile = join(dir, 'nokey.zarr', 'zarr.json')
+  const root = JSON.parse(await readFile(rootFile, 'utf8')) as {
+    attributes: Record<string, unknown>
+  }
+  delete root.attributes.voxstrata
+  await writeFile(rootFile, JSON.stringify(root))
   await fixtureVoxel(join(dir, 'recorded.zarr'), RECORDED)
   await fixtureVoxel(join(dir, 'damaged.zarr'), DAMAGED)
   server = await serve(dir)
@@ -328,6 +335,10 @@ describe('voxel store', () => {
 
   test('a_store_of_another_contract_is_refused_naming_it', async () => {
     await expect(openVoxelStore(`${server.url}other.zarr`)).rejects.toThrow(/result\/4/)
+  })
+
+  test('the_root_check_names_the_voxstrata_key', async () => {
+    await expect(openVoxelStore(`${server.url}nokey.zarr`)).rejects.toThrow(/voxstrata/)
   })
 
   test('the_vessels_and_their_lumen_values_read', async () => {

@@ -5,6 +5,8 @@
 // `voxstrata.provenance`) and each image's description (its group's `voxstrata`), where the store
 // has them (a store written before them has neither).
 
+import { preVoxstrataContract, PRE_VOXSTRATA_REFUSED } from '../../src/source/location'
+
 /** The voxel grid: its corner, the edge of a voxel, the voxels along x, y and z. */
 export interface VoxelGrid {
   minUm: [number, number, number]
@@ -273,14 +275,21 @@ export function rootMeta(
   mriLevel: number | null
   provenance: Partial<Provenance> | undefined
 } {
+  const before = preVoxstrataContract(attrs)
+  if (before !== undefined) throw error(`${before}, ${PRE_VOXSTRATA_REFUSED}`)
   const s = attrs.voxstrata as Record<string, unknown> | undefined
-  const contract = s?.contract
-  if (contract !== 'result/5') {
+  if (s === undefined) {
     throw error(
-      `not a result/5 store of the voxel engine (contract ${JSON.stringify(contract ?? attrs.version ?? null)})`,
+      `not a result/5 store of the voxel engine (the root has no attributes voxstrata, version ${JSON.stringify(attrs.version ?? null)})`,
     )
   }
-  const g = s?.grid as Record<string, unknown> | undefined
+  const contract = s.contract
+  if (contract !== 'result/5') {
+    throw error(
+      `not a result/5 store of the voxel engine (contract ${JSON.stringify(contract ?? null)})`,
+    )
+  }
+  const g = s.grid as Record<string, unknown> | undefined
   const minUm = g?.min_um
   const voxelUm = g?.voxel_um
   const dims = g?.dims
@@ -288,24 +297,24 @@ export function rootMeta(
     throw error('the root attribute voxstrata.grid lacks min_um, voxel_um or dims')
   }
   const names = (key: string): string[] => {
-    const v = s?.[key]
+    const v = s[key]
     if (!Array.isArray(v) || !v.every((x): x is string => typeof x === 'string')) {
       throw error(`the root attribute voxstrata.${key} is not a list of names`)
     }
     return v
   }
-  const times = s?.times
+  const times = s.times
   if (!Array.isArray(times) || !times.every((t): t is number => typeof t === 'number')) {
     throw error('the root attribute voxstrata.times is not a list of numbers')
   }
-  const mri = s?.mri_level
+  const mri = s.mri_level
   return {
     grid: { minUm, voxelUm, dims },
     times,
     fields: names('fields'),
     properties: names('properties'),
     mriLevel: typeof mri === 'number' ? mri : null,
-    provenance: provenanceOf(s?.provenance),
+    provenance: provenanceOf(s.provenance),
   }
 }
 

@@ -44,8 +44,41 @@ beforeAll(async () => {
   }
   root.attributes.version = 'result/1'
   await writeFile(join(old, 'zarr.json'), JSON.stringify(root))
+  // stores written before the rename: the mesh one by its old version, the voxel one by its old key
+  const oldMesh = await writeFixtureResult(join(dir, 'pre-mesh'), {
+    vertices,
+    triangles,
+    times: TIMES,
+    written: 3,
+  })
+  await rewriteRoot(oldMesh, (attributes) => {
+    attributes.version = 'result/2' // voxstrata-rename: keep
+  })
+  await fixtureVoxel(join(dir, 'pre-voxel.zarr'), {
+    grid: { minUm: [0, 0, 0], voxelUm: 10, dims: [16, 16, 8] },
+    times: TIMES,
+    fields: [{ name: 'ged', levels: 1, value: (_level, t, x) => t + x, units: 'mM' }],
+  })
+  await rewriteRoot(join(dir, 'pre-voxel.zarr'), (attributes) => {
+    const written = attributes.voxstrata as { contract: string }
+    attributes.slidesim = { ...written, contract: 'result/3' } // voxstrata-rename: keep
+    delete attributes.voxstrata
+  })
   server = await serve(dir)
 })
+
+/** Rewrites the attributes of the root `zarr.json` of the store at `store`. */
+async function rewriteRoot(
+  store: string,
+  change: (attributes: Record<string, unknown>) => void,
+): Promise<void> {
+  const file = join(store, 'zarr.json')
+  const root = JSON.parse(await readFile(file, 'utf8')) as {
+    attributes: Record<string, unknown>
+  }
+  change(root.attributes)
+  await writeFile(file, JSON.stringify(root))
+}
 
 afterAll(async () => {
   await server.close()
@@ -65,7 +98,7 @@ function counting(): { fetch: (request: Request) => Promise<Response>; urls: str
 }
 
 describe('opening a result', () => {
-  test('a_result2_store_opens_as_a_mesh_source', async () => {
+  test('a_result4_store_opens_as_a_mesh_source', async () => {
     const requests = counting()
     const url = `${server.url}mesh/result.zarr`
     const source = await openResult(url, { fetch: requests.fetch })
@@ -77,7 +110,7 @@ describe('opening a result', () => {
     expect(source.written()).toBe(3)
   })
 
-  test('a_result_voxel_store_opens_as_a_voxel_source', async () => {
+  test('a_result5_store_opens_as_a_voxel_source', async () => {
     const requests = counting()
     const url = `${server.url}voxel.zarr`
     const source = await openResult(url, { fetch: requests.fetch })
@@ -95,7 +128,19 @@ describe('opening a result', () => {
     )
   })
 
-  test('a_result2_folder_opens_as_a_mesh_source', async () => {
+  test('a_pre_voxstrata_store_is_refused_naming_voxstrata', async () => {
+    await expect(openResult(`${server.url}pre-mesh/result.zarr`)).rejects.toThrow(
+      /result\/2, written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
+    await expect(openResult(`${server.url}pre-voxel.zarr`)).rejects.toThrow(
+      /result\/3, written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
+    await expect(openResult(fakeDirectory(join(dir, 'pre-voxel.zarr')))).rejects.toThrow(
+      /written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
+  })
+
+  test('a_result4_folder_opens_as_a_mesh_source', async () => {
     const source = await openResult(fakeDirectory(mesh))
     expect(source.kind).toBe('store')
     expect(source.dimension).toBe(2)
@@ -104,7 +149,7 @@ describe('opening a result', () => {
     expect(Array.from(await source.field('S', 2))).toHaveLength(source.mesh.vertices.length / 2)
   })
 
-  test('a_result_voxel_folder_opens_as_a_voxel_source', async () => {
+  test('a_result5_folder_opens_as_a_voxel_source', async () => {
     const source = await openResult(fakeDirectory(join(dir, 'voxel.zarr')))
     expect(source.kind).toBe('voxel')
     expect(source.href).toBe('voxel.zarr')
