@@ -4,8 +4,11 @@ Date: 2026-12-12. The user decided (2026-12-12) to rename the project to **Voxst
 strata, the abstraction layers: the simulator is for organs in general and for layers of
 abstraction, so the name is not liver specific) and to split it into two repositories, the
 simulator and the viewer, with a versioned contract between them (option 1 below). Items marked
-**(call)** are Claude's calls, made for the user and open to correction. This document is the
-design only: no code is written, no repository is created and nothing is pushed by it.
+**(call)** are Claude's calls, made for the user and open to correction. The user answered the
+open questions and said "go ahead" the same day (see "Decisions of 2026-12-12" at the end); the
+implementation plan is `docs/superpowers/plans/2026-12-12-voxstrata-split.md`. The split happens
+now, after viewer PR 2 (#93, 08b5251b): the remaining viewer-one PRs 3 to 7, the lobule PRs 4 to 6
+and the draft #86 land after it, across the two repositories.
 
 The map of the seams this design rests on is `/datam2/workspaces/slidesim-liver-scale/split-seams.md`
 (taken at main aa99423a); the counts below come from it unless said otherwise.
@@ -26,8 +29,10 @@ name that fits what it has become.
 
 1. **The name.** The simulator is `voxstrata`: its CLI `voxstrata`, its crates `voxstrata-*`, its
    repository `matthiaskoenig/voxstrata` (this repository, renamed, history and paths kept). The
-   viewer is `voxstrata-viewer`: npm `@voxstrata/viewer`, the element `<voxstrata-viewer>`, its
-   repository `matthiaskoenig/voxstrata-viewer` with its history extracted from this one.
+   viewer is `voxstrata-viewer`: the element `<voxstrata-viewer>`, its repository
+   `matthiaskoenig/voxstrata-viewer` with its history extracted from this one, shipped as a release
+   bundle (its `package.json` is `@voxstrata/viewer`, private: it is not published to npm). Both
+   repositories are public and under `matthiaskoenig`.
 2. **One contract, published by every simulator release:**
    - the store schemas as TypeScript types, generated from `crates/contracts`;
    - small golden stores of every format the viewer reads, written by the native binary;
@@ -48,8 +53,9 @@ name that fits what it has become.
 
 - Changing the simulator's physics, the viewer's interface or any store's content beyond the keys
   and the version strings.
-- Prefixing the workspace's internal crates (`voxel`, `pde`, `mesh`, ...) with `voxstrata-` **(call,
-  see the inventory; open question 1)**.
+- Prefixing the workspace's internal crates (`voxel`, `pde`, `mesh`, ...) with `voxstrata-` (the
+  user's decision: only the three crates named after the project are renamed).
+- Publishing the viewer to npm, and a custom domain for either site (the user's decisions).
 - Publishing the crates to crates.io.
 - Renaming machine-local working directories (`/datam2/worktrees/slidesim-*`,
   `hu-gpu:~/slidesim-work`, `/lustre/biologie/<user>/...`) **(call: they are not part of the product
@@ -100,13 +106,13 @@ not touched.
 | Category | Count | Decision |
 |---|---|---|
 | Crates named after the project | 3: `slidesim` (CLI), `slidesim-wasm`, `slidesim-host` (`wasm/host`) | `voxstrata`, `voxstrata-wasm`, `voxstrata-host`; directories `crates/voxstrata`, `crates/voxstrata-wasm` (`wasm/host` keeps its path). |
-| Internal crates | 17, unprefixed; prefixing would touch about 2170 lines in 241 files (`use voxel::...`) | Unchanged **(call: not published, not user-facing, and prefixing them would conflict with every open branch for no visible gain; open question 1)**. |
+| Internal crates | 17, unprefixed; prefixing would touch about 2170 lines in 241 files (`use voxel::...`) | Unchanged (the user's decision). |
 | CLI and its usage | `slidesim run/mesh/...` in clap, docs, scripts (`target/release/slidesim` 50 hits, `./slidesim` 11) | `voxstrata run/mesh/...`; binary `target/release/voxstrata`. |
 | Env vars | 97 files, 328 hits, about 75 names (THREADS 49, REQUIRE_CUDA 45, PREFIX 20, STUDY 16, VIEWER_PORT 12, ...) | `VOXSTRATA_*`, all at once, no fallback. The viewer's (`SLIDESIM_VIEWER_*`, `SLIDESIM_PERF_*`, `SLIDESIM_SITE`, `SLIDESIM_WASM`) move with it as `VOXSTRATA_VIEWER_*` etc.; `SLIDESIM_BIN` goes (the viewer no longer runs the binary). |
 | Store keys (contract) | result/3 root attribute `slidesim` (with `provenance` under it), each image group's `slidesim`, the run record's field `slidesim` (`BuildInfo`, result/2 `run.json`), the registered slide pyramid's root `slidesim` | All `voxstrata`. Format versions bumped (next section). |
 | Wasm ABI and glue | `slidesim.wasm` 105 hits, `slidesim.mjs` 40, exports `slidesim_alloc`, `slidesim_create`, `slidesim_kernel`, ... ; `wasm/js` package `slidesim` | `voxstrata.wasm`, `voxstrata.mjs`, `voxstrata.d.ts`, exports `voxstrata_*`; the package `@voxstrata/wasm`. |
 | C symbols of the shims | e.g. `slidesim_mmg_memory_limit`, `slidesim_parallel` | `voxstrata_*`. |
-| Viewer element and package | `slidesim-viewer` 50 files, 148 hits (`<slidesim-viewer>` 13); `@slidesim/viewer` 3 files, 4 hits | `<voxstrata-viewer>`, CSS ids and classes `voxstrata-*`, `@voxstrata/viewer`. (`<slidesim-voxel-viewer>` is already gone with viewer PR 2.) |
+| Viewer element and package | `slidesim-viewer` 50 files, 148 hits (`<slidesim-viewer>` 13); `@slidesim/viewer` 3 files, 4 hits | `<voxstrata-viewer>`, CSS ids and classes `voxstrata-*`, `@voxstrata/viewer` (private, not published). `<slidesim-voxel-viewer>` goes with the rest of the rename if a later viewer-one PR has not removed it yet. |
 | GitHub and site URLs | `matthiaskoenig/slidesim` 8 files, 18 hits; `matthiaskoenig.github.io/slidesim` 5 files; zensical `site_name` | `matthiaskoenig/voxstrata`, `matthiaskoenig.github.io/voxstrata/`; viewer pages to `matthiaskoenig.github.io/voxstrata-viewer/`. |
 | Release assets | `slidesim-lobule-<tag>.tar.gz`; `example-*` prereleases | The lobule bundle moves to the viewer's releases as `voxstrata-lobule-<tag>.tar.gz`; example stores are made again (format bump) and released under new `example-*` tags. Existing releases stay as they are. |
 | Caches and temporary names | `~/.cache/slidesim/nvrtc`, `slidesim-viewer-info-*` temp dirs, log names | `voxstrata`. The old NVRTC cache is left to rot (it is a cache). |
@@ -144,7 +150,8 @@ schemas are regenerated with the new text and their versions stay. Readers refus
 
 The registered slide pyramid's root attribute is written by slideviz, not by this repository (the
 viewer reads it in `viewer/src/source/slide.ts`; no writer exists in the local slideviz checkout).
-It moves to `voxstrata` with the rest, and slideviz moves in step (outward step O7).
+It moves to `voxstrata` with the rest, and slideviz moves in step (controller step C18 of the
+plan).
 
 ## The contract packages
 
@@ -186,13 +193,15 @@ same on every runner.
 
 ### `@voxstrata/wasm`
 
-The package `wasm/js` already is (today `slidesim`, private): `voxstrata.mjs`, `voxstrata.d.ts`,
+The package `wasm/js` already is (today `slidesim`, private), published from now on:
+`voxstrata.mjs`, `voxstrata.d.ts`,
 `pool.mjs`, `kernel-worker.mjs`, the built `voxstrata.wasm`, sbmlsim-core's `compile.mjs`,
 `kernel.mjs`, `compiler.wasm` and `mathlib.wasm`, the build record (today `artifacts.env`, as
 `artifacts.json`), and **the inputs of the live runs** (`live/`: the slab scenes, their study and
 `spt_liver_cell.xml`) **(call: they must match the wasm build that reads them, so they travel with
 it; the viewer then imports them instead of keeping a TypeScript copy, which removes the
-`live-study.test.ts` seam)**.
+`live-study.test.ts` seam)**. It gains `voxel.wasm` (the voxel engine in the browser) when the
+lobule browser PR lands, after the split; that is an addition, a minor release.
 
 ### Versioning
 
@@ -256,7 +265,7 @@ put it, in the viewer's CI at the pin bump.
 ## The history extraction for the viewer
 
 With `git filter-repo` (run by `uvx git-filter-repo`; it is not installed) on a fresh clone of the
-renamed main (after phase 2, below), in `/datam2/workspaces/voxstrata-viewer`, never on a working
+renamed main (after PR S2, below), in `/datam2/workspaces/voxstrata-viewer`, never on a working
 checkout:
 
 - **paths kept:** `viewer/` (renamed to the root: `--path viewer/ --path-rename viewer/:`, the
@@ -307,9 +316,9 @@ tests from the binary to the golden stores.
 - `docs.yml`: builds the site (zensical plus `scripts/bundle.sh`), downloads the showcase stores
   from the pinned simulator releases (URL and sha256 in `showcase.lock.json` **(call)**), runs the
   site e2e on them, deploys to Pages from main.
-- `release.yml` (tags `v*`): publishes `@voxstrata/viewer` and attaches
-  `voxstrata-lobule-<tag>.tar.gz` with its sha256 (the viewer and the pinned `@voxstrata/wasm`,
-  unpacking into `voxstrata/`, with a `versions.json` naming both versions).
+- `release.yml` (tags `v*`): attaches `voxstrata-lobule-<tag>.tar.gz` with its sha256 (the viewer
+  and the pinned `@voxstrata/wasm`, unpacking into `voxstrata/`, with a `versions.json` naming both
+  versions). Nothing goes to npm from the viewer.
 - The timing gates (`npm run e2e:perf`, the R14 gates) stay on hu-gpu, as today.
 
 ## The docs sites
@@ -329,7 +338,7 @@ tests from the binary to the golden stores.
   old URL redirects (meta refresh, canonical link, the hash kept) to its new home, from a table
   built from the old site's page list **(call)**. This only holds while no repository named
   `slidesim` exists: none may be created (it would also end GitHub's redirect of the git URLs).
-- A custom domain is open question 2.
+- No custom domain (the user's decision).
 
 ## Releases
 
@@ -340,7 +349,13 @@ tests from the binary to the golden stores.
   sha256 in the viewer's `showcase.lock.json`.
 - **Viewer** (`matthiaskoenig/voxstrata-viewer`): its own version line from `v0.1.0` **(call: it
   releases on its own schedule; its pin says which simulator it reads)**; assets the lobule bundle
-  and its sha256; `@voxstrata/viewer` on npm.
+  and its sha256; no npm package.
+- **Who releases** (the user's decision): Claude cuts `-rc.N` prereleases and releases itself once
+  CI is green and the change is reviewed; the user confirms `v0.2.0` and any release that removes
+  or renames a published package or asset (the viewer's `v0.1.0`, whose bundle replaces
+  `slidesim-lobule-*`, is one). A script cuts a release (versions, locks, commit and tag, locally;
+  the controller pushes the tag), and Dependabot's bumps of `@voxstrata/*` in the viewer are merged
+  under the existing merge authorization when green.
 - **Old releases** (`v0.1.0`, `v0.1.1`, the `example-*` prereleases) stay on the renamed repository
   as they are; GitHub redirects their download URLs. They are not maintained, and the stores in
   them are refused by the new readers.
@@ -354,95 +369,51 @@ keeps working unchanged through the rename (GitHub redirects the release URLs of
 repository). It moves in one PR of its own, after the viewer's first release: the repository
 `matthiaskoenig/voxstrata-viewer`, the pin `"voxstrata-viewer": "v0.1.0"`, the archive
 `voxstrata-lobule-v0.1.0.tar.gz`, the folder `voxstrata/`, the element `<voxstrata-viewer>`, its
-docs, and its asset test against the new archive (outward step O6). A search of the local
+docs, and its asset test against the new archive (controller step C17 of the plan). A search of the local
 checkouts found no other consumer of the bundle; slideviz writes `scene/1` files ("a slidesim
-scene", `scripts/write_scene.py`), whose version does not change, and moves its wording with O7.
+scene", `scripts/write_scene.py`), whose version does not change, and moves its wording with C18.
 
 ## The order of steps
 
-Outward steps (O1 to O8) each need the user's explicit confirmation when they are reached; the
-rest is local and reversible. Tests run on hu-gpu (the viewer's environment exists there,
-`hu-gpu:~/slidesim-work/agent.T28CWCvZ`, see `/datam2/workspaces/slidesim-remote/README-viewer.md`);
-long runs and benchmarks go to hu-hpc.
+The plan (`docs/superpowers/plans/2026-12-12-voxstrata-split.md`) holds the exact tasks and the
+controller steps C0 to C20; outward steps (the repository rename and creation, npm, Pages, release
+tags and assets, other projects' PRs) are the controller's alone and implementers never push. Tests
+run on hu-gpu (`/datam2/workspaces/slidesim-remote/remote-check.sh` for the simulator, the
+environment of `README-viewer.md` for the viewer); long runs go to hu-hpc. In outline:
 
-**Phase 0, preconditions.**
-1. Viewer PR 2 (`feat/viewer-one-panel`) is merged.
-2. The branches close to merging land first (`feat/voxel-mid-fronts`, scale PR 3, and
-   `feat/voxel-lobule-two-engines`, if green); the lobule worktree's untracked files
-   (`crates/slidesim/examples/lobule_convergence.rs`, `crates/slidesim/tests/common/engines.rs`,
-   `crates/slidesim/tests/lobule_engines.rs`) are committed on their branch first, or they will
-   not follow the directory move.
-3. The baseline on hu-gpu at the freeze commit F: the full `scripts/check.sh` (test counts from
-   `cargo nextest list`, the viewer's unit and e2e counts), the R14 gates' medians
-   (`run-perf.sh`), screenshots of every site page, and the old site's page list.
-4. A freeze on main from the rename PR's opening to its merge.
+1. **Before.** The baseline on hu-gpu at the freeze commit (the full check's test counts, the
+   viewer's unit and e2e counts, the FEM timing gates, screenshots of every site page, the old
+   site's page list); #94 and #95 merge first if green and reviewed; a freeze on main while PR S1
+   is open.
+2. **PR S1, the rename in this repository, before the split** **(call: one PR moves every consumer
+   of the keys and formats at once, verified by the full check whose viewer e2e still runs the
+   binary against the readers; after the split no change can be atomic across both)**: a commit
+   of pure moves (`git mv` only), the rename script's commit, the keys and format bumps with the
+   readers on both sides, the example stores made again with the renamed binary (the
+   `example-*` stores of the site and the FEM gate store `lobules7`); the GitHub repository is
+   renamed right before the merge, and the remade stores are uploaded to it.
+3. **PR S2, the contract packages and the release automation**: the golden studies, the two
+   packages, the one workspace version, the release scripts and `release.yml`; then the first
+   prerelease `v0.2.0-rc.1` publishes both packages under npm's `next` tag.
+4. **The viewer repository**, built locally from the renamed main by the extraction, verified on
+   hu-gpu against the rc packages, then created and pushed, with its Pages site.
+5. **PR S3, the viewer leaves the simulator**, merged once the viewer repository is green.
+6. **After**: `v0.2.0` (confirmed by the user), the viewer's bump to it, the viewer's `v0.1.0` with
+   the lobule bundle (confirmed by the user), tui-lobule and slideviz, the redirects of the viewer's
+   old pages, the remote checkouts, and **PR S4** removing the rename tooling once every branch has
+   crossed.
 
-**Phase 1, the rename in this repository (PR 1, before the split)** **(call: renaming before
-splitting lets one PR move every consumer of the keys and formats at once, verified by the full
-check whose viewer e2e still runs the binary against the readers; after the split no change can be
-atomic across both)**:
-- commit 1a: pure moves only (`git mv` of `crates/slidesim`, `crates/slidesim-wasm`,
-  `wasm/js/slidesim.*` and every file named after the project), no content change;
-- commit 1b: the rename script's content changes, the generated files regenerated;
-- commit 1c: the store keys and the format bumps (`result/4`, `result/5`), schemas regenerated, the
-  readers and their tests moved, the one workspace version;
-- the stores the format bump invalidates: the cheap examples are made by CI; the expensive example
-  stores (vessels gadoxetate, bile set 10 and set 1000 at 500 um) are run again on hu-gpu or
-  hu-hpc; the voxel reference runs that the gates read (`bile-200um`, 9 GB, and `bile-100um`,
-  70 GB) are migrated once by a script outside the product that rewrites their `zarr.json` keys and
-  contract and records the migration in their provenance **(call: the change is a key and a
-  version string, exactly reproducible; rerunning 79 GB on hu-hpc proves nothing more; rerun them
-  instead if the user prefers)**;
-- O1, **rename the GitHub repository** `slidesim` to `voxstrata`, right before the merge, so the
-  new URLs in the PR resolve the moment it lands;
-- O5a, **upload the remade example stores** as new `example-*` prereleases and pin them in the PR;
-- O3a, **the redirect pages** for the old site in `matthiaskoenig.github.io`, right after the merge
-  (the simulator's site moves to `/voxstrata/` on the next deploy);
-- verification V1, merge, then the open branches rebase (below).
-
-**Phase 2, the contract packages (PR 2 on voxstrata):** `testdata/golden/`, `crates/contracts/npm/`,
-`wasm/js` as `@voxstrata/wasm`, the `contract` job, `release.yml`, the canary (inactive until the
-viewer repository exists), the contract step of `check.sh`. Verification V2, merge.
-
-**Phase 3, the viewer repository (local until O2).**
-1. The extraction (above) from the renamed main into `/datam2/workspaces/voxstrata-viewer`.
-2. The layout commits and the switch: global setup and unit tests on the golden stores, the live
-   inputs from `@voxstrata/wasm`, `scripts/bundle.sh`, `showcase.lock.json`, the three workflows,
-   Dependabot.
-3. The pre-publish dry run on hu-gpu: a second copy beside the existing one (`repo-viewer/`), its
-   `package.json` pointed at the packed tarballs of phase 2 in that scratch copy only (never
-   committed); verification V3.
-4. O5b, **the simulator release v0.2.0** (tag and GitHub release with its assets), and O4, **the
-   npm scope `@voxstrata`** (created, trusted publishing set for both repositories) and **the
-   publication** of `@voxstrata/contract` and `@voxstrata/wasm` 0.2.0 by the release workflow.
-5. The viewer pins 0.2.0; O2, **create `matthiaskoenig/voxstrata-viewer`** (visibility: open
-   question 3) and push the extracted history; its CI runs green.
-6. O3b, **the viewer's Pages site** deployed; the redirect table updated for the viewer and demo
-   pages.
-
-**Phase 4, the viewer leaves the simulator (PR 3 on voxstrata),** merged only once the viewer
-repository is pushed and green: `viewer/`, `docs/viewer*`, `docs/demo*`, the two viewer reports,
-`scripts/viewer/`, the viewer parts of the workflows, `check.sh` and the nav go; README and
-`contracts.md` point to the packages and the viewer's repository; the canary is switched on.
-Verification V4, merge.
-
-**Phase 5, after.**
-- O5c, **the viewer's release v0.1.0** with `voxstrata-lobule-v0.1.0.tar.gz`, and
-  `@voxstrata/viewer` on npm.
-- O6, **the tui-lobule PR** moving it to the viewer's release.
-- O7, **slideviz** writes the registered pyramid's attribute as `voxstrata` (if it writes it) and
-  says voxstrata where it names the scenes it writes for the simulator.
-- O8, **the remote checkouts**: hu-hpc's checkout (which tracks main) and the hu-gpu copies get the
-  new remote URL; `env.sh` and the Slurm scripts export `VOXSTRATA_*`; the viewer's environment on
-  hu-gpu drops the native binary link.
-- The rename script and its grep check are deleted once every branch below has crossed.
+The voxel reference runs (`bile-200um`, `bile-100um`) are not migrated: viewer-one PR 7 runs them
+again with the renamed binary (the user's decision). Until it lands, the viewer's voxel timing
+gates have no store they can read; the split verifies the FEM timing gates and leaves the voxel
+gates to PR 7.
 
 ### The open branches across the rename
 
 The rename PR merges as one squashed commit S on main. Before merging, two local tags keep its
-structure: `voxstrata/base` (the main it was built on, P) and `voxstrata/moves` (commit 1a, the
-pure moves). Each branch B then crosses in three hops, with `backup/<B>-pre-voxstrata` made first
-(the repository's backup convention):
+structure: `voxstrata/base` (the main it was built on, P) and `voxstrata/moves` (the pure-move
+commit). Each branch B then crosses in three hops, with `backup/<B>-pre-voxstrata` made first (the
+repository's backup convention); `scripts/rename/cross.sh <branch>` runs them:
 
 1. `git rebase P` (B up to date with the main before the rename);
 2. `git -c merge.directoryRenames=true rebase --onto voxstrata/moves P B`: only pure renames lie
@@ -455,28 +426,33 @@ pure moves). Each branch B then crosses in three hops, with `backup/<B>-pre-voxs
    added) becomes one commit "chore: voxstrata names"; then the grep check and the branch's focused
    tests on hu-gpu.
 
-The order, by how close each is to merging (they are independent of each other):
+Uncommitted files do not cross: a worktree commits them first (the lobule worktree holds three
+untracked files under `crates/slidesim/`). The branches in flight, in the order they cross (by how
+close each is to merging; they are independent of each other):
 
 | Branch | State | Crossing |
 |---|---|---|
-| `feat/voxel-mid-fronts` | scale PR 3, 1 commit ahead, 3 behind | first, unless merged before the freeze |
-| `feat/voxel-lobule-two-engines` | lobule, untracked work in `crates/slidesim` | second; commit the untracked files before hop 1 |
-| `feat/voxel-batched-transport` | being planned (2 docs commits) | third |
-| `feat/voxel-driven-coupling` | design (1 docs commit) | fourth |
-| `feat/voxel-delay-trees` | design (at main) | fifth |
-| `spike/voxel-coupling`, `spike/diffusion`, `spike/vascular-1d` | spikes (1, 2 and 24 commits; vascular-1d 8 behind) | last; each squashed to one commit first (the backup keeps its history) **(call: a spike's inner history is not worth commit-by-commit conflict resolution)** |
+| `feat/voxel-delay-trees` | PR #94 in CI (26 commits: `crates/voxel`, docs, testdata) | merges before S1 if green and reviewed; else first to cross |
+| `feat/voxel-mid-fronts` | PR #95 (1 docs commit) | merges before S1 if green and reviewed; else crosses (docs only) |
+| `feat/voxel-batched-transport` | Task 4 of 16 (10 commits: `crates/voxel`, docs, scripts) | crosses at its next task boundary, by its own session |
+| `feat/voxel-lobule-two-engines` | lobule PRs 4 to 6 to come; untracked work in `crates/slidesim/` | commit the untracked files, then cross; its viewer parts go to the viewer repository |
+| `feat/voxel-driven-coupling` | design (1 docs commit) | crosses (docs only) |
+| `feat/voxel-disse-exchange` | new, at main, a design to come | crosses (or starts from the renamed main if still empty) |
+| `docs/speed-and-streaming-proposal` (draft #86) | design proposal (docs only) | crosses (docs only) |
+| `spike/*` (`voxel-coupling`, `voxel-batched`, `diffusion`, `vascular-1d`) | spikes | last; each squashed to one commit first (the backup keeps its history) **(call: a spike's inner history is not worth commit-by-commit conflict resolution)** |
 
-Across phase 4 the simulator branches have nothing to do (none touches `viewer/`). A viewer branch
-still open then is carried by the extraction's refs (phase 3); a viewer change found later on a
-simulator branch moves by `git format-patch` and `git am -p2` (stripping `viewer/`) in the viewer
-repository. Machine-local worktree directories keep their names; new worktrees are named
-`voxstrata-*` and `voxstrata-viewer-*`.
+Across S3 the simulator branches have nothing to do (none touches `viewer/`). The viewer-one PRs 3
+to 7 start after the split: their viewer parts in the viewer repository, their Rust parts (the tags
+image, the reference reruns) in the simulator, released as an rc the viewer pins. A viewer change
+found later on a simulator branch moves by `git format-patch` and `git am -p2` (stripping
+`viewer/`) in the viewer repository. Machine-local worktree directories keep their names; new
+worktrees are named `voxstrata-*` and `voxstrata-viewer-*`.
 
 ## Verification
 
-Every gate below runs on hu-gpu (long reruns on hu-hpc) and is compared with the phase 0 baseline.
+Every gate below runs on hu-gpu (long reruns on hu-hpc) and is compared with the baseline taken before S1.
 
-**V1, after the rename (one repository still):**
+**V1, after the rename (PR S1, one repository still):**
 - the full `scripts/check.sh`, including the viewer's lint, type check, unit tests and e2e against
   the native binary: green, with the same counts of tests and specs as the baseline (none lost);
 - the grep check: no `slidesim` outside the records;
@@ -486,14 +462,15 @@ Every gate below runs on hu-gpu (long reruns on hu-hpc) and is compared with the
 - the wasm build, the host tests, the `@voxstrata/wasm` Node tests and the lobule demo's
   Playwright e2e;
 - `zensical build --strict`, and the docs workflow's example and site e2e on the remade stores;
-- the R14 gates on the migrated reference runs: medians within the baseline's spread;
+- the FEM timing gates (view3d, slice, contours) on the remade `lobules7` store: medians within
+  the baseline's spread (the voxel gates wait for viewer-one PR 7's reference runs);
 - CI green on every job.
 
-**V2, after the contract packages:** the `contract` job green (schemas current, golden stores valid
+**V2, after the contract packages (PR S2):** the `contract` job green (schemas current, golden stores valid
 against the schemas, types compile, size budget, the packed wasm's Node smoke test); the full check
 on hu-gpu.
 
-**V3, the viewer on its own (dry run with the packed tarballs, then with the published ones):**
+**V3, the viewer on its own (with the packed tarballs, then with the published rc):**
 - tree equality: the extracted repository's package files equal `viewer/` of the renamed main
   (`git rev-parse <main>:viewer` against the extraction tip's root tree, before the layout
   commits), and the commit count equals `git rev-list --count <main> -- <kept paths>`;
@@ -505,12 +482,12 @@ on hu-gpu.
 - the full e2e with the golden stores and no native binary on the machine's PATH or in the tree;
   the live e2e with `@voxstrata/wasm`; the site e2e on the showcase pages pointed at the golden
   stores;
-- the R14 gates (`run-perf.sh`): medians within the baseline's spread;
+- the FEM timing gates: medians within the baseline's spread;
 - the showcase pages with the real showcase stores, opened in Chrome (chrome-devtools-axi) and
-  compared pixel by pixel with the phase 0 screenshots; any difference beyond the renamed element
+  compared pixel by pixel with the baseline screenshots; any difference beyond the renamed element
   is a defect.
 
-**V4, the simulator without the viewer:** the full check on hu-gpu (counts: baseline minus exactly
+**V4, the simulator without the viewer (PR S3):** the full check on hu-gpu (counts: baseline minus exactly
 the viewer's), the docs build strict with no link into a removed page, CI green.
 
 **After the outward steps:** every old site URL in the redirect table reaches its new page (a curl
@@ -520,8 +497,9 @@ at 0.2.0 with provenance; tui-lobule's asset test passes on the new bundle.
 ## Risks
 
 - **The format bump invalidates every existing store**: the reference runs, the example assets and
-  any store a user holds. Mitigated by the migration of the reference runs, the reruns of the
-  examples before PR 1 merges, and the clear refusal message; accepted by the no-compatibility rule.
+  any store a user holds. Mitigated by the reruns of the examples and the FEM gate store before
+  S1 merges, viewer-one PR 7's reruns of the reference runs, and the clear refusal message;
+  accepted by the no-compatibility rule. The voxel timing gates are dark from S1 to PR 7.
 - **Rebase conflicts across the content rename** on lines open branches also changed. Mitigated by
   the freeze, the pure-move commit kept as a tag, the three hops and the idempotent script; spikes
   squashed first.
@@ -529,7 +507,7 @@ at 0.2.0 with provenance; tui-lobule's asset test passes on the new bundle.
   account (also the end of the old site's redirect pages). Recorded in the README of the user site
   and here.
 - **The npm scope or name is taken.** Not checked from here (it would send the name to an outside
-  service unasked); checked at O4. If taken, the user decides the scope.
+  service unasked); the user's account owns `@voxstrata`, which C8 confirms.
 - **Golden stores too small to exercise a reader branch** (a level count, a missing image, a large
   pyramid). Mitigated by the case table tied to the readers' branches; a new reader branch needs a
   new case, reviewed with each format change.
@@ -538,20 +516,28 @@ at 0.2.0 with provenance; tui-lobule's asset test passes on the new bundle.
 - **Two release lines to keep straight** (the simulator and the viewer). The bundle's
   `versions.json` and the viewer's pin say which simulator a viewer release reads.
 - **External writers and readers**: slideviz (the registered pyramid key), tui-lobule (the bundle),
-  links to the old site in papers and other READMEs. Each has its step (O7, O6, the redirects).
-- **The remote environments** assume one tree with the viewer and the binary. O8 updates them;
+  links to the old site in papers and other READMEs. Each has its step (C18, C17, the redirects).
+- **The remote environments** assume one tree with the viewer and the binary. C19 updates them;
   until then the old copies keep working on their own revisions.
 - **Search and replace overreach** (`slide`, `whole-slide`, recorded paths). The script replaces
   whole tokens only and skips the records; the full check and the grep check catch the rest.
 
-## Open questions for the user
+## Decisions of 2026-12-12
 
-1. **Crate prefix.** Only the three crates named after the project become `voxstrata-*` (this
-   design), or every crate (`voxstrata-voxel`, `voxstrata-pde`, ...; about 2170 lines in 241 files,
-   more conflicts for every open branch)?
-2. **Domain.** Stay on `matthiaskoenig.github.io/voxstrata/` and `/voxstrata-viewer/`, or a custom
-   domain (which also makes later moves redirectable)?
-3. **Owner and visibility.** Both repositories under `matthiaskoenig` and public, as `slidesim` is
-   today, or a `voxstrata` GitHub organization to match the npm scope?
-4. **npm.** Which npm account owns the `@voxstrata` organization, and is `@voxstrata/viewer` to be
-   published at the viewer's first release or kept private (only the bundle released)?
+The user answered the open questions of the first version of this design and said "go ahead":
+
+1. Only the three crates named after the project are renamed: `slidesim`, `slidesim-wasm`,
+   `slidesim-host`.
+2. The sites are `matthiaskoenig.github.io/voxstrata/` and `/voxstrata-viewer/`, with no custom
+   domain.
+3. Both repositories are under `matthiaskoenig` and public.
+4. The user's npm account owns `@voxstrata`. Only `@voxstrata/contract` and `@voxstrata/wasm` are
+   published; the viewer ships as a release bundle, not as `@voxstrata/viewer`.
+5. The split happens now. Viewer PR 2 merged as #93 (08b5251b); the remaining viewer-one PRs 3 to
+   7, the lobule PRs 4 to 6 and the draft #86 land after the split, across the two repositories.
+   Viewer-one PR 7 runs the reference runs again with the renamed binary, so there is no one-off
+   migration of them. `@voxstrata/wasm` gains `voxel.wasm` when the lobule browser PR lands.
+6. Claude cuts `-rc` prereleases and releases itself once CI is green and the change is reviewed;
+   the user confirms `v0.2.0` and any release that removes or renames a published package. The
+   release automation is built: a scripted rc cut, and Dependabot bumps merged under the existing
+   merge authorization.
