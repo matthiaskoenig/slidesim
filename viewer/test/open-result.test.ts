@@ -9,6 +9,8 @@ import { fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { fixtureVoxel } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { openResult } from '../src/source/open'
+import { openZarrResult } from '../src/source/zarr'
+import { openVoxelStore } from '../voxel/store/open'
 import { fakeDirectory } from './fake-directory'
 
 const TIMES = [0, 60, 120]
@@ -135,8 +137,20 @@ describe('opening a result', () => {
     await expect(openResult(`${server.url}pre-voxel.zarr`)).rejects.toThrow(
       /result\/3, written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
     )
+    await expect(openResult(fakeDirectory(join(dir, 'pre-mesh', 'result.zarr')))).rejects.toThrow(
+      /written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
     await expect(openResult(fakeDirectory(join(dir, 'pre-voxel.zarr')))).rejects.toThrow(
       /written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
+  })
+
+  test('the_readers_refuse_a_pre_voxstrata_store_themselves', async () => {
+    await expect(openVoxelStore(`${server.url}pre-voxel.zarr`)).rejects.toThrow(
+      /result\/3, written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
+    )
+    await expect(openZarrResult(`${server.url}pre-mesh/result.zarr`)).rejects.toThrow(
+      /result\/2, written by slidesim: rerun it with voxstrata/, // voxstrata-rename: keep
     )
   })
 

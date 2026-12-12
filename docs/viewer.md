@@ -895,9 +895,9 @@ The viewer's pages (`viewer/app/`, `viewer/app3d/` and `viewer/vessels/`) take:
   another origin needs a server which allows it (CORS), as `scripts/serve.ts` does (see [A real
   slide, locally](#a-real-slide-locally)). The viewer tells the kind of store by its root
   `zarr.json`: a `result/4` store and a `result/5` store of the voxel engine open here (the latter
-  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it. A store written before the rename is
-  refused with
-  `written by slidesim: rerun it with voxstrata`. <!-- voxstrata-rename: keep -->
+  as [The voxel viewer](#the-voxel-viewer) says), and any other version is refused naming it. A
+  store written before the rename is refused with `written by slidesim: rerun it with voxstrata`.
+  <!-- voxstrata-rename: keep -->
   Without a store, the viewer's form opens one by its URL or, in Chrome and Edge, from a local
   folder (**Open folder**).
 - `?budget=512`: the GPU's atlas of a voxel store's bricks, in MiB (256 without it); a value
