@@ -1249,33 +1249,6 @@ fn a_property_of_tags_carries_their_names() {
     assert_eq!(stored, values);
 }
 
-/// A store whose root holds its attributes under the old key, as one written before the rename,
-/// is refused naming `voxstrata`.
-#[test]
-fn a_pre_voxstrata_store_is_refused_naming_voxstrata() {
-    let out = scratch("pre_voxstrata");
-    let g = grid([4, 4, 4]);
-    let m = meta(&g, &[0.0], &["c"], &[]);
-    create(&out, &g, &m, &[]).unwrap().finish().unwrap();
-    assert_eq!(Store::read_meta(&out).unwrap(), m);
-
-    let file = out.join(RESULT_STORE).join("zarr.json");
-    let mut root: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let attributes = root["attributes"].as_object_mut().unwrap();
-    let held = attributes.remove("voxstrata").unwrap();
-    attributes.insert("slidesim".into(), held); // voxstrata-rename: keep
-    std::fs::write(&file, serde_json::to_string(&root).unwrap()).unwrap();
-
-    let e = Store::read_meta(&out).unwrap_err().to_string();
-    assert!(
-        e.contains(&format!(
-            "the root attribute slidesim: {}", // voxstrata-rename: keep
-            contracts::PRE_VOXSTRATA_REFUSED
-        )),
-        "{e}"
-    );
-}
-
 /// A new store holds `voxstrata` with the contract `result/5` and no old key.
 #[test]
 fn a_new_store_holds_voxstrata_and_result_5() {

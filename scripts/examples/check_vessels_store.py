@@ -15,6 +15,10 @@ def main():
     parser.add_argument("store", type=Path, help="the downloaded result.zarr directory")
     args = parser.parse_args()
     root = json.loads((args.store / "zarr.json").read_text())["attributes"]
+    if "slidesim" in root and "voxstrata" not in root:  # voxstrata-rename: keep
+        raise SystemExit(
+            "the root attribute slidesim: written by slidesim: rerun it with voxstrata"  # voxstrata-rename: keep
+        )
     run = json.loads((args.store / "run/zarr.json").read_text())["attributes"]
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     engine = next(p["version"] for p in packages if p["name"] == "sbmlsim-abi")

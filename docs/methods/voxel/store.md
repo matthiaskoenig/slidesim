@@ -27,8 +27,8 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   `dims`), the output times, the names of the fields and properties, `mri_level`, the level
   of the image `mri` that is the MRI volume (`null` without MRI), and `provenance`, the record
   of the run ([The record of a run](#the-record-of-a-run)); a store written before the rename (the
-  contract of the old number, or a root with the old key and no `voxstrata`) is refused with the
-  message of `contracts::PRE_VOXSTRATA_REFUSED` (`Store::read_meta`);
+  contract of the old number, or a root with the old key and no `voxstrata`) is refused by the
+  readers with the message of `contracts::PRE_VOXSTRATA_REFUSED`;
 - `inputs/` holds the run's input files as plain files, which a Zarr reader ignores and a viewer
   fetches by their URL: the study and its scene with their paths cut to their file names, with
   cells the cell model as written, and `study.resolved.json`, the study as the run loaded it;
