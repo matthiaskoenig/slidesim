@@ -95,6 +95,8 @@ function resize(): void {
     props.voxel.engine.value?.invalidate()
   }
   if (is3d() && w > 0 && h > 0) props.orbit?.resize(w / h, self)
+  // the slice's picture under a resting mouse moved with the size (a panel removed or added)
+  else if (!is3d() && mouse) hover(mouse)
 }
 
 /**
@@ -129,7 +131,11 @@ onMounted(() => {
   const shared = props.camera.current
   if (shared) view2d.setCamera(shared)
   offCamera = props.camera.on((camera, from) => {
-    if (from !== self) view2d.setCamera(camera)
+    if (from !== self) {
+      view2d.setCamera(camera)
+      // another panel moved the view under this one's resting mouse
+      if (!is3d() && mouse) hover(mouse)
+    }
   })
   props.voxel.attach(props.id, c)
   offFrame = props.voxel.onFrame(report)
