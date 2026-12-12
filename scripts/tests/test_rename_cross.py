@@ -1,0 +1,391 @@
+"""Tests of scripts/rename/cross.sh, which carries a branch across the rename.
+
+Each test builds a repository shaped like the rename: a main before the
+rename (`voxstrata/base`), the pure-move commit (`voxstrata/moves`), the
+script's commit with a further change of main on top, and that pair squashed
+onto main (`voxstrata/squash`). The branch under test forks one commit before
+`voxstrata/base`, so the first hop has work to do.
+
+Run: uvx --with numpy --with matplotlib pytest -q scripts/tests/test_rename_cross.py
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+CROSS = SCRIPTS / "rename" / "cross.sh"
+RENAME = SCRIPTS / "rename" / "voxstrata.py"
+
+MAIN_RS = """\
+// slidesim: the command line.
+fn main() {
+    let threads = env("SLIDESIM_THREADS", 4);
+    let size = 16;
+    let steps = 100;
+    let tol = 1e-6;
+    let dt = 0.1;
+    let out = "out";
+    let seed = 7;
+    let level = 2;
+    run(threads, size, steps, tol, dt, out, seed, level);
+}
+"""
+LIB_RS = "//! The slidesim library.\npub fn run() {}\n"
+# Main adds a line above one it only renamed.
+LIB_MAIN = "#![forbid(unsafe_code)]\n//! The voxstrata library.\npub fn run() {}\n"
+
+# Changes of main besides the rename, as Tasks 4 to 6 make in the squash: one
+# on the line of the threads, one further down.
+THREADS_MAIN = '    let threads = env("VOXSTRATA_THREADS", 4).max(1);\n'
+MAIN_CHANGES = [
+    ('    let threads = env("VOXSTRATA_THREADS", 4);\n', THREADS_MAIN),
+    ("    let level = 2;\n", "    let level = 2;\n    check_store(out);\n"),
+]
+EIGHT_THREADS = MAIN_RS.replace('THREADS", 4', 'THREADS", 8')
+
+
+def renamed(text: str) -> str:
+    return text.replace("slidesim", "voxstrata").replace("SLIDESIM", "VOXSTRATA")
+
+
+def main_after_squash() -> str:
+    text = renamed(MAIN_RS)
+    for old, new in MAIN_CHANGES:
+        text = text.replace(old, new)
+    return text
+
+
+def _env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.update(
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.org",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.org",
+    )
+    return env
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def write(repo: Path, rel: str, text: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def read(repo: Path, rel: str) -> str:
+    return (repo / rel).read_text(encoding="utf-8")
+
+
+def commit(repo: Path, message: str) -> str:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def cross(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(CROSS), *args],
+        cwd=repo,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A repository at the branch `feat`, forked one commit before the rename."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    write(repo, "crates/slidesim/src/main.rs", MAIN_RS)
+    write(repo, "crates/slidesim/src/lib.rs", LIB_RS)
+    write(repo, "README.md", "# The project\n\nIt simulates.\n")
+    fork = commit(repo, "feat: the start")
+    write(repo, "README.md", "# The project\n\nIt simulates tissue.\n")
+    base = commit(repo, "docs: what it simulates")
+    git(repo, "tag", "voxstrata/base")
+
+    git(repo, "switch", "-q", "-c", "chore/voxstrata-rename")
+    git(repo, "mv", "crates/slidesim", "crates/voxstrata")
+    commit(repo, "chore: move the paths named after slidesim")
+    git(repo, "tag", "voxstrata/moves")
+    subprocess.run([sys.executable, str(RENAME)], cwd=repo, env=_env(), check=True)
+    assert read(repo, "crates/voxstrata/src/main.rs") == renamed(MAIN_RS)
+    write(repo, "crates/voxstrata/src/main.rs", main_after_squash())
+    write(repo, "crates/voxstrata/src/lib.rs", LIB_MAIN)
+    commit(repo, "chore: slidesim becomes voxstrata")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    squash = git(repo, "commit-tree", tree, "-p", base, "-m", "chore: voxstrata (#1)")
+    git(repo, "switch", "-q", "main")
+    git(repo, "reset", "-q", "--hard", squash)
+    git(repo, "tag", "voxstrata/squash")
+    git(repo, "branch", "-q", "-D", "chore/voxstrata-rename")
+
+    git(repo, "switch", "-q", "-c", "feat", fork)
+    return repo
+
+
+def crossed(repo: Path) -> bool:
+    found = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", "voxstrata/squash", "HEAD"],
+        cwd=repo,
+        env=_env(),
+        check=False,
+    )
+    return found.returncode == 0
+
+
+def assert_clean(repo: Path) -> None:
+    assert git(repo, "status", "--porcelain") == ""
+    for state in ("rebase-merge", "rebase-apply"):
+        assert not (repo / git(repo, "rev-parse", "--git-path", state)).exists()
+
+
+def test_an_edit_to_a_moved_file_follows_it(repo):
+    write(repo, "crates/slidesim/src/main.rs", MAIN_RS.replace("100", "200"))
+    commit(repo, "feat: more steps")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert crossed(repo)
+    main_rs = read(repo, "crates/voxstrata/src/main.rs")
+    assert "let steps = 200;" in main_rs
+    assert main_rs == main_after_squash().replace("100", "200")
+    assert not (repo / "crates/slidesim").exists()
+    assert_clean(repo)
+
+
+def test_a_file_added_in_a_moved_directory_follows_it(repo):
+    # Git's directory rename detection takes src/extra.rs along (src/ existed),
+    # not tests/new.rs (tests/ is new): the script moves that one.
+    write(repo, "crates/slidesim/tests/new.rs", "#[test]\nfn it_runs() {}\n")
+    write(repo, "crates/slidesim/src/extra.rs", "pub fn extra() {}\n")
+    commit(repo, "test: a new test")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert read(repo, "crates/voxstrata/tests/new.rs") == "#[test]\nfn it_runs() {}\n"
+    assert read(repo, "crates/voxstrata/src/extra.rs") == "pub fn extra() {}\n"
+    assert not (repo / "crates/slidesim").exists()
+    tracked = git(repo, "ls-files").splitlines()
+    assert "crates/voxstrata/tests/new.rs" in tracked
+    assert not [path for path in tracked if "slidesim" in path]
+    assert_clean(repo)
+
+
+def test_a_conflicting_line_takes_the_branch_and_the_new_name(repo):
+    # Main renamed the line and changed it (`.max(1)`), the branch changed it
+    # (8 threads): a conflict beyond the rename, which the branch wins.
+    write(repo, "crates/slidesim/src/main.rs", EIGHT_THREADS)
+    commit(repo, "feat: eight threads")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "resolved crates/voxstrata/src/main.rs" in result.stdout
+    main_rs = read(repo, "crates/voxstrata/src/main.rs")
+    # The rebase's "theirs" is the replayed commit, the branch's side: with the
+    # sides swapped the line would be main's, THREADS_MAIN.
+    threads_branch = '    let threads = env("VOXSTRATA_THREADS", 8);\n'
+    assert main_rs == main_after_squash().replace(THREADS_MAIN, threads_branch)
+    assert_clean(repo)
+
+
+def test_a_line_only_renamed_on_main_takes_the_branch_change(repo):
+    write(
+        repo, "crates/slidesim/src/main.rs", MAIN_RS.replace("line.", "line, threaded.")
+    )
+    commit(repo, "docs: threaded")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "resolved crates/voxstrata/src/main.rs" in result.stdout
+    main_rs = read(repo, "crates/voxstrata/src/main.rs")
+    assert main_rs.startswith("// voxstrata: the command line, threaded.\n")
+    assert_clean(repo)
+
+
+def test_a_change_of_main_beside_a_renamed_line_stays(repo):
+    # Main's hunk (the new first line and the renamed second) touches the
+    # branch's (the third line): a conflict for git, none once all three
+    # versions speak the new names, so main's first line stays.
+    write(repo, "crates/slidesim/src/lib.rs", LIB_RS.replace("{}", "-> bool { true }"))
+    commit(repo, "feat: run says if it ran")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "resolved crates/voxstrata/src/lib.rs" in result.stdout
+    lib_rs = read(repo, "crates/voxstrata/src/lib.rs")
+    assert lib_rs == LIB_MAIN.replace("{}", "-> bool { true }")
+    assert_clean(repo)
+
+
+def test_a_conflicted_file_keeps_the_other_changes_of_main(repo):
+    # Taking the branch's whole file would lose `.max(1)` and `check_store`.
+    write(
+        repo, "crates/slidesim/src/main.rs", MAIN_RS.replace("line.", "line, threaded.")
+    )
+    commit(repo, "docs: threaded")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    main_rs = read(repo, "crates/voxstrata/src/main.rs")
+    assert main_rs == main_after_squash().replace("line.", "line, threaded.")
+
+
+def test_names_the_branch_added_are_renamed_in_one_commit(repo):
+    write(repo, "docs/usage.md", "Run `slidesim run` to start.\n")
+    commit(repo, "docs: usage")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(repo, "log", "-1", "--format=%s") == "chore: voxstrata names"
+    assert git(repo, "rev-list", "--count", "voxstrata/squash..HEAD") == "2"
+    assert read(repo, "docs/usage.md") == "Run `voxstrata run` to start.\n"
+    assert_clean(repo)
+
+
+def test_a_dirty_tree_is_refused(repo):
+    tip = git(repo, "rev-parse", "HEAD")
+    write(repo, "README.md", "changed\n")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 2
+    assert "commit or stash first" in result.stderr
+    assert git(repo, "rev-parse", "HEAD") == tip
+    assert git(repo, "branch", "--list", "backup/*") == ""
+
+    git(repo, "checkout", "--", "README.md")
+    write(repo, "crates/slidesim/src/untracked.rs", "fn f() {}\n")
+    result = cross(repo, "feat")
+    assert result.returncode == 2
+    assert "commit or stash first" in result.stderr
+    assert git(repo, "branch", "--list", "backup/*") == ""
+
+
+def test_squash_makes_one_commit(repo):
+    write(repo, "a.md", "a\n")
+    commit(repo, "feat: first")
+    write(repo, "b.md", "b\n")
+    commit(repo, "feat: second")
+    write(repo, "crates/slidesim/src/main.rs", MAIN_RS.replace("100", "200"))
+    commit(repo, "feat: third")
+
+    result = cross(repo, "--squash", "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    above = git(repo, "log", "--reverse", "--format=%s", "voxstrata/squash..HEAD")
+    subjects = above.splitlines()
+    assert subjects[0] == "feat: first"
+    assert subjects[1:] in ([], ["chore: voxstrata names"])
+    assert read(repo, "a.md") == "a\n"
+    assert read(repo, "b.md") == "b\n"
+    assert "let steps = 200;" in read(repo, "crates/voxstrata/src/main.rs")
+    assert_clean(repo)
+
+
+def test_the_backup_branch_keeps_the_old_tip(repo):
+    # rebase.updateRefs would move a branch pointing into the rebased commits.
+    git(repo, "config", "rebase.updateRefs", "true")
+    write(repo, "a.md", "a\n")
+    tip = commit(repo, "feat: a")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(repo, "rev-parse", "backup/feat-pre-voxstrata") == tip
+    assert git(repo, "rev-parse", "HEAD") != tip
+
+    # A second crossing from the old tip must not overwrite the backup.
+    git(repo, "reset", "-q", "--hard", tip)
+    again = cross(repo, "feat")
+    assert again.returncode == 2
+    assert "backup/feat-pre-voxstrata" in again.stderr
+    assert git(repo, "rev-parse", "backup/feat-pre-voxstrata") == tip
+
+
+def test_a_conflict_before_the_rename_leaves_the_branch_as_it_was(repo):
+    write(repo, "README.md", "# The project\n\nIt simulates livers.\n")
+    tip = commit(repo, "docs: livers")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 1
+    assert "hop 1" in result.stdout + result.stderr
+    assert git(repo, "rev-parse", "HEAD") == tip
+    assert git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
+    assert git(repo, "branch", "--list", "backup/*") == ""
+    assert_clean(repo)
+
+
+def test_a_file_the_branch_deleted_stays_deleted(repo):
+    git(repo, "rm", "-q", "crates/slidesim/src/lib.rs")
+    commit(repo, "refactor: no library")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (repo / "crates/voxstrata/src/lib.rs").exists()
+    assert not (repo / "crates/slidesim").exists()
+    assert (repo / "crates/voxstrata/src/main.rs").exists()
+    assert_clean(repo)
+
+
+def test_a_failing_check_leaves_the_crossed_branch(repo):
+    write(repo, "scripts/slidesim_tool.py", "print(1)\n")
+    commit(repo, "feat: a tool")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 1
+    assert "scripts/slidesim_tool.py: path contains slidesim" in result.stdout
+    assert crossed(repo)
+    assert_clean(repo)
+
+
+def test_another_branch_or_a_crossed_one_is_refused(repo):
+    result = cross(repo, "other")
+    assert result.returncode == 2
+    assert "not at the branch other" in result.stderr
+
+    git(repo, "switch", "-q", "main")
+    result = cross(repo, "main")
+    assert result.returncode == 2
+    assert "already holds voxstrata/squash" in result.stderr
+    assert git(repo, "branch", "--list", "backup/*") == ""
+
+
+def test_missing_tags_are_refused(repo):
+    git(repo, "tag", "-d", "voxstrata/moves")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 2
+    assert "voxstrata/moves" in result.stderr
+    assert git(repo, "branch", "--list", "backup/*") == ""
