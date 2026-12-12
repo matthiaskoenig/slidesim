@@ -99,6 +99,17 @@ pub enum Window {
     ToOutlet(f64),
 }
 
+impl Window {
+    /// The age at which the window of a route of delay `tau` s ([`Route::tau`]) starts: `d` by
+    /// inlet, `tau - d` by outlet, exact on the routes' grid of delays.
+    pub fn start(self, tau: f64) -> f64 {
+        match self {
+            Window::FromInlet(d) => d,
+            Window::ToOutlet(d) => tau - d,
+        }
+    }
+}
+
 /// A contiguous range of the routes through a piece that share an inlet or an outlet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PieceBlock {

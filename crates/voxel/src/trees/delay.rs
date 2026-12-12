@@ -191,6 +191,33 @@ fn layout(
     (rings, at, values_at)
 }
 
+/// The storage of each piece the routes fill in um^3, the fluid its windows hold: over its
+/// blocks' routes in their order, each route's flow (`share` times its inlet's flow) times the
+/// ages of its window, `[a, a + own)` with every age of the route's delay `tau` or more taken
+/// as the delay the route is read at (`max(tau, dt)` on a lagged route). A piece holds its own
+/// transit's share of each route's flow; a lagged route's last piece also its wait,
+/// `max(tau, dt) - tau`, as [`Delays::piece_amounts`] puts the route's packets older than
+/// `tau` there; 0 on a piece of no route. Its value under a constant inflow `c0` reads `c0`:
+/// its amount is `c0` times this storage to the cuts' rounding.
+fn storages(routes: &Routes, reads: &[Read]) -> Vec<f64> {
+    (0..routes.pieces.len())
+        .map(|p| {
+            let own = routes.pieces[p].own;
+            let blocks = routes.block_offsets[p] as usize..routes.block_offsets[p + 1] as usize;
+            let mut storage = 0.0;
+            for block in &routes.blocks[blocks] {
+                for r in block.routes.clone() {
+                    let (tau, read) = (routes.routes[r as usize].tau, reads[r as usize]);
+                    let age = |a: f64| if a >= tau { read.tau } else { a };
+                    let young = block.window.start(tau);
+                    storage += read.weight * (age(young + own) - age(young));
+                }
+            }
+            storage
+        })
+        .collect()
+}
+
 /// The delays of a phase's trees over `K` lanes (fields), the packets of type `P`: rings per
 /// inlet `[slot][K]`, a time ring of the steps' starts and lengths, the outlets' values, units
 /// and taken amounts `[outlet][K]` and the trees' content per lane.
@@ -205,6 +232,8 @@ pub struct Delays<P: Packet> {
     window: usize,
     /// The routes as the delays read them.
     reads: Vec<Read>,
+    /// The storage of each piece the routes fill in um^3 ([`storages`]).
+    pub(super) storage: Vec<f64>,
     /// The inlets' rings.
     rings: Vec<Ring>,
     /// The inlets' packets.
@@ -308,6 +337,7 @@ impl<P: Packet> Delays<P> {
                 }
             })
             .collect();
+        let storage = storages(&routes, &reads);
         let n = routes.inlets.len();
         let mut longest = vec![0.0f64; n];
         let mut valued = vec![false; n];
@@ -357,6 +387,7 @@ impl<P: Packet> Delays<P> {
             dt,
             window,
             reads,
+            storage,
             rings,
             packets: vec![P::default(); packets],
             values: vec![P::Value::default(); values],
@@ -535,8 +566,8 @@ impl<P: Packet> Delays<P> {
     ///
     /// The fixed point takes the value from the consumer too. A consumer that collects with
     /// integer atomics computes it with [`crate::trees::value_of`] from the slot's integer sum
-    /// of units over the inlet's `q h`, times the lane's scale `2^-e` per unit: the same in any
-    /// order of the atomics.
+    /// of units over the lane's scale `2^e` units per mM um^3 times the inlet's `q h`: the same
+    /// in any order of the atomics.
     pub fn set_value(&mut self, i: usize, k: usize, value: P::Value) {
         debug_assert!(self.step.is_some(), "a value set outside a step");
         debug_assert!(
@@ -840,7 +871,7 @@ pub(super) mod tests {
 
     /// The routes' test of a terminal draining its ball: a root and a drain, routes from the
     /// tissue to the tissue of 2 s.
-    fn draining() -> Arc<Routes> {
+    pub(in crate::trees) fn draining() -> Arc<Routes> {
         let g = graph(
             &[1.0, 2.5, 1.0, 0.625, 1.875],
             &[(0, 1, 4.0), (2, 1, 1.0), (1, 3, 1.25), (1, 4, 3.75)],
@@ -944,7 +975,7 @@ pub(super) mod tests {
     }
 
     /// The root inlets and the tissue inlets of `routes`, in their order.
-    fn inlets(routes: &Routes) -> (Vec<usize>, Vec<usize>) {
+    pub(in crate::trees) fn inlets(routes: &Routes) -> (Vec<usize>, Vec<usize>) {
         let all = 0..routes.inlets.len();
         let roots = all.clone().filter(|&i| !routes.inlets[i].tissue).collect();
         let tissue = all.filter(|&i| routes.inlets[i].tissue).collect();

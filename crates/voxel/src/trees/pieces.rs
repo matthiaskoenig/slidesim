@@ -9,13 +9,13 @@
 //! the same doubles, `t - age`, the last piece at the route's delivered cut: the pieces' amounts
 //! sum to the trees' content exactly in fixed point and to rounding in double.
 
-use crate::trees::{Delays, Packet, Window};
+use crate::trees::{Delays, Packet};
 
 impl<P: Packet> Delays<P> {
     /// The amount of each piece in lane `k` after the last step run (at time 0 before the
     /// first), in the order of [`crate::trees::Routes::pieces`]: the parts of its blocks'
-    /// routes' pending packets whose age lies in `[a, a + own)`, `a = d` for
-    /// [`Window::FromInlet`]`(d)` and `tau_r - d` for [`Window::ToOutlet`]`(d)`, `own` the
+    /// routes' pending packets whose age lies in `[a, a + own)`, `a` the window's start
+    /// ([`crate::trees::Window::start`]: `d` by inlet, `tau_r - d` by outlet), `own` the
     /// piece's own transit. Each part is the route's part of a packet cut by the packet's
     /// cumulative fractions at `t - a - own` and `t - a` (`t` the last step's end), a floor of
     /// the cumulative fraction in fixed point and the fraction's product in double, as the
@@ -47,10 +47,7 @@ impl<P: Packet> Delays<P> {
                     for r in block.routes.clone() {
                         let r = r as usize;
                         let tau = routes.routes[r].tau;
-                        let young = match block.window {
-                            Window::FromInlet(d) => d,
-                            Window::ToOutlet(d) => tau - d,
-                        };
+                        let young = block.window.start(tau);
                         let delivered = self.delivered_to(r);
                         let cut = |age: f64| if age >= tau { delivered } else { t - age };
                         let part = self.between(r, k, newest, cut(young + own), cut(young));
@@ -64,16 +61,25 @@ impl<P: Packet> Delays<P> {
 
     /// The value of each piece in lane `k` after the last step run, in the order of
     /// [`crate::trees::Routes::pieces`]: its mean concentration, its amount
-    /// ([`Delays::piece_amounts`]) over `scale` times its storage, `scale` the units per mM um^3
-    /// (the fixed point's `2^e`, 1 in double); `initial`, the field's initial value, on a piece
-    /// of no route (a dead end, a piece no flow reaches) and on a piece without storage.
+    /// ([`Delays::piece_amounts`]) over `scale` times the storage its routes fill, `scale` the
+    /// units per mM um^3 (the fixed point's `2^e`, 1 in double); `initial`, the field's initial
+    /// value, on a piece of no route (a dead end, a piece no flow reaches) and on a piece
+    /// without storage.
+    ///
+    /// The storage its routes fill is the sum over them of each one's flow times its window,
+    /// the last piece of a lagged route's longer by the route's wait (`max(tau, dt) - tau`),
+    /// whose packets it holds: a constant inflow at `c0` reads `c0` in every piece, where the
+    /// lumen's storage would read a lagged route's last piece above `c0`. In double within the
+    /// cuts' rounding (1.2e-11 relative at worst on set 10's routes); in fixed point within the
+    /// 32-bit time fractions' cut of its packets, up to about `2^-31 (1 + 2 h / own)` relative
+    /// (2e-7 on set 10's draining perfusion at 1 s for its pieces of the shortest own transits).
     ///
     /// Panics: within a step, or on a lane out of range.
     pub fn piece_values(&self, k: usize, scale: f64, initial: f64) -> Vec<f64> {
         let routes = &*self.routes;
         (self.piece_amounts(k).into_iter().enumerate())
             .map(|(p, amount)| {
-                let storage = routes.pieces[p].storage_um3;
+                let storage = self.storage[p];
                 let on_a_route = routes.block_offsets[p] < routes.block_offsets[p + 1];
                 if on_a_route && storage > 0.0 {
                     amount.to_f64() / (scale * storage)
@@ -90,7 +96,9 @@ mod tests {
     use std::sync::Arc;
 
     use crate::reduce::Accumulator;
-    use crate::trees::delay::tests::{Step, cases, drive, lagged, pipe, unequal_run};
+    use crate::trees::delay::tests::{
+        Step, cases, draining, drive, inlets, lagged, pipe, unequal_run,
+    };
     use crate::trees::routes::tests::{graph, random_tree};
     use crate::trees::{Delays, Routes};
 
@@ -233,5 +241,52 @@ mod tests {
             delays.piece_values(0, 1.0, initial),
             [3.0, 3.0, 3.0, initial]
         );
+    }
+
+    /// Steps of the lengths `hs` at the constant concentration `c0`: each inlet's packet its
+    /// flow times the step at `c0`, its value `c0`.
+    fn constant(routes: &Routes, hs: &[f64], c0: f64) -> Vec<Step> {
+        let (roots, tissue) = inlets(routes);
+        let at = |i: &usize, h: f64| (c0 * routes.inlets[*i].flow * h, c0);
+        (hs.iter())
+            .map(|&h| Step {
+                h,
+                roots: roots.iter().map(|i| at(i, h)).collect(),
+                collects: tissue.iter().map(|i| at(i, h)).collect(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_piece_reads_a_constant_inflow_on_lagged_routes_too() {
+        // The lagged pipe (0.05 + 0.05 s, taken at dt) and the draining graph at dt = 2.5 s,
+        // whose routes from the tissue to the tissue (2 s) are lagged and share their last
+        // pieces with the root's routes, which are not: the trees full at c0 and fed at c0,
+        // every piece reads c0, its amount over its routes' storage with a lagged route's wait.
+        let c0 = 0.3;
+        for (what, routes, dt) in [("lagged", lagged(), 0.25), ("draining", draining(), 2.5)] {
+            let lagged = (routes.routes.iter()).filter(|r| r.tissue_to_tissue && r.tau < dt);
+            assert!(lagged.count() > 0, "{what}");
+            let flow = |i: usize| routes.inlets[i].flow;
+            let mut delays = Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |i, _| {
+                (c0 * flow(i) * dt, c0)
+            });
+            let hs: Vec<f64> = (0..40)
+                .map(|s| dt * (0.25 + 0.75 * f64::from(s % 3 == 0)))
+                .collect();
+            let check = |delays: &Delays<f64>, when: &str| {
+                for (p, value) in delays.piece_values(0, 1.0, c0).into_iter().enumerate() {
+                    assert!(
+                        (value - c0).abs() <= 1e-12 * c0,
+                        "{what}: {when}, piece {p}: {value}"
+                    );
+                }
+            };
+            check(&delays, "time 0");
+            for (s, step) in constant(&routes, &hs, c0).iter().enumerate() {
+                drive(&mut delays, &routes, 1, step);
+                check(&delays, &format!("step {s}"));
+            }
+        }
     }
 }

@@ -62,14 +62,15 @@ pub fn left_by(x: i64, phi: u64) -> i64 {
     with_sign(x, (u128::from(x.unsigned_abs()) * u128::from(phi)) >> 32)
 }
 
-/// The mixing-cup value of an inlet's slot from its integer packet sum `sum` (units of `scale`
-/// mM um^3 each, the lane's `2^-e`) over the fluid of the step that carried it, `q_h_um3 =
-/// q h` um^3 (above 0): `sum * scale / (q h)` in mM, computed in double and rounded once to
-/// single. The device's consumer sums the links' units into the slot with integer atomics; the
+/// The mixing-cup value of an inlet's slot from its integer packet sum `sum` at `scale` units
+/// per mM um^3 (the lane's `2^e`, as [`crate::trees::Delays::piece_values`] takes it) over the
+/// fluid of the step that carried it, `q_h_um3 = q h` um^3 (above 0): `sum / (scale q h)` in
+/// mM, the product `scale q h` and the quotient in double (the product exact for a power of 2),
+/// the quotient rounded to single. The device's consumer sums the links' units into the slot with integer atomics; the
 /// sum, an integer, is the same in any order of the atomics, so the value is too.
 pub fn value_of(sum: i64, q_h_um3: f64, scale: f64) -> f32 {
     debug_assert!(q_h_um3 > 0.0, "a slot of {q_h_um3} um^3");
-    (sum as f64 * scale / q_h_um3) as f32
+    (sum as f64 / (scale * q_h_um3)) as f32
 }
 
 #[cfg(test)]
@@ -230,18 +231,19 @@ mod tests {
     #[test]
     fn a_constant_concentration_comes_back_from_its_packets_within_a_rounding() {
         // Links of random flows at the concentration c each book rint(h 2^e q c) units into
-        // one slot; the slot's value is c within one rounding to single.
+        // one slot; the slot's value, at the scale 2^e units per mM um^3, is c within one
+        // rounding to single.
         let mut random = SplitMix64(13);
         for n in 0..1000 {
             let e = 30 + (random.next() % 10) as i32;
-            let scale = (-e as f64).exp2();
+            let scale = (e as f64).exp2();
             let h = 0.05 + (random.next() % 1000) as f64 * 1e-3;
             let c = (random.next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0;
             let links = 1 + (random.next() % 16) as usize;
             let (mut sum, mut q_h) = (0i64, 0.0);
             for _ in 0..links {
                 let q = 1.0 + (random.next() % 100_000) as f64 * 1e-2;
-                sum += (h * q * c / scale).round_ties_even() as i64;
+                sum += (h * q * c * scale).round_ties_even() as i64;
                 q_h += q * h;
             }
             let value = value_of(sum, q_h, scale);
@@ -254,7 +256,8 @@ mod tests {
         }
         // No units, nothing carried; the order of the atomics cannot matter, the sum being an
         // integer.
-        assert_eq!(value_of(0, 2.5, 1.0 / 1024.0), 0.0);
-        assert_eq!(value_of(-1024, 1.0, 1.0 / 1024.0), -1.0);
+        assert_eq!(value_of(0, 2.5, 1024.0), 0.0);
+        assert_eq!(value_of(-1024, 1.0, 1024.0), -1.0);
+        assert_eq!(value_of(3 << 20, 2.0, 1048576.0), 1.5);
     }
 }
