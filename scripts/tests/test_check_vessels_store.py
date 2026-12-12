@@ -74,7 +74,7 @@ def test_a_result_2_root_is_refused_naming_the_rerun(tmp_path):
     assert REFUSED in result.stderr
 
 
-def test_a_run_record_built_by_slidesim_is_refused_naming_the_rerun(tmp_path):
+def test_a_run_record_built_before_the_rename_is_refused_naming_the_rerun(tmp_path):
     result = _check(_store(tmp_path, "result/4", "slidesim"))  # voxstrata-rename: keep
 
     assert result.returncode == 1

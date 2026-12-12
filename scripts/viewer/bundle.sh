@@ -40,7 +40,13 @@ if [[ "$PAGE" == voxel ]]; then
   for store in "$STORE" "${RUNS[@]#*=}"; do
     [[ -f "$store/zarr.json" ]] || { echo "no store at $store (no zarr.json)" >&2; exit 2; }
     grep -q '"contract": *"result/5"' "$store/zarr.json" || {
-      echo "no result/5 store at $store (another contract in zarr.json: rerun the study)" >&2
+      # a store written before the rename holds its record under the old key
+      if grep -q '"slidesim"' "$store/zarr.json"; then # voxstrata-rename: keep
+        old="result/3, written by slidesim: rerun it with voxstrata" # voxstrata-rename: keep
+        echo "no result/5 store at $store: $old" >&2
+      else
+        echo "no result/5 store at $store (another contract in zarr.json: rerun the study)" >&2
+      fi
       exit 2
     }
   done
@@ -54,7 +60,12 @@ if [[ "$PAGE" == voxel ]]; then
   done
 else
   grep -q '"version": *"result/4"' "$STORE/zarr.json" || {
-    echo "no result/4 store at $STORE (another version in zarr.json: rerun the study)" >&2
+    if grep -q '"version": *"result/2"' "$STORE/zarr.json"; then # voxstrata-rename: keep
+      old="result/2, written by slidesim: rerun it with voxstrata" # voxstrata-rename: keep
+      echo "no result/4 store at $STORE: $old" >&2
+    else
+      echo "no result/4 store at $STORE (another version in zarr.json: rerun the study)" >&2
+    fi
     exit 2
   }
   [[ ${#RUNS[@]} -eq 0 ]] || { echo "only the page voxel takes further stores" >&2; exit 2; }
