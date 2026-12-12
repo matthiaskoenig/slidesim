@@ -357,7 +357,7 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                 let collects: Vec<(f64, f64)> = (tissue.iter())
                     .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow)))
                     .collect();
-                delays.begin(t, h, &root_packets);
+                delays.begin(h, &root_packets);
                 for (o, outlet) in routes.outlets.iter().enumerate() {
                     if !outlet.tissue {
                         continue;
@@ -374,7 +374,8 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                 for (n, &i) in tissue.iter().enumerate() {
                     for k in 0..lanes {
                         let (packet, value) = collects[n * lanes + k];
-                        delays.collect(i, k, packet, value);
+                        delays.collect(i, k, packet);
+                        delays.set_value(i, k, value);
                     }
                 }
                 for (k, entered) in entered.iter_mut().enumerate() {
