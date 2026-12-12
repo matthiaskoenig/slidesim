@@ -10,7 +10,10 @@ the exit status is 1 if there was any output, else 0.
 
 Left alone: the skipped paths (see `is_skipped`), lines holding the marker
 `voxstrata-rename: keep`, machine-local record paths such as `/data/slidesim`,
-and words such as slide, slides, whole-slide and slideviz.
+citations of a record's path (`docs/results/...`, `docs/superpowers/...`), and
+words such as slide, slides, whole-slide and slideviz. In the records of
+`docs/results/` only the anchors `#result2` and `#result3` move: their links
+lead to the renamed headings of the other pages.
 """
 
 import re
@@ -32,9 +35,13 @@ SKIPPED_FILES = {
     "scripts/tests/test_rename_cross.py",
 }
 
-# Machine-local paths are records: matched first and returned as they are.
+# Machine-local paths and the paths of records, cited anywhere, are records: matched
+# first and returned as they are. A record's path ends at whitespace, `)`, a backtick or
+# a quote.
 PROTECTED = (
     r"(?P<keep>"
+    r"(?<![\w-])docs/(?:results|superpowers)/[^\s)`'\"]*"
+    r"|"
     r"/data/slidesim[\w./-]*"
     r"|/work/slidesim[\w./-]*"
     r"|/datam2/(?:workspaces|worktrees)/slidesim[\w./-]*"
@@ -46,19 +53,32 @@ PROTECTED = (
 # Each rule is (compiled pattern, replacement). Order matters: identifiers,
 # then formats, then the name. A rule never matches inside a protected span.
 # Formats need a non-word character before and after (`result/3d`, `myresult/2`
-# stay); the anchors `#result2` and `#result3` only need one after.
+# stay), and their slash may be escaped as in a regex literal (`result\/2`); the
+# anchors `#result2` and `#result3` only need one after.
 RULES = [
     (re.compile(PROTECTED + r"|RESULT_3_CONTRACT"), "RESULT_VOXEL_CONTRACT"),
     (re.compile(PROTECTED + r"|Result3Meta"), "VoxelResultMeta"),
     (re.compile(PROTECTED + r"|schema_result3"), "schema_result_voxel"),
     (re.compile(PROTECTED + r"|(?<!#)result3(?![0-9d])"), "result_voxel"),
-    (re.compile(PROTECTED + r"|(?<!\w)result/2(?!\w)"), "result/4"),
-    (re.compile(PROTECTED + r"|(?<!\w)result/3(?!\w)"), "result/5"),
+    (
+        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\?/)2(?!\w)"),
+        r"result\g<slash>4",
+    ),
+    (
+        re.compile(PROTECTED + r"|(?<!\w)result(?P<slash>\\?/)3(?!\w)"),
+        r"result\g<slash>5",
+    ),
     (re.compile(PROTECTED + r"|(?<!\w)result-2(?!\w)"), "result-4"),
     (re.compile(PROTECTED + r"|(?<!\w)result-3(?!\w)"), "result-5"),
+]
+ANCHOR_RULES = [
     (re.compile(PROTECTED + r"|#result2(?!\w)"), "#result4"),
     (re.compile(PROTECTED + r"|#result3(?!\w)"), "#result5"),
 ]
+RULES += ANCHOR_RULES
+
+# The records whose anchors move (`rename_anchors`); everything else in them stays.
+ANCHOR_RECORDS = ("docs/results/",)
 
 # The name is not preceded by a letter or digit, except right after a regex
 # escape such as `\b` or `\B`, and not followed by a lowercase letter or digit.
@@ -71,7 +91,11 @@ NAME_TO = {"slidesim": "voxstrata", "Slidesim": "Voxstrata", "SLIDESIM": "VOXSTR
 
 def _apply(pattern: re.Pattern[str], replacement: str, line: str) -> str:
     def sub(match: re.Match[str]) -> str:
-        return match.group(0) if match.groupdict().get("keep") else replacement
+        return (
+            match.group(0)
+            if match.groupdict().get("keep")
+            else match.expand(replacement)
+        )
 
     return pattern.sub(sub, line)
 
@@ -95,13 +119,34 @@ def rename_text(text: str) -> str:
     return "".join(_rename_line(line) for line in text.splitlines(keepends=True))
 
 
+def rename_anchors(text: str) -> str:
+    """The text with only the anchors `#result2` and `#result3` moved (the records)."""
+
+    def line_anchors(line: str) -> str:
+        if KEEP_MARKER in line:
+            return line
+        for pattern, replacement in ANCHOR_RULES:
+            line = _apply(pattern, replacement, line)
+        return line
+
+    return "".join(line_anchors(line) for line in text.splitlines(keepends=True))
+
+
+def _normalised(path: str) -> str:
+    return path.replace("\\", "/").removeprefix("./")
+
+
 def is_skipped(path: str) -> bool:
     """Whether the file at the repository-relative `path` is left as it is."""
-    path = path.replace("\\", "/")
-    path = path.removeprefix("./")
+    path = _normalised(path)
     if path.startswith(SKIPPED_PREFIXES) or path in SKIPPED_FILES:
         return True
     return path.rsplit("/", 1)[-1] in SKIPPED_NAMES
+
+
+def takes_anchors(path: str) -> bool:
+    """Whether the skipped file at `path` is a record whose anchors move all the same."""
+    return _normalised(path).startswith(ANCHOR_RECORDS)
 
 
 def _read_text(path: Path) -> str | None:
@@ -152,18 +197,24 @@ def main(argv: list[str]) -> int:
     findings: list[str] = []
     unreadable = 0
     for rel in paths:
-        if is_skipped(rel):
-            continue
-        if "slidesim" in rel.lower():
-            findings.append(f"{rel}: path contains slidesim")
         path = top / rel
-        if not path.is_file():
-            continue
-        text = _read_text(path)
-        if text is None:
-            unreadable += 1
-            continue
-        new = rename_text(text)
+        if is_skipped(rel):
+            if not takes_anchors(rel) or not path.is_file():
+                continue
+            text = _read_text(path)
+            if text is None:
+                continue
+            new = rename_anchors(text)
+        else:
+            if "slidesim" in rel.lower():
+                findings.append(f"{rel}: path contains slidesim")
+            if not path.is_file():
+                continue
+            text = _read_text(path)
+            if text is None:
+                unreadable += 1
+                continue
+            new = rename_text(text)
         if new == text:
             continue
         if check:

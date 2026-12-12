@@ -192,3 +192,68 @@ def test_explicit_paths_are_normalised_and_checked(tmp_path):
 
     counted = _run(tmp_path, "--check")
     assert "skipped 1 binary or non-UTF-8 files" in counted.stdout
+
+
+def test_a_cited_record_path_keeps_its_name():
+    for same in [
+        "(`docs/superpowers/specs/2026-11-25-slidesim-m2-perfusion-design.md`, item 6).",
+        "see docs/results/2026-11-slidesim-run/result-2.json and",
+        "[run](docs/results/a-slidesim.md#result2)",
+    ]:
+        assert rename.rename_text(same) == same
+    assert (
+        rename.rename_text("docs/results/a-slidesim.md) slidesim")
+        == "docs/results/a-slidesim.md) voxstrata"
+    )
+    assert (
+        rename.rename_text("`docs/superpowers/x-slidesim.md` slidesim result/2")
+        == "`docs/superpowers/x-slidesim.md` voxstrata result/4"
+    )
+    assert rename.rename_text("mydocs/results/slidesim") == "mydocs/results/voxstrata"
+
+
+def test_escaped_formats_move():
+    assert rename.rename_text(r"toThrow(/result\/2/)") == r"toThrow(/result\/4/)"
+    assert (
+        rename.rename_text(r"/a result\/3 store of the voxel engine, not result\/2$/")
+        == r"/a result\/5 store of the voxel engine, not result\/4$/"
+    )
+    for same in [r"result\/1", r"result\/3d", r"myresult\/2", r"result\\/2"]:
+        assert rename.rename_text(same) == same
+
+
+def test_records_anchors_move_and_nothing_else(tmp_path):
+    record = "in [Contracts](../contracts.md#result2) and #result3, slidesim result/2\n"
+    assert rename.rename_anchors(record) == (
+        "in [Contracts](../contracts.md#result4) and #result5, slidesim result/2\n"
+    )
+    kept = "../contracts.md#result2 voxstrata-rename: keep\n"
+    assert rename.rename_anchors(kept) == kept
+    assert rename.takes_anchors("docs/results/a.md")
+    for path in ["docs/superpowers/plans/a.md", "schemas/result-2.schema.json", "a.md"]:
+        assert not rename.takes_anchors(path), path
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "docs" / "results").mkdir(parents=True)
+    (tmp_path / "docs" / "superpowers").mkdir(parents=True)
+    (tmp_path / "docs" / "results" / "a-slidesim.md").write_text(
+        record, encoding="utf-8"
+    )
+    plan = "`#result2` to `#result4`, slidesim\n"
+    (tmp_path / "docs" / "superpowers" / "p.md").write_text(plan, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+
+    checked = _run(tmp_path, "--check")
+    assert checked.returncode == 1
+    assert "docs/results/a-slidesim.md:1:" in checked.stdout
+    assert "path contains slidesim" not in checked.stdout
+    assert "superpowers" not in checked.stdout
+
+    assert _run(tmp_path).returncode == 0
+    assert (tmp_path / "docs" / "results" / "a-slidesim.md").read_text(
+        encoding="utf-8"
+    ) == rename.rename_anchors(record)
+    assert (tmp_path / "docs" / "superpowers" / "p.md").read_text(
+        encoding="utf-8"
+    ) == plan
+    assert _run(tmp_path, "--check").returncode == 0
