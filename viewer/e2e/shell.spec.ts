@@ -1777,7 +1777,8 @@ test.describe('a log colour scale', () => {
       worst(linear.colour, sampleColormap(colormaps.viridis, (v - 1) / 999)),
     ).toBeLessThanOrEqual(2)
     await logBox(page).check()
-    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(page.getByText('linear: the range is too narrow for log')).toBeVisible()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
     const log = await pixelAt(page, [x, GRID.y0 + 200])
@@ -1812,7 +1813,8 @@ test.describe('a log colour scale', () => {
     const legend = page.locator('.legend').first()
     await expect(viewer).toHaveAttribute('data-drawn-range', '0,1000')
     await logBox(page).check()
-    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(page.getByText('linear: the range is too narrow for log')).toBeVisible()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     const drawnRange = async () =>
       ((await viewer.getAttribute('data-drawn-range')) ?? '').split(',').map(Number)
@@ -1858,7 +1860,8 @@ test.describe('a log colour scale', () => {
 
   test('a_nearly_flat_range_in_log_is_coloured_as_in_linear', async ({ page }) => {
     // S spans [1, 1 + 5e-7]: the f32 log of so near 1 is noise, and log and linear differ by less
-    // than 1e-7 there; log draws the linear places, smooth
+    // than 1e-7 there; log asked for draws the linear places, smooth, and the status and the
+    // legend say linear (range.ts `logRatio`: one rule for the legend, the status and the shaders)
     const viewer = await open(page, flatUrl)
     await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
     const [lo = NaN, hi = NaN] = ((await viewer.getAttribute('data-drawn-range')) ?? '')
@@ -1869,7 +1872,8 @@ test.describe('a log colour scale', () => {
     const linear = []
     for (const x of xs) linear.push(await pixelAt(page, [x, GRID.y0 + 200]))
     await logBox(page).check()
-    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(page.getByText('linear: the range is too narrow for log')).toBeVisible()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     for (const [k, x] of xs.entries()) {
       const { colour, um } = await pixelAt(page, [x, GRID.y0 + 200])
