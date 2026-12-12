@@ -63,3 +63,8 @@ test = true
 [[example]]
 name = "bile_calibration"
 test = true
+
+# Built as a test too: its test holds its lines, one per phase, tree and step, on the bile study.
+[[example]]
+name = "tree_delays"
+test = true

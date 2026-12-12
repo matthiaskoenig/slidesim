@@ -125,6 +125,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
+| The vessel trees as pure delays: the routes, the delays and the pieces | [The trees as delays](trees.md) | in progress: the routes, the delays and the pieces built; the transport on them planned |
 | Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.74.0) |
 | The gadoxetate model: its variant, the compartments in litres, the bile phase | [The gadoxetate model](gadoxetate.md) | implemented: the model, its compartments, the bile solve with the calibrated permeability, the bile field, the cells coupled to both phases and their observation; the shipped study of the hepatobiliary phase |
 | MRI and CT signal, region curves, on the CPU and on the GPU | [Observation](observation.md) | implemented |
@@ -263,6 +264,7 @@ voxel` makes a missing device an error.
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
 | [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
 | [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `wells.rs`, `sweep.rs`, `device_plan.rs`, `device_plan/view.rs`, `gpu.rs`, `pyramid.rs`), `kernels/` (`plan.cu`, `sweep.cu`, `pyramid.cu`, `scan.cuh`), `src/cuda/scan.rs`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `device_plan.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
+| [The trees as delays](trees.md) | `src/trees/` (`graph.rs`, `routes.rs`, `delay.rs`, `split.rs`, `pieces.rs`), `examples/tree_delays.rs` | `trees.rs`, `accuracy.rs` (the frozen extracts of today's trees mode) |
 | [Cell models](cells.md) | `src/cells/` (`model.rs`, `coupling.rs`, `cpu.rs`, `gpu.rs`), `kernels/cells.cu`, `src/run/steps.rs` (the Strang loop) | `cells_model.rs`, `cells.rs`, `cells_run.rs`, `cells_cuda.rs`, `run_cuda.rs` |
 | [Observation](observation.md) | `src/observe/` (`mod.rs`, `lumen.rs`, `regions.rs`, `signal.rs`, `cpu.rs`, `gpu.rs`), `kernels/observe.cu`, `src/reduce.rs`, `kernels/reduce.cuh` | `observe.rs`, `observe_cuda.rs`, `reduce.rs`, `cells_run.rs` (the shipped cell studies) |
 | [Result store](store.md) | `src/store/` (`mod.rs`, `multiscale.rs`), `src/run.rs`, `src/run/output.rs`, `src/cuda/download.rs` | `store.rs` |
@@ -278,6 +280,9 @@ voxel` makes a missing device an error.
   and determinism.
 - [Transport](transport.md): conservative finite volumes, the implicit upwind sweep in the order of
   the flows' acyclic graph, the implicit diffusion after it, accuracy and the GPU's wavefronts.
+- [The trees as delays](trees.md): the vessel trees as exact plug-flow delays, the routes from
+  inlets to outlets with their shares and delays, the sub-step rule, the measured delays of every
+  tree and the memory they take.
 - [Cell models](cells.md): the per-voxel ODE with Rodas3 on the GPU, the sparse LU, Strang
   splitting with the transport, the closed voxel and the projection onto the conservation laws.
 - [The gadoxetate model](gadoxetate.md): the liver model of gadoxetate and its variant, the

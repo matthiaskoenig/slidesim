@@ -203,6 +203,22 @@ pub fn set_10_recorded_flow_at(
     flow_on(set_10_recorded(mode, voxel_um), 1)
 }
 
+/// [`set_10_flow_on`] on the vessel set in the directory `vessels` in place of set 10 (as
+/// `scripts/slurm/derive_study.py --vessels` swaps it: set 1000 and set 10000, outside the
+/// repository), the study's perfusion and field kept.
+pub fn set_10_flow_on_vessels(
+    mode: &str,
+    voxel_um: f64,
+    vessels: &Path,
+    threads: usize,
+) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
+    let (mut spec, perfusion, field, _) = set_10(mode, voxel_um);
+    spec.path = vessels.to_path_buf();
+    let raw = VesselTrees::load(&spec.path)
+        .unwrap_or_else(|e| panic!("the vessel set {}: {e}", vessels.display()));
+    flow_on((spec, perfusion, field, raw), threads)
+}
+
 /// The problem of a scene's voxels, perfusion, field and vessels, and its perfusion on `threads`
 /// CPU threads.
 fn flow_on(

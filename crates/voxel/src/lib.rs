@@ -32,6 +32,7 @@ pub mod run;
 pub mod store;
 pub mod testing;
 pub mod transport;
+pub mod trees;
 pub mod wells;
 
 pub use cuda::CudaDevice;
