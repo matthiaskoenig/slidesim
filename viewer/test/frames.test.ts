@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { extent, FrameLoader, isAbort, type Layer } from '../src/ui/frames'
+import { FrameLoader, isAbort, spanOf, type Layer } from '../src/ui/frames'
 import type { MeshSource } from '../src/source/types'
 
 interface Read {
@@ -194,8 +194,12 @@ describe('frame loader', () => {
     await expect(new FrameLoader(source).load(P, 0)).rejects.toThrow(/no steady pressure/)
   })
 
-  test('extent_of_finite_values', () => {
-    expect(extent(Float64Array.of(NaN, 2, -Infinity, -3))).toEqual([-3, 2])
-    expect(extent(Float64Array.of(NaN))).toBeUndefined()
+  test('extent_of_finite_values_and_the_least_above_0', () => {
+    expect(spanOf(Float64Array.of(NaN, 2, -Infinity, -3, 0.5, 0, Infinity))).toEqual({
+      extent: [-3, 2],
+      leastPositive: 0.5,
+    })
+    expect(spanOf(Float64Array.of(0, -1))).toEqual({ extent: [-1, 0], leastPositive: undefined })
+    expect(spanOf(Float64Array.of(NaN))).toEqual({ extent: undefined, leastPositive: undefined })
   })
 })

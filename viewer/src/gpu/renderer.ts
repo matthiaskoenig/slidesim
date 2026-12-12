@@ -38,6 +38,7 @@ import { FrameLoop } from './frame-loop'
 import { bounds, hasTag, normalise, outline, uniqueEdges } from './geometry'
 import { LinePass, type LineLayer } from './line-pass'
 import { MeshPass } from './mesh-pass'
+import { logRatio } from '../ui/range'
 import { SlideLoader, type SlideState } from './slide-loader'
 import {
   DEFAULT_SLIDE_DISPLAY,
@@ -76,8 +77,11 @@ export interface Renderer {
    * to them). NaN or infinite values are not drawn: a triangle with one is left out.
    */
   setValues(kind: ValueKind, values: Float64Array): void
-  /** The colormap, and the range of values its ends stand for (values outside are clamped). */
-  setColormap(name: ColormapName, range: readonly [number, number]): void
+  /**
+   * The colormap, the range of values its ends stand for (values outside are clamped), and its
+   * scale: log (`log`, where the range is above 0: range.ts `logApplies`) or linear.
+   */
+  setColormap(name: ColormapName, range: readonly [number, number], log: boolean): void
   /** The opacity of the coloured mesh, 0 to 1 (the lines stay opaque). */
   setOpacity(opacity: number): void
   /**
@@ -199,6 +203,8 @@ class WebGPURenderer implements Renderer {
   private values: { kind: ValueKind; data: Float64Array } | undefined
   private colormap: ColormapName = 'viridis'
   private range: [number, number] = [0, 1]
+  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (`logRatio`). */
+  private logRatio = 0
   private opacity = 1
   private edges = false
   private tags: string[] = []
@@ -305,7 +311,7 @@ class WebGPURenderer implements Renderer {
     if (this.gpu) this.uploadValues(this.gpu)
   }
 
-  setColormap(name: ColormapName, range: readonly [number, number]): void {
+  setColormap(name: ColormapName, range: readonly [number, number], log: boolean): void {
     if (!Number.isFinite(range[0]) || !Number.isFinite(range[1])) {
       throw new Error(`a colormap range is two finite numbers, not ${String(range)}`)
     }
@@ -313,7 +319,10 @@ class WebGPURenderer implements Renderer {
     const newRange = range[0] !== this.range[0] || range[1] !== this.range[1]
     this.colormap = name
     this.range = [range[0], range[1]]
+    // the values stay normalised linearly: the shader takes each pixel's place in the log scale
+    this.logRatio = logRatio(this.range, log)
     if (!this.gpu) return
+    this.gpu.mesh.setScale(this.logRatio)
     if (newMap) this.gpu.mesh.setColormap(colormaps[name])
     if (!newRange) return
     // a slice gathers its values in the new range; a 2D mesh uploads them normalised again
@@ -446,6 +455,7 @@ class WebGPURenderer implements Renderer {
     this.cached = this.slide
     this.shown.clear()
     gpu.mesh.setColormap(colormaps[this.colormap])
+    gpu.mesh.setScale(this.logRatio)
     this.flow.build(device, gpu.lines, format, SAMPLES)
     this.gpu = gpu
     this.uploadMesh(gpu)

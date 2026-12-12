@@ -9,12 +9,15 @@ import type { Pin } from './pins'
 import type { RangeMode } from './range'
 
 /**
- * The colormap and range mode of a variable. Not the values of a fixed range: they are those of
- * one store; a variable fixed in one starts fixed in the next at the range of its first frame.
+ * The colormap, range mode and scale of a variable. Not the values of a fixed range: they are
+ * those of one store; a variable fixed in one starts fixed in the next at the range of its first
+ * frame.
  */
 export interface Scale {
   colormap: ColormapName
   rangeMode: RangeMode
+  /** Log (true) or linear, as the user chose; undefined: the source's default. */
+  log?: boolean
 }
 
 export interface Session {

@@ -1,22 +1,30 @@
-// The sample of a voxel image's values, which decides its default scale and iso values: its
-// coarsest level whole at one output time, gathered from the coarsest bricks the first pictures
-// bring (`VoxelEngine.onCoarseBrick`: no read of its own). It keeps the time of its first brick
-// while that time's bricks still arrive, so that playback, which brings each next time's bricks
-// in turn, does not start it again at every step; a time whose bricks stopped coming (the time
-// shown moved on before they all came) is given up for the next brick's.
+// The sample of a voxel image's values, which decides its default scale, the low end of its log
+// range from 0 and its iso values: its coarsest level whole at one time fixed by the data, the
+// last time written at which the image is written (`sampleTime`), so that it is the same whatever
+// time a session opened at, and follows the newest time of a store being written. The engine
+// reads its bricks with the first view that asks (`PanelView.sample`), and hands each coarsest
+// brick to `VoxelEngine.onCoarseBrick`, whatever time it is of: only the sample time's are taken.
 import type { BrickKey } from '../../voxel/bricks/key'
+import { heldAt, type VoxelImage } from '../../voxel/store/meta'
 import { valueSample, type ValueSample } from '../../voxel/ui/ranges'
 
-/** How long a sample waits for its time's next brick before another time's starts it again, ms. */
-export const SAMPLE_STALE_MS = 1000
+/**
+ * The time index of the sample of `image` among the `written` first: the last at which its
+ * coarsest level is written; 0 for a property (one value for every time, read at time 0); none
+ * where no such time is written yet.
+ */
+export function sampleTime(image: VoxelImage, written: number): number | undefined {
+  if (image.kind === 'property') return 0
+  const coarsest = image.levels.length - 1
+  for (let t = written - 1; t >= 0; t--) if (heldAt(image, coarsest, t)) return t
+  return undefined
+}
 
 interface Gathering {
   time: number
   /** The bricks gathered, `x,y,z`. */
   bricks: Set<string>
   values: number[]
-  /** When its last brick came, ms. */
-  last: number
 }
 
 /** The samples being gathered, by image. */
@@ -24,29 +32,26 @@ export class SampleGather {
   readonly #gathering = new Map<string, Gathering>()
 
   /**
-   * Coarsest brick `k` arrived at `now` (ms), `data` its values (`absent`: none), of a level of
-   * `whole` bricks: the sample of its image once its time's are all in (none where they hold no
-   * finite value), else undefined.
+   * Coarsest brick `k` arrived, `data` its values (`absent`: none), of a level of `whole` bricks,
+   * the sample of its image wanted at time `at` (`sampleTime`): the sample once that time's are
+   * all in (none where they hold no finite value), else undefined. A brick of another time is not
+   * taken; a gathering of an older sample time is given up.
    */
   add(
     k: BrickKey,
     data: Float32Array | 'absent',
     whole: number,
-    now: number,
+    at: number,
   ): ValueSample | undefined {
+    if (k.time !== at) return undefined
     let got = this.#gathering.get(k.image)
-    if (got && got.time !== k.time) {
-      if (now - got.last < SAMPLE_STALE_MS) return undefined
-      got = undefined
-    }
-    if (!got) {
-      got = { time: k.time, bricks: new Set(), values: [], last: now }
+    if (got?.time !== at) {
+      got = { time: at, bricks: new Set(), values: [] }
       this.#gathering.set(k.image, got)
     }
     const id = `${String(k.x)},${String(k.y)},${String(k.z)}`
     if (got.bricks.has(id)) return undefined
     got.bricks.add(id)
-    got.last = now
     if (data !== 'absent') for (const v of data) if (Number.isFinite(v)) got.values.push(v)
     if (got.bricks.size < whole) return undefined
     this.#gathering.delete(k.image)

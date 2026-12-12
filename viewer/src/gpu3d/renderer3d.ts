@@ -127,6 +127,7 @@ import {
 import { seenVessel, TubePass, VesselState, type TubeFrame, type VesselHit } from './tubes'
 import { VolumeDrawPass, type VolumeFrame } from './volume-draw'
 import { VolumePass, type VolumeGrid } from './volume-pass'
+import { logRatio, normaliser } from '../ui/range'
 
 /** The modes of the 3D view. */
 export type Mode3d = 'cutaway' | 'iso' | 'volume'
@@ -160,8 +161,11 @@ export interface Renderer3d {
    * NaN or infinite values are missing: a face with one is the page, as on the 2D slice.
    */
   setValues(kind: ValueKind, values: Float64Array): void
-  /** The colormap, and the range of values its ends stand for (values outside are clamped). */
-  setColormap(name: ColormapName, range: readonly [number, number]): void
+  /**
+   * The colormap, the range of values its ends stand for (values outside are clamped), and its
+   * scale: log (`log`, where the range is above 0: range.ts `logApplies`) or linear.
+   */
+  setColormap(name: ColormapName, range: readonly [number, number], log: boolean): void
   /**
    * The opacity of the coloured surface and cut face, 0 to 1; in the iso mode, of the boundary
    * surface over the iso-surfaces; in the volume mode, the scale of the cloud's opacity.
@@ -526,6 +530,8 @@ class WebGPURenderer3d implements Renderer3d {
     | undefined
   private colormap: ColormapName = 'viridis'
   private range: [number, number] = [0, 1]
+  /** The scale of the colours: hi / lo of the range of a log one, 0 linear (`logRatio`). */
+  private logRatio = 0
   private opacity = 1
   /**
    * The view moves (the camera, the opacity, the clip plane or its side changed within
@@ -678,7 +684,7 @@ class WebGPURenderer3d implements Renderer3d {
     if (this.gpu) this.uploadValues(this.gpu)
   }
 
-  setColormap(name: ColormapName, range: readonly [number, number]): void {
+  setColormap(name: ColormapName, range: readonly [number, number], log: boolean): void {
     if (!Number.isFinite(range[0]) || !Number.isFinite(range[1])) {
       throw new Error(`a colormap range is two finite numbers, not ${String(range)}`)
     }
@@ -686,6 +692,8 @@ class WebGPURenderer3d implements Renderer3d {
     const newRange = range[0] !== this.range[0] || range[1] !== this.range[1]
     this.colormap = name
     this.range = [range[0], range[1]]
+    // the values stay normalised linearly: the shaders take each pixel's place in the log scale
+    this.logRatio = logRatio(this.range, log)
     if (!this.gpu) return
     if (newMap) {
       this.gpu.pass.setColormap(colormaps[name])
@@ -1844,6 +1852,7 @@ class WebGPURenderer3d implements Renderer3d {
         toEye,
         opacity,
         range: this.range,
+        logRatio: this.logRatio,
         clip,
         shell,
         depthOnly: this.mode === 'volume',
@@ -1857,6 +1866,7 @@ class WebGPURenderer3d implements Renderer3d {
         grid: this.gpu?.volume?.pass?.volume.grid ?? [1, 1, 1],
         opacity: this.opacity,
         range: this.range,
+        logRatio: this.logRatio,
         clip,
         viewport: [width, height],
         coarse,
@@ -1908,16 +1918,12 @@ class WebGPURenderer3d implements Renderer3d {
 
   /**
    * The place of each level of the extraction settled in the colour range, 0 to 1, as the
-   * surface's shader normalises a value (a range of no width puts its value in the middle).
+   * surface's shader places a value (a range of no width puts its value in the middle; in a log
+   * scale, its place there).
    */
   private isoPlaces(): number[] {
     const levels = this.gpu?.iso?.pass.levels ?? []
-    const [lo, hi] = this.range
-    const width = hi - lo
-    return levels.map((v) => {
-      if (width === 0) return v > lo ? 1 : v < lo ? 0 : 0.5
-      return Math.min(Math.max((v - lo) / width, 0), 1)
-    })
+    return levels.map(normaliser(this.range, this.logRatio > 0))
   }
 
   /** `notices()` of the tags drawn now and of the iso-surfaces, told when they changed. */

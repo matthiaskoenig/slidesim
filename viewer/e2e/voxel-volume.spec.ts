@@ -249,3 +249,144 @@ test('a_tube_shows_through_the_volume_of_a_grid_of_200_um_at_the_default_opacity
   expect(now).toBeGreaterThan(0.2)
   expect(then).toBeLessThan(0.12)
 })
+
+// The 3D pick (voxel/gpu/pick-pass.ts): what the pixel under the pointer shows first, read back
+// from one 1 x 1 pass of its depth and its identity, as the engine runs it on pointer moves.
+
+const dist = (a: readonly number[], b: readonly number[]): number =>
+  Math.hypot((a[0] ?? 0) - (b[0] ?? 0), (a[1] ?? 0) - (b[1] ?? 0), (a[2] ?? 0) - (b[2] ?? 0))
+
+test('a_pick_on_an_iso_surface_lies_on_it', async ({ page }) => {
+  // a sphere field (each voxel's distance from the centre of a grid of 64^3 voxels of 1 um), its
+  // iso-surface at 20 um seen in perspective, the centre in the middle of the picture: a pick on
+  // the sphere lies 20 um from the centre within a voxel, on its side towards the eye; beside the
+  // sphere an iso view picks nothing (no volume, so no point where the ray enters the grid)
+  await open(page, 'constant')
+  const { picks, eye } = await page.evaluate(() =>
+    window.voxelVolume.pickIso([
+      [64, 32],
+      [58, 28],
+      [71, 37],
+      [2, 2],
+    ]),
+  )
+  for (const pick of picks.slice(0, 3)) {
+    if (!pick) throw new Error('no pick on the sphere')
+    expect(pick.surface).toBe('iso')
+    expect(pick.vessel).toBeUndefined()
+    expect(Math.abs(dist(pick.um, [32, 32, 32]) - 20)).toBeLessThanOrEqual(1)
+    expect(dist(pick.um, eye)).toBeLessThan(dist([32, 32, 32], eye))
+    // the ray, from the eye through the point
+    const d = dist(pick.um, eye)
+    for (let a = 0; a < 3; a++) {
+      expect(pick.ray[a]).toBeCloseTo(((pick.um[a] ?? 0) - (eye[a] ?? 0)) / d, 3)
+    }
+    expect(pick.reach).toBeGreaterThan(0)
+  }
+  expect(picks[3]).toBeNull()
+})
+
+test('a_pick_on_a_tube_names_its_tree_and_radius', async ({ page }) => {
+  // seen from above: two pieces of tree V (radius 4 um) along x through the middle of the grid of
+  // 64^3 voxels, one tube of their run, and a piece of tree A (radius 2 um) beside them. A pick at
+  // a piece's axis names its tree, its radius and that piece (not the run), its point on the
+  // tube's upper half; between the tubes nothing (no volume)
+  await open(page, 'constant')
+  const picks = await page.evaluate(() =>
+    window.voxelVolume.pickTubes([
+      [20, 32, 32],
+      [44, 32, 32],
+      [32, 50, 32],
+      [32, 10, 32],
+    ]),
+  )
+  const want = [
+    { segment: 0, tree: 'V', radius: 4, axis: [20, 32, 32] },
+    { segment: 1, tree: 'V', radius: 4, axis: [44, 32, 32] },
+    { segment: 2, tree: 'A', radius: 2, axis: [32, 50, 32] },
+  ]
+  for (const [k, w] of want.entries()) {
+    const pick = picks[k]
+    if (!pick) throw new Error(`no pick on the tube at ${String(w.axis)}`)
+    expect(pick.surface).toBe('tube')
+    expect(pick.vessel).toEqual({ segment: w.segment, tree: w.tree, radius: w.radius })
+    // on the tube (its radius from its axis along x, within half a voxel), its upper half, seen
+    // from above near the point asked
+    const [x, y, z] = pick.um
+    expect(Math.abs(Math.hypot(y - (w.axis[1] ?? 0), z - 32) - w.radius)).toBeLessThanOrEqual(0.5)
+    expect(z).toBeGreaterThan(32)
+    expect(Math.abs(x - (w.axis[0] ?? 0))).toBeLessThanOrEqual(1)
+    expect(Math.abs(y - (w.axis[1] ?? 0))).toBeLessThanOrEqual(1)
+  }
+  expect(picks[3]).toBeNull()
+})
+
+test('a_pick_in_a_volume_without_a_surface_is_where_the_ray_enters_the_box', async ({ page }) => {
+  // the grid of 128 x 64 x 8 voxels of 1 um seen from above and the side in perspective, the
+  // volume view: the pixel of a point on a face of the box towards the eye, with no surface, picks
+  // the point of that face its ray enters (on it within half a voxel, within two pixels of the
+  // point), or of the box a cutaway keeps; a pixel beside the box picks nothing
+  await open(page, 'constant')
+  const { eye } = await page.evaluate(() => window.voxelVolume.pickEntry([]))
+  for (const box of [
+    { min: [0, 0, 0], max: [128, 64, 8] },
+    { min: [0, 0, 0], max: [128, 64, 4] },
+  ] as { min: Vec3; max: Vec3 }[]) {
+    const top = box.max[2]
+    // the side faces towards the eye: x and y
+    const sx = eye[0] > box.max[0] ? box.max[0] : box.min[0]
+    const sy = eye[1] > box.max[1] ? box.max[1] : box.min[1]
+    const points: Vec3[] = [
+      [64, 32, top],
+      [20, 10, top],
+      [110, 55, top],
+      [sx, 30, top * 0.75],
+      [70, sy, top * 0.75],
+    ]
+    const clip = box.max[2] < 8 ? box : undefined
+    const { picks, corner } = await page.evaluate(
+      ({ points, clip }) => window.voxelVolume.pickEntry(points, clip),
+      { points, clip },
+    )
+    for (const [k, pick] of picks.entries()) {
+      const want = points[k] ?? [0, 0, 0]
+      if (!pick) throw new Error(`no pick at ${String(want)}`)
+      expect(pick.surface).toBe('entry')
+      // within the box, on one of its faces
+      let face: { axis: number; side: number } | undefined
+      for (let a = 0; a < 3; a++) {
+        const v = pick.um[a] ?? NaN
+        expect(v).toBeGreaterThanOrEqual(box.min[a] ?? 0)
+        expect(v).toBeLessThanOrEqual(box.max[a] ?? 0)
+        if (Math.abs(v - (box.min[a] ?? 0)) <= 0.5) face = { axis: a, side: -1 }
+        if (Math.abs(v - (box.max[a] ?? 0)) <= 0.5) face = { axis: a, side: 1 }
+      }
+      if (!face) throw new Error(`${String(pick.um)} is on no face of the box`)
+      // a face the ray enters: it comes from outside, against the face's outward normal
+      expect((pick.ray[face.axis] ?? 0) * face.side).toBeLessThan(0)
+      // where the point asked lies, within the two pixels a pick may be off
+      expect(dist(pick.um, want)).toBeLessThanOrEqual(pick.reach)
+    }
+    // the top face's points lie on it exactly
+    for (const pick of picks.slice(0, 3)) expect(pick?.um[2]).toBe(top)
+    expect(corner).toBeNull()
+  }
+})
+
+test('picks_run_one_at_a_time_and_the_last_wins', async ({ page }) => {
+  // Review Focus 3: the pointer swept over the sphere, 10 moves in a frame, then 10 more while
+  // that frame's pick is in flight: never more than one pick in flight, one for the first frame
+  // and one for the last position asked meanwhile, and the readout (the last pick told) is that
+  // of the last position, as a pick there alone reads it
+  await open(page, 'constant')
+  const swept = await page.evaluate(() => window.voxelVolume.sweep())
+  expect(swept.most).toBe(1)
+  expect(swept.runs).toBe(2)
+  expect(swept.told.at(-1)?.at).toEqual(swept.last)
+  const told = swept.told.at(-1)?.pick
+  if (!told || !swept.alone) throw new Error('no pick at the last position')
+  expect(told.surface).toBe('iso')
+  expect(dist(told.um, swept.alone.um)).toBeLessThan(1e-6)
+  // each pick told once, in their order: the first frame's last position, then the last one
+  expect(swept.told.map((t) => t.at)).toEqual([swept.first, swept.last])
+})

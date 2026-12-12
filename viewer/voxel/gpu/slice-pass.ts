@@ -1,6 +1,6 @@
 // Draws a slice of the voxel grid (shaders/slice.wgsl): an axis-aligned plane through the atlas,
 // in colour (the colormap over the range) or as values (the value and the level drawn, for the
-// probe and the tests).
+// tests; the probe reads the bricks on the host, voxel/bricks/host-cache.ts).
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
 import sliceCode from './shaders/slice.wgsl?raw'

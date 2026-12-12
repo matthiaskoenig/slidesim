@@ -218,3 +218,28 @@ export function wantedForIso(
   }
   return out
 }
+
+/**
+ * The bricks a view whose image's sample is still to come wants first (`sample`, the time index of
+ * the sample; none where it has come): the image's coarsest level whole at that time (a property's
+ * at time 0, its only one), where written then; a few bricks, its sample with the first picture
+ * whatever level and time the view draws.
+ */
+export function wantedForSample(
+  meta: VoxelMeta,
+  image: string,
+  sample: number | undefined,
+): BrickKey[] {
+  const img = imageOf(meta, image)
+  if (sample === undefined || !img) return []
+  const coarsest = img.levels.length - 1
+  const time = img.kind === 'property' ? 0 : sample
+  const lv = img.levels[coarsest]
+  if (!lv || !heldAt(img, coarsest, time)) return []
+  const [bx, by, bz] = levelBricks(lv)
+  const out: BrickKey[] = []
+  for (let z = 0; z < bz; z++)
+    for (let y = 0; y < by; y++)
+      for (let x = 0; x < bx; x++) out.push({ store: 0, image, level: coarsest, time, x, y, z })
+  return out
+}

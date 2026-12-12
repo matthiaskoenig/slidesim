@@ -351,6 +351,46 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
   expect(got?.value).toBe(value(0, 1, 12, 34, 15))
 })
 
+test('the_probe_reads_where_the_pointer_rests_after_a_slow_read', async ({ page }) => {
+  // the plane z = 155 um at 2 um a pixel: x of 300 um left of the centre in the first brick (x
+  // below 640 um), 250 um right of it in the second
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 1,
+    slice: [0, 0, 155],
+    panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+    zooms: { '2': { centre: [400, 350], umPerPixel: 2 } },
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const canvas = viewer.locator('canvas').first()
+  const probe = viewer.locator('.probe').first()
+  const box = await canvas.boundingBox()
+  if (!box) throw new Error('no canvas')
+  const scale = await page.evaluate(() => window.devicePixelRatio || 1)
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  const rest = { x: cx - 150 / scale, y: cy }
+  // where the pointer rests read first: its brick is on the host from then on
+  await page.mouse.move(rest.x, rest.y)
+  await expect(probe).toContainText('at (')
+  const resting = (await probe.textContent()) ?? ''
+  await page.mouse.move(cx, cy - 40)
+  await expect(probe).not.toHaveText(resting)
+  // every brick read from now on held 1.5 s: the second brick's read is in flight while the
+  // pointer moves back to rest, whose value is on the host
+  await page.route(/a\.zarr\/fields\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 1500))
+    await route.continue()
+  })
+  await page.mouse.move(cx + 125 / scale, cy)
+  await page.mouse.move(rest.x, rest.y)
+  await expect(probe).toHaveText(resting)
+  // the slow read ends and leaves the value where the pointer rests
+  await page.waitForTimeout(2500)
+  await expect(probe).toHaveText(resting)
+})
+
 test('the_vessels_are_drawn_coloured_by_the_lumen_concentration', async ({ page }) => {
   await open(page, ['a.zarr'])
   await settled(page)
@@ -828,6 +868,25 @@ const stepCount = (page: Page) =>
   page.evaluate(() => window.voxelViewer?.playback().steps.length ?? 0)
 
 /**
+ * Plays in a loop once through every time of the store, until the note is gone: the bricks of the
+ * times ahead are asked for at Play, and on a loaded machine the first steps may wait for them,
+ * which the note rightly says of the store. After the first round every time is held: no step
+ * waits for its time.
+ */
+async function playEveryTimeOnce(page: Page): Promise<void> {
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('button[name="loop"]').click()
+  await expect(viewer.locator('button[name="loop"]')).toHaveAttribute('aria-pressed', 'true')
+  await viewer.locator('button[name="play"]').click()
+  await page.waitForFunction(
+    () => (window.voxelViewer?.playback().steps ?? []).some((s) => s.time === 0),
+    null,
+    { timeout: 30_000 },
+  )
+  await expect(viewer.locator('.play-note')).toHaveText('', { timeout: 20_000 })
+}
+
+/**
  * Every frame of the page made `ms` slower, as on SwiftShader with one CPU (CI): a step comes on
  * the first frame past its beat, late by up to a frame, its time there all along.
  */
@@ -847,11 +906,15 @@ async function slowFrames(page: Page, ms: number): Promise<void> {
 test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 2 }))
   await settled(page)
+  await playEveryTimeOnce(page)
   await watchNote(page)
   // slow frames: no step is late for want of its time, and no word of a slow store
   await slowFrames(page, 120)
-  await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
-  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 2)
+  const played = await stepCount(page)
+  await page.waitForFunction(
+    (n) => (window.voxelViewer?.playback().steps.length ?? 0) >= n,
+    played + 2,
+  )
   // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
   const hide = (hidden: boolean) =>
     page.evaluate((hidden) => {
@@ -881,12 +944,11 @@ test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) 
 test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
   await open(page, ['long.zarr'], playing(0, { speed: 2 }))
   await settled(page)
+  await playEveryTimeOnce(page)
   await watchNote(page)
   // slow frames: no step is late for want of its time, and no word of a slow store
   await slowFrames(page, 120)
   const viewer = page.locator('slidesim-voxel-viewer')
-  await viewer.locator('button[name="play"]').click()
-  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 1)
   const box = await viewer.locator('input[name="time"]').boundingBox()
   if (!box) throw new Error('no time slider')
   // held for 2 s on the middle of the times

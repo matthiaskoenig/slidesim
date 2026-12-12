@@ -144,9 +144,26 @@ the 3D view of the volume or the iso-surfaces, the colour ranges the store recor
 playback below, on the voxel engine's atlas of `?budget=` MiB. A store a run still writes grows as
 it is refreshed, until the record of the run says it ended; an image the study writes at some
 output times only does not hold the others back. A panel the atlas holds only in part, drawn
-coarser, says so among the notes over the panels. The probe, the pins and their time courses, the
-cutaway, the Lines bar, edges and tags of a voxel store come to that shell in turn; until then
-the voxel page below has them.
+coarser, says so among the notes over the panels. The side panel is the one of a result on a
+mesh ([What it shows](#what-it-shows)): per variable its colour bar with the range modes (**Auto,
+this time**, **Auto, all times**, **Fixed**; a property, the same at every time: **Auto** and
+**Fixed**) and **log**, the `i` beside each name opening the image's description (below; the
+legend's units are the description's), the **Totals over time** of the store's `totals/` over
+their own times (the engine's are finer than the output times: the time shown marks the last of
+them at or before it; the engine's names in words, `ged in the blood`, `ged out through B root`,
+the totals of its regions in a group **Regions** of their own, `ged in the blood (periportal)`),
+and **About this run**, which opens the record of the run (below) in a dialog: too wide for the
+column. The **Probe** on the 2D slice reads the voxel under the cursor (or where a touch taps) at
+the time shown, at the finest level the store has written at that time, which it names (`level
+0`): that may be finer than the level drawn. It reads the stored bricks in the page, each once
+(64 MiB of them are kept, read by two workers of their own beside the picture's). A value is
+always of the time shown: a new time empties the row until its own value arrives, while a move of
+the cursor keeps the last value until the next. The point is said wherever it lies within the
+grid's box, "no value" where the store holds none there (a vessel's lumen), "Off the grid" beside
+the grid. In the 3D view the probe reads the point the pointer picks ([The 3D view](#the-3d-view),
+Points); in the iso mode only a surface (an iso-surface, a tube) gives one, and the probe asks to
+"Point at a surface". Unlike the mesh's, the other panels do not mark the probed point yet. The pins and their time courses, the cutaway, the Lines bar, edges and tags of a voxel
+store come to that shell in turn; until then the voxel page below has them.
 
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
@@ -210,7 +227,9 @@ its image's sample (at most 0.7 s from the store's opening) before its first pic
 opens in the range it keeps. An iso view's default values are the sample's quartiles. The
 **log** box switches it: on a range from 0, from the sample's 1st percentile of its positive values
 (a log scale from 0 draws every voxel at its top).
-A pointer over a slice reads the value under it and the level it is drawn from. A volume or iso
+A pointer over a slice reads the value under it at the finest level the store has written at the
+time shown, which it names (finer than the level drawn where that is coarser); a read in flight
+gives way to the newest point the pointer rests on. A volume or iso
 panel draws the vessel trees as tubes of their radii (or as lines, or not: the panel's menu),
 coloured by the lumen concentration of its field or by tree. Below the panels a plot shows the
 time courses of `totals/` (the excreted amount at the biliary root first where the store has it),
@@ -231,8 +250,9 @@ stores, a menu picks one. The `i` beside a panel's image opens the image's descr
 units and kind, what it shows, and its derivation: the method, the level it is made at, its inputs
 and its parameters with their values, units and sources, each source once, numbered, a DOI a link.
 The legend's units are the description's. A store written before the engine recorded its runs
-says "Not recorded" in both places; a section of the record not of its contract's shape (a damaged
-store) says so alone, and a download that fails says why beside its link.
+says "Not recorded" in both places; a record which could not be read says why instead; a section of
+the record not of its contract's shape (a damaged store) says so alone, and a download that fails
+says why beside its link.
 
 The layers over a panel, from the panel's menu and boxes:
 
@@ -464,9 +484,30 @@ store's `result.zarr` without a server.
   The range over all times is the union of the store's smallest and largest value of each
   written time (its `extents`, [Contracts](contracts.md#result2)), one read per variable, no
   frame loaded. **Tissue**, the opacity of the mesh's colours (over a slide too).
-- **The session**: looping, the edges and each variable's colormap and range mode stay as they
-  were set when another store opens or another live run starts (a fixed range starts again from
-  the new store's first frame: its values were those of the other store's).
+- **Log**, the switch beside a legend's colormap, colours by the logarithm of the values: a value
+  v of the range [lo, hi] at the place ln(v / lo) / ln(hi / lo) of the colormap, so that each
+  decade takes the same share of it, taken per pixel of the values the mesh interpolates (exact
+  P1, as in linear), on the 2D slice and the 3D view's cut face, surface, iso-surfaces and volume
+  alike. The legend's ticks are then its ends and the decades between them, and its note says
+  `log`. A range that starts at 0 or below (a field of 0 at the first time, say) starts above 0
+  instead: for the range of this time at the least value above 0 of that time, for the range of
+  all times and a fixed one six decades below its high end, the same whatever times were shown
+  before; the values at or below the low end take the first colour, and the note says which rule
+  set it (`log from the least value above 0`, `log over 6 decades`). No log range spans more than
+  30 decades (a value of 1e-40 does not stretch it), nor is one nearer flat than 1.001 drawn in
+  log (its note says `linear: the range is too narrow for log`, in the FEM and the voxel views
+  alike). A range with no value above 0 stays linear, and says so. The default iso levels lie at 25,
+  50 and 75 % of the decades. A voxel store's image opens in log where a sample of its values
+  spans more than three decades in its bulk (as [the voxel viewer](#the-voxel-viewer) decides
+  it), and a log range from 0 there starts at the bulk's low end (the sample's 1st percentile
+  above 0, at most six decades below the high end) in every range mode, else three decades below
+  the high end (`log over 3 decades`). The sample is the image's coarsest level at the last time
+  written, so the same whatever time the session opened at; a store being written takes it again
+  at its newest time.
+- **The session**: looping, the edges and each variable's colormap, range mode and scale (log or
+  linear, once switched) stay as they were set when another store opens or another live run
+  starts (a fixed range starts again from the new store's first frame: its values were those of
+  the other store's).
 - **Lines**: the edges of the mesh (on at first) and the outlines of the edge tags (the portal
   and central veins of a lobule), each a toggle; with a perfusion, the **Pressure lines** and the
   **Flow arrows**, and the **Arrows opacity** beside them
@@ -480,9 +521,11 @@ store's `result.zarr` without a server.
   Playback steps on its beat once the panels are ready: a voxel store's once the next time's
   bricks have arrived, a mesh's once the frame of the time shown is drawn. Where the store (or a
   live run) cannot keep the speed, it slows to what it delivers and says so in a note over the
-  panels' corner; it holds while the slider is dragged and while the page is hidden. Moving the time, or pausing, puts it into
-  the URL (`?time=`), so that the view can be linked. A voxel store opens, where the URL names no
-  time, at the time its first variable shows the most.
+  panels' corner; frames slower than the speed (a loaded machine) slow the steps too, but the
+  store is not blamed for them. It holds while the slider is dragged and while the page is
+  hidden. Moving the time, or pausing, puts it into the URL (`?time=`), so that the view can be
+  linked. A voxel store opens, where the URL names no time, at the time its first variable shows
+  the most.
 - **Probe**: the value of each panel's variable under the cursor, in whichever panel it is (the
   other panels mark the point). A result with a perfusion adds the perfusion there, under
   **Perfusion**: the pressure (Pa, interpolated in the cell), the speed and the velocity's
@@ -660,6 +703,20 @@ instead of the part below. A 2D result has no switch.
   faded while the point lies in the part the clip removes, as a point off the slice is on the
   slice. A click on a marker removes its point; on a phone a tap beside it highlights it, and a
   second tap removes it.
+  Of a voxel store the probe reads the point the cursor picks as it moves (or where a touch taps):
+  the nearest iso-surface or vessel tube under it, the tube's tree and radius beside the values;
+  in the volume mode, with no tube there, the point where the ray enters the grid (the box the
+  clip keeps of it), which the probe says ("where the ray enters the grid"); the iso mode picks
+  nothing between its surfaces. The values are those of the point at the finest level written at
+  the time shown, as on the slice. A pick draws that one pixel again, of its depth and of what it
+  shows there, and reads it back: on pointer moves only, never per frame, one at a time for all
+  panels (the last position wins), so that a turn does not wait for it. It picks again where the
+  view changes under a resting cursor or the last tap (another time; a turn, once it ends) and
+  where what it picks is drawn anew (the tubes arrive, the iso-surfaces of a new time or level);
+  the last tap of all panels is the probe, so a tap in another panel moves it there. A point
+  picked at another time is not shown under the time shown; a new time drops only a point on an
+  iso-surface (where the ray enters the grid and the tubes are the same at every time). A pick
+  which fails reads no point, and says why on the console.
 - **Time** works as on the slice: playing, the time bar and `?time=`; a run which grows (a store
   being written, or a run in the browser) shows each new time in the view the user left.
 

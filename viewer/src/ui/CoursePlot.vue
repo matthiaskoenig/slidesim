@@ -10,6 +10,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { displayUnits, formatNumber, formatTicks, formatTime, type TimeUnit } from './format'
 import { laneAxis, niceTicks, spreadLabels, tickStep } from './ticks'
+import CoursePoints from './CoursePoints.vue'
 import type { PlotLane } from './course-plot'
 
 const props = defineProps<{
@@ -67,6 +68,8 @@ onBeforeUnmount(() => observer?.disconnect())
 /** The room right of the plot for the numbers of the lines, px, and their least distance. */
 const LABEL_ROOM = 16
 const END_GAP = 10
+/** The least distance of the points drawn on a line, px. */
+const DENSE_PX = 6
 /** The font size of the tick labels, px, and the width of a digit in it (tabular figures). */
 const TICK_FONT = 11
 const DIGIT = 0.6 * TICK_FONT
@@ -115,7 +118,7 @@ const plot = computed(() => {
     firstTop: lanes[0]?.top ?? TOP,
     bottom,
     xTicks: xValues.map((v, i) => ({ x: crisp(sx(v * seconds)), label: xLabels[i] ?? '' })),
-    now: crisp(sx(props.time)),
+    sx,
     lanes: lanes.map(({ s, y0, y1, ticks, top, loading }) => {
       const sy = (v: number) => top + (1 - (v - y0) / (y1 - y0)) * innerH
       // each line's number at its end, where the numbers fit apart
@@ -157,7 +160,16 @@ const plot = computed(() => {
                   `${i === 0 ? 'M' : 'L'}${sx(p.time).toFixed(2)} ${sy(p.value).toFixed(2)}`,
               )
               .join(' '),
-            circles: finite.map((p) => ({ ...p, cx: sx(p.time), cy: sy(p.value) })),
+            // points closer than their size (a voxel store's totals at many times) would bead the
+            // line over: there the line alone shows, its points the pointer's targets only
+            dense: finite.length > 1 && innerW / (finite.length - 1) < DENSE_PX,
+            // each point's words made once with the plot, not at each time shown
+            circles: finite.map((p) => ({
+              ...p,
+              cx: sx(p.time),
+              cy: sy(p.value),
+              title: `${line.name}, ${s.label} at ${formatTime(p.time, props.unit)}: ${formatNumber(p.value)} ${displayUnits(s.units)}`,
+            })),
           }
         }),
       }
@@ -165,11 +177,46 @@ const plot = computed(() => {
   }
 })
 
+/**
+ * The mark of the time shown across the lanes, px: apart from the plot, which a new time shown
+ * leaves as it is (playback steps it at up to 10 a second).
+ */
+const now = computed(() => {
+  const p = plot.value
+  return p ? Math.round(p.sx(props.time)) + 0.5 : 0
+})
+
 /** Whether the plot is drawn: points to draw, and room for them (else the note). */
 const drawn = defineModel<boolean>('drawn', { default: false })
 watchEffect(() => {
   drawn.value = plot.value !== undefined
 })
+
+/** A line's point of the plot. */
+interface Circle {
+  t: number
+  value: number
+  cx: number
+  cy: number
+}
+/**
+ * The point of each line at the time shown, where it has one: looked up once per time shown, not
+ * at each of the template's reads, each of which read the time shown through the props at every
+ * point (playback steps it at up to 10 a second, and a voxel store's totals have many points).
+ */
+const current = computed(() => {
+  const t = props.t
+  const found = new Map<object, Circle | undefined>()
+  for (const lane of plot.value?.lanes ?? []) {
+    for (const line of lane.lines) {
+      const point = line.circles.find((p) => p.t === t)
+      found.set(line, point)
+    }
+  }
+  return found
+})
+/** The point of `line` at the time shown, where it has one. */
+const at = (line: object): Circle | undefined => current.value.get(line)
 
 /** A line of number `n`, while another one is highlighted. */
 const dimmed = (n: number) => props.highlight !== undefined && props.highlight !== n
@@ -188,8 +235,8 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
       <line
         class="now"
         :data-t="String(t)"
-        :x1="plot.now"
-        :x2="plot.now"
+        :x1="now"
+        :x2="now"
         :y1="plot.firstTop"
         :y2="plot.bottom"
       />
@@ -254,22 +301,17 @@ const dimmed = (n: number) => props.highlight !== undefined && props.highlight !
           >
             {{ line.mark }}
           </text>
+          <CoursePoints :points="line.circles" :dense="line.dense" />
+          <!-- the point of the time shown, over the line's own -->
           <circle
-            v-for="p in line.circles"
-            :key="p.t"
-            class="point"
-            :class="{ current: p.t === t }"
-            :cx="p.cx"
-            :cy="p.cy"
-            :r="p.t === t ? 3.5 : 2.5"
-            :data-t="String(p.t)"
-            :data-value="String(p.value)"
-          >
-            <title>
-              {{ line.name }}, {{ lane.label }} at {{ formatTime(p.time, unit) }}:
-              {{ formatNumber(p.value) }} {{ displayUnits(lane.units) }}
-            </title>
-          </circle>
+            v-if="at(line)"
+            class="current"
+            :cx="at(line)?.cx"
+            :cy="at(line)?.cy"
+            r="3.5"
+            :data-t="String(at(line)?.t)"
+            :data-value="String(at(line)?.value)"
+          />
         </g>
       </g>
       <g class="axis">
@@ -356,16 +398,12 @@ svg {
   pointer-events: stroke;
 }
 
-.point {
-  fill: var(--pin);
-  stroke: var(--_bg);
-  stroke-width: 1;
-}
-
-.point.current {
+/* the point of the time shown: the pointer reaches the line's own point under it */
+.current {
   fill: var(--_bg);
   stroke: var(--pin);
   stroke-width: 2;
+  pointer-events: none;
 }
 
 .line {

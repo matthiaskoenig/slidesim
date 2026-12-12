@@ -261,7 +261,7 @@ describe('live source', () => {
       finished: '2026-12-03T12:00:00Z',
     }
     worker.post({ type: 'done', mode: MODE, stats: null, run, memory: 1 << 20, seconds: 3 })
-    expect(await source.record()).toEqual({ kind: 'fem', info: run })
+    expect(await source.record()).toEqual({ kind: 'fem', info: run, scene: source.meta.scene })
   })
 
   test('live_source_rejects_an_error_before_the_mesh', async () => {

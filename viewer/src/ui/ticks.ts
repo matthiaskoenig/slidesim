@@ -24,6 +24,49 @@ export function tickStep(lo: number, hi: number, count = 4): number {
   return [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? 10 * power
 }
 
+/**
+ * The decades (powers of ten) within [lo, hi]: the ticks of a log colour scale; none of a range
+ * not above 0.
+ */
+export function logTicks(lo: number, hi: number): number[] {
+  if (!(lo > 0 && hi >= lo) || !Number.isFinite(hi)) return []
+  // a hair of slack: log10 of 0.001 is -2.9999999999999996
+  const first = Math.ceil(Math.log10(lo) - 1e-9)
+  const last = Math.floor(Math.log10(hi) + 1e-9)
+  const ticks: number[] = []
+  // `1e-3` read as a number, not 10 ** -3 times anything: exact decimals
+  for (let k = first; k <= last; k++) ticks.push(Number(`1e${String(k)}`))
+  return ticks
+}
+
+/** The label of a tick on a bar: its value and the left and right ends of its text, px. */
+export interface LabelSpan {
+  v: number
+  from: number
+  to: number
+}
+
+/**
+ * The decades of a log colour bar whose labels are shown, of `decades` (in order, the decades of
+ * `logTicks`): those whose labels lie within [`from`, `to`] (between the labels of the bar's
+ * ends), every one where no two labels are nearer than `gap` px, else every second, third, ...
+ * (those whose exponent it divides; the decades within are a run of exponents, so at least one
+ * is shown); none where none lies within.
+ */
+export function shownDecades<T extends LabelSpan>(
+  decades: readonly T[],
+  from: number,
+  to: number,
+  gap: number,
+): T[] {
+  const inside = decades.filter((d) => d.from >= from && d.to <= to)
+  for (let every = 1; every <= inside.length; every++) {
+    const picked = inside.filter((d) => Math.round(Math.log10(d.v)) % every === 0)
+    if (picked.every((d, k) => k === 0 || d.from - (picked[k - 1]?.to ?? 0) >= gap)) return picked
+  }
+  return []
+}
+
 /** Round values within [lo, hi], `tickStep` apart. */
 export function niceTicks(lo: number, hi: number, count = 4): number[] {
   const step = tickStep(lo, hi, count)

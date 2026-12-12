@@ -2,7 +2,7 @@
 // constants of the length and the grid. Their state in the URL: flow-view.test.ts.
 import { describe, expect, test } from 'vitest'
 import { arrowScale } from '../src/flow/reference-speed'
-import { arrowLegend, flowLegends } from '../src/ui/flow-arrows'
+import { arrowLegend, flowLegends, voxelFlowLegend } from '../src/ui/flow-arrows'
 
 describe('the legend of the flow arrows', () => {
   test('its_ticks_are_0_a_tenth_of_the_reference_speed_and_at_least_it_on_the_log_scale', () => {
@@ -24,6 +24,52 @@ describe('the legend of the flow arrows', () => {
     const wide = arrowScale(13, 10240)
     if (!wide) throw new Error('no scale')
     expect(arrowLegend(wide, 'volume').grid).toBe('One every 10 240 µm in the volume')
+  })
+})
+
+describe('the legend of the flow of a voxel store', () => {
+  test('the_flow_lines_speed_range_is_log_from_its_low_end_to_its_top', () => {
+    // the speed's range as the shell gives the engine: its top, down three decades
+    const legend = voxelFlowLegend({ range: [3.66e-3, 3.66], lines: true, arrows: false })
+    // the ends at the bar's ends (a slower or faster speed of their colour), the decade between
+    // them in the middle of the log scale
+    expect(legend.ticks).toEqual([
+      { at: 0, text: '≤\u00a00.00366' },
+      { at: 0.5, text: '0.116' },
+      { at: 1, text: '≥\u00a03.66' },
+    ])
+    expect(legend.title).toBe('Flow lines')
+    expect(legend.notes).toEqual(['Colour log of the speed'])
+  })
+
+  test('a_speed_range_from_0_has_no_middle_on_its_log_scale', () => {
+    // no log of 0: the bar's ends alone, no 0 or NaN between them
+    for (const lo of [0, -1]) {
+      expect(voxelFlowLegend({ range: [lo, 10], lines: true, arrows: false }).ticks).toEqual([
+        { at: 0, text: `≤\u00a0${lo === 0 ? '0.00' : '\u22121.00'}` },
+        { at: 1, text: '≥\u00a010.0' },
+      ])
+    }
+  })
+
+  test('the_arrows_scale_is_their_spacing_and_their_length_by_the_speed_log', () => {
+    const legend = voxelFlowLegend({ range: [0.01, 10], lines: true, arrows: true, spacing: 20 })
+    expect(legend.title).toBe('Flow lines and arrows')
+    expect(legend.ticks.map((t) => t.text)).toEqual(['≤\u00a00.0100', '0.316', '≥\u00a010.0'])
+    // an arrow's length from a quarter of 0.9 of the spacing (the slowest) to 0.9 of it
+    expect(legend.notes).toEqual([
+      'Colour log of the speed',
+      'Arrows one every 20.0\u00a0µm on the slice: their length from 4.50 to 18.0\u00a0µm, log of the ' +
+        'speed in its plane',
+    ])
+    // the arrows alone, the spacing not known
+    expect(voxelFlowLegend({ range: [0.01, 10], lines: false, arrows: true }).notes).toEqual([
+      'Colour log of the speed',
+      'Arrows on the slice: their length log of the speed in its plane',
+    ])
+    expect(voxelFlowLegend({ range: [0.01, 10], lines: false, arrows: true }).title).toBe(
+      'Flow arrows',
+    )
   })
 })
 

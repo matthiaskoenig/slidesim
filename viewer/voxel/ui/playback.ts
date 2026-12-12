@@ -3,7 +3,8 @@
 // each step); a step that waited for its time starts the beat again from itself, so the clock
 // slows to what the store delivers instead of catching up in a burst, and says by how much. A step
 // only a slow frame made late (its time was there; the frames come too far apart to be on the
-// beat) keeps the beat, unless it is a whole interval late.
+// beat) keeps the beat, unless it is a whole interval late; frames slower than the speed (a loaded
+// machine) slow the steps but are not the store's: no slower rate is said of them.
 
 /** The most output times loaded ahead of the playhead. */
 export const MOST_AHEAD = 8
@@ -47,6 +48,8 @@ export class PlaybackClock {
   #last: number
   /** The intervals of the last steps, ms. */
   readonly #intervals: number[] = []
+  /** Whether each of the last steps waited for its time past the late margin. */
+  readonly #waited: boolean[] = []
 
   /** A clock at `speed` started at `now` (ms): its first step due an interval later. */
   constructor(speed: number, now: number) {
@@ -58,6 +61,11 @@ export class PlaybackClock {
   /** The interval between steps at the speed, ms. */
   get interval(): number {
     return 1000 / this.speed
+  }
+
+  /** When the next step is due on the beat, ms. */
+  get beat(): number {
+    return this.#due
   }
 
   /** Whether a step is due at `now` (ms). */
@@ -77,6 +85,8 @@ export class PlaybackClock {
     this.#last = now
     const behind = now - this.#due
     const store = waited && behind > LATE * this.interval
+    this.#waited.push(store)
+    if (this.#waited.length > STEPS_KEPT) this.#waited.shift()
     this.#due = store || behind > this.interval ? now + this.interval : this.#due + this.interval
     return store
   }
@@ -84,18 +94,20 @@ export class PlaybackClock {
   /** The beat started again at `now` (ms), the steps before forgotten: after a hold or a jump. */
   restart(now: number): void {
     this.#intervals.length = 0
+    this.#waited.length = 0
     this.#last = now
     this.#due = now + this.interval
   }
 
   /**
    * The rate the last steps kept (output times per second, the mean of their intervals) where it
-   * falls short of the speed by more than the late margin; undefined while the clock keeps the
-   * speed, or has too few steps to tell. It changes at steps only.
+   * falls short of the speed by more than the late margin and one of them waited for its time;
+   * undefined while the clock keeps the speed, where only the frames came late (the store kept
+   * up), or with too few steps to tell. It changes at steps only.
    */
   slower(): number | undefined {
     const steps = this.#intervals
-    if (steps.length < STEPS_KEPT) return undefined
+    if (steps.length < STEPS_KEPT || !this.#waited.some(Boolean)) return undefined
     const mean = steps.reduce((a, b) => a + b, 0) / steps.length
     return mean > (1 + LATE) * this.interval ? 1000 / mean : undefined
   }

@@ -316,10 +316,11 @@ test.describe('the totals', () => {
     // letters, not the numbers of the pinned points
     await expect(entries.locator('.badge')).toHaveText(['A', 'B'])
     await expect(totals.locator('.line[data-total="S.amount"] .end-label')).toHaveText('A')
-    // each value in mol with its own prefix, as the live page's totals
+    // each value in mol with its own prefix, as the live page's totals; a zero, which has none,
+    // in its lane's
     await expect(entries.locator('.total-value')).toHaveText([
       `1.00${NBSP}fmol/µm`,
-      `0.00${NBSP}mol/µm`,
+      `0.00${NBSP}fmol/µm`,
     ])
     // the colours of the totals, not those of the points
     const colour = await entries
@@ -419,7 +420,7 @@ test.describe('the totals', () => {
     await open(page, infoUrl, '&time=60', ['field:S@1'])
     const totals = page.locator('.totals-plot')
     await expect(totals.locator('.now')).toHaveAttribute('data-t', '1')
-    await expect(totals.locator('.line[data-total="S.amount"] .point.current')).toHaveAttribute(
+    await expect(totals.locator('.line[data-total="S.amount"] .current')).toHaveAttribute(
       'data-value',
       '1.05',
     )

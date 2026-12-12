@@ -425,7 +425,11 @@ describe('voxel store', () => {
     await expect(refused).rejects.not.toThrow(/voxel\.html/)
   })
 
-  const REAL = '/datam2/workspaces/slidesim-reference/bile-200um/result.zarr'
+  // the reference run at 200 um (docs/viewer.md, "The reference runs"), where the perf gates find
+  // it: SLIDESIM_VOXEL_STORE, else the workstation's copy
+  const REAL =
+    process.env.SLIDESIM_VOXEL_STORE ??
+    '/datam2/workspaces/slidesim-reference/bile-200um/result.zarr'
   test.skipIf(!existsSync(REAL))('the_real_bile_store_opens', async () => {
     const store = await openVoxelStore(fakeDirectory(REAL))
     expect(store.meta.fields.map((f) => f.name)).toEqual(['ged', 'ged_bile', 'cells.ged', 'mri'])

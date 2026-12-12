@@ -14,17 +14,25 @@ import {
   type Vec3,
 } from '../../src/gpu3d/orbit'
 import { View, type Camera } from '../../src/gpu/view'
-import { fromPicture, planeBounds, toPicture, type Box3 } from '../../src/slice/plane'
+import { fromPicture, planeBounds, type Box3 } from '../../src/slice/plane'
 import { isFolder } from '../../src/source/location'
 import type { StoreLocation, Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
-import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } from '../bricks/want'
+import {
+  isoLevel,
+  levelFor,
+  wantedForIso,
+  wantedForSample,
+  wantedForSlice,
+  wantedForVolume,
+} from '../bricks/want'
 import { Atlas, atlasBudget, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
 import { Arrows } from '../gpu/arrows'
 import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
+import { PickPass, pickAt, type VoxelPick } from '../gpu/pick-pass'
 import { multiply, orthoForCamera, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
 import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
@@ -32,7 +40,7 @@ import { VesselTubes } from '../gpu/vessel-tubes'
 import { Kept } from './kept'
 import { warmTubes } from '../../src/gpu3d/tubes'
 import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
-import { flatAxis, heldAt, imageOf, levelBricks, levelDims, type VoxelMeta } from '../store/meta'
+import { flatAxis, imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import type { VoxelStore } from '../store/open'
 import { planPanel } from './plan'
 
@@ -61,8 +69,11 @@ export interface PanelView {
    * `waitsForSample`), so that its first picture is in the range it keeps.
    */
   held?: boolean
-  /** Its image's sample is still to come: its coarsest level wanted whole (`onCoarseBrick`). */
-  sample?: boolean
+  /**
+   * The time index of its image's sample, still to come: the image's coarsest level wanted whole
+   * at that time (`onCoarseBrick`), whatever time the view draws.
+   */
+  sample?: number
   /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
   lines?: { image: string; levels: number[] }
   /** The iso view's levels of the image. */
@@ -181,6 +192,11 @@ export interface EngineStats {
   flow: { level: number; ms: number; key: string; vertices: number } | undefined
   /** The GPU memory of the panels' own passes (iso-surfaces, depth, flow), bytes. */
   panelBytes: number
+  /**
+   * The 3D picks (`pick`): those run, the most in flight at once (one: they run in turn), those
+   * which failed and why the last one did.
+   */
+  picks: { run: number; most: number; failed: number; lastFailure: string }
 }
 
 interface PanelGpu {
@@ -200,6 +216,12 @@ interface PanelGpu {
   stale: boolean
   /** The vessel pieces the last frame drew (as lines or tubes), and the tubes. */
   drawn: { pieces: number; tubes: number; resolved: boolean }
+  /**
+   * Whether the last frame that drew the view's picture drew tubes: what a pick sees. A frame
+   * which could not draw it (no table of the time yet) leaves it, so that the resting pointer
+   * does not pick without the tubes for a frame.
+   */
+  tubesShown: boolean
   last: string
   /** The view the panel last drew at rest (its JSON), '' where it drew it moving. */
   shown: string
@@ -419,6 +441,13 @@ export class VoxelEngine {
   /** The pipelines of the tubes and of the volume over them are made (`#warm`). */
   #tubesWarm = false
   #flow: { level: number; ms: number; key: string; vertices: number } | undefined
+  /** The 3D picks' pass, made at the first; those run, in flight, the most at once, the failed. */
+  #pickPass: PickPass | undefined
+  readonly #picks = { run: 0, inFlight: 0, most: 0, failed: 0, lastFailure: '' }
+  /** The last pick asked: the next runs once it has ended (the pick pass reads one at a time). */
+  #lastPick: Promise<unknown> = Promise.resolve()
+  /** Destroyed: no pick runs, and one in flight picks nothing. */
+  #destroyed = false
 
   private constructor(device: GPUDevice, atlas: Atlas) {
     this.device = device
@@ -541,6 +570,12 @@ export class VoxelEngine {
       iso: this.#iso,
       flow: this.#flow,
       panelBytes: this.#panelBytes(),
+      picks: {
+        run: this.#picks.run,
+        most: this.#picks.most,
+        failed: this.#picks.failed,
+        lastFailure: this.#picks.lastFailure,
+      },
     }
   }
 
@@ -611,6 +646,7 @@ export class VoxelEngine {
       refine: false,
       linesWithin: 0,
       drawn: { pieces: 0, tubes: 0, resolved: false },
+      tubesShown: false,
       last: '',
       shown: '',
       level: 0,
@@ -771,26 +807,15 @@ export class VoxelEngine {
       if (!Number.isFinite(finest)) finest = 0
     }
     keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
-    // a view whose image's sample is still to come (`sample`): the image's coarsest level whole,
-    // first, a few bricks (where written at its time), its sample (`onCoarseBrick`) with the
-    // first picture, whatever level the view draws
-    const coarsest = img && img.levels.length - 1
-    if (
-      view.sample &&
-      img &&
-      coarsest !== undefined &&
-      coarsest >= 0 &&
-      heldAt(img, coarsest, time)
-    ) {
-      const level = img.levels[coarsest]
-      const [bx, by, bz] = level ? levelBricks(level) : [0, 0, 0]
-      const whole: BrickKey[] = []
-      for (let z = 0; z < bz; z++)
-        for (let y = 0; y < by; y++)
-          for (let x = 0; x < bx; x++)
-            whole.push({ store: view.store, image: view.image, level: coarsest, time, x, y, z })
+    // a view whose image's sample is still to come (`sample`): the image's coarsest level whole
+    // at the sample's time, first (`onCoarseBrick`), whatever level and time the view draws
+    const sample = wantedForSample(meta, view.image, view.sample)
+    if (sample.length > 0) {
       const ids = new Set(keys.map(brickId))
-      keys = [...whole.filter((k) => !ids.has(brickId(k))), ...keys]
+      keys = [
+        ...sample.map((k) => ({ ...k, store: view.store })).filter((k) => !ids.has(brickId(k))),
+        ...keys,
+      ]
     }
     if (view.coarser) ({ keys, finest } = coarsened(keys, finest, view.image, view.coarser))
     if (view.flow && (view.flow.lines || view.flow.arrows)) {
@@ -988,6 +1013,95 @@ export class VoxelEngine {
   }
 
   /**
+   * What panel `id`'s 3D view `view` shows first at (`x`, `y`), CSS px of its canvas from its top
+   * left (pick-pass.ts): an iso-surface or a vessel's tube as its last frame drew them, else, in a
+   * volume view, where the ray enters the box the view keeps of the grid; none in a slice view,
+   * where the pixel shows nothing to pick, or before the panel is attached, or on a lost GPU. One
+   * pass of a single texel outside the frames, read back: no frame waits for it. The picks of all
+   * panels run in turn, one at a time; one which fails is counted (`stats().picks`) and throws.
+   */
+  pick(id: number, view: PanelView, x: number, y: number): Promise<VoxelPick | undefined> {
+    if (view.view === 'slice' || this.#gone()) return Promise.resolve(undefined)
+    const turn = this.#lastPick.then(() => this.#pickNow(id, view, x, y))
+    this.#lastPick = turn.catch(() => undefined)
+    return turn
+  }
+
+  async #pickNow(
+    id: number,
+    view: PanelView,
+    x: number,
+    y: number,
+  ): Promise<VoxelPick | undefined> {
+    if (this.#gone()) return undefined
+    const picks = (this.#pickPass ??= new PickPass(this.device))
+    const counts = this.#picks
+    counts.run++
+    counts.most = Math.max(counts.most, ++counts.inFlight)
+    try {
+      await picks.ready()
+      // the panel and what it draws as of now, after the wait
+      const panel = this.#panels.get(id)
+      const store = this.stores[view.store]
+      if (!panel || !store) return undefined
+      const { width, height, clientWidth, clientHeight } = panel.canvas
+      const viewProj = this.viewProj(view, width, height)
+      if (!viewProj || !(clientWidth > 0 && clientHeight > 0)) return undefined
+      const orbit = this.#orbitOf(store.meta, view, width, height)
+      const t = imageOf(store.meta, view.image)?.kind === 'property' ? 0 : view.time
+      const iso =
+        view.view === 'iso' &&
+        panel.isoShown &&
+        panel.isoTable === this.#tableKey(view.store, view.image, t)
+          ? panel.iso
+          : undefined
+      const tubes =
+        view.vessels?.style === 'tubes' && panel.tubesShown
+          ? this.#prepareTubes(panel, view, viewProj)
+          : undefined
+      return await pickAt(
+        picks,
+        {
+          orbit,
+          grid: gridBox(store.meta),
+          size: [width, height],
+          cssHeight: clientHeight,
+          viewProj,
+          ...(iso ? { iso: { pass: iso, clip: view.clip } } : {}),
+          ...(tubes ? { tubes } : {}),
+          kept: this.#keptBox(view),
+          entry: view.view === 'volume',
+        },
+        [(x * width) / clientWidth, (y * height) / clientHeight],
+      )
+    } catch (error) {
+      // the engine gone, or the GPU lost, while it ran: nothing to pick, no failure
+      if (this.#gone()) return undefined
+      counts.failed++
+      counts.lastFailure = error instanceof Error ? error.message : String(error)
+      throw error
+    } finally {
+      counts.inFlight--
+    }
+  }
+
+  /** The engine destroyed, or its GPU lost: nothing to pick. */
+  #gone(): boolean {
+    return this.#destroyed || this.#deviceLost !== undefined
+  }
+
+  /**
+   * What a pick of panel `id` sees as its last frame drew it, in a word: its iso-surfaces (what they
+   * were built of: the time, the level, the values) and whether its tubes. Where it changes, what
+   * lies under a resting pointer may have.
+   */
+  pickable(id: number): string {
+    const p = this.#panels.get(id)
+    if (!p) return ''
+    return `${p.isoShown ? p.isoKey : ''}|${String(p.tubesShown)}`
+  }
+
+  /**
    * Whether every brick panels `views` (by id) want has arrived on the GPU (or is absent from the
    * store, or failed, or was left out of the last frame's wants as more than the atlas holds:
    * nothing to wait for), and the vessels' lumen values they are coloured by: a time playback can
@@ -1182,10 +1296,15 @@ export class VoxelEngine {
         if (img) overlays.add(this.#tableKey(v.store, name, img.kind === 'property' ? 0 : v.time))
       }
     }
+    // the tables of the samples the views drawn now wait for (`PanelView.sample`): ranked as the
+    // views' own, whatever time they are of (their coarsest level first, as every level is)
+    const sampled = new Set<string>()
     const ranked = (vs: Map<number, PanelView>, rank: number) => {
       for (const v of vs.values()) {
         const at = `${String(v.store)}/${String(v.time)}`
         timeRanks.set(at, Math.min(timeRanks.get(at) ?? rank, rank))
+        if (rank === 0 && v.sample !== undefined)
+          sampled.add(this.#tableKey(v.store, v.image, v.sample))
         const meta = this.stores[v.store]?.meta
         if (meta && imageOf(meta, v.image)?.kind === 'property')
           propertyTables.add(this.#tableKey(v.store, v.image, 0))
@@ -1206,7 +1325,9 @@ export class VoxelEngine {
           ? propertyTables.has(this.#tableKey(k.store, k.image, 0))
             ? 0
             : 1
-          : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
+          : sampled.has(this.#tableKey(k.store, k.image, k.time))
+            ? 0
+            : (timeRanks.get(`${String(k.store)}/${String(k.time)}`) ?? ahead.length + 2),
       )
     }
     shown.sort((a, b) => {
@@ -1517,6 +1638,7 @@ export class VoxelEngine {
       ],
     })
     if (table && viewProj) {
+      p.tubesShown = p.drawn.tubes > 0
       if (view.view === 'slice') {
         p.slice.draw(pass, {
           table,
@@ -1785,6 +1907,7 @@ export class VoxelEngine {
         p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
         p.drawn.pieces = p.linesWithin
       }
+      p.tubesShown = p.drawn.tubes > 0
       this.#drawFlow(p, view, pass, viewProj, true)
     }
     pass.end()
@@ -1803,8 +1926,15 @@ export class VoxelEngine {
     // after it)
     if (!this.#tubesWarm || !this.#tubesOpen) return undefined
     this.#vesselsFor(p, view)
+    if (!p.tubes || p.tubes.count === 0) return undefined
+    return this.#prepareTubes(p, view, viewProj)
+  }
+
+  /** Panel `p`'s tubes, if any, prepared for its canvas's frame of `view` (`viewProj`). */
+  #prepareTubes(p: PanelGpu, view: PanelView, viewProj: Float32Array): VesselTubes | undefined {
+    const store = this.stores[view.store]
     const tubes = p.tubes
-    if (!tubes || tubes.count === 0) return undefined
+    if (!store || !tubes) return undefined
     const { width, height } = p.canvas
     tubes.prepare({
       viewProj,
@@ -1974,62 +2104,10 @@ export class VoxelEngine {
     return values
   }
 
-  /** The value and the level a slice panel's plane holds at `p` (um), drawn in value mode. */
-  async probe(view: PanelView, p: Vec3): Promise<{ value: number; level: number } | undefined> {
-    const table = this.table(view.store, view.image, view.time)
-    if (!table) return undefined
-    const pass = new SlicePass(this.device, this.atlas, 'rg32float', 'value')
-    const axis = view.axis
-    const [u, v] = planeAxes(axis)
-    const viewProj = orthoForCamera(axis, toPicture([p[u] ?? 0, p[v] ?? 0], axis), 1, 1, 1)
-    const texture = this.device.createTexture({
-      size: [1, 1],
-      format: 'rg32float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-    })
-    const read = this.device.createBuffer({
-      size: 256,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    })
-    const encoder = this.device.createCommandEncoder()
-    const rp = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: texture.createView(),
-          loadOp: 'clear',
-          storeOp: 'store',
-          clearValue: [0, -1, 0, 0],
-        },
-      ],
-    })
-    pass.draw(rp, {
-      table,
-      axis,
-      positionUm: p[axis],
-      viewProj,
-      finest: this.#panelsFinest(view),
-      range: view.range,
-      log: view.log,
-      colormap: view.colormap,
-    })
-    rp.end()
-    encoder.copyTextureToBuffer({ texture }, { buffer: read, bytesPerRow: 256 }, [1, 1])
-    this.device.queue.submit([encoder.finish()])
-    await read.mapAsync(GPUMapMode.READ)
-    const f = new Float32Array(read.getMappedRange().slice(0, 8))
-    read.unmap()
-    read.destroy()
-    texture.destroy()
-    pass.destroy()
-    return { value: f[0] ?? NaN, level: f[1] ?? -1 }
-  }
-
-  #panelsFinest(view: PanelView): number {
-    for (const p of this.#panels.values()) if (p.last.includes(`"${view.image}"`)) return p.level
-    return 0
-  }
-
   destroy(): void {
+    this.#destroyed = true
+    this.#pickPass?.destroy()
+    this.#pickPass = undefined
     this.#scheduler.cancelAll()
     this.#pool.destroy()
     for (const id of [...this.#panels.keys()]) this.detach(id)

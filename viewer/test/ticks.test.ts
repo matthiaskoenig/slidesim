@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import { formatTicks } from '../src/ui/format'
-import { domainOf, laneAxis, niceTicks, spreadLabels, tickStep } from '../src/ui/ticks'
+import {
+  domainOf,
+  laneAxis,
+  logTicks,
+  niceTicks,
+  shownDecades,
+  spreadLabels,
+  tickStep,
+} from '../src/ui/ticks'
 
 describe('ticks', () => {
   test('round_steps_within_the_domain', () => {
@@ -68,5 +76,55 @@ describe('the labels at the ends of the lines', () => {
   test('none_when_they_do_not_fit', () => {
     expect(spreadLabels([1, 2, 3], 10, 0, 15)).toBeUndefined()
     expect(spreadLabels([], 10, 0, 15)).toEqual([])
+  })
+})
+
+describe('log ticks', () => {
+  test('log_ticks_are_the_decades_in_the_range', () => {
+    expect(logTicks(1e-3, 10)).toEqual([1e-3, 1e-2, 1e-1, 1, 10])
+    expect(logTicks(1, 1000)).toEqual([1, 10, 100, 1000])
+    // the ends need not be decades
+    expect(logTicks(0.0937, 0.495)).toEqual([0.1])
+    expect(logTicks(0.12, 0.495)).toEqual([])
+    expect(logTicks(0.05, 31.6)).toEqual([0.1, 1, 10])
+    // a range not above 0 has none
+    expect(logTicks(0, 10)).toEqual([])
+  })
+})
+
+describe('the decades labelled on a log colour bar', () => {
+  /** Decade `10^k` labelled `width` px wide, centred at `at` px. */
+  const decade = (k: number, at: number, width = 20) => ({
+    v: Number(`1e${String(k)}`),
+    from: at - width / 2,
+    to: at + width / 2,
+  })
+
+  test('every_decade_where_they_fit', () => {
+    const decades = [decade(1, 100), decade(2, 200), decade(3, 300)]
+    expect(shownDecades(decades, 0, 400, 12)).toEqual(decades)
+  })
+
+  test('only_those_between_the_labels_of_the_ends', () => {
+    const decades = [decade(0, 5), decade(1, 100), decade(2, 395)]
+    expect(shownDecades(decades, 30, 370, 12).map((d) => d.v)).toEqual([10])
+  })
+
+  test('crowded_decades_are_thinned_to_every_second_third_by_their_exponents', () => {
+    // 30 px apart, labels 20 px wide: 10 px between, under the gap of 12
+    const decades = Array.from({ length: 9 }, (_, k) => decade(k - 6, 50 + 30 * k))
+    expect(shownDecades(decades, 0, 400, 12).map((d) => Math.round(Math.log10(d.v)))).toEqual([
+      -6, -4, -2, 0, 2,
+    ])
+    // labels 50 px wide: every third, the exponents it divides
+    const wide = Array.from({ length: 9 }, (_, k) => decade(k - 6, 50 + 30 * k, 50))
+    expect(shownDecades(wide, 0, 400, 12).map((d) => Math.round(Math.log10(d.v)))).toEqual([
+      -6, -3, 0,
+    ])
+  })
+
+  test('none_where_none_lies_between_the_ends', () => {
+    expect(shownDecades([decade(0, 5)], 30, 370, 12)).toEqual([])
+    expect(shownDecades([], 30, 370, 12)).toEqual([])
   })
 })

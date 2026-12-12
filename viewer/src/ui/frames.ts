@@ -64,16 +64,27 @@ export interface FrameLoaderOptions {
   cacheBytes?: number
 }
 
-/** The smallest and largest finite value; undefined when there is none. */
-export function extent(values: Float64Array): [number, number] | undefined {
+/**
+ * The smallest and largest finite value of `values` (none: undefined), and the least of them above
+ * 0 (none: undefined; where a log scale of their time starts), in one pass.
+ */
+export function spanOf(values: Float64Array): {
+  extent: [number, number] | undefined
+  leastPositive: number | undefined
+} {
   let lo = Infinity
   let hi = -Infinity
+  let least = Infinity
   for (const v of values) {
     if (!Number.isFinite(v)) continue
     if (v < lo) lo = v
     if (v > hi) hi = v
+    if (v > 0 && v < least) least = v
   }
-  return lo <= hi ? [lo, hi] : undefined
+  return {
+    extent: lo <= hi ? [lo, hi] : undefined,
+    leastPositive: Number.isFinite(least) ? least : undefined,
+  }
 }
 
 interface Entry {

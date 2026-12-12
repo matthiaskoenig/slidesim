@@ -29,6 +29,12 @@ describe('the levels of the iso-surfaces', () => {
     expect(autoLevels(DEFAULT_ISO, [4, 0])).toEqual([3, 2, 1])
   })
 
+  it('in a log colour scale, default to 25, 50 and 75 % of its decades', () => {
+    // the colours a quarter, half and three quarters along the bar: 10^0.75, 10^1.5, 10^2.25
+    expect(autoLevels(DEFAULT_ISO, [1, 1000], true)).toEqual([5.62, 31.6, 178])
+    expect(autoLevels([2.5, 'auto', 'off'], [1e-3, 10], true)).toEqual([2.5, 0.1, 'off'])
+  })
+
   it('none of a range of no width: a field uniform but for its last digits', () => {
     for (const extent of [
       [0.5, 0.5],

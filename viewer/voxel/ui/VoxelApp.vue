@@ -16,6 +16,7 @@ import {
 } from '../render/engine'
 import { flatAxis, imageOf, levelBricks, type VoxelMeta } from '../store/meta'
 import { openVoxelStore } from '../store/open'
+import { BrickCache } from '../bricks/host-cache'
 import type { Camera } from '../../src/gpu/view'
 import { pictureSign, toPicture } from '../../src/slice/plane'
 import type { BrickKey } from '../bricks/key'
@@ -45,7 +46,8 @@ import {
   type ViewState,
   type Zoom,
 } from './state'
-import AboutRun from './AboutRun.vue'
+import { isAbort } from '../../src/ui/frames'
+import RunRecordDialog from '../../src/ui/RunRecordDialog.vue'
 import VoxelPanel from './VoxelPanel.vue'
 
 const props = defineProps<{
@@ -65,6 +67,8 @@ const error = ref('')
 const state = reactive<ViewState>(decodeState(props.v))
 const levels = ref<(number | undefined)[]>([])
 const probes = ref<string[]>([])
+/** The bricks the probe read of each store, by its index. */
+const probeBricks: BrickCache[] = []
 /** What the engine says of each panel's layers (a cut iso-surface). */
 const notes = ref<string[]>([])
 /** The vessel pieces of each store, by its index (not known yet: undefined). */
@@ -125,14 +129,24 @@ const timeLabelWidth = computed(
 )
 const storeNames = computed(() => state.stores.map((s) => s.split('/').filter(Boolean).at(-1) ?? s))
 /**
- * The open stores with their names, for the About panel: the engine's stores, `metas` and
- * `state.stores` grow together (openStores), one entry per store opened.
+ * The records of the open stores with their names, for the About panel: the engine's stores,
+ * `metas` and `state.stores` grow together (openStores), one entry per store opened.
  */
 const aboutStores = computed(() =>
   metas.value.flatMap((_, i) => {
     const store = engine.value?.stores[i]
     const name = storeNames.value[i]
-    return store && name !== undefined ? [{ store, name }] : []
+    if (!store || name === undefined) return []
+    const provenance = store.meta.provenance
+    const record = provenance
+      ? {
+          kind: 'voxel' as const,
+          provenance,
+          inputUrl: (path: string) => store.inputUrl(path),
+          input: (path: string) => store.input(path),
+        }
+      : null
+    return [{ record, name, href: state.stores[i] ?? name }]
   }),
 )
 
@@ -220,7 +234,7 @@ function viewOf(panel: PanelState): PanelView {
     colormap: panel.colormap,
     extinction: m ? defaultExtinction(m.grid) : 0,
     ...(waitsForSample(panel) ? { held: true } : {}),
-    ...(!panel.range && !sampleOf(panel.store, panel.image) ? { sample: true } : {}),
+    ...(!panel.range && !sampleOf(panel.store, panel.image) ? { sample: state.time } : {}),
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
@@ -363,7 +377,9 @@ async function openStores(
   const moved = new Map<number, number>()
   for (const [k, source] of sources.entries()) {
     try {
-      const index = e.addStore(await openVoxelStore(source), source)
+      const store = await openVoxelStore(source)
+      const index = e.addStore(store, source)
+      probeBricks[index] = new BrickCache(store, source)
       openedAt.set(index, performance.now())
       const meta = e.stores[index]?.meta
       if (!meta) continue
@@ -489,19 +505,16 @@ function onWheel(i: number, factor: number, view: PanelViewMode): void {
   }
 }
 
-let probing = false
-async function onPointer(
-  i: number,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): Promise<void> {
+/** The probe read in flight: a new pointer position aborts it, the newest position's read wins. */
+let probing: AbortController | undefined
+function onPointer(i: number, x: number, y: number, width: number, height: number): void {
   const panel = state.panels[i]
   const e = engine.value
   const m = panel ? metas.value[panel.store] : undefined
-  if (!panel || !e || !m || probing) return
+  if (!panel || !e || !m) return
   if (panel.view !== 'slice') {
+    probing?.abort()
+    probing = undefined
     probes.value[i] = 'probe: in a slice view'
     return
   }
@@ -513,16 +526,36 @@ async function onPointer(
   p[panel.axis] = state.slice[panel.axis]
   p[u] = z.centre[0] + (x - width / 2) * scale * z.umPerPixel
   p[v] = z.centre[1] + pictureSign(panel.axis) * (y - height / 2) * scale * z.umPerPixel
-  probing = true
-  try {
-    const got = await e.probe(viewOf(panel), p)
-    probes.value[i] =
-      got && got.level >= 0
+  const before = probing
+  const mine = new AbortController()
+  probing = mine
+  probeAt(i, p, mine.signal).then(
+    (got) => {
+      if (probing !== mine) return
+      probing = undefined
+      probes.value[i] = got
         ? `${formatNumber(got.value)} at (${p.map((c) => formatNumber(c)).join(', ')}) um, level ${String(got.level)}`
         : ''
-  } finally {
-    probing = false
-  }
+    },
+    (err: unknown) => {
+      if (probing !== mine || isAbort(err)) return
+      probing = undefined
+      probes.value[i] = `probe: ${String(err instanceof Error ? err.message : err)}`
+    },
+  )
+  // after the new read has asked for its brick: a brick both want is read on, not again
+  before?.abort()
+}
+
+/** The value of panel `i`'s image at `p` (um) at the time shown, at the finest level written. */
+function probeAt(
+  i: number,
+  p: Vec3,
+  signal?: AbortSignal,
+): Promise<{ value: number; level: number } | undefined> {
+  const panel = state.panels[i]
+  const bricks = panel && probeBricks[panel.store]
+  return bricks ? bricks.valueAt(panel.image, state.time, p, signal) : Promise.resolve(undefined)
 }
 
 /** What the engine reports going wrong: failed bricks, a lost device. */
@@ -708,10 +741,7 @@ const hook = {
   ready: false,
   state: () => JSON.parse(JSON.stringify(state)) as ViewState,
   stats: () => engine.value?.stats(),
-  probeAt: async (i: number, p: Vec3) => {
-    const panel = state.panels[i]
-    return panel && engine.value ? engine.value.probe(viewOf(panel), p) : undefined
-  },
+  probeAt,
   /** The timing gates' moves: the time, a slice, the camera turned by `degrees`. */
   setTime: (t: number) => {
     state.time = t
@@ -853,6 +883,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   cancelAnimationFrame(raf)
   engine.value?.destroy()
+  probing?.abort()
+  for (const bricks of probeBricks) bricks.destroy()
 })
 </script>
 
@@ -958,7 +990,7 @@ onBeforeUnmount(() => {
       <!-- over the panels, of no room of its own: the panels keep their size as it changes -->
       <p class="play-note" role="status">{{ playNote }}</p>
     </div>
-    <AboutRun :open="about" :stores="aboutStores" @close="about = false" />
+    <RunRecordDialog :open="about" :records="aboutStores" @close="about = false" />
     <section v-if="totals && totals.series.length > 0" class="totals">
       <select v-model="series" aria-label="time course">
         <option v-for="s in totals.series" :key="s.name" :value="s.name">{{ s.name }}</option>

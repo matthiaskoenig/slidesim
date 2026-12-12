@@ -58,10 +58,16 @@ const documentShown: PageShown = {
   },
 }
 
-/** A step of playback: the time index stepped to, and when (ms). */
+/**
+ * A step of playback: the time index stepped to, and when (ms); when it was due on the beat, and
+ * the frame before it (ms), which tell playback's beat apart from how far apart the machine's
+ * frames came.
+ */
 export interface PlaybackStep {
   time: number
   at: number
+  due: number
+  after: number
 }
 
 export interface Playback {
@@ -108,6 +114,8 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
   /** A frame found the next step due before its time had arrived. */
   let waited = false
   const steps: PlaybackStep[] = []
+  /** The frame before the one at hand while playing, ms. */
+  let lastFrame = -Infinity
   let offFrames: (() => void) | undefined
 
   /** The kind's plan for the times after the one shown, as many as a second at the speed. */
@@ -121,6 +129,8 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
    * the plan made again after it; at the last time without the loop it stops.
    */
   function tick(now: number): void {
+    const after = lastFrame
+    lastFrame = now
     const c = clock
     if (!playing.value || !c || holding || page.hidden()) return
     const next = nextTime(t.value, written.value, loop.value)
@@ -130,12 +140,13 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
     }
     const due = c.due(now)
     if (due && inputs.ready(next)) {
+      const beat = c.beat
       driver.show(next)
       steppedTo = next
       t.value = next
       onBeat = c.stepped(now, waited) ? 0 : onBeat + 1
       waited = false
-      steps.push({ time: next, at: now })
+      steps.push({ time: next, at: now, due: beat, after })
       if (steps.length > STEPS_LOGGED) steps.shift()
       plan()
     } else if (due) {
@@ -174,6 +185,7 @@ export function usePlayback(inputs: PlaybackInputs): Playback {
     if (on && written.value > 1 && t.value + 1 >= written.value) t.value = 0
     steppedTo = t.value
     clock = on ? new PlaybackClock(speed.value, performance.now()) : undefined
+    lastFrame = -Infinity
     driver.start(on)
     offFrames?.()
     offFrames = undefined

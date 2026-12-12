@@ -8,9 +8,14 @@
 // Four panels (the agent in blood, cells, bile and the MRI) in two scenes, as every panel follows
 // the slice bar: the 2D scene, four z slices at mid-height (`view=2d&slice=z:<mid>`), and the 3D
 // scene, four volumes (`view=3d&mode=volume`); each bound holds in each scene it is measured in.
-// The iso-surfaces in their own scene of two panels (`view=3d&mode=iso&vars=ged,cells.ged`). The
-// gates read the engine through the shell's test hook `window.voxelEngine` and move the view
-// through the viewer element's attributes, as a page embedding it does.
+// The iso-surfaces in their own scene of two panels (`view=3d&mode=iso&vars=ged,cells.ged`). In
+// the 2D scene the pointer rests on a panel, so the probe reads with each new time and slice, and
+// playback at the fastest speed runs once more with it resting there (the probe of four panels
+// reads at every step); the
+// 3D scene turns once more with the pointer moving over a panel every frame, so that the probe
+// picks under it (`turning_with_the_pointer_moving_keeps_16_ms`). The gates read the engine
+// through the shell's test hook `window.voxelEngine` and move the view through the viewer
+// element's attributes, as a page embedding it does.
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { expect, test, type Page, type Request } from '@playwright/test'
@@ -65,7 +70,8 @@ const PLAY_TOLERANCE = 0.1
 const PLAY_WARMUP_STEPS = 40
 /**
  * The fastest speed: the viewer keeps it (at coarser levels) with no note, or slows and its note
- * says so. The slowing itself is the e2e test `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
+ * says so. The slowing itself is the e2e test
+ * `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
  */
 const PLAY_FAST = 10
 /**
@@ -153,6 +159,25 @@ async function firstPicture(page: Page): Promise<number> {
   })
 }
 
+/**
+ * Waits for the Totals plot of a finished store: its reads (a request per series) start at the
+ * first picture, and would be counted in the times measured after it. A store without totals logs
+ * so.
+ */
+async function totalsShown(page: Page): Promise<void> {
+  const start = Date.now()
+  const plot = page.getByRole('heading', { name: 'Totals over time' })
+  const shown = await plot.waitFor({ timeout: 60_000 }).then(
+    () => true,
+    () => false,
+  )
+  console.log(
+    shown
+      ? `totals shown ${String(Date.now() - start)} ms after the store loaded`
+      : 'no totals plot: the times measured may overlap the read of the totals',
+  )
+}
+
 function median(values: number[]): number {
   return percentile(values, 0.5)
 }
@@ -165,20 +190,43 @@ function percentile(values: number[], q: number): number {
 
 /**
  * Turns the camera by 2 degrees a frame, for `frames` frames, or (`until loaded`) until no brick
- * is loading (at most `TURN_WARMUP_FRAMES`); the times of the frames drawn meanwhile, from their
- * start to the GPU done.
+ * is loading (at most `TURN_WARMUP_FRAMES`); with `pointer`, the mouse moves over the first
+ * panel's canvas every frame too (a pointer move before each turn, across its middle), so that
+ * the probe picks what lies under it. The times of the frames drawn meanwhile, from their start
+ * to the GPU done.
  */
-async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<number[]> {
+async function turnFrames(
+  page: Page,
+  frames: number | 'until loaded',
+  pointer = false,
+): Promise<number[]> {
   const before = await page.evaluate(() => window.voxelEngine?.stats()?.frameMs.length ?? 0)
   await page.evaluate(
-    async ({ frames, most }) => {
+    async ({ frames, most, pointer }) => {
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
+      const canvas = root.querySelector('.voxel-view canvas')
+      const r = canvas?.getBoundingClientRect()
+      if (pointer && (!canvas || !r)) throw new Error('no canvas')
       for (let k = 0; k < (frames === 'until loaded' ? most : frames); k++) {
+        if (canvas && r && pointer) {
+          const f = (k % 60) / 60
+          canvas.dispatchEvent(
+            new PointerEvent('pointermove', {
+              pointerType: 'mouse',
+              pointerId: 1,
+              isPrimary: true,
+              bubbles: true,
+              clientX: r.left + r.width * (0.3 + 0.4 * f),
+              clientY: r.top + r.height * (0.4 + 0.2 * f),
+            }),
+          )
+        }
         window.voxelEngine?.turn(2)
         await new Promise((done) => requestAnimationFrame(done))
         if (frames === 'until loaded' && k > 0 && window.voxelEngine?.stats()?.loading === 0) break
       }
     },
-    { frames, most: TURN_WARMUP_FRAMES },
+    { frames, most: TURN_WARMUP_FRAMES, pointer },
   )
   // the last frames' GPU work done
   await page.evaluate(() => new Promise((done) => setTimeout(done, 100)))
@@ -189,7 +237,21 @@ async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<
 interface Step {
   time: number
   at: number
+  /** When it was due on the beat, and the frame before it, ms. */
+  due: number
+  after: number
 }
+
+/** Playback's early margin: a step is taken from 8 ms before its beat (voxel/ui/playback.ts). */
+const EARLY_MS = 8
+/** The steps the clock tells its rate from (voxel/ui/playback.ts `STEPS_KEPT`). */
+const STEPS_TOLD = 4
+/**
+ * Whether `step` waited for its time, as playback's clock counts it (voxel/ui/playback.ts): a
+ * frame before it was already at its beat, and it came later than a tenth of `interval` (ms).
+ */
+const waitedForItsTime = (step: Step, interval: number): boolean =>
+  step.after >= step.due - EARLY_MS && step.at - step.due > 0.1 * interval
 
 /**
  * Watches playback in the page until `count` more steps (at most `timeout` ms, or once `warmup`
@@ -202,17 +264,26 @@ async function watchSteps(
   count: number,
   timeout: number,
   warmup = false,
-): Promise<{ steps: Step[]; early: number[]; frames: number[]; stepped: boolean[] }> {
+): Promise<{
+  steps: Step[]
+  early: number[]
+  frames: number[]
+  stepped: boolean[]
+  probed: number[]
+}> {
   return page.evaluate(
     async ({ count, timeout, warmup }) => {
       const v = window.voxelEngine
       if (!v) throw new Error('no engine')
+      const root = document.querySelector('slidesim-viewer')?.shadowRoot ?? document
       const before = v.playback().steps.at(-1)?.at ?? -1
       const early: number[] = []
       /** The intervals between the page's frames meanwhile, ms. */
       const frames: number[] = []
       /** Whether the time changed in each of those frames (a step's frame). */
       const stepped: boolean[] = []
+      /** The probe's rows with a value of the time shown in each of those frames. */
+      const probed: number[] = []
       let last = performance.now()
       let seen = v.time()
       const start = performance.now()
@@ -223,14 +294,16 @@ async function watchSteps(
         last = now
         const t = v.time()
         stepped.push(t !== seen)
+        probed.push(root.querySelectorAll('.probe-cursor[data-value]').length)
         if (t !== seen) {
           seen = t
           if (!v.readyAt(t)) early.push(t)
         }
         const steps = v.playback().steps.filter((s) => s.at > before)
-        if (steps.length >= count) return { steps: steps.slice(0, count), early, frames, stepped }
+        if (steps.length >= count)
+          return { steps: steps.slice(0, count), early, frames, stepped, probed }
         if (warmup && steps.length > 1 && v.stats()?.loading === 0)
-          return { steps, early, frames, stepped }
+          return { steps, early, frames, stepped, probed }
         if (performance.now() - start > timeout) {
           throw new Error(
             `${String(steps.length)} of ${String(count)} steps in ${String(timeout)} ms`,
@@ -240,6 +313,78 @@ async function watchSteps(
     },
     { count, timeout, warmup },
   )
+}
+
+/**
+ * Playback at the fastest speed in `page` (of the run `name`, its scene `scene`, `pointer` naming
+ * where the pointer is): every step's time there when it was drawn; the note said where the store
+ * is slower; the frames smooth while it steps (gated on the GPU, `hardware`); the probe's rows with
+ * a value of the time shown, per frame, printed.
+ */
+async function playFast(
+  page: Page,
+  name: string,
+  scene: string,
+  hardware: boolean,
+  pointer: string,
+): Promise<void> {
+  const fast = await watchSteps(page, PLAY_FAST_STEPS + 1, 120_000)
+  const fastGaps = intervals(fast.steps)
+  const mean = fastGaps.reduce((a, b) => a + b, 0) / fastGaps.length
+  const fastPlan = await page.evaluate(() => window.voxelEngine?.playback())
+  const note = fastPlan?.note ?? ''
+  console.log(
+    `playback at ${String(PLAY_FAST)}/s (${name}, ${scene}${pointer}): mean interval ${mean.toFixed(0)} ms (${fastGaps.map((ms) => ms.toFixed(0)).join(' ')}), ${String(fastPlan?.coarser)} levels coarser, ${String(fastPlan?.ahead)} ahead, note "${note}"`,
+  )
+  expect(fast.early).toEqual([])
+  const playNote = page.locator('.play-note[role="status"]')
+  // the store is said to be slower only where a step waited for its time: frames slower
+  // than the speed alone (a loaded machine; the frame gates below bound them) are not
+  // the store's. The clock tells its rate from its last steps
+  const fastInterval = 1000 / PLAY_FAST
+  const waited = (s: Step) => waitedForItsTime(s, fastInterval)
+  const recent = fast.steps.slice(-STEPS_TOLD - 1)
+  const recentGaps = intervals(recent)
+  if (!fast.steps.some(waited)) {
+    expect(note).toBe('')
+    await expect(playNote).toHaveText('')
+  } else if (
+    recent.slice(1).some(waited) &&
+    recentGaps.reduce((a, b) => a + b, 0) / recentGaps.length > (1 + PLAY_TOLERANCE) * fastInterval
+  ) {
+    expect(note).toContain(`cannot keep ${String(PLAY_FAST)}/s`)
+  }
+  // the frames stay smooth while it steps: at most the step's own late, none by a whole
+  // frame
+  const late = fast.frames.filter((ms) => ms > PLAY_LATE_MS).length
+  const most = Math.max(...fast.frames)
+  /** Frame k belongs to a step where the step is seen in it or in the frame before it. */
+  const ofStep = (k: number) => fast.stepped[k] === true || fast.stepped[k - 1] === true
+  const stepFrames: number[] = []
+  fast.stepped.forEach((seen, k) => {
+    if (seen) stepFrames.push(Math.max(fast.frames[k] ?? 0, fast.frames[k + 1] ?? 0))
+  })
+  const between = fast.frames.filter((ms, k) => !ofStep(k) && ms > PLAY_LATE_MS).length
+  const seconds = fast.frames.reduce((a, b) => a + b, 0) / 1000
+  const stepMedian = percentile(stepFrames, 0.5)
+  console.log(
+    `frames at ${String(PLAY_FAST)}/s (${name}, ${scene}${pointer}): p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${String(late)} of ${String(fast.frames.length)} over ${String(PLAY_LATE_MS)} ms in ${String(fast.steps.length)} steps; step frames median ${stepMedian.toFixed(1)} ms, late between steps ${String(between)} in ${seconds.toFixed(1)} s`,
+  )
+  if (hardware) {
+    expect.soft(late, 'late frames while playing').toBeLessThanOrEqual(fast.steps.length)
+    expect.soft(most, 'the longest frame while playing').toBeLessThan(PLAY_FRAME_MOST_MS)
+    expect.soft(stepMedian, "the steps' frames").toBeLessThan(PLAY_STEP_FRAME_MEDIAN_MS)
+    expect
+      .soft(between, 'late frames between steps')
+      .toBeLessThanOrEqual(Math.ceil(PLAY_LATE_BETWEEN_PER_S * seconds))
+  }
+  if (pointer) {
+    const rows = Math.max(...fast.probed)
+    const full = fast.probed.filter((n) => n === rows).length
+    console.log(
+      `probe at ${String(PLAY_FAST)}/s (${name}, ${scene}${pointer}): ${String(rows)} rows with a value of the time shown, all of them in ${String(full)} of ${String(fast.probed.length)} frames (${((100 * full) / fast.probed.length).toFixed(0)} %)`,
+    )
+  }
 }
 
 /** The intervals between `steps`, ms. */
@@ -345,6 +490,17 @@ for (const [name, store] of [
         await open(page, baseURL ?? '', url, scene)
         gate(scene.name, await firstPicture(page), FIRST_PICTURE_MS, 'first picture')
         await until(page, 'loaded', 120_000)
+        await totalsShown(page)
+        if (scene.name === '2D') {
+          // the pointer still over the first panel: the probe reads its point at each new time
+          // and slice, its bricks beside the picture's
+          const box = await page.locator('.voxel-view canvas').first().boundingBox()
+          if (!box) throw new Error('no canvas')
+          await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4)
+          await expect
+            .poll(() => page.locator('.probe-cursor[data-value]').count(), { timeout: 30_000 })
+            .toBeGreaterThan(0)
+        }
 
         if (scene.name === '3D') {
           // turning: a step per frame, the frames' times from their start to the GPU done; first
@@ -483,6 +639,58 @@ for (const [name, store] of [
   })
 }
 
+for (const [name, store] of [
+  ['200 um', STORE_200],
+  ['100 um', STORE_100],
+] as const) {
+  test(`turning_with_the_pointer_moving_keeps_16_ms at ${name}`, async ({ baseURL }) => {
+    // the 3D scene of four volumes turning, as the turning gate has it, with a pointer move over
+    // the first panel every frame: the probe picks under the pointer (one at a time, the latest
+    // position winning), and no frame waits for a pick. The turning without the pointer is
+    // measured in the same page first, for the cost of the picks
+    test.skip(!existsSync(store), `no store at ${store}`)
+    test.setTimeout(600_000)
+    const server: Served = await serve(dirname(store))
+    const { browser, adapter, hardware } = await launchChromium(
+      `${baseURL ?? ''}/e2e/harness/slice.html`,
+    )
+    try {
+      const url = `${server.url}${store.split('/').at(-1) ?? ''}`
+      const scene = scenes(await gridOf(url)).find((s) => s.name === '3D')
+      if (!scene) throw new Error('no 3D scene')
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      await open(page, baseURL ?? '', url, scene)
+      await until(page, 'loaded', 120_000)
+      await totalsShown(page)
+      await turnFrames(page, 'until loaded')
+      const still = await turnFrames(page, 90)
+      await until(page, 'loaded', 60_000)
+      const picksBefore = await page.evaluate(() => window.voxelEngine?.stats()?.picks.run ?? 0)
+      await turnFrames(page, 'until loaded', true)
+      const before = await page.evaluate(() => window.voxelEngine?.stats()?.picks.run ?? 0)
+      const moving = await turnFrames(page, 90, true)
+      const stats = await page.evaluate(() => window.voxelEngine?.stats()?.picks)
+      const picked = (stats?.run ?? 0) - before
+      console.log(
+        `turning, 4 panels (${name}; ${adapter ?? 'no adapter'}): ${median(still).toFixed(1)} ms without the pointer, ${median(moving).toFixed(1)} ms with it moving (median of ${String(moving.length)} frames; ${String(picked)} picks in them, ${String(before - picksBefore)} in the warm-up, at most ${String(stats?.most)} at once)`,
+      )
+      // the probe picked under the pointer while the view turned, one at a time
+      expect(picked).toBeGreaterThan(10)
+      expect(stats?.most).toBe(1)
+      if (hardware) {
+        expect.soft(median(moving), 'turning, 4 panels, the pointer moving').toBeLessThan(TURN_MS)
+      }
+      expect(errors).toEqual([])
+      await page.close()
+    } finally {
+      await browser.close()
+      await server.close()
+    }
+  })
+}
+
 test('flow_lines_from_256_seeds_take_under_200_ms', async ({ baseURL }) => {
   // the harness's uniform channel (e2e/harness/voxel-flow.ts), 16 x 16 seeds on a plane, 256
   // steps each (half each way): from the trace's start to its lines read back
@@ -567,47 +775,18 @@ for (const [name, store] of [
           // the fastest speed: kept, at coarser levels, or slower with the note saying so; every
           // step's time there when it was drawn either way
           await page.getByLabel('Speed').selectOption(String(PLAY_FAST))
-          const fast = await watchSteps(page, PLAY_FAST_STEPS + 1, 120_000)
-          const fastGaps = intervals(fast.steps)
-          const mean = fastGaps.reduce((a, b) => a + b, 0) / fastGaps.length
-          const fastPlan = await page.evaluate(() => window.voxelEngine?.playback())
-          const note = fastPlan?.note ?? ''
-          console.log(
-            `playback at ${String(PLAY_FAST)}/s (${name}, ${scene.name}): mean interval ${mean.toFixed(0)} ms (${fastGaps.map((ms) => ms.toFixed(0)).join(' ')}), ${String(fastPlan?.coarser)} levels coarser, ${String(fastPlan?.ahead)} ahead, note "${note}"`,
-          )
-          expect(fast.early).toEqual([])
-          const playNote = page.locator('.play-note[role="status"]')
-          if (mean > (1 + PLAY_TOLERANCE) * (1000 / PLAY_FAST)) {
-            expect(note).toContain(`cannot keep ${String(PLAY_FAST)}/s`)
-            await expect(playNote).toContainText(`cannot keep ${String(PLAY_FAST)}/s`)
-          } else {
-            expect(note).toBe('')
-            await expect(playNote).toHaveText('')
-          }
-          // the frames stay smooth while it steps: at most the step's own late, none by a whole
-          // frame
-          const late = fast.frames.filter((ms) => ms > PLAY_LATE_MS).length
-          const most = Math.max(...fast.frames)
-          /** Frame k belongs to a step where the step is seen in it or in the frame before it. */
-          const ofStep = (k: number) => fast.stepped[k] === true || fast.stepped[k - 1] === true
-          const stepFrames: number[] = []
-          fast.stepped.forEach((seen, k) => {
-            if (seen) stepFrames.push(Math.max(fast.frames[k] ?? 0, fast.frames[k + 1] ?? 0))
-          })
-          const between = fast.frames.filter((ms, k) => !ofStep(k) && ms > PLAY_LATE_MS).length
-          const seconds = fast.frames.reduce((a, b) => a + b, 0) / 1000
-          const stepMedian = percentile(stepFrames, 0.5)
-          console.log(
-            `frames at ${String(PLAY_FAST)}/s (${name}, ${scene.name}): p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${String(late)} of ${String(fast.frames.length)} over ${String(PLAY_LATE_MS)} ms in ${String(fast.steps.length)} steps; step frames median ${stepMedian.toFixed(1)} ms, late between steps ${String(between)} in ${seconds.toFixed(1)} s`,
-          )
-          if (hardware) {
-            expect.soft(late, 'late frames while playing').toBeLessThanOrEqual(fast.steps.length)
-            expect.soft(most, 'the longest frame while playing').toBeLessThan(PLAY_FRAME_MOST_MS)
-            expect.soft(stepMedian, "the steps' frames").toBeLessThan(PLAY_STEP_FRAME_MEDIAN_MS)
-            expect
-              .soft(between, 'late frames between steps')
-              .toBeLessThanOrEqual(Math.ceil(PLAY_LATE_BETWEEN_PER_S * seconds))
-          }
+          await playFast(page, name, scene.name, hardware, '')
+          // the same with the pointer resting on the first panel (ruling V7-a): the probe reads
+          // the finest level written of each of the four panels at every step, beside playback's
+          // bricks; its rows say "reading" until a step's value arrives
+          const box = await page.locator('.voxel-view canvas').first().boundingBox()
+          if (!box) throw new Error('no canvas')
+          await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4)
+          await expect
+            .poll(() => page.locator('.probe-cursor[data-value]').count(), { timeout: 30_000 })
+            .toBeGreaterThan(0)
+          await playFast(page, name, scene.name, hardware, ', the pointer resting')
+          await page.mouse.move(0, 0)
         }
         await page.getByRole('button', { name: 'Pause' }).click()
         expect(errors).toEqual([])

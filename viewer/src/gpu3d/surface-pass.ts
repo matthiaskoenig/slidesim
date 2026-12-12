@@ -13,13 +13,19 @@ import { PREMULTIPLIED, source } from '../gpu/mesh-pass'
 import { HEADLIGHT, WALL_TINT } from '../gpu/style'
 import type { Axis } from '../slice/plane'
 import { SURFACE_TAGS } from './boundary'
-import cutCode from './shaders/cut.wgsl?raw'
+import cutShader from './shaders/cut.wgsl?raw'
+import logPlace from '../gpu/shaders/log-place.wgsl?raw'
 import { encodeShell, shellPipelines, type ShellPipelines } from './shell'
 import surfaceShader from './shaders/surface.wgsl?raw'
 import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
-const surfaceCode = `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;\n${surfaceShader}`
+const surfaceCode = [
+  `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;`,
+  surfaceShader,
+  logPlace,
+].join('\n')
+const cutCode = `${cutShader}\n${logPlace}`
 
 /** The format of the depth buffer. */
 export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float'
@@ -40,9 +46,9 @@ export const PICKS_PER_FRAME = 16
 /** The bytes between the uniforms of two picks (the alignment of a dynamic offset). */
 const PICK_STRIDE = 256
 
-/** The bytes of the uniforms of shaders/surface.wgsl (132, rounded up to 16). */
+/** The bytes of the uniforms of shaders/surface.wgsl (136, rounded up to 16). */
 const SURFACE_UNIFORM_BYTES = 144
-/** The bytes of the uniforms of shaders/cut.wgsl (84, rounded up to 16). */
+/** The bytes of the uniforms of shaders/cut.wgsl (88, rounded up to 16). */
 const CUT_UNIFORM_BYTES = 96
 
 /**
@@ -79,6 +85,8 @@ export interface SurfaceFrame {
   toEye: readonly [number, number, number]
   opacity: number
   range: readonly [number, number]
+  /** The scale of the colours: hi / lo of the range in log, 0 linear (range.ts `logRatio`). */
+  logRatio: number
   /**
    * The clip plane (position relative to the mesh's centre) and the side it removes (1: above,
    * -1: below), within `tol` on the plane; none: the whole surface and no cut face. `seen`: the
@@ -322,6 +330,7 @@ export class SurfacePass {
       f[30] = WALL_TINT
       u[31] = surface.boundary
       u[32] = frame.shell ? 1 : 0
+      f[33] = frame.logRatio
       this.device.queue.writeBuffer(this.surfaceUniforms, 0, data)
     }
     const clip = frame.clip
@@ -335,6 +344,7 @@ export class SurfacePass {
       f[18] = clip.sign
       f[19] = frame.opacity
       u[20] = cut.perTriangle ? 1 : 0
+      f[21] = frame.logRatio
       this.device.queue.writeBuffer(this.cutUniforms, 0, data)
     }
   }

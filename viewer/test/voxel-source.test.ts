@@ -59,7 +59,7 @@ const WRITING = (times: number): VoxelFixture => ({
  * The record of a run, ended or still running, of a study which writes `early` at t 0 only and
  * every other image at every time (`voxel.images`).
  */
-const RECORD = (ended: boolean, images?: unknown[]): VoxelFixture['provenance'] => {
+const RECORD = (ended: boolean, images?: unknown[]): NonNullable<VoxelFixture['provenance']> => {
   const record = exampleProvenance(GRID)
   return {
     ...record,
@@ -291,16 +291,41 @@ describe('the source of a result/3 store', () => {
     expect(writing.complete()).toBe(false)
   })
 
-  test('a_refresh_reads_the_totals_again', async () => {
-    const source = await openVoxelSource(`${server.url}writing.zarr`)
+  test('a_store_being_written_asks_for_its_totals_only_once_it_is_complete', async () => {
+    // the engine writes the totals once, at its end, before the record's end: a store still being
+    // written has none to ask for (each request a 404 the browser logs)
     await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(2))
+    const requests = counting()
+    const source = await openVoxelSource(`${server.url}writing.zarr`, { fetch: requests.fetch })
+    const totalsAsked = () => requests.urls.filter((url) => url.includes('/totals')).length
+    expect(source.complete()).toBe(false)
+    expect(await source.totals?.()).toEqual({ time: new Float64Array(), series: [] })
     await source.refresh()
-    const before = await source.totals?.()
-    expect(Array.from(before?.series[0]?.values ?? [])).toEqual([1, 2, NaN])
+    expect(await source.totals?.()).toEqual({ time: new Float64Array(), series: [] })
+    expect(totalsAsked()).toBe(0)
+    // every time written (a store without a record): complete, its totals read once
     await fixtureVoxel(join(dir, 'writing.zarr'), WRITING(3))
     await source.refresh()
+    expect(source.complete()).toBe(true)
     const after = await source.totals?.()
     expect(Array.from(after?.series[0]?.values ?? [])).toEqual([1, 2, 3])
+    const asked = totalsAsked()
+    expect(asked).toBeGreaterThan(0)
+    await source.refresh()
+    await source.totals?.()
+    expect(totalsAsked()).toBe(asked)
+  })
+
+  test('a_running_store_with_a_record_asks_for_no_totals', async () => {
+    // every time written, but the record says the run goes on
+    await fixtureVoxel(join(dir, 'running.zarr'), { ...WRITING(3), provenance: RECORD(false) })
+    const requests = counting()
+    const source = await openVoxelSource(`${server.url}running.zarr`, {
+      fetch: requests.fetch,
+    })
+    expect(source.complete()).toBe(false)
+    expect(await source.totals?.()).toEqual({ time: new Float64Array(), series: [] })
+    expect(requests.urls.filter((url) => url.includes('/totals'))).toEqual([])
   })
 
   test('a_refresh_keeps_the_vessels_and_does_not_ask_for_them_again', async () => {

@@ -1,12 +1,12 @@
 <!--
-  About this run: a dialog with the record of a store's run (`slidesim.provenance`, run-record.ts)
-  in sections: the inputs (each stored one downloadable), the grid and what it is made of, the run
-  and its runtimes, the engine and the machine, and the study as the run loaded it. A store written
-  before the engine recorded its runs says so. With several stores, a menu picks the store.
+  The record of a voxel store's run (`slidesim.provenance`, run-record.ts) in a dialog, which
+  RunAbout.vue opens: in sections, the inputs (each stored one downloadable), the grid and what it
+  is made of, the run and its runtimes, the engine and the machine, and the study as the run loaded
+  it. A store written before the engine recorded its runs says so. With several stores, a menu
+  picks the store.
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import type { VoxelStore } from '../store/open'
+import { computed, ref, useId, watch } from 'vue'
 import {
   commandArgs,
   compositionFacts,
@@ -18,17 +18,25 @@ import {
   runFacts,
   treeRows,
   voxelFacts,
-} from './run-record'
-import { formatDuration } from '../../src/ui/run-info'
+} from '../../voxel/ui/run-record'
+import type { RunRecord } from '../source/types'
+import { formatDuration } from './run-info'
+
+/** The record of a voxel store's run. */
+export type VoxelRecord = Extract<RunRecord, { kind: 'voxel' }>
 
 const props = defineProps<{
   open: boolean
-  /** The open stores, each with its name. */
-  stores: { store: VoxelStore; name: string }[]
+  /**
+   * The records of the stores, each with the store's name and URL (its tooltip); `null` where a
+   * store has none, or where it could not be read (`error`, the sentence which says why).
+   */
+  records: { record: VoxelRecord | null; error?: string | undefined; name: string; href: string }[]
 }>()
 
 const emit = defineEmits<{ close: [] }>()
 
+const titleId = useId()
 const dialog = ref<HTMLDialogElement>()
 const chosen = ref(0)
 /** Why the download of an input failed, by its path: shown beside its link. */
@@ -51,16 +59,18 @@ watch(
 
 // the stores changed (one opened): the first one's record, as when the dialog first opens
 watch(
-  () => props.stores,
+  () => props.records.length,
   () => {
     chosen.value = 0
     failures.value = {}
   },
 )
 
-const store = computed(() => props.stores[chosen.value]?.store)
-const meta = computed(() => store.value?.meta)
-const record = computed(() => meta.value?.provenance)
+/** The record chosen, of the store whose name the head shows. */
+const chosenRecord = computed(() => props.records[chosen.value]?.record ?? undefined)
+/** Why the chosen store's record could not be read; '' where it was. */
+const chosenError = computed(() => props.records[chosen.value]?.error ?? '')
+const record = computed(() => chosenRecord.value?.provenance)
 
 const settings = computed(() => JSON.stringify(record.value?.settings ?? {}, null, 2))
 
@@ -74,7 +84,7 @@ function fileOf(path: string): string {
 
 /** Saves the stored input at `path` as its file, from the store's bytes (any origin, a folder). */
 async function download(path: string): Promise<void> {
-  const s = store.value
+  const s = chosenRecord.value
   if (!s) return
   failures.value = { ...failures.value, [path]: '' }
   try {
@@ -108,27 +118,30 @@ function onClick(event: MouseEvent): void {
 <template>
   <dialog
     ref="dialog"
-    class="about"
-    aria-labelledby="about-title"
+    class="record-dialog"
+    :aria-labelledby="titleId"
     @close="emit('close')"
     @click="onClick"
   >
     <header class="about-head">
-      <h2 id="about-title">About this run</h2>
+      <h2 :id="titleId">About this run</h2>
       <select
-        v-if="stores.length > 1"
+        v-if="records.length > 1"
         :value="chosen"
         aria-label="store of the record"
         @change="onChoose"
       >
-        <option v-for="(s, i) in stores" :key="i" :value="i">{{ s.name }}</option>
+        <option v-for="(s, i) in records" :key="i" :value="i">{{ s.name }}</option>
       </select>
-      <span v-else class="store-name" :title="meta?.href">{{ stores[0]?.name }}</span>
+      <span v-else class="store-name" :title="records[0]?.href">{{ records[0]?.name }}</span>
       <button type="button" class="close" aria-label="close" @click="emit('close')">×</button>
     </header>
     <!-- the sections exist only while the dialog is open: nothing is computed behind it -->
     <template v-if="open">
-      <div v-if="!record" class="about-body" tabindex="0">
+      <div v-if="!record && chosenError" class="about-body" tabindex="0">
+        <p class="not-recorded" role="alert">{{ chosenError }}</p>
+      </div>
+      <div v-else-if="!record" class="about-body" tabindex="0">
         <p class="not-recorded" role="note">
           Not recorded: this store was written before the engine recorded its runs, so it holds
           neither the record of its run nor the descriptions of its images.
@@ -143,7 +156,7 @@ function onClick(event: MouseEvent): void {
                 <th scope="col">Input</th>
                 <th scope="col">File</th>
                 <th scope="col" class="num">Size</th>
-                <th scope="col">SHA-256</th>
+                <th scope="col" class="hash">SHA-256</th>
                 <th scope="col"><span class="visually-hidden">Copy</span></th>
               </tr>
             </thead>
@@ -160,7 +173,7 @@ function onClick(event: MouseEvent): void {
                 <td class="action">
                   <template v-if="row.file.stored">
                     <a
-                      :href="store?.inputUrl(row.file.stored) ?? '#'"
+                      :href="chosenRecord?.inputUrl(row.file.stored) ?? '#'"
                       :download="fileOf(row.file.stored)"
                       @click.prevent="download(row.file.stored)"
                       >Download</a
@@ -320,7 +333,7 @@ function onClick(event: MouseEvent): void {
           <p class="soft">
             The study as the run loaded it, its defaults filled in.
             <a
-              :href="store?.inputUrl(RESOLVED) ?? '#'"
+              :href="chosenRecord?.inputUrl(RESOLVED) ?? '#'"
               :download="fileOf(RESOLVED)"
               @click.prevent="download(RESOLVED)"
               >Download {{ fileOf(RESOLVED) }}</a
@@ -341,7 +354,7 @@ function onClick(event: MouseEvent): void {
 </template>
 
 <style scoped>
-.about {
+.record-dialog {
   width: min(960px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   padding: 0;
@@ -355,11 +368,11 @@ function onClick(event: MouseEvent): void {
   font-size: 13px;
   line-height: 1.45;
 }
-.about[open] {
+.record-dialog[open] {
   display: flex;
   flex-direction: column;
 }
-.about::backdrop {
+.record-dialog::backdrop {
   background: rgb(16 24 40 / 40%);
 }
 .about-head {
@@ -383,22 +396,47 @@ function onClick(event: MouseEvent): void {
   white-space: nowrap;
 }
 .about-head .close {
+  box-sizing: border-box;
+  flex: none;
   margin-left: auto;
   width: 26px;
   height: 26px;
   padding: 0;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  color: var(--_fg);
+  font-family: inherit;
   font-size: 16px;
   line-height: 1;
+  cursor: pointer;
+}
+.about-head .close:hover {
+  background: var(--_bg-soft);
+}
+.about-head .close:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: 1px;
+}
+.about-head select {
+  height: 26px;
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  background: var(--_bg-card);
+  color: var(--_fg);
+  font: inherit;
 }
 .about-body {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  /* a card as wide as the dialog where it is narrower than one (a phone) */
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 12px;
   align-items: start;
   padding: 14px 16px 16px;
   overflow: auto;
 }
 .card {
+  container-type: inline-size;
   min-width: 0;
   padding: 10px 12px 12px;
   border: 1px solid var(--_line);
@@ -476,6 +514,12 @@ h3 {
   color: var(--_fg-soft);
   font-family: var(--_font-mono);
   font-size: 11px;
+}
+/* a narrow card keeps the files' names readable: their hashes go (a wider one shows them) */
+@container (max-width: 480px) {
+  .inputs .hash {
+    display: none;
+  }
 }
 .grid-table .action {
   text-align: right;

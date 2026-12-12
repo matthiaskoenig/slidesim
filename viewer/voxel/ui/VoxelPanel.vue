@@ -8,7 +8,7 @@ import { flatNote, type VoxelEngine } from '../render/engine'
 import type { VoxelMeta } from '../store/meta'
 import { heldAt, imageOf } from '../store/meta'
 import { displayUnits } from '../../src/ui/format'
-import ImageInfo from './ImageInfo.vue'
+import ImageInfo from '../../src/ui/ImageInfo.vue'
 import { formatNumber, formatRange, type RangeChoice } from './ranges'
 import type { PanelState, PanelViewMode, VesselColour, VesselStyle } from './state'
 

@@ -88,7 +88,7 @@ describe('a panel of the pressure', () => {
     expect(panel.courses).toEqual({})
     expect(panel.courseProgress).toBeUndefined()
     // drawn once, it stays the frame of every time
-    panel.onDrawn('flow:pressure', '2,9', '')
+    panel.onDrawn('flow:pressure', '2,9', '', 'linear')
     for (const t of [2, 1]) {
       ctx.t.value = t
       await tick()
@@ -136,5 +136,66 @@ describe('the range over all times of a panel', () => {
     expect(panel.scanning).toBe(false)
     expect(failures).toHaveLength(1)
     panel.dispose()
+  })
+})
+
+describe('the log scale of a panel', () => {
+  /** S at its two times: 0 somewhere, its least value above 0 1e-2 at the first, 1e-4 next. */
+  const frames = [Float64Array.of(0, 1e-2, 10), Float64Array.of(0, 1e-4, 5)]
+
+  /** A panel of S over the two times, in log, its range of `mode`; its times shown in turn. */
+  async function rangesShown(mode: 'all' | 'time' | 'fixed', times: number[]) {
+    const source = {
+      times: Float64Array.of(0, 60),
+      field: (_id: string, t: number) => Promise.resolve(frames[t] ?? new Float64Array()),
+      extents: () => Promise.resolve(rows([0, 10], [0, 5])),
+    } as unknown as MeshSource
+    const t = ref(times[0] ?? 0)
+    const ctx: PanelContext = {
+      source,
+      loader: new FrameLoader(source),
+      cellIndex: Int32Array.of(0),
+      written: ref(2),
+      t,
+      slice: ref(''),
+      hoverHit: ref<Hit>(),
+      pins: ref([]),
+      fail: (error) => {
+        throw error
+      },
+      loaded: () => undefined,
+      scales: { 'field:S': { colormap: 'viridis', rangeMode: mode, log: true } },
+    }
+    const panel = createPanel('field:S', { kind: 'field', id: 'S' }, ctx)
+    const seen: { range: [number, number]; note: string }[] = []
+    for (const time of times) {
+      t.value = time
+      await tick()
+      await tick()
+      expect(panel.frame?.t).toBe(time)
+      seen.push({ range: [...panel.range], note: panel.rangeNote })
+    }
+    panel.dispose()
+    return seen
+  }
+
+  test('all_times_is_the_same_whichever_time_was_shown_first', async () => {
+    // from 0 over all times: six decades below the top, not the least value of the frames seen
+    const first = await rangesShown('all', [0, 1])
+    const second = await rangesShown('all', [1, 0])
+    for (const { range, note } of [...first, ...second]) {
+      expect(range).toEqual([1e-5, 10])
+      expect(note).toBe('Range of all 2 times, log over 6 decades')
+    }
+  })
+
+  test('this_time_starts_at_its_own_least_value_above_0', async () => {
+    const seen = await rangesShown('time', [0, 1, 0])
+    expect(seen.map((s) => s.range)).toEqual([
+      [1e-2, 10],
+      [1e-4, 5],
+      [1e-2, 10],
+    ])
+    expect(seen[0]?.note).toBe('Range of this time, log from the least value above 0')
   })
 })

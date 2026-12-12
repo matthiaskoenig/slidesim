@@ -160,7 +160,7 @@ window.harness = {
     const values = await source.field(id, t)
     renderer.setValues('nodal', values)
     const lohi = range === 'auto' ? extent(values) : range
-    renderer.setColormap(colormap, lohi)
+    renderer.setColormap(colormap, lohi, false)
     await renderer.draw()
     return lohi
   },
@@ -170,7 +170,7 @@ window.harness = {
     const values = perTriangle(index, await source.cells(name, t))
     renderer.setValues('element', values)
     const lohi = range === 'auto' ? extent(values) : range
-    renderer.setColormap(colormap, lohi)
+    renderer.setColormap(colormap, lohi, false)
     await renderer.draw()
     return lohi
   },

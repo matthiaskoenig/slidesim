@@ -2,13 +2,15 @@
 // cubes on the GPU over the resident bricks of one level, the triangles of up to four levels
 // appended to one buffer of a fixed size, drawn by an indirect draw with depth, so that the count
 // never comes back to the host. `build` runs again when the time, the level, the values or the
-// bricks change; `draw` only draws.
+// bricks change; `draw` only draws; `encodePick` draws them for a pick (pick-pass.ts).
+import { renderPipelineAsync, shaderModule } from '../../src/gpu/compiled'
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
-import { DEPTH_FORMAT } from '../../src/gpu3d/surface-pass'
+import { DEPTH_FORMAT, PICK_FORMAT } from '../../src/gpu3d/surface-pass'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
 import { marchingTable } from './marching'
 import drawCode from './shaders/iso.wgsl?raw'
 import marchCode from './shaders/marching-cubes.wgsl?raw'
+import pickCode from './shaders/pick.wgsl?raw'
 
 /** The most bricks one build marches (a dispatch's z of 16 workgroups per brick). */
 export const MAX_ISO_BRICKS = 4095
@@ -34,8 +36,35 @@ export interface IsoFrame {
   clip?: { min: [number, number, number]; max: [number, number, number] }
 }
 
+/** What a pick draws the surfaces with: the frame's, and its pixel. */
+export interface IsoPick {
+  viewProj: Float32Array
+  clip?: { min: [number, number, number]; max: [number, number, number] }
+  /** The picked texel of the canvas (device px from its top left), and the canvas's size. */
+  texel: readonly [number, number]
+  size: readonly [number, number]
+}
+
 const BUILD_BYTES = 32
 const DRAW_BYTES = 64 + 16 + 16 + 16 + 16 + 16
+/** The bytes of pick.wgsl's uniforms. */
+const PICK_BYTES = 64 + 16 + 16 + 16
+
+/**
+ * The pipeline of the surfaces' picks on `device` (pick.wgsl, one sample, into a `PICK_FORMAT`
+ * target with an `ISO_DEPTH` depth), made ahead off the frame's path.
+ */
+export function isoPickPipeline(device: GPUDevice): Promise<GPURenderPipeline> {
+  const module = shaderModule(device, { label: 'voxel iso pick', code: pickCode })
+  return renderPipelineAsync(device, {
+    label: 'voxel iso pick',
+    layout: 'auto',
+    vertex: { module, entryPoint: 'vs' },
+    fragment: { module, entryPoint: 'fs', targets: [{ format: PICK_FORMAT }] },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: ISO_DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+  })
+}
 
 export class IsoPass {
   readonly #device: GPUDevice
@@ -49,6 +78,8 @@ export class IsoPass {
   readonly #indirect: GPUBuffer
   readonly #draw: GPUBuffer
   #bricks: GPUBuffer | undefined
+  /** The uniforms of a pick, made at the first. */
+  #pick: GPUBuffer | undefined
   readonly #colormaps = new Map<ColormapName, GPUTexture>()
   /** The values of the last build, which the draw colours by. */
   #values: number[] = []
@@ -292,7 +323,42 @@ export class IsoPass {
     pass.drawIndirect(this.#indirect, 0)
   }
 
+  /**
+   * Draws the last build's surfaces for a pick of `frame`'s texel into `pass`, whose one texel
+   * (a `PICK_FORMAT` target with an `ISO_DEPTH` depth) gets the depth of the nearest surface
+   * there and the id 3 (`PICKED.iso`); `pipeline` is `isoPickPipeline`'s.
+   */
+  encodePick(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, frame: IsoPick): void {
+    const device = this.#device
+    this.#pick ??= device.createBuffer({
+      label: 'voxel iso pick',
+      size: PICK_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const [x, y] = frame.texel
+    const [width, height] = frame.size
+    const f = new Float32Array(PICK_BYTES / 4)
+    f.set(frame.viewProj, 0)
+    f.set([((x + 0.5) / width) * 2 - 1, 1 - ((y + 0.5) / height) * 2, width, height], 16)
+    f.set(frame.clip?.min ?? [-Infinity, -Infinity, -Infinity], 20)
+    f.set(frame.clip?.max ?? [Infinity, Infinity, Infinity], 24)
+    device.queue.writeBuffer(this.#pick, 0, f)
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.#pick } },
+          { binding: 1, resource: { buffer: this.#vertices } },
+        ],
+      }),
+    )
+    pass.drawIndirect(this.#indirect, 0)
+  }
+
   destroy(): void {
+    this.#pick?.destroy()
     this.#build.destroy()
     this.#cases.destroy()
     this.#vertices.destroy()

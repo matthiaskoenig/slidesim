@@ -14,7 +14,7 @@
   as stores open and runs start.
 -->
 <script setup lang="ts">
-import { computed, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, reactive, ref, shallowRef, useHost, watch } from 'vue'
 import type { LiveRun } from './live/run'
 import { openResult } from './source/open'
 import type { ResultSource, StoreLocation } from './source/types'
@@ -309,7 +309,13 @@ type Phase = 'empty' | 'opening' | 'ready' | 'error'
 const phase = ref<Phase>('empty')
 const source = shallowRef<ResultSource>()
 const error = ref('')
-const status = ref<ViewerStatus>({ drawn: '', drawnRange: '', drawnSlice: '', busy: false })
+const status = ref<ViewerStatus>({
+  drawn: '',
+  drawnRange: '',
+  drawnSlice: '',
+  drawnScale: '',
+  busy: false,
+})
 
 watch(
   generation,
@@ -317,7 +323,7 @@ watch(
     const next: StoreLocation | undefined = folder.value ?? (url.value || undefined)
     source.value = undefined
     error.value = ''
-    status.value = { drawn: '', drawnRange: '', drawnSlice: '', busy: false }
+    status.value = { drawn: '', drawnRange: '', drawnSlice: '', drawnScale: '', busy: false }
     if (!next) {
       phase.value = 'empty'
       return
@@ -337,6 +343,14 @@ watch(
   },
   { immediate: true },
 )
+
+// a voxel store's probe reads through workers of its own: they end with the store shown
+watch(source, (_, before) => {
+  if (before?.kind === 'voxel') before.close()
+})
+onBeforeUnmount(() => {
+  if (source.value?.kind === 'voxel') source.value.close()
+})
 
 /** A message as a sentence: the sources write theirs to be quoted after a colon. */
 function sentence(message: string): string {
@@ -394,6 +408,7 @@ const state = computed(() => (isLive ? 'live' : phase.value))
     :data-state="state"
     :data-drawn="status.drawn"
     :data-drawn-range="status.drawnRange"
+    :data-drawn-scale="status.drawnScale"
     :data-drawn-slice="status.drawnSlice"
     :data-busy="busy"
   >

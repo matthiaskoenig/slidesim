@@ -69,6 +69,9 @@ let hollowUrl: string
 let hotUrl: string
 /** The box whose fields are uniform at each time: 0, then 1. */
 let lowUrl: string
+/** The box whose S runs from 1 at x = 0 to 1000 at its far side, linear in x. */
+let decadesUrl: string
+const decades = (x: number) => 1 + (999 * x) / 600
 /**
  * The box whose S is uniform at t = 0 (0.5, as a solver's: but for its last digit at x > 300),
  * and `box3dField` after.
@@ -130,6 +133,13 @@ test.beforeAll(async () => {
     field: (_id, _x, _y, _z, t) => t,
   })
   lowUrl = `${server.url}low/result.zarr`
+  await fixtureBox3d(join(dir, 'decades'), {
+    n: BOX_N,
+    times: [0],
+    written: 1,
+    field: (id, x, y, z, t) => (id === 'S' ? decades(x) : box3dField(id, x, y, z, t)),
+  })
+  decadesUrl = `${server.url}decades/result.zarr`
   await fixtureBox3d(join(dir, 'still'), {
     n: BOX_N,
     times: TIMES,
@@ -1537,6 +1547,74 @@ test.describe('the 3D view', () => {
 
 // What the 3D view tells its host: a camera which comes with another store, in either order of
 // the attributes, is that store's, and the host is not told that it was forgotten.
+test.describe('a log colour scale on a 3D store', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  /** S is 31.6 at this point of the slice z = 300: half way along [1, 1000] in log. */
+  const AT: Vec3 = [(600 * 30.6) / 999, 337.5, 300]
+  const worst = (a: readonly number[], b: readonly number[]) =>
+    Math.max(...a.map((v, c) => Math.abs(v - (b[c] ?? 0))))
+  /** The best match to `expected` of the 3 x 3 pixels of `png` about the page point `xy`. */
+  async function bestAround(
+    page: Page,
+    canvas: string,
+    png: PNG,
+    [x, y]: [number, number],
+    expected: [number, number, number],
+  ): Promise<number> {
+    const rect = await page.locator(canvas).boundingBox()
+    if (!rect) throw new Error('no canvas')
+    let best = Infinity
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const i = 4 * ((Math.floor(y - rect.y) + dy) * png.width + Math.floor(x - rect.x) + dx)
+        best = Math.min(
+          best,
+          worst([png.data[i] ?? 0, png.data[i + 1] ?? 0, png.data[i + 2] ?? 0], expected),
+        )
+      }
+    }
+    return best
+  }
+
+  test('the_log_switch_colours_decades_evenly', async ({ page }) => {
+    const middle = sampleColormap(colormaps.viridis, 0.5)
+    const linear = sampleColormap(colormaps.viridis, 30.6 / 999)
+    const viewer = page.locator('.viewer')
+    const legend = page.locator('.legend').first()
+    const logBox = legend.getByRole('checkbox', { name: 'Log scale of S' })
+    // the slice: linear, then log
+    await open(page, decadesUrl)
+    await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
+    const onSlice = await pagePoint(page, [AT[0], AT[1]], 2)
+    expect(await bestAround(page, CANVAS, await shot(page), onSlice, linear)).toBeLessThanOrEqual(2)
+    await logBox.check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
+    expect(await bestAround(page, CANVAS, await shot(page), onSlice, middle)).toBeLessThanOrEqual(2)
+    await expect(legend.locator('.note')).toContainText('log')
+    // the 3D view's cut face, from above: the same colours
+    const cam = '300,300,300,-90,89.4,1200'
+    await open3d(page, decadesUrl, `&cam=${cam}&slice=z:300`)
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    await logBox.check()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    const above = orbitOf(cam)
+    const onFace = await toPage(page, above, AT)
+    expect(
+      await bestAround(page, CANVAS3D, await shot3d(page), onFace, middle),
+    ).toBeLessThanOrEqual(2)
+    await logBox.uncheck()
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    await expect(viewer).toHaveAttribute('data-busy', 'false')
+    expect(
+      await bestAround(page, CANVAS3D, await shot3d(page), onFace, linear),
+    ).toBeLessThanOrEqual(2)
+  })
+})
+
 test.describe('the 3D view and its host', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
@@ -2200,7 +2278,8 @@ test.describe('the iso mode', () => {
     const legend = page.locator('.legend').first()
     await expect(legend.locator('.iso-mark')).toHaveCount(3)
     // one place on the bar: each mark labelled by its field's number, in their order on the bar,
-    // apart, over the bar and within it
+    // apart (at least 8 px between two labels: they read as numbers of their own, not one
+    // number), over the bar and within it
     const labels = legend.locator('.iso-label-tick')
     await expect(labels).toHaveText(['2', '3', '1'])
     const bar = await legend.locator('.bar').boundingBox()
@@ -2212,7 +2291,7 @@ test.describe('the iso mode', () => {
       expect(box.x).toBeGreaterThanOrEqual(bar.x)
       expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width)
       const before = boxes[k - 1]
-      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width)
+      if (before) expect(box.x).toBeGreaterThanOrEqual(before.x + before.width + 8)
     }
     await expect(labels.first()).toHaveAttribute('title', /^Iso level 2: 2\.00\smM$/)
     // levels apart: the marks alone
@@ -2716,9 +2795,10 @@ test.describe('the volume mode', () => {
     await open3d(page, lowUrl, '&mode=volume&clip=off', '3d:off')
     // S is 0 everywhere at 0 s, the low end of its range (0 to 1, of both times)
     const note = page.locator('.stage-notices')
-    await expect(note).toContainText(
-      /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, the low end of the colour range\.$/,
-    )
+    const told =
+      /^No cloud of S at 0\ss: its values lie at or below 0(\.0+)?\smM, /.source +
+      /the low end of the colour range\.$/.source
+    await expect(note).toContainText(new RegExp(told))
     await expect(page.locator(CANVAS3D)).toHaveAttribute('aria-label', /\. No cloud of S at 0\ss/)
     // the outline of the box alone: the faint edges of its features
     const outline = covered(await belowNotes(page))

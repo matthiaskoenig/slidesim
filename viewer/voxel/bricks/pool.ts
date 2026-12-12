@@ -1,9 +1,21 @@
 // The pool of decoding workers (decode.worker.ts): each brick to the worker with the fewest loads
-// in flight; an aborted load is cancelled in its worker too.
+// in flight; an aborted load is cancelled in its worker too. The workers are the page's, or of a
+// test's own (`spawn`: the decoder in its thread).
 import type { BrickKey } from './key'
 import type { VoxelImage, VoxelMeta } from '../store/meta'
 import type { WorkerReply, WorkerRequest } from './decoder'
 import DecodeWorker from './decode.worker?worker'
+
+/** A decoding worker, as the pool talks to it: a `Worker` of decode.worker.ts, or a test's. */
+export interface PoolWorker {
+  postMessage(message: WorkerRequest, transfer?: Transferable[]): void
+  onmessage: ((event: MessageEvent<WorkerReply>) => void) | null
+  onerror: ((event: ErrorEvent) => void) | null
+  terminate(): void
+}
+
+/** A worker of decode.worker.ts. */
+const decodeWorker = (): PoolWorker => new DecodeWorker()
 
 interface Pending {
   resolve: (data: Float32Array | 'absent') => void
@@ -12,7 +24,7 @@ interface Pending {
 }
 
 export class DecodePool {
-  readonly #workers: Worker[]
+  readonly #workers: PoolWorker[]
   readonly #busy: number[]
   readonly #pending = new Map<number, Pending>()
   /** The stores the workers know, for a worker that replaces a crashed one. */
@@ -24,14 +36,21 @@ export class DecodePool {
   /** The buffers given back so far: the next goes to the next worker. */
   #recycled = 0
 
-  constructor(size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))) {
+  /** Makes a worker. */
+  readonly #spawn: () => PoolWorker
+
+  constructor(
+    size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)),
+    spawn: () => PoolWorker = decodeWorker,
+  ) {
+    this.#spawn = spawn
     this.#workers = Array.from({ length: size }, (_, w) => this.#make(w))
     this.#busy = this.#workers.map(() => 0)
   }
 
   /** Worker `w`: its replies settle its loads; if it crashes, they fail and a new one takes over. */
-  #make(w: number): Worker {
-    const worker = new DecodeWorker()
+  #make(w: number): PoolWorker {
+    const worker = this.#spawn()
     worker.onmessage = (event: MessageEvent<WorkerReply>) => {
       this.#settle(w, event.data)
     }

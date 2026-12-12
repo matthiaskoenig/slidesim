@@ -91,7 +91,7 @@ const viewError = ref('')
 watch(source, () => {
   generation.value++
   viewError.value = ''
-  emit('status', { drawn: '', drawnRange: '', drawnSlice: '', busy: false })
+  emit('status', { drawn: '', drawnRange: '', drawnSlice: '', drawnScale: '', busy: false })
 })
 
 /** The scene of the panel: that of the next run; follows the element's `scene`. */

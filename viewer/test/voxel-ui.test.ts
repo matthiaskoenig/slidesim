@@ -29,6 +29,7 @@ import {
   formatRange,
   formatTotalRange,
   levelsIn,
+  bulkLow,
   logLow,
   valueSample,
   VOLUME_DEPTH,
@@ -211,6 +212,13 @@ describe('ranges', () => {
     expect(logLow([0, 0.5], sample)).toBeCloseTo(0.005495, 6)
     expect(logLow([0, 0.5], undefined)).toBe(0.0005)
     expect(logLow([0.01, 0.5], sample)).toBe(0.01)
+  })
+
+  test('the_bulk_s_low_is_none_without_a_positive_value_below_the_high_end', () => {
+    const sample = valueSample(Float32Array.from({ length: 1001 }, (_, k) => (0.5 * k) / 1000))
+    expect(bulkLow(sample, 0.5)).toBeCloseTo(0.005495, 6)
+    expect(bulkLow(undefined, 0.5)).toBeUndefined()
+    expect(bulkLow(valueSample(Float32Array.of(0, 0, 1)), 0.5)).toBeUndefined()
   })
 
   test('the_default_iso_values_are_the_quartiles_of_the_sample', () => {
@@ -490,6 +498,20 @@ describe('playback', () => {
     expect(clock.due(3600)).toBe(false)
     expect(clock.due(4092)).toBe(true)
   })
+
+  test('frames_slower_than_the_speed_slow_the_steps_but_blame_no_store', () => {
+    // a loaded machine: a frame every 450 ms at 5/s, each step's time there all along; the steps
+    // come with the frames, the store kept up: no slower rate of the store
+    const clock = new PlaybackClock(5, 0)
+    for (let k = 1; k <= 8; k++) {
+      expect(clock.due(450 * k)).toBe(true)
+      expect(clock.stepped(450 * k, false)).toBe(false)
+    }
+    expect(clock.slower()).toBeUndefined()
+    // the store late as well: its rate, as before
+    for (let k = 1; k <= 4; k++) clock.stepped(3600 + 450 * k, true)
+    expect(clock.slower()).toBeCloseTo(1000 / 450)
+  })
 })
 
 describe('the machine of a run', () => {
@@ -612,6 +634,7 @@ describe('the panel of a voxel store', () => {
         sample: () => undefined,
         slice: ref('z:40'),
         ready: () => false,
+        probe: ref(),
       })
       expect(panel.rangeMode).toBe('all')
       expect(panel.log).toBe(false)

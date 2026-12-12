@@ -43,6 +43,7 @@ import type { Flow, Mesh, Vessels } from '../source/types'
 import type { OrbitLink } from './orbit-link'
 import { watchInk } from './ink'
 import { pinKey, type Pin } from './pins'
+import { scaleOf } from './range'
 import { throttle } from './throttle'
 import type { MeshValues } from './types'
 import { scene3d, type Picked, type Side } from './view3d'
@@ -54,6 +55,8 @@ const props = defineProps<{
   values: MeshValues | undefined
   colormap: ColormapName
   range: [number, number]
+  /** The colours in the logarithm of the values (where the range is above 0). */
+  log: boolean
   opacity: number
   edges: boolean
   tags: string[]
@@ -101,8 +104,11 @@ const emit = defineEmits<{
   unpin: [n: number]
   /** The pointer is over the marker of point `n`; undefined: it left it. */
   highlight: [n: number | undefined]
-  /** On the screen: the values of `key` in `range` (`lo,hi`), the scene `scene`. */
-  drawn: [key: string, range: string, scene: string]
+  /**
+   * On the screen: the values of `key` in `range` (`lo,hi`), the scene `scene`, in the scale
+   * `scale`.
+   */
+  drawn: [key: string, range: string, scene: string, scale: 'log' | 'linear']
   error: [message: string]
   /** What the renderer tells about the picture (`Renderer3d.notices`), a sentence each. */
   notice: [sentences: readonly string[]]
@@ -233,6 +239,7 @@ watch(
     props.colormap,
     props.range[0],
     props.range[1],
+    props.log,
     props.opacity,
     props.edges,
     props.tags,
@@ -268,14 +275,14 @@ function apply(): void {
   if (!r) return
   const values = props.values
   if (values) {
-    r.setColormap(props.colormap, props.range)
+    r.setColormap(props.colormap, props.range, props.log)
     if (values !== shown) {
       shown = values
       r.setValues(values.kind, values.data)
     }
   } else {
     // a panel is never blank: the mesh in grey until its values come
-    r.setColormap('grey', NEUTRAL_RANGE)
+    r.setColormap('grey', NEUTRAL_RANGE, false)
     if (shown !== 'neutral') {
       shown = 'neutral'
       neutral ??= new Float64Array(props.mesh.vertices.length / 3).fill(0.5)
@@ -303,6 +310,8 @@ function apply(): void {
 /** The key of the values shown: empty for the grey. */
 const keyNow = () => (shown && shown !== 'neutral' ? shown.key : '')
 const rangeNow = () => `${String(props.range[0])},${String(props.range[1])}`
+/** The scale of the values shown: linear for the grey. */
+const scaleNow = () => (keyNow() ? scaleOf(props.range, props.log) : 'linear')
 const sceneNow = () => scene3d(props.slice, props.clip, props.side)
 /** How the scene is drawn besides: `edges:on opacity:1 tags:portal_wall,central_wall`. */
 const lookNow = () =>
@@ -322,7 +331,7 @@ function frame(): void {
   const r = renderer
   if (!r) return
   placeMarkers()
-  const [key, range, scene] = [keyNow(), rangeNow(), sceneNow()]
+  const [key, range, scene, scale] = [keyNow(), rangeNow(), sceneNow(), scaleNow()]
   const cam = formatOrbit(r.orbit())
   const iso = props.mode === 'iso' && props.values ? props.iso.map(String).join(',') : undefined
   const mode = props.mode
@@ -362,8 +371,9 @@ function frame(): void {
         }
         if (mode === 'volume' && props.values && key === keyNow()) void tellCloud(r, key)
         // only what is still asked for: a later frame reports its own
-        if (key === keyNow() && range === rangeNow() && scene === sceneNow()) {
-          emit('drawn', key, range, scene)
+        const same = range === rangeNow() && scale === scaleNow()
+        if (key === keyNow() && same && scene === sceneNow()) {
+          emit('drawn', key, range, scene, scale)
         }
         if (props.pins.length > 0) occlusion()
       },

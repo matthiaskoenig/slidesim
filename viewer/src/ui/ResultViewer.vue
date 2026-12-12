@@ -15,7 +15,8 @@
   camera (`cam`), cut by the plane of the slice (`clip` on or off, `side` the side kept), in the
   mode `mode` (a mesh: `cutaway`, `iso`, the iso-surfaces of each panel's variable at its levels,
   `iso`, iso.ts, or `volume`; a voxel store: `volume` or `iso`); the probe and new pins are the
-  points of the surface under the pointer. The time of `time` (s, as the URL holds it: `900`) is
+  points of the surface under the pointer (of a voxel store's volume with none there, where the
+  ray enters its grid). The time of `time` (s, as the URL holds it: `900`) is
   the output time nearest it, shown once it is written; without one a mesh opens at its first
   time, a voxel store where its first image shows the most. Playback is one for both kinds
   (shell-playback.ts), at the session's speed and loop. A result with a perfusion offers its
@@ -27,7 +28,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import type { ResultSource } from '../source/types'
+import type { ResultSource, RunRecord, Totals } from '../source/types'
 import { formatSlice, onPlane, sliceFromUrl, AXIS_NAMES, type SlicePlane } from '../slice/plane'
 import { corners, fitOrbit, formatOrbit, parseOrbit, type Orbit } from '../gpu3d/orbit'
 import type { Mode3d } from '../gpu3d/renderer3d'
@@ -65,6 +66,7 @@ import { meshPlayback, useMeshShell } from './mesh-shell'
 import { placementOf } from './properties'
 import RunAbout from './RunAbout.vue'
 import TotalsPlot from './TotalsPlot.vue'
+import { totalsUpTo } from './totals'
 import MeshView from './MeshView.vue'
 import MeshView3d from './MeshView3d.vue'
 import { OrbitLink } from './orbit-link'
@@ -101,7 +103,7 @@ import type {
 } from './types'
 import { formatVars, parseVars, selectionOf } from './vars'
 import { vesselView } from './vessels'
-import { treeColour, treeLabel, type VesselHit } from '../gpu3d/tubes'
+import { treeColour, treeLabel } from '../gpu3d/tubes'
 import {
   MODES_3D,
   VOXEL_MODES,
@@ -119,7 +121,10 @@ import {
 } from './view3d'
 import { createVoxelPanel, isSteadyKey, voxelDrawnKey, type VoxelPanel } from './voxel-panel'
 import { parseBudget, useVoxelShell } from './voxel-shell'
+import { scaleOf } from './range'
 import { defaultTime } from '../../voxel/ui/ranges'
+import type { VoxelPick } from '../../voxel/gpu/pick-pass'
+import { probeAtNewTime, voxelPickTold, type Probe3d } from './probe3d'
 import VoxelView from './VoxelView.vue'
 
 const props = defineProps<{
@@ -302,8 +307,6 @@ const treeChoices = vesselTrees.map((name) => {
   const [r, g, b] = treeColour(name, vesselTrees)
   return { name, label: treeLabel(name), colour: `rgb(${String(r)}, ${String(g)}, ${String(b)})` }
 })
-/** The vessel's segment under the pointer in the 3D view. */
-const hoverVessel = shallowRef<VesselHit>()
 if (box) {
   // what is not a view, a mode, a clip, a side or a camera leaves the address as the view shows
   // it, and a note
@@ -408,9 +411,8 @@ function chooseView(next: View): void {
   view.value = next
   noteOf('view', '')
   hover.value = undefined
-  hover3d.value = undefined
-  hoverVessel.value = undefined
   hoverPanel.value = undefined
+  probe3d.value = undefined
   if (meshShell) meshShell.sliceSlots.value = undefined
   notice3d.value = {}
   report('view', next)
@@ -532,12 +534,15 @@ const shared: ShellState = { t, plane, view, mode, clip, side, camera, orbit, pl
 // the probe and the pinned points: one for all panels. The probe is a point of the canvas (of
 // the slice's plane in 3D), its 3D point that on the plane.
 const hover = shallowRef<[number, number]>()
-/** The probe's 3D point in the 3D view: the point of the surface under the pointer. */
-const hover3d = shallowRef<[number, number, number]>()
-/** The panel the pointer is over: the others mark the probe's point. */
+/** The panel the pointer is over in the 2D view: the others mark the probe's point. */
 const hoverPanel = ref<string>()
+/**
+ * The probe in the 3D view: the point of the surface under the pointer (or where the ray enters a
+ * voxel store's grid), the panel it was picked in, the vessel it lies on.
+ */
+const probe3d = shallowRef<Probe3d>()
 const hoverPoint = computed<Point | undefined>(() => {
-  if (is3d.value) return hover3d.value
+  if (is3d.value) return probe3d.value?.um
   const uw = hover.value
   if (!uw) return undefined
   return plane.value ? onPlane(uw, plane.value) : uw
@@ -581,6 +586,7 @@ const voxelShell = voxelSource
       budget: budget.value,
       panels: () => panels.value,
       iso: (p) => isoOf(p),
+      scaleKnown: (p) => (p as VoxelPanel).scaleKnown,
       played: () => ({
         speed: speed.value,
         loop: loop.value,
@@ -597,6 +603,7 @@ const voxelContext = voxelSource &&
     sample: (key: string) => voxelShell.sample(key),
     slice: sceneText,
     ready: (p: PanelModel, time: number) => voxelShell.ready(p, time),
+    probe: hoverPoint,
   }
 
 /** A point is the result's: of the mesh, or within the voxel grid's box. */
@@ -747,7 +754,8 @@ const isoSlots = shallowRef<Record<string, readonly IsoSlot[]>>({})
 let isoEntered: Record<string, readonly boolean[]> = {}
 const slotsOf = (key: string): readonly IsoSlot[] => isoSlots.value[key] ?? DEFAULT_ISO
 /** Panel `p`'s levels, the `auto` ones in its colour range now (none in a range of no width). */
-const isoSlotsOf = (p: PanelModel): IsoSlot[] => autoLevels(slotsOf(p.key), p.range)
+const isoSlotsOf = (p: PanelModel): IsoSlot[] =>
+  autoLevels(slotsOf(p.key), p.range, scaleOf(p.range, p.log) === 'log')
 /** The levels drawn of panel `p`. */
 function isoOf(p: PanelModel): number[] {
   return isoLevels(isoSlotsOf(p))
@@ -931,6 +939,16 @@ const labelOf = (key: string) => {
   return option?.label ?? option?.id ?? ''
 }
 const unitsOf = (key: string) => optionOf(key)?.units ?? ''
+/**
+ * The description of a voxel store's image of `key` (`null`: a store written before the engine
+ * described its images); none for a result on a mesh.
+ */
+const imageInfoOf = (key: string) => {
+  if (!voxelSource) return undefined
+  const meta = voxelSource.meta
+  const name = voxelSource.imageOf(key)
+  return [...meta.fields, ...meta.properties].find((i) => i.name === name)?.info ?? null
+}
 /** The label over a panel of several: its variable and units (`S (mM)`). */
 const panelLabel = (key: string) => {
   const units = unitsOf(key)
@@ -1051,9 +1069,30 @@ function onHover(key: string, um: [number, number] | null): void {
 /** The probe in the 3D view: the point of the surface under the pointer, on the mesh. */
 function onHover3d(key: string, picked: Picked | null): void {
   const um = picked ? pointOnMesh(picked.um, picked.ray, onResult, picked.reach) : undefined
-  hover3d.value = picked ? ((um as [number, number, number] | undefined) ?? picked.um) : undefined
-  hoverPanel.value = picked ? key : undefined
-  hoverVessel.value = picked?.vessel
+  probe3d.value = picked
+    ? {
+        um: (um as [number, number, number] | undefined) ?? picked.um,
+        panel: key,
+        vessel: picked.vessel,
+      }
+    : undefined
+}
+
+/**
+ * The probe in the 3D view of a voxel store: the point picked under the pointer (VoxelView), of
+ * the time shown only: a pick of another time is not shown (the panel picks again at the time
+ * shown).
+ */
+function onVoxelPick(key: string, picked: VoxelPick | null, time: number): void {
+  probe3d.value = voxelPickTold(probe3d.value, key, picked, time, t.value)
+}
+// a new time: a voxel store's point on an iso-surface was picked on the time before's, and is not
+// shown under the new one until picked again there; where a ray enters the grid and the tubes are
+// the same at every time
+if (voxelSource) {
+  watch(t, () => {
+    if (is3d.value) probe3d.value = probeAtNewTime(probe3d.value)
+  })
 }
 
 const status = computed<ViewerStatus>(() => {
@@ -1063,6 +1102,7 @@ const status = computed<ViewerStatus>(() => {
     drawn: list.every((p) => p.drawn) ? list.map((p) => p.drawn).join(' ') : '',
     drawnRange: list.every((p) => p.drawnRange) ? list.map((p) => p.drawnRange).join(' ') : '',
     drawnSlice: list.every((p) => p.drawnSlice) ? list.map((p) => p.drawnSlice).join(' ') : '',
+    drawnScale: list.every((p) => p.drawnScale) ? list.map((p) => p.drawnScale).join(' ') : '',
     busy:
       (meshShell?.busyLoads.value ?? 0) > 0 ||
       meshPanels.value.some((p) => p.frameLoading) ||
@@ -1083,6 +1123,93 @@ watch(
 const totalsError = ref('')
 /** Reading the run information failed (RunAbout), until a read succeeds again. */
 const aboutError = ref('')
+
+/**
+ * Reads `read` now (or once `after` holds) and again whenever the times written grow or the run
+ * ends (a run going on rewrites its totals and its record): each read aborts the one before it;
+ * `set` takes what it read, `fail` what to tell of a failure (`''` once a read succeeds again).
+ */
+function follow<T>(
+  read: ((signal: AbortSignal) => Promise<T>) | undefined,
+  set: (value: T) => void,
+  fail: (message: string) => void,
+  what: string,
+  after: () => boolean = () => true,
+): void {
+  if (!read) return
+  let controller: AbortController | undefined
+  watch(
+    () => [written.value, complete.value, after()] as const,
+    () => {
+      if (!after()) return
+      controller?.abort()
+      const ours = new AbortController()
+      controller = ours
+      read(ours.signal).then(
+        (value) => {
+          if (ours.signal.aborted) return
+          fail('')
+          set(value)
+        },
+        (error: unknown) => {
+          if (isAbort(error)) return
+          const why = error instanceof Error ? error.message : String(error)
+          fail(errorSentence(`${what} could not be read: ${why}`))
+        },
+      )
+    },
+    { immediate: true },
+  )
+  onBeforeUnmount(() => controller?.abort())
+}
+
+/** The panels have shown a picture: the first is drawn. */
+const pictured = ref(false)
+watch(
+  () => status.value.drawn,
+  (drawn) => {
+    if (drawn) pictured.value = true
+  },
+  { immediate: true },
+)
+/**
+ * The totals of the run over their own times, as last read: of a store which has them. A voxel
+ * store's are read once the first picture is drawn: some fifty of them, a request or two each,
+ * which would hold up its bricks.
+ */
+const totals = shallowRef<Totals>()
+follow(
+  source.totals && (meshMeta.value?.totals ?? voxelSource !== undefined)
+    ? source.totals.bind(source)
+    : undefined,
+  (next) => (totals.value = next),
+  (text) => (totalsError.value = text),
+  'the totals',
+  () => !voxelSource || pictured.value,
+)
+/**
+ * The totals the plot shows: a result on a mesh's over the output times written, never ahead of
+ * the time bar (its totals of a time are written before the time is said written); a voxel
+ * store's over their own times.
+ */
+const totalsOfTimes = computed(() =>
+  meshSource && totals.value ? totalsUpTo(totals.value, written.value) : totals.value,
+)
+/** The totals plot: of a result on a mesh whose store has them, of a voxel store with any. */
+const totalsShown = computed(() =>
+  meshSource ? meshMeta.value?.totals === true : (totals.value?.series.length ?? 0) > 0,
+)
+/**
+ * The record of the run, as last read: of a result on a mesh whose store has it, of a voxel
+ * store.
+ */
+const record = shallowRef<RunRecord | null>(null)
+follow(
+  meshMeta.value?.run || voxelSource ? source.record.bind(source) : undefined,
+  (next) => (record.value = next),
+  (text) => (aboutError.value = text),
+  'the run information',
+)
 /**
  * What went wrong, over the canvases: loading values, looking for new times, the slide, the
  * voxel engine (its bricks, its GPU).
@@ -1168,10 +1295,13 @@ const panelNotices = computed(() => {
 
 const T = source.times.length
 /** After the count of the times: of how many, written to a store or computed in the browser. */
+const made = source.kind === 'live' ? 'computed' : 'written'
 const progressText = computed(() =>
   complete.value
-    ? ' times'
-    : ` of ${String(T)} times ${source.kind === 'live' ? 'computed' : 'written'}`,
+    ? written.value === 1
+      ? ' time'
+      : ' times'
+    : ` of ${String(T)} ${T === 1 ? 'time' : 'times'} ${made}`,
 )
 /** The time of the frames shown (the first panel's: they show the same). */
 const timeShown = computed(() =>
@@ -1284,6 +1414,8 @@ const probeRows = computed<ProbeRow[]>(() =>
       label: labelOf(p.key),
       units: unitsOf(p.key),
       value: p.probeValue,
+      ...(p.probeLevel === undefined ? {} : { level: p.probeLevel }),
+      ...(p.probeReading ? { reading: true } : {}),
     })),
 )
 /**
@@ -1406,12 +1538,13 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :values="p.meshValues"
               :colormap="p.colormap"
               :range="p.range"
+              :log="p.log"
               :opacity="opacity"
               :edges="edges"
               :tags="tags"
               :pins="points"
               :highlight="highlight"
-              :cursor="hoverPanel === p.key ? undefined : hover3d"
+              :cursor="probe3d?.panel === p.key ? undefined : probe3d?.um"
               :orbit="orbit"
               :description="describe(p)"
               :slice="plane"
@@ -1452,6 +1585,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :values="p.meshValues"
               :colormap="p.colormap"
               :range="p.range"
+              :log="p.log"
               :opacity="opacity"
               :edges="edges"
               :tags="tags"
@@ -1507,6 +1641,8 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
               :box="source.box"
               :description="describe(p)"
               @drawn="p.onDrawn"
+              @hover="(um) => onHover(p.key, um)"
+              @pick="(picked, time) => onVoxelPick(p.key, picked, time)"
             />
             <span v-if="panels.length > 1" class="view-panel-label" aria-hidden="true">{{
               panelLabel(p.key)
@@ -1575,6 +1711,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           v-model:colormap="p.colormap"
           v-model:range-mode="p.rangeMode"
           v-model:fixed="p.fixed"
+          v-model:log="p.log"
           :range="p.range"
           :label="labelOf(p.key)"
           :units="unitsOf(p.key)"
@@ -1584,6 +1721,7 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           :averaged="averagedOf(p)"
           :steady="isSteadyKey(p.key)"
           :hint="optionOf(p.key)?.hint"
+          :info="imageInfoOf(p.key)"
           @iso="(k, slot) => editIso(p.key, k, slot)"
         />
         <FlowLegend
@@ -1599,16 +1737,28 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
           </li>
         </ul>
       </div>
-      <!-- the probe and the time course read the mesh under the pointer and the points pinned on
-           it: a voxel store's canvas has neither yet (the plan's Tasks 7 and 9), so they are not
-           offered for it rather than ask for a pointer they do not follow -->
+      <!-- the probe reads the result under the pointer, the time course the points pinned on
+           it: a voxel store's canvas pins no point yet (the plan's Task 9), so its time course is
+           not offered rather than ask for points it cannot take -->
       <ProbeReadout
-        v-if="!voxelSource"
         :rows="probeRows"
         :um="hoverPoint"
         :time="timeShown"
+        :grid="
+          voxelSource
+            ? {
+                inside: !!hoverPoint && onResult(hoverPoint),
+                ...(is3d && mode === 'volume' ? { entry: probe3d?.surface === 'entry' } : {}),
+                ...(is3d && mode === 'iso' ? { iso: true } : {}),
+              }
+            : undefined
+        "
         :flow="flowProbe"
-        :vessel="is3d && meshSource?.vessels ? { at: hoverVessel, label: treeLabel } : undefined"
+        :vessel="
+          is3d && (meshSource?.vessels || voxelSource?.caps.vessels)
+            ? { at: probe3d?.vessel, label: treeLabel }
+            : undefined
+        "
       />
       <TimeCourse
         v-if="!voxelSource"
@@ -1627,22 +1777,19 @@ const swatch = (name: string) => meshShell?.swatch(name) ?? ''
       />
       <!-- the totals and the run information, where the result has them -->
       <TotalsPlot
-        v-if="meshSource && meshMeta?.totals && meshSource.totals"
-        :source="meshSource"
-        :written="written"
-        :complete="complete"
+        v-if="totalsShown"
+        :totals="totalsOfTimes"
         :unit="unit"
-        :t="t"
-        @error="(text) => (totalsError = text && errorSentence(text))"
+        :time="source.times[t] ?? 0"
       />
       <RunAbout
-        v-if="meshSource && meshMeta?.run"
-        :source="meshSource"
-        :scene="meshMeta.scene"
-        :written="written"
-        :complete="complete"
+        v-if="meshMeta?.run || voxelSource"
+        :record="record"
+        :error="aboutError"
+        :kind="voxelSource ? 'voxel' : 'fem'"
+        :title="title"
+        :href="source.href"
         :slide="meshShell?.aboutSlide.value"
-        @error="(text) => (aboutError = text && errorSentence(text))"
       />
     </aside>
   </div>

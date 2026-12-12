@@ -2,8 +2,10 @@
 // page (voxel/render/engine.ts), made on the store's opening with an atlas of `budget` MiB, which
 // reads the bricks through the source's opened store; the frame loop, which hands the engine the
 // panels' views each animation frame (at rest the next output time's coarse bricks loaded ahead;
-// playing, the times of playback's plan at its levels); the samples of the images' values from the
-// coarsest bricks of the first picture (`onCoarseBrick`); playback's plan (`VoxelEngine.playback`:
+// playing, the times of playback's plan at its levels); the samples of the images' values, each
+// its coarsest level at the last time written (voxel-sample.ts `sampleTime`), read with the first
+// picture (`onCoarseBrick`), which a panel whose colour scale they decide waits for before it
+// draws (`SAMPLE_HOLD_MS`); playback's plan (`VoxelEngine.playback`:
 // the levels coarser than at rest the next times load at, how many load ahead, whether the atlas
 // holds them); and each panel's view of the engine (`PanelView`) from the shell's state: the 2D
 // slice of the slice bar under the shared camera, or in the 3D view the volume or the
@@ -17,13 +19,22 @@ import { gridBox, MOVING_LEVELS, VoxelEngine, type PanelView } from '../../voxel
 import { imageOf, levelBricks } from '../../voxel/store/meta'
 import { defaultExtinction, type ValueSample } from '../../voxel/ui/ranges'
 import { errorSentence } from './notices'
+import { scaleOf } from './range'
 import type { PlaybackStep } from './shell-playback'
 import type { PanelModel, PlaybackDriver, ShellState } from './types'
-import { SampleGather } from './voxel-sample'
+import { SampleGather, sampleTime } from './voxel-sample'
 import { keptBox, type Parsed } from './view3d'
 
 /** The atlas's budget when none is asked for, MiB. */
 export const DEFAULT_BUDGET = 256
+
+/**
+ * How long a panel whose colour scale its image's sample decides (voxel-panel.ts `scaleKnown`)
+ * waits for that sample before it draws, from its first view: the sample comes with the first
+ * picture's coarsest bricks, so that picture is in the scale it keeps (not a linear one turned log
+ * after it); a sample that does not come (its bricks failed) holds it no longer than this.
+ */
+export const SAMPLE_HOLD_MS = 700
 
 /** The atlas's budget of `budget=` (MiB): a number above 0; none the default, another said. */
 export function parseBudget(text: string | undefined): Parsed<number> {
@@ -67,6 +78,8 @@ export interface VoxelShellOptions {
   panels: () => readonly PanelModel[]
   /** The levels of the iso-surfaces of panel `p` (the shell's, of its colour range). */
   iso: (p: PanelModel) => number[]
+  /** Whether panel `p`'s colour scale is settled (voxel-panel.ts `scaleKnown`). */
+  scaleKnown: (p: PanelModel) => boolean
   /** The shell's playback, as the test hook tells it. */
   played: () => PlayedState
 }
@@ -101,6 +114,19 @@ export interface VoxelShell {
   note: Readonly<Ref<string>>
   /** What panel `p` says of its picture (`panelSentences`), as of the last frame. */
   sentencesOf(p: PanelModel): readonly string[]
+  /**
+   * Where a touch tapped last in a 3D view: the panel's id and the point, CSS px of its canvas.
+   * The probe, picked there again as the view changes; one for all panels (a tap in another panel
+   * takes it there, the mouse over any takes it away: `untap`).
+   */
+  tap(id: number, at: [number, number]): void
+  /** The point panel `id` was tapped at last, where that tap is the panels' last. */
+  tapOf(id: number): [number, number] | undefined
+  /** No tap is the probe (none: of any panel; `id`: where it is panel `id`'s). */
+  untap(id?: number): void
+  /** A drag turns (or pans) the 3D view: no panel picks again until it ends (`turn`). */
+  turning: Readonly<Ref<boolean>>
+  turn(on: boolean): void
 }
 
 /** The test hook of the engine of the shell: the timing gates and the e2e tests read it. */
@@ -171,19 +197,26 @@ export function useVoxelShell(
   }
   const attached = new Set<number>()
 
-  // a sample of each image's values: its coarsest level whole at one time, from the first
-  // pictures' own bricks (no read of their own; voxel-sample.ts)
-  const samples = shallowRef(new Map<string, ValueSample>())
+  // a sample of each image's values: its coarsest level whole at the last time written at which
+  // it is written (voxel-sample.ts), read with the first picture; a store which grows takes it
+  // again at its newest time, the last sample kept meanwhile
+  const samples = shallowRef(new Map<string, { time: number; sample: ValueSample }>())
   const gathering = new SampleGather()
+  /** The time index of the sample of image `name` now; none where it is not written yet. */
+  function sampleTimeOf(name: string): number | undefined {
+    const img = imageOf(source.meta, name)
+    return img && sampleTime(img, source.written())
+  }
   function gather(k: BrickKey, data: Float32Array | 'absent'): void {
-    if (samples.value.has(k.image)) return
+    const at = sampleTimeOf(k.image)
+    if (at === undefined || samples.value.get(k.image)?.time === at) return
     const level = imageOf(source.meta, k.image)?.levels[k.level]
     if (!level) return
     const [bx, by, bz] = levelBricks(level)
-    const got = gathering.add(k, data, bx * by * bz, performance.now())
-    if (got) samples.value = new Map(samples.value).set(k.image, got)
+    const got = gathering.add(k, data, bx * by * bz, at)
+    if (got) samples.value = new Map(samples.value).set(k.image, { time: at, sample: got })
   }
-  const sample = (key: string) => samples.value.get(source.imageOf(key))
+  const sample = (key: string) => samples.value.get(source.imageOf(key))?.sample
 
   // playback's plan: the levels coarser than at rest the time shown is drawn at and the next times
   // load at (each time queued no finer than it was queued at: a time loaded at one level is not
@@ -204,8 +237,20 @@ export function useVoxelShell(
     return time === shared.t.value ? shownCoarser.value : (queued.get(time) ?? coarser)
   }
 
+  /** When each panel was first viewed with the engine (`performance.now`): its hold's start. */
+  const firstViewed = new WeakMap<PanelModel, number>()
+  /** Panel `p` waits for its image's sample before it draws (`SAMPLE_HOLD_MS`). */
+  function held(p: PanelModel): boolean {
+    if (options.scaleKnown(p) || !engine.value) return false
+    const now = performance.now()
+    let since = firstViewed.get(p)
+    if (since === undefined) firstViewed.set(p, (since = now))
+    return now - since < SAMPLE_HOLD_MS
+  }
+
   function viewOf(p: PanelModel, time = shared.t.value, level = levelAt(time)): PanelView {
     const image = source.imageOf(p.key)
+    const sampleAt = sampleTimeOf(image)
     const plane = shared.plane.value
     const is3d = shared.view.value === '3d' && plane !== undefined
     const view: PanelView['view'] = !is3d ? 'slice' : shared.mode.value === 'iso' ? 'iso' : 'volume'
@@ -222,10 +267,14 @@ export function useVoxelShell(
       ...(is3d && orbit.value ? { orbit: orbit.value } : {}),
       ...(!is3d && cam && !cam.fitted ? { camera: cam } : {}),
       range: p.range,
-      log: p.log,
+      // a range with no value above 0 is drawn linear
+      log: scaleOf(p.range, p.log) === 'log',
       colormap: p.colormap,
       extinction,
-      ...(samples.value.has(image) ? {} : { sample: true }),
+      ...(sampleAt === undefined || samples.value.get(image)?.time === sampleAt
+        ? {}
+        : { sample: sampleAt }),
+      ...(held(p) ? { held: true } : {}),
       ...(view === 'iso' ? { iso: { levels: options.iso(p) } } : {}),
       ...(kept ? { clip: { min: kept.min, max: kept.max } } : {}),
       // the vessel trees as tubes coloured by their lumen, until the Lines bar chooses
@@ -316,6 +365,9 @@ export function useVoxelShell(
 
   const beforeListeners = new Set<(now: number) => void>()
   const frameListeners = new Set<() => void>()
+  /** The panels' last tap in a 3D view (`tap`), and whether a drag turns it (`turn`). */
+  let tapped: { id: number; at: [number, number] } | undefined
+  const turning = ref(false)
   let raf = 0
   function frame(): void {
     const e = engine.value
@@ -483,5 +535,16 @@ export function useVoxelShell(
     trouble,
     note,
     sentencesOf: (p) => sentences.value.get(idOf(p)) ?? [],
+    tap(id, at) {
+      tapped = { id, at }
+    },
+    tapOf: (id) => (tapped?.id === id ? tapped.at : undefined),
+    untap(id) {
+      if (id === undefined || tapped?.id === id) tapped = undefined
+    },
+    turning,
+    turn(on) {
+      turning.value = on
+    },
   }
 }

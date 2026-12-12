@@ -47,8 +47,15 @@ export interface ProbeRow {
   key: string
   label: string
   units: string
-  /** The value under the pointer; undefined off the mesh or without a pointer. */
+  /**
+   * The value under the pointer; undefined off the mesh or without a pointer (and while a voxel
+   * store's value is read); NaN where a voxel store holds none.
+   */
   value: number | undefined
+  /** The level of a voxel store the value is of (the finest written at the time). */
+  level?: number
+  /** A voxel store's value here is being read. */
+  reading?: boolean
 }
 
 /** A lane of the time course: a panel's variable at the pinned points over time. */
@@ -80,6 +87,8 @@ export interface ViewerStatus {
   drawnRange: string
   /** Their slices of a 3D result, `z:150 z:150`; empty in 2D. */
   drawnSlice: string
+  /** Their colour scales, `log linear`. */
+  drawnScale: string
   /** Something is loading, or the screen is behind what is asked for. */
   busy: boolean
 }
@@ -109,26 +118,40 @@ export interface PanelModel {
   rangeMode: RangeMode
   /** The range entered: what `fixed` draws. */
   fixed: [number, number]
-  /** The colours in the logarithm of the values (false until the log switch). */
+  /**
+   * The colours in the logarithm of the values (the legend's log switch): as the session or the
+   * user chose, else the source's default (linear for a mesh; a voxel image's by the sample of
+   * its values). Its range starts above 0 then (`logRange`); one with no value above 0 is drawn
+   * linear.
+   */
   log: boolean
   /** The range drawn now. */
   range: [number, number]
   /** What the range is, in words (`Range of all 3 times`). */
   rangeNote: string
-  /** The value under the probe at the time shown; undefined off the result or without a pointer. */
+  /**
+   * The value under the probe at the time shown; undefined off the result or without a pointer
+   * (and while a voxel store's value is read); NaN on a voxel store's grid where it holds none.
+   */
   probeValue: number | undefined
-  /** The level of a voxel store the probe's value is of. */
-  probeLevel?: number
+  /** The level of a voxel store the probe's value is of; undefined without a value. */
+  probeLevel?: number | undefined
+  /** A voxel store's value under the probe is being read. */
+  probeReading?: boolean
   /** The time courses of the pinned points, by their key (`pinKey`). */
   courses: Record<string, CoursePoint[]>
   /** The times of the courses loaded and to load, while they load. */
   courseProgress: [number, number] | undefined
   /** The range over all times is still being read. */
   scanning: boolean
-  /** What the canvas shows once it is on the screen (ViewerStatus): its key, range and slice. */
+  /**
+   * What the canvas shows once it is on the screen (ViewerStatus): its key, range, slice and
+   * colour scale.
+   */
   drawn: string
   drawnRange: string
   drawnSlice: string
+  drawnScale: string
   /** The canvas shows the time shown, in the range and on the slice asked for. */
   current: boolean
   /**
