@@ -840,7 +840,8 @@ Nsight Systems samples none of them on hu-gpu). By the size of their fronts:
 | 16 384 to 65 535 | 2188, 96.3 | 147.0 | 5047, 237.9 |
 | 65 536 and more | 1085, 68.8 | 153.4 | 1077, 142.2 |
 
-What this says for the design of the chain (fewer or persistent launches, Ruling A10f):
+What this says for the design of the chain (fewer or persistent launches; each launch of the
+chain is a front's barrier):
 
 - **The launches are not the cost.** Within the graph a kernel starts 0.04 us after the one before
   ends, 0.3 ms of a step. The floor of the fronts, about 3 us each, is 6 to 10 % of a step: a
@@ -849,27 +850,84 @@ What this says for the design of the chain (fewer or persistent launches, Ruling
   a barrier across the grid costs about as much as a launch within the graph.
 - **The time grows with the cells, within one wave.** A front's kernel runs blocks of one warp
   (32 threads); an RTX 4090 keeps 24 blocks resident on each of its 128 multiprocessors, some 98
-  000 cells, so a front of 4096 to 65 535 cells runs in a single wave. Were the step bound by the
-  latency of a cell's chain of dependent loads alone, such a front's time would hardly grow with
-  its cells; it grows linearly, at 1.4 to 2.5 ns a cell in the 50 um slab (the walked fit's
-  \(R^2\) 0.96), and these fronts take 63 % of its step. That is the mark of a per-cell
-  throughput bound. Some 20 scattered sectors of 32 bytes a cell at 1.39 ns would already move
-  some 460 GB/s, half of the card's.
-- **What bounds it is not measured.** Without the counters it stays open whether the sectors
-  fetched from the memory, the cache, the walk of the balls' bins or the atomics set the rate.
-  Blocks of 32 threads hold at most 24 of the 48 warps a multiprocessor of the card can keep
-  (50 % occupancy), which bounds how much of the latency other warps hide.
+  000 cells, so a front of 4096 to 65 535 cells runs in a single wave. Its time grows linearly
+  with its cells, at 1.4 to 2.5 ns a cell in the 50 um slab (the walked fit's \(R^2\) 0.96), and
+  these fronts take 63 % of its step. The card's counters (below) show that this growth is no
+  throughput bound: no unit of the memory runs near its peak, and the time a warp waits for a load
+  grows with the loads in flight.
+- **What bounds it** is the latency of a cell's chain of scattered loads at the warps a front
+  holds, measured with the card's counters on the kernel of today in
+  [The bound of the mid-size fronts](#the-bound-of-the-mid-size-fronts).
 
-Open questions for the design of the chain (Ruling A10f):
+#### The bound of the mid-size fronts
 
-1. The traffic per cell: a session with the card's counters (Nsight Compute or the metrics of
-   Nsight Systems, from hu-gpu's administrators), or the walked kernel ablated (the walk stubbed,
-   the neighbours' loads alone) with its sectors per cell counted from the code.
-2. The occupancy: fronts of blocks of 64 and 128 threads, or several fronts' warps per block.
-3. The walk: its share of the walked step's per-cell term, and the window walked ahead
-   (A10e), which takes it off the chain.
-4. The passes across the cuts of PR 3 multiply the step: at 446 ms a walked step of the 50 um
-   slab (below), more than about 1.1 passes a step on average misses the 600 s goal.
+Nsight Compute (hu-gpu, RTX 4090 GPU 0, 2026-12-11) profiled main at commit 44fa2c35 (the trees
+apart, the well links summed in the passes before and after the tissue's fronts, the tissue's
+kernel `wavefront` free of the links, 80 registers) on the calibrated set 1000 trees at 100 um
+(the shipped `vessels_10_ged_trees` study with set 1000's vessels), single, the links read from
+their compact table: every kernel of one step with the caches and clocks as the steps before leave
+them (application replay), and windows of three fronts with all sections (kernel replay, caches
+flushed, base clocks). The same commit's step is 89.2 ms (the median of 20 steps; 89.08, 89.23 and
+89.20 ms in three rounds); a trace of it (Nsight Systems, the graph's kernels one by one) gives
+the tissue's 11 607 fronts 57.1 ms, the passes before its 16 parts 13.4 ms, the pass after it 12.0
+ms and the trees' 17 launches (a block each) 6.7 ms. The fronts of 4096 to 65 535 cells hold
+178.9 M of the tissue's 181.9 M cells and take 53.0 ms of the step: 2.1 us a front (21.0 ms of
+10 056 fronts) and 0.18 ns a cell (32.0 ms), \(R^2\) 0.79; no front has 65 536 cells or more.
+The step's counters of these fronts (their times under the profiler 19 % longer than in the
+trace):
+
+| Cells per front | Fronts | DRAM per cell | DRAM | L2 hits | Warps active | Multiprocessors active | Issue slots used | Waiting for a load (cycles an issue) | Load queue full (cycles an issue) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4096 to 16 383 | 5333 | 90 B | 210 GB/s, 21 % | 80 % | 9.9 % | 66 % | 7.3 % | 13.3 | 0.5 |
+| 16 384 to 65 535 | 4723 | 96 B | 312 GB/s, 31 % | 78 % | 19.7 % | 74 % | 8.1 % | 23.2 | 3.5 |
+| 4096 to 65 535 | 10 056 | 94 B | 266 GB/s, 26 % | 79 % | 15.3 % | 70 % | 7.7 % | 18.8 | 2.2 |
+
+The windows, the middle front of three (each unit's throughput as a share of its peak; a request is
+a warp's load, which 4 sectors of 32 bytes hold where its 32 lanes read side by side):
+
+| Cells | Time | DRAM | L2 | L1 | Sectors a request | Warps active | Issue slots used | Eligible warps a cycle | Waiting for a load | Load queue full |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4992 | 6.8 us | 24 % | 13 % | 4.5 % | 9.7 | 3.8 % | 4.1 % | 0.04 | 16.7 | 0.0 |
+| 9952 | 10.2 us | 31 % | 18 % | 5.7 % | 9.6 | 7.6 % | 3.0 % | 0.03 | 30.9 | 0.0 |
+| 14 976 | 13.2 us | 36 % | 20 % | 6.5 % | 9.6 | 11.4 % | 3.0 % | 0.03 | 42.1 | 1.3 |
+| 19 904 | 16.5 us | 38 % | 22 % | 6.9 % | 9.6 | 15.5 % | 2.9 % | 0.03 | 52.3 | 7.4 |
+| 29 920 | 25.6 us | 38 % | 23 % | 7.0 % | 9.7 | 24.6 % | 2.6 % | 0.03 | 72.7 | 35.2 |
+| 54 400 | 38.5 us | 42 % | 26 % | 8.2 % | 9.8 | 41.6 % | 3.1 % | 0.04 | 97.4 | 55.0 |
+
+What bounds them, unit by unit:
+
+- **Not the memory's bandwidth.** The mid-size fronts move 94 bytes a cell from the memory, at 26
+  % of its 1008 GB/s over the step (21 to 42 % in the windows, their caches flushed); the passes
+  of the same step on the same card read 714 and 727 GB/s (71 and 72 %), so the card's memory
+  gives three times what the fronts take. The L2 cache (13 to 26 %) and the L1 (4.5 to 8 %) are
+  further from their peaks.
+- **Not the atomics, not the walk.** The integer atomics of the cells, warp-combined, are 0.015
+  sectors a cell; no cell of the tissue walks a link, and the tissue's counters are the same with
+  the links read from the table and walked in the bins.
+- **The latency of a cell's loads at the warps a front holds.** The warps wait for their loads
+  (13 to 97 cycles an issued instruction), 3 to 8 % of the issue slots are used, and 0.03 to 0.04
+  warps a cycle are ready. A front of \(c\) cells runs \(c\) threads and as many staged for the
+  next front, a warp a block: a front of 15 000 cells holds some 7 warps a multiprocessor (11 % of
+  48), and only the 115 fronts above some 49 000 cells reach the 24 blocks of one warp a
+  multiprocessor keeps (50 %), where the load queue fills (55 cycles an issue at 54 400 cells).
+  A warp's load touches 9.6 sectors where 4 would hold it: the 32 lanes read the words of
+  scattered cells. A multiprocessor is busy 70 % of a front's cycles; the rest is the ramp and the
+  tail of the front's chain of dependent loads, the term of 2.1 us a front (21 ms of the step, 24
+  % of it).
+
+The passes (25.4 ms, 28 % of the step) are bound by the memory's bandwidth (9.8 and 8.6 GB at 72
+and 71 %); the trees' launches (6.7 ms, 8 %) by a block's barriers between their fronts (one
+multiprocessor of the 128 busy, the barrier 20 to 109 cycles an issue).
+
+What this bound points to (the next levers, each kept only where faster at equal bits): a front's
+cells side by side in memory, so that a warp's loads touch fewer sectors and each waits less; fewer
+dependent loads a cell, which shortens the term per front; and more independent values a cell (the
+same chain of loads serving several fields) to hide the same latency. Blocks of 64 or 128 threads
+add no warps to a front below some 49 000 cells, which hold 97 % of the cells; fewer bytes a cell
+pay only as fewer loads. The goal for these levers: the step of set 1000 at 100 um (single, table,
+one RTX 4090) at most **80 ms**: the term per cell of the mid-size fronts (32.0 ms) brought to
+their memory traffic (94 bytes a cell, 16.8 GB) at the 72 % of 1008 GB/s the passes reach on the
+same card (23.1 ms), every other part of the step as measured (89.2 - 32.0 + 23.1 = 80.3 ms).
 
 **The cells of a wavefront in memory order.** Before, a wavefront's cells were in the order of
 their voxels: consecutive in a front are cells of a surface across many rows, so a warp's 32 lanes
@@ -928,8 +986,8 @@ cache (207.2 ms at lever 3, 160.3 at lever 4); 8, 12 or 32 balls at a time (170.
 290.2 ms, the last spilling its registers); the samples of a voxel near a ball's surface counted
 in float, the row read only where a sample lies within 1/4096 voxel of the radius (162.5 against
 160.3 ms at 16 at a time); blocks of 64 threads held to 64 registers (300.7 ms); the record read
-in two halves, the second only for the balls that hold the voxel (164.2 ms). The pre-walk window
-(Ruling A10e), the walk of a window of fronts ahead of the chain into a buffer on a stream of its
+in two halves, the second only for the balls that hold the voxel (164.2 ms). The pre-walk window,
+the walk of a window of fronts ahead of the chain into a buffer on a stream of its
 own (+1 to 2 bytes per voxel), was built as a prototype and measured: the walk of the whole grid alone takes 31.5 ms (45 ms writing
 the links), but the chain reading the links from the window takes 145 ms alone and the step
 190 to 233 ms with the windows walked beside it, so it is no lever here. With the integer atomics
