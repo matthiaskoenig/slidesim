@@ -37,6 +37,12 @@ fn main() {
 LIB_RS = "//! The slidesim library.\npub fn run() {}\n"
 # Main adds a line above one it only renamed.
 LIB_MAIN = "#![forbid(unsafe_code)]\n//! The voxstrata library.\npub fn run() {}\n"
+# Main only renames util.rs, deletes old.rs and changes the binary logo.bin.
+UTIL_RS = "// slidesim helpers\npub fn help() {}\n"
+OLD_RS = "pub fn old() {}\n"
+LOGO = "crates/slidesim/assets/logo.bin"
+LOGO_BASE = b"\x00\x01slidesim"
+LOGO_MAIN = b"\x00\x02slidesim"
 
 # Changes of main besides the rename, as Tasks 4 to 6 make in the squash: one
 # on the line of the threads, one further down.
@@ -99,11 +105,16 @@ def commit(repo: Path, message: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def cross(repo: Path, *args: str) -> subprocess.CompletedProcess:
+def cross(
+    repo: Path, *args: str, path: str | None = None
+) -> subprocess.CompletedProcess:
+    env = _env()
+    if path is not None:
+        env["PATH"] = f"{path}:{env['PATH']}"
     return subprocess.run(
         ["bash", str(CROSS), *args],
         cwd=repo,
-        env=_env(),
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -118,6 +129,10 @@ def repo(tmp_path: Path) -> Path:
     git(repo, "init", "-q", "-b", "main")
     write(repo, "crates/slidesim/src/main.rs", MAIN_RS)
     write(repo, "crates/slidesim/src/lib.rs", LIB_RS)
+    write(repo, "crates/slidesim/src/util.rs", UTIL_RS)
+    write(repo, "crates/slidesim/src/old.rs", OLD_RS)
+    (repo / "crates/slidesim/assets").mkdir()
+    (repo / LOGO).write_bytes(LOGO_BASE)
     write(repo, "README.md", "# The project\n\nIt simulates.\n")
     fork = commit(repo, "feat: the start")
     write(repo, "README.md", "# The project\n\nIt simulates tissue.\n")
@@ -132,6 +147,8 @@ def repo(tmp_path: Path) -> Path:
     assert read(repo, "crates/voxstrata/src/main.rs") == renamed(MAIN_RS)
     write(repo, "crates/voxstrata/src/main.rs", main_after_squash())
     write(repo, "crates/voxstrata/src/lib.rs", LIB_MAIN)
+    git(repo, "rm", "-q", "crates/voxstrata/src/old.rs")
+    (repo / "crates/voxstrata/assets/logo.bin").write_bytes(LOGO_MAIN)
     commit(repo, "chore: slidesim becomes voxstrata")
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     squash = git(repo, "commit-tree", tree, "-p", base, "-m", "chore: voxstrata (#1)")
@@ -208,6 +225,10 @@ def test_a_conflicting_line_takes_the_branch_and_the_new_name(repo):
     # The rebase's "theirs" is the replayed commit, the branch's side: with the
     # sides swapped the line would be main's, THREADS_MAIN.
     threads_branch = '    let threads = env("VOXSTRATA_THREADS", 8);\n'
+    assert (
+        "1 hunk took the branch's side in crates/voxstrata/src/main.rs: review"
+        in result.stdout
+    )
     assert main_rs == main_after_squash().replace(THREADS_MAIN, threads_branch)
     assert_clean(repo)
 
@@ -345,13 +366,17 @@ def test_a_conflict_before_the_rename_leaves_the_branch_as_it_was(repo):
 
 
 def test_a_file_the_branch_deleted_stays_deleted(repo):
-    git(repo, "rm", "-q", "crates/slidesim/src/lib.rs")
-    commit(repo, "refactor: no library")
+    # Main only renamed util.rs: nothing of main's is lost.
+    git(repo, "rm", "-q", "crates/slidesim/src/util.rs")
+    commit(repo, "refactor: no helpers")
 
     result = cross(repo, "feat")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not (repo / "crates/voxstrata/src/lib.rs").exists()
+    assert (
+        "resolved crates/voxstrata/src/util.rs (deleted on the branch)" in result.stdout
+    )
+    assert not (repo / "crates/voxstrata/src/util.rs").exists()
     assert not (repo / "crates/slidesim").exists()
     assert (repo / "crates/voxstrata/src/main.rs").exists()
     assert_clean(repo)
@@ -389,3 +414,85 @@ def test_missing_tags_are_refused(repo):
     assert result.returncode == 2
     assert "voxstrata/moves" in result.stderr
     assert git(repo, "branch", "--list", "backup/*") == ""
+
+
+def left_to_finish(result: subprocess.CompletedProcess) -> str:
+    lines = [x for x in result.stdout.splitlines() if "left for you to finish" in x]
+    assert len(lines) == 1, result.stdout + result.stderr
+    return lines[0]
+
+
+def test_a_file_renamed_and_rewritten_on_the_branch_is_left_to_finish(repo):
+    # Git sees lib.rs deleted and core.rs added, so main's new first line of
+    # lib.rs would vanish: the crossing says so and exits 1.
+    git(repo, "mv", "crates/slidesim/src/lib.rs", "crates/slidesim/src/core.rs")
+    write(repo, "crates/slidesim/src/core.rs", "pub mod core;\npub fn start() {}\n")
+    commit(repo, "refactor: the library is the core")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert crossed(repo)
+    assert "crates/voxstrata/src/lib.rs" in left_to_finish(result)
+    assert not (repo / "crates/voxstrata/src/lib.rs").exists()
+    assert (repo / "crates/voxstrata/src/core.rs").exists()
+    assert git(repo, "rev-parse", "--verify", "backup/feat-pre-voxstrata")
+    assert_clean(repo)
+
+
+def test_a_binary_both_sides_changed_is_left_to_finish(repo):
+    (repo / LOGO).write_bytes(b"\x00\x03slidesim")
+    commit(repo, "feat: a new logo")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    logo = "crates/voxstrata/assets/logo.bin"
+    assert (repo / logo).read_bytes() == b"\x00\x03slidesim"
+    line = next(x for x in result.stdout.splitlines() if f"resolved {logo}" in x)
+    assert "the branch's version" in line
+    assert "renamed" not in line
+    assert logo in left_to_finish(result)
+    assert_clean(repo)
+
+
+def test_a_file_main_deleted_and_the_branch_changed_is_left_to_finish(repo):
+    write(repo, "crates/slidesim/src/old.rs", "pub fn old() { slidesim() }\n")
+    commit(repo, "feat: old calls home")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    old = "crates/voxstrata/src/old.rs"
+    assert read(repo, old) == "pub fn old() { voxstrata() }\n"
+    assert old in left_to_finish(result)
+    assert_clean(repo)
+
+
+def test_a_file_renamed_on_both_sides_is_not_called_deleted(repo):
+    git(repo, "mv", "crates/slidesim/src/util.rs", "crates/slidesim/src/helpers.rs")
+    commit(repo, "refactor: helpers")
+
+    result = cross(repo, "feat")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "deleted on the branch" not in result.stdout
+    assert "renamed on" in result.stdout
+    assert read(repo, "crates/voxstrata/src/helpers.rs") == renamed(UTIL_RS)
+    assert not (repo / "crates/voxstrata/src/util.rs").exists()
+    assert_clean(repo)
+
+
+def test_an_unexpected_failure_exits_1_naming_the_backup(repo, tmp_path):
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "python3").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    (fake / "python3").chmod(0o755)
+    write(repo, "docs/usage.md", "Run it.\n")
+    commit(repo, "docs: usage")
+
+    result = cross(repo, "feat", path=str(fake))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "status 3" in result.stderr
+    assert "old tip is backup/feat-pre-voxstrata" in result.stderr

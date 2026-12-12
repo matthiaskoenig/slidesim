@@ -430,12 +430,14 @@ no rerere), so the outcome depends on the commits alone:
 3. `git rebase --onto S voxstrata/moves B`: only content changes lie between, so conflicts are
    lines both sides changed. Each conflicted file takes the branch's side, renamed, and keeps
    main's other changes: its three versions pass the rename script and are merged again with every
-   conflicting hunk the branch's (`git merge-file --theirs`), so a rename alone no longer
-   conflicts and main's changes elsewhere in the file are not reverted. Afterwards files the branch
-   added in a new subdirectory of a moved directory (which git's directory rename detection leaves
-   at the old path) move to the new one, the script runs over the whole tree, and what these change
-   (paths and names the branch added) becomes one commit "chore: voxstrata names"; then the grep
-   check and the branch's focused tests on hu-gpu.
+   conflicting hunk the branch's (`git merge-file --theirs`), so a rename alone no longer conflicts
+   and main's changes elsewhere in the file are not reverted. Where the branch's side drops a
+   change of main (a file main changed and the branch deleted, a binary both changed, a file main
+   deleted and the branch changed), the file is listed and the crossing exits 1 for the session to
+   finish. Afterwards files the branch added in a new subdirectory of a moved directory (which
+   git's directory rename detection leaves at the old path) move to the new one, the script runs
+   over the whole tree, and what these change (paths and names the branch added) becomes one commit
+   "chore: voxstrata names"; then the grep check and the branch's focused tests on hu-gpu.
 
 Uncommitted files do not cross: a worktree commits them first (the lobule worktree holds three
 untracked files under `crates/slidesim/`). The branches in flight, in the order they cross (by how

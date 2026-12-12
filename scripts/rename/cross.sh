@@ -21,29 +21,34 @@
 #    resolve that rebase by hand, then run it again.
 # 5. Hop 2, `git -c merge.directoryRenames=true rebase --onto voxstrata/moves voxstrata/base`:
 #    only pure moves lie between, so edits follow the moved files and files added in a moved
-#    directory land in the new one (see 7). A conflict (a moved file the branch deleted) takes the
-#    branch's side; if the hop still stops, the branch goes back as in hop 1.
+#    directory land in the new one (see 7). A conflict (a moved file the branch deleted or
+#    renamed) takes the branch's side; if the hop still stops, the branch goes back as in hop 1.
 # 6. Hop 3, `git rebase --onto voxstrata/squash voxstrata/moves`: only content changes lie
 #    between. Each conflicted file takes the branch's side, renamed: the three versions of the
 #    file (the common base, main's and the branch's) pass the rename script, are merged again
 #    with every conflicting hunk taken from the branch (`git merge-file --theirs`), and the
-#    result is added; main's other changes in that file stay. A file the branch deleted is
-#    deleted; a binary file, a link, or a file added or deleted on one side only is the
-#    branch's version (`git checkout --theirs`), renamed. A commit which ends empty is skipped.
-#    If it stops otherwise, the rebase is left in progress and it exits 1.
+#    result is added; main's other changes in that file stay, and the hunks where main's change
+#    lost are counted for review. A file the branch deleted is deleted; a binary file, a link,
+#    or a file added or deleted on one side only is the branch's version (`git checkout
+#    --theirs`), renamed. Where such a resolution drops a change of main (main's version,
+#    renamed, differs from the base's and the result does not hold it: a file main changed and
+#    the branch deleted or renamed past git's recognition, a binary both changed, a file main
+#    deleted and the branch changed), the file is listed as lost. A commit which ends empty is
+#    skipped. If the hop stops otherwise, the rebase is left in progress and it exits 1.
 # 7. Files the branch added in a new subdirectory of a moved directory, which git's directory
 #    rename detection leaves at the old path, move to the new one; then the rename script over
 #    the tree. What these changed (paths and names the branch added) is one commit
 #    "chore: voxstrata names".
-# 8. `voxstrata.py --check`: exit 0 when it passes, 1 otherwise (the branch crossed, for the
-#    session to finish).
+# 8. `voxstrata.py --check`. Exit 0 when it passes and no change of main was lost, 1 otherwise
+#    (the branch crossed, left for the session to finish: the findings and the lost files).
 #
-# Every rebase runs with git's defaults pinned (merge backend, rename detection, no rerere, no
-# update-refs, so the backup branch never moves) and the script's commits are made without
-# hooks, so the outcome depends on the commits alone. It prints each step and its result.
+# Any other failure exits 1, naming the status, the command and the backup branch. Every rebase
+# runs with git's defaults pinned (merge backend, rename detection, no rerere, no update-refs, so
+# the backup branch never moves) and the script's commits are made without hooks, so the outcome
+# depends on the commits alone. It prints each step and its result.
 # shellcheck source=scripts/lib/proc.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/proc.sh"
-set -euo pipefail
+set -eEuo pipefail
 
 export GIT_LITERAL_PATHSPECS=1
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -52,12 +57,47 @@ BASE=voxstrata/base
 MOVES=voxstrata/moves
 SQUASH=voxstrata/squash
 
+declare -A MODE=() OID=() MOVED_DIRS=()
+BRANCH='' BACKUP='' TIP='' WORK='' DONE=0 FAILED_AT=''
+LOST=() REVIEW=() MADE_DIRS=()
+
+# finish <status>: a deliberate exit; any other exit is a failure (on_exit).
+finish() {
+    DONE=1
+    exit "$1"
+}
+
 say() { printf '%s\n' "$*"; }
 refuse() {
     printf 'cross.sh: %s\n' "$*" >&2
-    exit 2
+    finish 2
 }
 usage() { refuse "usage: cross.sh [--squash] <branch>"; }
+
+# The command which failed last under errexit (an ERR trap, which functions inherit: set -E).
+trap 'FAILED_AT="line $LINENO: $BASH_COMMAND"' ERR
+
+# shellcheck disable=SC2329 # invoked by the trap below
+# on_exit <status>: removes the work directory; an exit other than by finish becomes status 1,
+# naming the real status, the command and the backup branch; then the cleanup of proc.sh.
+on_exit() {
+    local status=$1
+    trap - ERR
+    set +e
+    [[ -z $WORK ]] || rm -rf -- "$WORK"
+    if ((!DONE && status != 0)); then
+        printf 'cross.sh: stopped unexpectedly with status %s%s' "$status" \
+            "${FAILED_AT:+ at $FAILED_AT}" >&2
+        if [[ -n $BACKUP ]] && git show-ref -q --verify "refs/heads/$BACKUP"; then
+            printf '; %s is left as it is, its old tip is %s' "$BRANCH" "$BACKUP" >&2
+        fi
+        printf '\n' >&2
+        status=1
+    fi
+    (exit "$status")
+    proc_cleanup
+}
+trap 'on_exit $?' EXIT
 
 # The flags of every rebase start: git's defaults, whatever the configuration says.
 REBASE_FLAGS=(--merge --no-update-refs --no-autosquash --no-autostash --no-fork-point
@@ -73,6 +113,11 @@ rebase() {
         rebase "$@" >>"$WORK/git.log" 2>&1
 }
 
+# log_tail: the last lines of git's output, without its progress line returns and erasures.
+log_tail() {
+    tr '\r' '\n' <"$WORK/git.log" | sed 's/\x1b\[K//g' | { grep -v '^$' || true; } | tail -n 20
+}
+
 in_rebase() {
     [[ -d $(git rev-parse --git-path rebase-merge) || -d $(git rev-parse --git-path rebase-apply) ]]
 }
@@ -80,66 +125,117 @@ in_rebase() {
 # rename_file <path>: the rename script on one file of the tree.
 rename_file() { python3 -I "$WORK/voxstrata.py" "$1"; }
 
-# stage_text <stage> <path> <out> <rename>: the file's version at an index stage, renamed if
-# <rename> is 1, in <out>. It passes through the file's own path, so the script's skipped paths
-# hold.
-stage_text() {
-    local stage=$1 path=$2 out=$3 rename=$4
-    git show ":$stage:$path" >"$path" || return 1
-    if ((rename)); then rename_file "$path" || return 1; fi
-    cp -- "$path" "$out"
-}
-
 # A regular file's mode (not a link or a submodule).
 regular() { [[ $1 == 100644 || $1 == 100755 ]]; }
+
+# stage_copy <stage> <path> <rename>: the file's version at an index stage in $WORK/stage<n>:
+# a regular file renamed if <rename> is 1, passing through its own path (removed first, so a
+# link there is never written through; a missing directory made and listed in MADE_DIRS) so
+# that the script's skipped paths hold; a link or a submodule as its mode and object; nothing
+# for an absent stage.
+stage_copy() {
+    local stage=$1 path=$2 rename=$3 out=$WORK/stage$1
+    local mode=${MODE[$stage,$path]-} oid=${OID[$stage,$path]-}
+    rm -f -- "$out"
+    [[ -n $mode ]] || return 0
+    if regular "$mode"; then
+        rm -f -- "$path" || return 1
+        if [[ ! -d $(dirname -- "$path") ]]; then
+            mkdir -p -- "$(dirname -- "$path")" || return 1
+            MADE_DIRS+=("$(dirname -- "$path")")
+        fi
+        git cat-file blob "$oid" >"$path" || return 1
+        if ((rename)); then rename_file "$path" || return 1; fi
+        cp -- "$path" "$out"
+    else
+        printf '%s %s\n' "$mode" "$oid" >"$out"
+    fi
+}
+
+# remove_made_dirs: the directories stage_copy made, if they stayed empty.
+remove_made_dirs() {
+    local dir
+    for dir in "${MADE_DIRS[@]}"; do
+        rmdir -p --ignore-fail-on-non-empty -- "$dir" 2>/dev/null || true
+    done
+    MADE_DIRS=()
+}
+
+# same <a> <b>: two stage copies are equal, or both absent.
+same() { [[ ! -e $1 && ! -e $2 ]] || cmp -s -- "$1" "$2"; }
 
 # resolve <path> <rename>: the branch's side of one conflicted file (see 6 above). Every
 # command is checked: errexit does not hold in a function called in a condition.
 resolve() {
-    local path=$1 rename=$2 how
-    local m1=${MODE1[$path]-} m2=${MODE2[$path]-} m3=${MODE3[$path]-}
+    local path=$1 rename=$2 how result hunks=0 before
+    local m1=${MODE[1,$path]-} m2=${MODE[2,$path]-} m3=${MODE[3,$path]-}
+    stage_copy 1 "$path" "$rename" || return 1
+    stage_copy 2 "$path" "$rename" || return 1
+    stage_copy 3 "$path" "$rename" || return 1
     if [[ -z $m3 ]]; then
-        git rm -q -- "$path" >/dev/null || return 1
-        say "  resolved $path (deleted on the branch)"
-        return 0
-    fi
-    git checkout -q --theirs -- "$path" || return 1
-    how="the branch's version"
-    if regular "$m1" && regular "$m2" && regular "$m3"; then
-        if stage_text 2 "$path" "$WORK/main" "$rename" &&
-            stage_text 1 "$path" "$WORK/base" "$rename" &&
-            stage_text 3 "$path" "$WORK/branch" "$rename" &&
-            git merge-file -p --theirs -L main -L base -L branch \
-                "$WORK/main" "$WORK/base" "$WORK/branch" >"$WORK/merged" 2>>"$WORK/git.log"; then
-            cp -- "$WORK/merged" "$path" || return 1
-            how="the branch's side of each conflicting hunk"
+        # The branch has no file here: deleted, or (with a stage missing) renamed.
+        git rm -q --cached -- "$path" >/dev/null || return 1
+        rm -f -- "$path" || return 1
+        remove_made_dirs
+        if [[ -n $m1 && -n $m2 ]]; then
+            how="deleted on the branch"
+        elif [[ -n $m1 ]]; then
+            how="renamed on both sides, this name goes"
         else
-            git checkout -q --theirs -- "$path" || return 1
+            how="main's name of a file renamed on the branch, this name goes"
         fi
+        result=$WORK/absent
+    elif regular "$m1" && regular "$m2" && regular "$m3" &&
+        git merge-file -q -p --theirs -L main -L base -L branch \
+            "$WORK/stage2" "$WORK/stage1" "$WORK/stage3" >"$WORK/merged" 2>>"$WORK/git.log"; then
+        # Without --theirs the status is the number of conflicting hunks.
+        git merge-file -q -p "$WORK/stage2" "$WORK/stage1" "$WORK/stage3" >/dev/null 2>&1 ||
+            hunks=$?
+        # The branch's file first, for its mode.
+        git checkout -q --theirs -- "$path" || return 1
+        cp -- "$WORK/merged" "$path" || return 1
+        git add -- "$path" || return 1
+        how="the branch's side of each conflicting hunk"
+        ((rename)) && how="$how, renamed"
+        if ((hunks == 1)); then
+            REVIEW+=("1 hunk took the branch's side in $path: review")
+        elif ((hunks > 1 && hunks < 128)); then
+            REVIEW+=("$hunks hunks took the branch's side in $path: review")
+        fi
+        say "  resolved $path ($how)"
+        return 0
+    else
+        git checkout -q --theirs -- "$path" || return 1
+        how="the branch's version"
+        if regular "$m3" && ((rename)); then
+            before=$WORK/before
+            cp -- "$path" "$before" || return 1
+            rename_file "$path" || return 1
+            cmp -s -- "$before" "$path" || how="$how, renamed"
+        fi
+        git add -- "$path" || return 1
+        result=$WORK/stage3
     fi
-    if [[ $how == "the branch's version" ]] && regular "$m3" && ((rename)); then
-        rename_file "$path" || return 1
+    # A change of main this resolution drops (hop 3 only: in hop 2 main only moves files).
+    if ((rename)) && ! same "$WORK/stage1" "$WORK/stage2" && ! same "$result" "$WORK/stage2"; then
+        LOST+=("$path")
+        how="$how; main's change is lost"
     fi
-    ((rename)) && how="$how, renamed"
-    git add -- "$path" || return 1
     say "  resolved $path ($how)"
 }
 
 # resolve_all <rename>: every conflicted file of the stopped rebase; 1 if there was none.
 resolve_all() {
-    local rename=$1 record meta path stage mode
-    MODE1=() MODE2=() MODE3=()
-    local -a paths=()
+    local rename=$1 record meta path stage
+    MODE=() OID=()
+    local -a paths=() fields
     while IFS= read -r -d '' record; do
         meta=${record%%$'\t'*}
         path=${record#*$'\t'}
-        mode=${meta%% *}
-        stage=${meta##* }
-        case $stage in
-            1) MODE1[$path]=$mode ;;
-            2) MODE2[$path]=$mode ;;
-            3) MODE3[$path]=$mode ;;
-        esac
+        read -r -a fields <<<"$meta"
+        stage=${fields[2]}
+        MODE[$stage,$path]=${fields[0]}
+        OID[$stage,$path]=${fields[1]}
         [[ ${#paths[@]} -gt 0 && ${paths[-1]} == "$path" ]] || paths+=("$path")
     done < <(git ls-files -u -z)
     ((${#paths[@]})) || return 1
@@ -170,28 +266,37 @@ hop() {
     git merge-base --is-ancestor "$onto" HEAD
 }
 
-# follow_moved_dirs: git's directory rename detection (hop 2) takes a file the branch added
-# into a moved directory along only if the file's own directory existed before
-# (crates/slidesim/src/new.rs follows, crates/slidesim/benches/new.rs does not). The directories
-# voxstrata/moves moved as a whole are read off its renames (the common trailing components of
-# old and new path stripped); each file still under one of them moves to the new directory
-# (git mv, committed with the names). A file whose new path is taken stays, and the check
-# names it.
-follow_moved_dirs() {
-    local status old new o n file target
-    local -A dirs=()
+# read_moved_dirs: MOVED_DIRS[old]=new for each directory voxstrata/moves moved as a whole, read
+# off its renames (the common trailing components of old and new path stripped; a directory
+# still present in voxstrata/moves was not moved as a whole).
+read_moved_dirs() {
+    local status old new o n
     while IFS= read -r -d '' status && IFS= read -r -d '' old && IFS= read -r -d '' new; do
         o=$old n=$new
         while [[ $o == */* && $n == */* && ${o##*/} == "${n##*/}" ]]; do
             o=${o%/*} n=${n%/*}
         done
         [[ $o != "$old" ]] || continue
-        git cat-file -e "$MOVES:$o" 2>/dev/null || dirs[$o]=$n
+        git cat-file -e "$MOVES:$o" 2>/dev/null || MOVED_DIRS[$o]=$n
     done < <(git diff -z --name-status -M100% --diff-filter=R "$BASE" "$MOVES")
+}
+
+# The moved directories, old ones sorted.
+moved_olds() {
+    ((${#MOVED_DIRS[@]} == 0)) || printf '%s\n' "${!MOVED_DIRS[@]}" | LC_ALL=C sort
+}
+
+# follow_moved_dirs: git's directory rename detection (hop 2) takes a file the branch added
+# into a moved directory along only if the file's own directory existed before
+# (crates/slidesim/src/new.rs follows, crates/slidesim/benches/new.rs does not). Each file still
+# under a moved directory moves to the new one (git mv, committed with the names). A file whose
+# new path is taken stays, and the check names it.
+follow_moved_dirs() {
+    local o n file target
     local -a olds=()
-    ((${#dirs[@]} == 0)) || mapfile -t olds < <(printf '%s\n' "${!dirs[@]}" | LC_ALL=C sort)
+    mapfile -t olds < <(moved_olds)
     for o in "${olds[@]}"; do
-        n=${dirs[$o]}
+        n=${MOVED_DIRS[$o]}
         while IFS= read -r -d '' file; do
             target=$n/${file#"$o"/}
             if [[ -e $target ]] || git cat-file -e "HEAD:$target" 2>/dev/null; then
@@ -215,7 +320,7 @@ back_to_old_tip() {
     if [[ $(git rev-parse HEAD) == "$TIP" ]]; then
         git branch -q -D "$BACKUP"
         printf 'hop %s stopped (git says, last lines):\n' "$n" >&2
-        tail -n 20 "$WORK/git.log" >&2
+        log_tail >&2
         printf 'cross.sh: %s is back at its old tip %s and %s is gone;' "$BRANCH" "${TIP:0:12}" \
             "$BACKUP" >&2
         printf ' resolve hop %s by hand, then run it again\n' "$n" >&2
@@ -223,7 +328,29 @@ back_to_old_tip() {
         printf 'cross.sh: hop %s stopped and %s could not go back: its old tip is %s\n' \
             "$n" "$BRANCH" "$BACKUP" >&2
     fi
-    exit 1
+    finish 1
+}
+
+# hop3_stopped: the rebase of hop 3 left in progress, with the ways out.
+hop3_stopped() {
+    local o
+    {
+        printf 'hop 3 stopped (git says, last lines):\n'
+        log_tail
+        printf 'cross.sh: the rebase onto %s is left in progress (git status).\n' "$SQUASH"
+        printf 'To start over: git rebase --abort; git reset --hard %s;' "$BACKUP"
+        printf ' git branch -D %s; then run cross.sh again.\n' "$BACKUP"
+        printf 'To finish by hand: resolve, git rebase --continue until it is done; then\n'
+        printf '  1. git mv the files still under a moved directory to the new one:\n'
+        while IFS= read -r o; do
+            [[ -z $o ]] || printf '       %s/ -> %s/\n' "$o" "${MOVED_DIRS[$o]}"
+        done < <(moved_olds)
+        printf '  2. python3 %s/voxstrata.py (the names over the tree);\n' "$HERE"
+        printf '  3. git commit -am "chore: voxstrata names";\n'
+        printf '  4. python3 %s/voxstrata.py --check.\n' "$HERE"
+        printf 'Its old tip is %s.\n' "$BACKUP"
+    } >&2
+    finish 1
 }
 
 main() {
@@ -266,18 +393,18 @@ main() {
         refuse "$BRANCH holds $MOVES: it was made from the rename branch"
     git merge-base --is-ancestor "$(git merge-base HEAD "$SQUASH")" "$BASE" ||
         refuse "$BRANCH holds main's commits after $BASE: rebase it onto $BASE by hand first"
-    BACKUP=backup/$BRANCH-pre-voxstrata
-    ! git show-ref -q --verify "refs/heads/$BACKUP" ||
-        refuse "$BACKUP exists: a crossing ran before; delete it once that one is done with"
+    local backup=backup/$BRANCH-pre-voxstrata
+    ! git show-ref -q --verify "refs/heads/$backup" ||
+        refuse "$backup exists: a crossing ran before; delete it once that one is done with"
 
     WORK=$(mktemp -d -t voxstrata-cross.XXXXXXXX)
-    # shellcheck disable=SC2154 # set in the trap
-    trap 'cross_status=$?; set +e; rm -rf -- "$WORK"; (exit "$cross_status"); proc_cleanup' EXIT
     cp -- "$HERE/voxstrata.py" "$WORK/voxstrata.py"
     : >"$WORK/git.log"
+    read_moved_dirs
 
     TIP=$(git rev-parse HEAD)
-    git branch --no-track "$BACKUP" "$TIP"
+    git branch --no-track "$backup" "$TIP"
+    BACKUP=$backup
     say "backup: $BACKUP at ${TIP:0:12}"
 
     if ((squash)); then
@@ -301,14 +428,7 @@ main() {
     say "hop 1: done"
     hop 2 true 0 "$BASE" "$MOVES" || back_to_old_tip 2
     say "hop 2: done"
-    if ! hop 3 conflict 1 "$MOVES" "$SQUASH"; then
-        printf 'hop 3 stopped (git says, last lines):\n' >&2
-        tail -n 20 "$WORK/git.log" >&2
-        printf 'cross.sh: the rebase onto %s is left in progress: finish it (git status),' \
-            "$SQUASH" >&2
-        printf ' or abort it and reset %s to %s to start over\n' "$BRANCH" "$BACKUP" >&2
-        exit 1
-    fi
+    hop 3 conflict 1 "$MOVES" "$SQUASH" || hop3_stopped
     say "hop 3: done, $(git rev-list --count "$SQUASH..HEAD") above $SQUASH"
 
     follow_moved_dirs
@@ -325,18 +445,26 @@ main() {
         say "names: nothing to rename"
     fi
 
-    local findings status=0
+    local findings status=0 line
     findings=$(python3 -I "$WORK/voxstrata.py" --check) || status=$?
     if ((status == 0)); then
         say "check: passed ($(tail -n 1 <<<"$findings"))"
-        say "crossed: $BRANCH is on $SQUASH; its old tip is $BACKUP"
-        exit 0
+    else
+        say "$findings"
+        say "check: failed"
     fi
-    say "$findings"
-    say "check: failed; $BRANCH has crossed and is left for you to finish (its old tip is $BACKUP)"
-    exit 1
+    for line in "${REVIEW[@]}"; do say "$line"; done
+    for line in "${LOST[@]}"; do say "lost: main's change in $line"; done
+    if ((status == 0 && ${#LOST[@]} == 0)); then
+        say "crossed: $BRANCH is on $SQUASH; its old tip is $BACKUP"
+        finish 0
+    fi
+    local left=() joined
+    ((${#LOST[@]} == 0)) || left+=("${LOST[@]}")
+    ((status == 0)) || left+=("the check's findings above")
+    joined=$(printf '%s, ' "${left[@]}")
+    say "crossed, left for you to finish: ${joined%, } (its old tip is $BACKUP)"
+    finish 1
 }
 
-declare -A MODE1=() MODE2=() MODE3=()
-BRANCH='' BACKUP='' TIP='' WORK=''
 main "$@"
