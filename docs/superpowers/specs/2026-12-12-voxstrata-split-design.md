@@ -428,10 +428,13 @@ no rerere), so the outcome depends on the commits alone:
    existing moved directory into the new one; a conflict (a moved file the branch deleted) takes
    the branch's side;
 3. `git rebase --onto S voxstrata/moves B`: only content changes lie between, so conflicts are
-   lines both sides changed. Each conflicted file takes the branch's side, renamed, and keeps
-   main's other changes: its three versions pass the rename script and are merged again with every
-   conflicting hunk the branch's (`git merge-file --theirs`), so a rename alone no longer conflicts
-   and main's changes elsewhere in the file are not reverted. Where the branch's side drops a
+   lines both sides changed. Each conflicted file is merged again, renamed, and keeps main's other
+   changes: its three versions pass the rename script and are merged again
+   (`git merge-file --diff3`), so a rename alone no longer conflicts and main's changes elsewhere
+   in the file are not reverted. A conflicting hunk where both sides inserted at one place (an
+   empty base, such as a test appended to the end of a file on each side) keeps main's lines,
+   then the branch's; any other takes the branch's lines and is left for review, which ends the
+   crossing with exit 1 for the session to finish. Where the branch's side drops a
    change of main (a file main changed and the branch deleted, a binary both changed, a file main
    deleted and the branch changed), the file is listed and the crossing exits 1 for the session to
    finish. Afterwards files the branch added in a new subdirectory of a moved directory (which
@@ -445,14 +448,14 @@ close each is to merging; they are independent of each other):
 
 | Branch | State | Crossing |
 |---|---|---|
-| `feat/voxel-delay-trees` | PR #94 merged (0103f627); later PRs branch from main | a branch of it made before the rename crosses first |
+| `feat/voxel-delay-trees` | PR #94 merged (0103f627); later PRs branch from main | nothing to cross (its tree equals 0103f627): reset to the renamed main when PR 2 starts |
 | `feat/voxel-mid-fronts` | PR #95 (1 docs commit) | merges before S1 if green and reviewed; else crosses (docs only) |
-| `feat/voxel-batched-transport` | Task 4 of 16 (10 commits: `crates/voxel`, docs, scripts) | crosses at its next task boundary, by its own session |
+| `feat/voxel-batched-transport` | Task 4 of 16 (10 commits: `crates/voxel`, docs, scripts) | rebases onto 25a58a42 first (hop 1 conflicts in `crates/voxel/src/transport/plan.rs` against #94), then crosses at its next task boundary, by its own session |
 | `feat/voxel-lobule-two-engines` | lobule PRs 4 to 6 to come; untracked work in `crates/slidesim/` | commit the untracked files, then cross; its viewer parts go to the viewer repository |
 | `feat/voxel-driven-coupling` | design (1 docs commit) | crosses (docs only) |
 | `feat/voxel-disse-exchange` | new, at main, a design to come | crosses (or starts from the renamed main if still empty) |
 | `docs/speed-and-streaming-proposal` (draft #86) | design proposal (docs only) | crosses (docs only) |
-| `spike/*` (`voxel-coupling`, `voxel-batched`, `diffusion`, `vascular-1d`) | spikes | last; each squashed to one commit first (the backup keeps its history) **(call: a spike's inner history is not worth commit-by-commit conflict resolution)** |
+| `spike/*` (`voxel-coupling`, `voxel-batched`, `diffusion`, `vascular-1d`) | spikes | last; each squashed to one commit first (the backup keeps its history; the squashed commit drops the spike commits' authors and dates) **(call: a spike's inner history is not worth commit-by-commit conflict resolution)** |
 
 Across S3 the simulator branches have nothing to do (none touches `viewer/`). The viewer-one PRs 3
 to 7 start after the split: their viewer parts in the viewer repository, their Rust parts (the tags
