@@ -43,9 +43,9 @@ pub trait Packet:
     /// `total` with the packet taken away.
     fn subtract_from(self, total: &mut Self::Total);
 
-    /// The concentration of the packet in `volume` um^3 of flow: a tissue inlet's value, its
-    /// packet over its flow times the step.
-    fn value_over(self, volume: f64) -> Self::Value;
+    /// The packet's weight in double, by which the values of the packets collected into one
+    /// slot are averaged ([`Delays::collect`]).
+    fn weight(self) -> f64;
 
     /// `a + f (b - a)`, in this increment form so that equal values stay to the bit, without a
     /// fused multiply-add.
@@ -84,8 +84,8 @@ impl Packet for f64 {
         total.add(-self);
     }
 
-    fn value_over(self, volume: f64) -> f64 {
-        self / volume
+    fn weight(self) -> f64 {
+        self
     }
 
     fn interpolate(a: f64, b: f64, f: f64) -> f64 {
@@ -216,6 +216,9 @@ pub struct Delays<P: Packet> {
     taken: Vec<P>,
     /// The trees' content of each lane: the packets in transit.
     content: Vec<P::Total>,
+    /// The weight of the packets collected into each inlet's slot of the running step
+    /// `[inlet][K]` (those of the tissue inlets).
+    collected: Vec<f64>,
 }
 
 /// The books of a step of the delays ([`Delays::finish`]).
@@ -348,6 +351,7 @@ impl<P: Packet> Delays<P> {
             units: vec![P::default(); outlets],
             taken: vec![P::default(); outlets],
             content: vec![P::Total::default(); lanes],
+            collected: vec![0.0; n * lanes],
         };
         delays.prefill(prefill);
         delays
@@ -396,6 +400,11 @@ impl<P: Packet> Delays<P> {
     /// Where the step would overwrite a packet a route still reads, in this step or in a pass
     /// restored up to `window` steps back, the ring grows first.
     ///
+    /// The root outlets' deliveries wait for [`Delays::finish`]: a route from a tissue inlet to
+    /// a root may be shorter than the step and read the step's own slot, which the consumer's
+    /// collects fill after this. A well outlet's routes from a tissue inlet are lagged (at least
+    /// `dt`, no step longer) and read the steps before this one only.
+    ///
     /// Panics: on a step already begun, a length out of `(0, dt]`, or a count of packets other
     /// than the root inlets' times the lanes.
     pub fn begin(&mut self, t: f64, h: f64, roots: &[(P, P::Value)]) {
@@ -437,6 +446,11 @@ impl<P: Packet> Delays<P> {
             let ring = self.rings[i];
             let at = ring.at + slot(s, ring.len) * lanes;
             self.packets[at..at + lanes].fill(P::default());
+            if let Some(values_at) = ring.values_at {
+                let at = values_at + slot(s, ring.len) * lanes;
+                self.values[at..at + lanes].fill(P::Value::default());
+            }
+            self.collected[i * lanes..(i + 1) * lanes].fill(0.0);
         }
         let (from, to) = (self.time(s - 1).end(), t + h);
         for n in 0..self.well_outlets.len() {
@@ -461,21 +475,40 @@ impl<P: Packet> Delays<P> {
         self.taken[at] = self.taken[at] + taken;
     }
 
-    /// Adds `packet` into tissue inlet `i`'s slot of the running step in lane `k`.
-    pub fn collect(&mut self, i: usize, k: usize, packet: P) {
+    /// Adds `packet`, carrying the concentration `value`, into tissue inlet `i`'s slot of the
+    /// running step in lane `k`. The slot's value is the packet-weighted mean of the values
+    /// collected into it ([`Packet::weight`], in double), kept in the increment form
+    /// `v + (w / W) (value - v)` (`W` the weights so far, this one's `w` included), so that equal
+    /// values stay to the bit: the first collect of a weight other than 0 sets it, a collect
+    /// that leaves `W` at 0 changes it no more. A slot without a collect carries the value
+    /// `Default`.
+    pub fn collect(&mut self, i: usize, k: usize, packet: P, value: P::Value) {
         debug_assert!(self.step.is_some(), "a packet collected outside a step");
         debug_assert!(
             self.routes.inlets[i].tissue,
             "inlet {i} is not fed by the tissue"
         );
         let ring = self.rings[i];
-        let at = ring.at + slot(self.head, ring.len) * self.lanes + k;
-        self.packets[at] = self.packets[at] + packet;
+        let at = slot(self.head, ring.len) * self.lanes + k;
+        self.packets[ring.at + at] = self.packets[ring.at + at] + packet;
+        let weights = &mut self.collected[i * self.lanes + k];
+        let (before, w) = (*weights, packet.weight());
+        *weights = before + w;
+        if let Some(values_at) = ring.values_at {
+            let slot_value = &mut self.values[values_at + at];
+            if before == 0.0 {
+                if w != 0.0 {
+                    *slot_value = value;
+                }
+            } else if *weights != 0.0 {
+                *slot_value = P::interpolate(*slot_value, value, w / *weights);
+            }
+        }
     }
 
-    /// Finishes the running step: the tissue inlets' packets into the content and their values
-    /// (each packet over its inlet's flow times the step), every root outlet's delivery out of
-    /// it, and the step's books.
+    /// Finishes the running step: the tissue inlets' collected packets into the content, every
+    /// root outlet's delivery out of it (here, after the collects: [`Delays::begin`]), and the
+    /// step's books.
     ///
     /// Panics: without a step begun.
     pub fn finish(&mut self) -> StepBooks<'_, P> {
@@ -483,14 +516,9 @@ impl<P: Packet> Delays<P> {
         let (s, lanes) = (self.head, self.lanes);
         for &i in &self.tissue_inlets {
             let ring = self.rings[i];
-            let at = slot(s, ring.len) * lanes;
-            let volume = self.routes.inlets[i].flow * step.h;
+            let at = ring.at + slot(s, ring.len) * lanes;
             for k in 0..lanes {
-                let packet = self.packets[ring.at + at + k];
-                packet.add_to(&mut self.content[k]);
-                if let Some(values_at) = ring.values_at {
-                    self.values[values_at + at + k] = packet.value_over(volume);
-                }
+                self.packets[at + k].add_to(&mut self.content[k]);
             }
         }
         let from = self.time(s - 1).end();
@@ -718,6 +746,18 @@ mod tests {
         Arc::new(Routes::build(&g).unwrap())
     }
 
+    /// A terminal draining its ball (well 0) into a piece that feeds the terminal of well 1: one
+    /// route from the tissue to the tissue of 0.05 + 0.05 s, lagged below a step of 0.1 s.
+    fn lagged() -> Arc<Routes> {
+        let g = graph(
+            &[0.05, 0.05],
+            &[(0, 1, 1.0)],
+            &[],
+            &[(0, 0.0, 1.0), (1, 1.0, 0.0)],
+        );
+        Arc::new(Routes::build(&g).unwrap())
+    }
+
     /// Two terminals draining their balls into a root with an outflow: routes from the tissue
     /// to a root of 1.25 s.
     fn converging() -> Arc<Routes> {
@@ -741,14 +781,14 @@ mod tests {
     }
 
     /// What a step hands the delays: its start and length, the root inlets' packets and values
-    /// `[root inlet][K]` and the packets the consumer collects into the tissue inlets
+    /// `[root inlet][K]` and the packets and values the consumer collects into the tissue inlets
     /// `[tissue inlet][K]`.
     #[derive(Clone)]
     struct Step {
         t: f64,
         h: f64,
         roots: Vec<(f64, f64)>,
-        collects: Vec<f64>,
+        collects: Vec<(f64, f64)>,
     }
 
     /// What a step delivers: each outlet's value and units `[outlet][K]` (a root outlet's value
@@ -804,7 +844,8 @@ mod tests {
         let (_, tissue) = inlets(routes);
         for (n, &i) in tissue.iter().enumerate() {
             for k in 0..lanes {
-                delays.collect(i, k, step.collects[n * lanes + k]);
+                let (packet, value) = step.collects[n * lanes + k];
+                delays.collect(i, k, packet, value);
             }
         }
         let books = delays.finish();
@@ -843,11 +884,13 @@ mod tests {
             };
             let amounts = draw(roots.len());
             let values = draw(roots.len());
+            let collected = draw(tissue.len());
+            let collected_values = draw(tissue.len());
             out.push(Step {
                 t,
                 h,
                 roots: amounts.into_iter().zip(values).collect(),
-                collects: draw(tissue.len()),
+                collects: collected.into_iter().zip(collected_values).collect(),
             });
             t += h;
         }
@@ -887,26 +930,34 @@ mod tests {
     #[test]
     fn a_tree_at_its_initial_value_stays_there_to_the_bit() {
         let (c0, dt, lanes) = (0.1f64, 0.3, 2);
-        for routes in [pipe(2.5), branches()] {
+        // With the lagged case an outlet fed by a lagged route alone, with the draining case one
+        // fed by a root and a lagged route.
+        let mut all = cases();
+        all.push(("lagged", lagged()));
+        for (what, routes) in all {
             let flow = |i: usize| routes.inlets[i].flow;
             let mut delays = Delays::<f64>::new(Arc::clone(&routes), lanes, dt, 0, |i, _| {
                 (c0 * flow(i) * dt, c0)
             });
-            let (roots, _) = inlets(&routes);
+            let (roots, tissue) = inlets(&routes);
+            let full = |&i: &usize| [(c0 * flow(i) * dt, c0); 2];
             let mut t = 0.0;
             for _ in 0..100 {
-                let packets = (roots.iter())
-                    .flat_map(|&i| [(c0 * flow(i) * dt, c0); 2])
-                    .collect();
                 let step = Step {
                     t,
                     h: dt,
-                    roots: packets,
-                    collects: vec![],
+                    roots: roots.iter().flat_map(full).collect(),
+                    collects: tissue.iter().flat_map(full).collect(),
                 };
                 let delivered = drive(&mut delays, &routes, lanes, &step);
-                for (o, outlet) in delivered.outlets.iter().enumerate() {
-                    assert_eq!(outlet.0.to_bits(), c0.to_bits(), "outlet {o} at {t}");
+                for (o, outlet) in routes.outlets.iter().enumerate() {
+                    if !outlet.tissue {
+                        continue;
+                    }
+                    for k in 0..lanes {
+                        let value = delivered.outlets[o * lanes + k].0;
+                        assert_eq!(value.to_bits(), c0.to_bits(), "{what}: outlet {o} at {t}");
+                    }
                 }
                 t += dt;
             }
@@ -933,7 +984,9 @@ mod tests {
                     entered[k] += (step.roots.iter().skip(k).step_by(lanes))
                         .map(|r| r.0)
                         .sum::<f64>()
-                        + step.collects.iter().skip(k).step_by(lanes).sum::<f64>();
+                        + (step.collects.iter().skip(k).step_by(lanes))
+                            .map(|c| c.0)
+                            .sum::<f64>();
                     delivered[k] += got.units(lanes, k);
                     assert_eq!(got.continuity[k], 0.0);
                     let content = delays.content(k).value();
@@ -990,15 +1043,7 @@ mod tests {
 
     #[test]
     fn a_lagged_route_delivers_from_the_next_step() {
-        // A terminal draining its ball (well 0) into a piece that feeds the terminal of well 1:
-        // one route from the tissue to the tissue of 0.05 + 0.05 s.
-        let g = graph(
-            &[0.05, 0.05],
-            &[(0, 1, 1.0)],
-            &[],
-            &[(0, 0.0, 1.0), (1, 1.0, 0.0)],
-        );
-        let routes = Arc::new(Routes::build(&g).unwrap());
+        let routes = lagged();
         assert_eq!(routes.routes.len(), 1);
         assert!(routes.routes[0].tissue_to_tissue);
         assert_eq!(routes.routes[0].tau, 0.1);
@@ -1010,15 +1055,35 @@ mod tests {
                 t: s as f64 * dt,
                 h: dt,
                 roots: vec![],
-                collects: vec![if s == 3 { 1.0 } else { 0.0 }],
+                collects: vec![if s == 3 { (1.0, 4.0) } else { (0.0, 0.0) }],
             };
             got.push(drive(&mut delays, &routes, 1, &step).outlets[0]);
         }
         let units: Vec<f64> = got.iter().map(|o| o.1).collect();
         assert_eq!(units, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
-        // The collected concentration: 1 um^3 mM over 1 um^3/s for 0.25 s.
+        // The collected value, carried from the next step on.
         assert_eq!(got[4].0, 4.0);
         assert_eq!(got[3].0, 0.0);
+    }
+
+    #[test]
+    fn the_values_collected_into_one_slot_average_by_their_packets() {
+        let routes = lagged();
+        let dt = 0.25;
+        let mut delays = Delays::<f64>::new(Arc::clone(&routes), 1, dt, 0, |_, _| (0.0, 0.0));
+        let mut values = Vec::new();
+        for s in 0..3 {
+            delays.begin(s as f64 * dt, dt, &[]);
+            values.push(delays.outlet(0, 0).0);
+            if s == 0 {
+                // A collect of weight 0 first does not count; then (1 * 2 + 3 * 4) / 4.
+                delays.collect(0, 0, 0.0, 9.0);
+                delays.collect(0, 0, 1.0, 2.0);
+                delays.collect(0, 0, 3.0, 4.0);
+            }
+            delays.finish();
+        }
+        assert_eq!(values, [0.0, 3.5, 0.0]);
     }
 
     #[test]

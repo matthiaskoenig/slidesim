@@ -323,17 +323,6 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                 }
             })
             .fold(0.0, f64::max);
-        // The outlets whose routes all start at a root: their value stays at c0 to the bit; a
-        // tissue inlet's value is its packet over its flow times the step, c0 to rounding.
-        let from_roots: Vec<bool> = (0..routes.outlets.len())
-            .map(|o| {
-                let range =
-                    routes.outlet_offsets[o] as usize..routes.outlet_offsets[o + 1] as usize;
-                routes.outlet_routes[range]
-                    .iter()
-                    .all(|&r| !routes.inlets[routes.routes[r as usize].inlet as usize].tissue)
-            })
-            .collect();
         // Random packets while `busy`, then the full step until every packet has left; and a
         // constant inflow at c0 from trees full at c0.
         for constant in [false, true] {
@@ -365,8 +354,8 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                 let root_packets: Vec<(f64, f64)> = (roots.iter())
                     .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow)))
                     .collect();
-                let collects: Vec<f64> = (tissue.iter())
-                    .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow).0))
+                let collects: Vec<(f64, f64)> = (tissue.iter())
+                    .flat_map(|&i| [0; 2].map(|_| packet(routes.inlets[i].flow)))
                     .collect();
                 delays.begin(t, h, &root_packets);
                 for (o, outlet) in routes.outlets.iter().enumerate() {
@@ -377,23 +366,24 @@ fn the_shipped_trees_delays_deliver_every_packet_once_and_keep_a_constant_inflow
                         let (value, units) = delays.outlet(o, k);
                         delays.take(o, k, units);
                         *delivered += units;
-                        if constant && from_roots[o] {
+                        if constant {
                             assert_eq!(value.to_bits(), c0.to_bits(), "{what}: outlet {o}");
-                        } else if constant {
-                            assert!((value - c0).abs() <= 1e-15, "{what}: outlet {o}: {value}");
                         }
                     }
                 }
                 for (n, &i) in tissue.iter().enumerate() {
                     for k in 0..lanes {
-                        delays.collect(i, k, collects[n * lanes + k]);
+                        let (packet, value) = collects[n * lanes + k];
+                        delays.collect(i, k, packet, value);
                     }
                 }
                 for (k, entered) in entered.iter_mut().enumerate() {
                     *entered += (root_packets.iter().skip(k).step_by(lanes))
                         .map(|p| p.0)
                         .sum::<f64>()
-                        + collects.iter().skip(k).step_by(lanes).sum::<f64>();
+                        + (collects.iter().skip(k).step_by(lanes))
+                            .map(|c| c.0)
+                            .sum::<f64>();
                 }
                 let books = delays.finish();
                 for (k, delivered) in delivered.iter_mut().enumerate() {
