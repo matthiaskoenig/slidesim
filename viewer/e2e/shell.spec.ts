@@ -1777,8 +1777,7 @@ test.describe('a log colour scale', () => {
       worst(linear.colour, sampleColormap(colormaps.viridis, (v - 1) / 999)),
     ).toBeLessThanOrEqual(2)
     await logBox(page).check()
-    await expect(page.getByText('linear: the range is too narrow for log')).toBeVisible()
-    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     await expect(viewer).toHaveAttribute('data-drawn-range', '1,1000')
     const log = await pixelAt(page, [x, GRID.y0 + 200])
@@ -1813,8 +1812,7 @@ test.describe('a log colour scale', () => {
     const legend = page.locator('.legend').first()
     await expect(viewer).toHaveAttribute('data-drawn-range', '0,1000')
     await logBox(page).check()
-    await expect(page.getByText('linear: the range is too narrow for log')).toBeVisible()
-    await expect(viewer).toHaveAttribute('data-drawn-scale', 'linear')
+    await expect(viewer).toHaveAttribute('data-drawn-scale', 'log')
     await expect(viewer).toHaveAttribute('data-busy', 'false')
     const drawnRange = async () =>
       ((await viewer.getAttribute('data-drawn-range')) ?? '').split(',').map(Number)
